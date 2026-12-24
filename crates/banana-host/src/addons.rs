@@ -421,6 +421,7 @@ impl Router {
             PlayerReport::Accepted { entry, .. }
             | PlayerReport::Started { entry }
             | PlayerReport::Paused { entry, .. }
+            | PlayerReport::PausedElsewhere { entry, .. }
             | PlayerReport::Duration { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }

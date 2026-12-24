@@ -2648,7 +2648,10 @@ impl Session {
             // Only Apple's player pauses by itself. The others answer a Pause, and Play was pressed since.
             PlayerReport::Paused { entry, .. }
                 if self.current_is(entry) && self.playing && !self.current_is_apple() => {}
-            PlayerReport::Paused { entry, position_ms } if self.current_is(entry) => {
+            PlayerReport::Paused { entry, position_ms }
+            | PlayerReport::PausedElsewhere { entry, position_ms }
+                if self.current_is(entry) =>
+            {
                 self.position_ms = self.clamp_position(position_ms);
                 self.playing = false;
                 self.external_started = false;

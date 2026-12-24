@@ -3438,6 +3438,27 @@ fn a_pause_report_from_before_play_was_pressed_again_changes_nothing() {
     assert_eq!((shown(&s), s.position_ms), ((false, false), 6_000));
 }
 
+#[test]
+fn a_pause_from_outside_banana_counts_while_the_queue_wants_sound() {
+    let mut s = session();
+    restore(&mut s, Some(1), 4_000, &[]);
+    command(&mut s, Command::TogglePlay);
+    plays(&mut s);
+    let elsewhere = |entry| {
+        Input::Player(PlayerReport::PausedElsewhere {
+            entry,
+            position_ms: 5_000,
+        })
+    };
+    assert!(s.handle(elsewhere(EntryId::from_raw(999))).is_empty());
+    let entry = now_id(&s);
+    s.handle(elsewhere(entry));
+    assert_eq!((shown(&s), s.position_ms), ((false, false), 5_000));
+    // Play in Banana goes on with it.
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(shown(&s), (false, true));
+}
+
 /// Whether the page's clock stands still while the song plays.
 fn held(s: &Session) -> bool {
     matches!(s.snapshot(), QueueSnapshot::Open { held: true, .. })

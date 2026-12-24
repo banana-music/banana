@@ -156,7 +156,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist
-For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key.
+For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key. Once it is set up, your Spotify songs play through it.
 
 - Be warned when the copy of Soloist is about to stop working, and choose a newer one. Spotify ends each one after 90 days.
 - Set it up with a four-step guide that opens when Spotify refuses a song, or from Settings under Accounts.

@@ -1784,6 +1784,7 @@ fn page_player_reports_cannot_claim_widget_duration_or_credit() {
     for payload in [
         // Well-formed reports (fields keep their Rust names), refused by kind.
         json!({"type": "crossfade", "entry": 1, "duration_ms": 1000}),
+        json!({"type": "pausedElsewhere", "entry": 1, "position_ms": 1000}),
         json!({"type": "duration", "entry": 1, "duration_ms": 1000}),
         json!({
             "type": "sound", "entry": 1, "title": "Spoofed", "uploader": "Someone else",

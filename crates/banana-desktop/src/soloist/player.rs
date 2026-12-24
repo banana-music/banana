@@ -15,6 +15,13 @@ use std::time::{Duration, Instant};
 
 /// How often the position is reported while a song plays. Soloist sends it only now and then.
 pub const POSITION_EVERY: Duration = Duration::from_secs(1);
+/// How long after an error the song is asked for once more. `activate` is only under way when `play` follows it.
+pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(1);
+/// Spotify can play a song under another URI than the asked one, when the asked one has moved. It is taken as ours when
+/// its length is this close.
+const SAME_LENGTH_MS: u32 = 2_000;
+/// Events logged for one song. The first ones tell whether it started.
+const MAX_NOTES: u8 = 30;
 
 /// What the player sends its commands through: Soloist's connection, or a list in tests.
 pub trait Remote {
@@ -39,7 +46,21 @@ pub fn track_uri(id: &str) -> Option<String> {
 struct Play {
     entry: EntryId,
     rev: WindowRev,
+    /// What Banana asks for.
     uri: String,
+    /// The URI Soloist plays it under, when that is another one.
+    moved_uri: Option<String>,
+    /// How long the queue says the song is.
+    listed_ms: Option<u32>,
+    /// What Soloist played before the song was asked for.
+    before: Option<String>,
+    /// `activate` went out with this song.
+    activating: bool,
+    /// Soloist answered with an error, and the song was asked for once more.
+    asked_again: bool,
+    /// When to ask once more.
+    ask_again_at: Option<Instant>,
+    notes: u8,
     /// The queue wants sound.
     playing: bool,
     position_ms: u32,
@@ -69,6 +90,11 @@ pub struct SoloistPlayer {
     volume: u8,
     /// `activate` went out since Soloist started or another device took over.
     activated: bool,
+    /// Soloist said it is the active device since then.
+    active: bool,
+    /// The last song Soloist named.
+    last_item: Option<String>,
+    log: super::Notes,
     reports: Vec<PlayerReport>,
 }
 
@@ -86,6 +112,11 @@ impl SoloistPlayer {
             volume: volume.min(100),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn logging_to(mut self, log: super::Notes) -> Self {
+        self.log = log;
+        self
     }
 
     /// The entry it holds, if any.
@@ -195,12 +226,14 @@ impl SoloistPlayer {
         remote: &mut dyn Remote,
         now: Instant,
     ) {
-        let Some((entry, id)) =
+        let Some((entry, id, listed_ms)) =
             window
                 .current
                 .as_ref()
                 .and_then(|slot| match &slot.track.identity {
-                    TrackIdentity::Addon(track) => Some((slot.entry, track.id())),
+                    TrackIdentity::Addon(track) => {
+                        Some((slot.entry, track.id(), slot.track.duration_ms))
+                    }
                     _ => None,
                 })
         else {
@@ -218,6 +251,7 @@ impl SoloistPlayer {
         }
         self.stop(remote);
         let Some(uri) = track_uri(id) else {
+            self.log.line("song failed: not a Spotify track id");
             self.reports.push(PlayerReport::Failed {
                 entry,
                 reason: UnavailableReason::AddonUnavailable,
@@ -228,6 +262,13 @@ impl SoloistPlayer {
             entry,
             rev: window.rev,
             uri,
+            moved_uri: None,
+            listed_ms,
+            before: None,
+            activating: false,
+            asked_again: false,
+            ask_again_at: None,
+            notes: 0,
             playing: window.playing,
             position_ms: window.position_ms,
             duration_ms: None,
@@ -265,6 +306,10 @@ impl SoloistPlayer {
         play.played = false;
         play.ended = false;
         play.anchor = None;
+        play.moved_uri = None;
+        play.before.clone_from(&self.last_item);
+        play.activating = activate;
+        play.ask_again_at = None;
         play.seek_on_start = (play.position_ms > 0).then_some(play.position_ms);
         play.answer_by = Some(now + PLAY_TIMEOUT);
         let uri = play.uri.clone();
@@ -272,6 +317,11 @@ impl SoloistPlayer {
             && remote.send(&Command::SetVolume(volume))
             && remote.send(&Command::Play(Some(uri)));
         self.activated = true;
+        if activate {
+            self.active = false;
+        }
+        self.log
+            .line(&format!("asked to play sent={sent} activate={activate}"));
         if !sent {
             self.fail(remote);
         }
@@ -286,6 +336,7 @@ impl SoloistPlayer {
         now_ms: i64,
     ) {
         for event in events {
+            self.note_event(&event);
             match event {
                 Event::State {
                     status,
@@ -293,10 +344,14 @@ impl SoloistPlayer {
                     position,
                     is_active,
                 } => {
-                    if is_active == Some(false) {
-                        self.taken_over(now_ms);
+                    // A snapshot can be older than what started the song. Once Soloist has been the active device, or
+                    // before the song plays, it says that Soloist is not.
+                    let played = self.play.as_ref().is_some_and(|play| play.played);
+                    if is_active == Some(false) && (self.active || !played) {
+                        self.inactive(remote, now, now_ms);
                         continue;
                     }
+                    self.active |= is_active == Some(true);
                     if let Some(item) = item {
                         self.item(&item, remote);
                     }
@@ -308,23 +363,66 @@ impl SoloistPlayer {
                 Event::TrackChanged(Some(item)) => self.item(&item, remote),
                 Event::PlaybackChanged(status) => self.status(status, remote, now, now_ms),
                 Event::PositionSync(position) => self.position(position, now_ms),
-                Event::DeviceChanged { is_active: false } => self.taken_over(now_ms),
-                // A refused `play` shows up as an error before the song ever plays.
-                Event::Error
-                    if self
-                        .play
-                        .as_ref()
-                        .is_some_and(|play| play.sent && !play.played && !play.ended) =>
-                {
-                    self.fail(remote);
-                }
+                Event::DeviceChanged { is_active: false } => self.inactive(remote, now, now_ms),
+                Event::DeviceChanged { is_active: true } => self.active = true,
+                Event::Error => self.error(remote, now),
                 _ => {}
             }
         }
     }
 
+    /// Logs what kind of event came and whether its song is ours, never which song.
+    fn note_event(&mut self, event: &Event) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        let song = |item: &Option<Item>| match item {
+            None => "none",
+            Some(item) if item.uri == play.uri => "asked",
+            Some(item) if play.moved(item) => "same_length",
+            Some(_) => "other",
+        };
+        let line = match event {
+            Event::State {
+                status,
+                item,
+                is_active,
+                ..
+            } => format!(
+                "playback_state status={status:?} song={} active={is_active:?}",
+                song(item)
+            ),
+            Event::TrackChanged(item) => format!("track_changed song={}", song(item)),
+            Event::PlaybackChanged(status) => format!("playback_changed status={status:?}"),
+            Event::DeviceChanged { is_active } => format!("device_changed active={is_active}"),
+            Event::Error => "error".to_owned(),
+            _ => return,
+        };
+        if play.notes < MAX_NOTES {
+            play.notes += 1;
+            self.log.line(&format!("heard {line}"));
+        }
+    }
+
+    /// A refused command. Which one is not said, so the song is asked for once more before it fails.
+    fn error(&mut self, remote: &mut dyn Remote, now: Instant) {
+        let Some(play) = &mut self.play else {
+            return;
+        };
+        if !play.sent || play.played || play.ended || play.ask_again_at.is_some() {
+            return;
+        }
+        if std::mem::replace(&mut play.asked_again, true) {
+            self.log.line("song failed: refused twice");
+            self.fail(remote);
+        } else {
+            play.ask_again_at = Some(now + ASK_AGAIN_AFTER);
+        }
+    }
+
     /// Soloist's current song.
     fn item(&mut self, item: &Item, remote: &mut dyn Remote) {
+        self.last_item = Some(item.uri.clone());
         let Some(play) = &mut self.play else {
             return;
         };
@@ -332,6 +430,11 @@ impl SoloistPlayer {
             return;
         }
         if item.uri == play.uri {
+            play.moved_uri = None;
+        } else if !play.current && play.moved(item) {
+            play.moved_uri = Some(item.uri.clone());
+        }
+        if item.uri == play.uri || play.moved_uri.as_ref() == Some(&item.uri) {
             play.current = true;
             if let Some(duration_ms) = item.duration_ms
                 && play.duration_ms != Some(duration_ms)
@@ -360,6 +463,7 @@ impl SoloistPlayer {
         match status {
             Status::Playing if play.playing => {
                 play.answer_by = None;
+                play.ask_again_at = None;
                 play.played = true;
                 if !std::mem::replace(&mut play.started, true) {
                     let from = play.seek_on_start.take();
@@ -373,6 +477,7 @@ impl SoloistPlayer {
                     if let Some(from) = from {
                         remote.send(&Command::Seek(from));
                     }
+                    self.log.line("song started");
                     self.reports.push(PlayerReport::Started { entry });
                     self.reports
                         .push(PlayerReport::Position { entry, position_ms });
@@ -411,9 +516,29 @@ impl SoloistPlayer {
         }
     }
 
+    /// Soloist is not the active device. For a song that plays, another device took over. Before that, it is about the
+    /// time before the song was asked for: `activate` is still under way, or it is needed after all.
+    fn inactive(&mut self, remote: &mut dyn Remote, now: Instant, now_ms: i64) {
+        match &mut self.play {
+            Some(play) if play.sent && !play.ended && !play.played => {
+                if play.activating {
+                    return;
+                }
+                self.activated = false;
+                if play.playing {
+                    self.begin(remote, now);
+                } else {
+                    play.sent = false;
+                }
+            }
+            _ => self.taken_over(now_ms),
+        }
+    }
+
     /// Another device became the active one. Shows paused; Banana does not take playback back.
     fn taken_over(&mut self, now_ms: i64) {
         self.activated = false;
+        self.active = false;
         let position_ms = self.position_now(now_ms);
         let Some(play) = &mut self.play else {
             return;
@@ -424,11 +549,7 @@ impl SoloistPlayer {
         // The next play starts the song again here, where it was.
         play.sent = false;
         play.current = false;
-        let position_ms = if play.played {
-            position_ms
-        } else {
-            play.position_ms
-        };
+        self.log.line("another device took over");
         self.pause_shown(position_ms);
     }
 
@@ -436,14 +557,18 @@ impl SoloistPlayer {
         let Some(play) = &mut self.play else {
             return;
         };
-        play.playing = false;
+        // The queue still wants sound: nobody pressed Pause in Banana.
+        let elsewhere = std::mem::replace(&mut play.playing, false);
         play.started = false;
         play.answer_by = None;
         play.position_ms = position_ms;
         play.anchor = None;
         let entry = play.entry;
-        self.reports
-            .push(PlayerReport::Paused { entry, position_ms });
+        self.reports.push(if elsewhere {
+            PlayerReport::PausedElsewhere { entry, position_ms }
+        } else {
+            PlayerReport::Paused { entry, position_ms }
+        });
     }
 
     fn end(&mut self) {
@@ -470,10 +595,22 @@ impl SoloistPlayer {
 
     /// Fails a song that didn't start in time, and reports the position once a second while one plays.
     pub fn tick(&mut self, remote: &mut dyn Remote, now: Instant, now_ms: i64) {
-        let Some(play) = &self.play else {
+        let Some(play) = &mut self.play else {
             return;
         };
+        if play.ask_again_at.is_some_and(|at| now >= at) {
+            play.ask_again_at = None;
+            self.activated = false;
+            if play.playing {
+                self.begin(remote, now);
+            } else {
+                play.sent = false;
+            }
+            return;
+        }
         if play.answer_by.is_some_and(|by| now >= by) {
+            self.log
+                .line(&format!("song failed: no answer, current={}", play.current));
             self.fail(remote);
             return;
         }
@@ -518,6 +655,19 @@ impl SoloistPlayer {
     /// Soloist stopped: the next song makes it the active device again.
     pub fn soloist_stopped(&mut self) {
         self.activated = false;
+        self.active = false;
+        self.last_item = None;
+    }
+}
+
+impl Play {
+    /// Whether `item` is this song under another URI: as long as the queue says, and not what played before it.
+    fn moved(&self, item: &Item) -> bool {
+        self.before.as_ref() != Some(&item.uri)
+            && self
+                .listed_ms
+                .zip(item.duration_ms)
+                .is_some_and(|(listed, heard)| listed.abs_diff(heard) <= SAME_LENGTH_MS)
     }
 }
 

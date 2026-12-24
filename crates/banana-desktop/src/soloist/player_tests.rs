@@ -1,9 +1,15 @@
 //! The Soloist player against recorded commands, and the route against the fake Soloist.
 
+use super::player::ASK_AGAIN_AFTER;
 use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
-use super::route::{AddonPlayer, IDLE_LIMIT, MARK_FILE, REMOVAL_FILE, SpotifyRoute, ask_removal};
-use super::tests::{Out, fake_soloist, heard, launcher, paired, setup, write_port};
+use super::route::{
+    AddonPlayer, IDLE_LIMIT, MARK_FILE, REMOVAL_FILE, SpotifyRoute, TRY_AGAIN, ask_removal,
+};
+use super::tests::{
+    KEY, Login, Out, auth_state, fake_soloist, heard, launcher, paired, playing_soloist, setup,
+    snapshot, write_port,
+};
 use super::{Problem, State};
 use crate::addons::{PLAY_TIMEOUT, SpotifyNews};
 use banana_core::ids::{AddonTrackRef, EntryId, TrackIdentity};
@@ -228,6 +234,137 @@ fn soloist_going_idle_after_the_song_ends_it() {
 }
 
 #[test]
+fn soloist_that_is_not_the_active_device_yet_has_not_been_taken_over() {
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+    player.take_reports();
+    // The snapshot from the connection, and one from before `activate` was carried out.
+    player.heard(
+        events(&[&snapshot("idle", "", false), &snapshot("idle", "", false)]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    assert_eq!(player.take_reports(), []);
+    player.heard(
+        events(&[
+            r#"{"type":"device_changed","is_active":true,"device_name":"Banana"}"#,
+            &track(A),
+            &status("playing"),
+        ]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Started { entry: entry(1) })
+    );
+}
+
+#[test]
+fn an_old_snapshot_does_not_pause_a_song_that_plays() {
+    let (mut player, mut sent, now) = playing_a();
+    // Nothing said yet that Soloist is the active device, and the song plays.
+    player.heard(
+        events(&[&snapshot("playing", A, false)]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    assert!(
+        !player
+            .take_reports()
+            .iter()
+            .any(|report| matches!(report, PlayerReport::PausedElsewhere { .. }))
+    );
+    // Once it said so, the same words mean that another device took over.
+    player.heard(
+        events(&[
+            &snapshot("playing", A, true),
+            &snapshot("playing", A, false),
+        ]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    assert!(matches!(
+        player.take_reports()[..],
+        [.., PlayerReport::PausedElsewhere { .. }]
+    ));
+}
+
+#[test]
+fn a_soloist_that_stopped_being_active_between_two_songs_is_activated_again() {
+    let (mut player, mut sent, now) = playing_a();
+    player.player(&load(window(2, 2, B, true)), &mut sent, now, NOW_MS);
+    player.take_reports();
+    sent.take();
+    let inactive = r#"{"type":"device_changed","is_active":false,"device_name":"Banana"}"#;
+    player.heard(events(&[inactive, inactive]), &mut sent, now, NOW_MS);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Activate,
+            Command::SetVolume(70),
+            Command::Play(Some(B.into()))
+        ],
+        "once"
+    );
+    assert_eq!(player.take_reports(), []);
+}
+
+#[test]
+fn a_song_spotify_plays_under_another_uri_is_known_by_its_length() {
+    let listed = |raw, ms| {
+        let mut window = window(raw, raw, A, true);
+        window.current.as_mut().unwrap().track.duration_ms = Some(ms);
+        load(window)
+    };
+    let started = |ms: u32, names: &[&str]| {
+        let mut player = SoloistPlayer::new(70);
+        let mut sent = Sent::default();
+        let now = Instant::now();
+        player.player(&listed(1, ms), &mut sent, now, NOW_MS);
+        for name in names {
+            player.heard(
+                events(&[&track(name), &status("playing")]),
+                &mut sent,
+                now,
+                NOW_MS,
+            );
+        }
+        let started = PlayerReport::Started { entry: entry(1) };
+        (player.take_reports().contains(&started), player, sent)
+    };
+    // `track` says 200 seconds.
+    assert!(!started(150_000, &[C]).0, "another song");
+    let (plays, mut player, mut sent) = started(201_500, &[C]);
+    assert!(plays);
+    sent.take();
+    // The next song by itself still ends it.
+    let now = Instant::now();
+    player.heard(events(&[&track(B)]), &mut sent, now, NOW_MS);
+    assert_eq!(sent.take(), [Command::Pause]);
+    assert_eq!(
+        player.take_reports(),
+        [PlayerReport::Ended { entry: entry(1) }]
+    );
+    // The asked one wins when it comes after all.
+    let (plays, mut player, _) = started(200_000, &[C, A]);
+    assert!(plays);
+    assert!(
+        !player
+            .take_reports()
+            .iter()
+            .any(|report| matches!(report, PlayerReport::Ended { .. }))
+    );
+}
+
+#[test]
 fn another_device_taking_over_shows_paused_and_banana_does_not_take_it_back() {
     let (mut player, mut sent, now) = playing_a();
     let later = NOW_MS + 30_000;
@@ -240,7 +377,7 @@ fn another_device_taking_over_shows_paused_and_banana_does_not_take_it_back() {
     assert_eq!(sent.take(), [], "Banana sends nothing");
     assert_eq!(
         player.take_reports(),
-        [PlayerReport::Paused {
+        [PlayerReport::PausedElsewhere {
             entry: entry(1),
             position_ms: 30_000
         }]
@@ -294,7 +431,7 @@ fn a_pause_from_elsewhere_shows_paused() {
                 entry: entry(1),
                 position_ms: 5_000
             },
-            PlayerReport::Paused {
+            PlayerReport::PausedElsewhere {
                 entry: entry(1),
                 position_ms: 5_000
             },
@@ -404,12 +541,23 @@ fn a_song_that_does_not_start_in_time_or_is_refused_fails() {
 
     player.player(&load(window(2, 1, A, true)), &mut sent, now, NOW_MS);
     player.take_reports();
-    player.heard(
-        events(&[r#"{"type":"error","message":"track unavailable"}"#]),
-        &mut sent,
-        now,
-        NOW_MS,
+    sent.take();
+    // Each of the commands before it can be refused too: the song is asked for once more.
+    let refused = events(&[r#"{"type":"error","message":"track unavailable"}"#; 3]);
+    player.heard(refused.clone(), &mut sent, now, NOW_MS);
+    assert_eq!(player.take_reports(), []);
+    let later = now + ASK_AGAIN_AFTER;
+    player.tick(&mut sent, later, NOW_MS);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Activate,
+            Command::SetVolume(50),
+            Command::Play(Some(A.into()))
+        ]
     );
+    assert_eq!(player.take_reports(), []);
+    player.heard(refused, &mut sent, later, NOW_MS);
     assert_eq!(player.take_reports(), std::slice::from_ref(&failed));
 
     // No connection to send on.
@@ -461,13 +609,22 @@ fn track_ids_become_spotify_uris() {
 
 // The route.
 
+/// The add-on's side: what it was told, and whether the add-on is off.
 #[derive(Default)]
-struct AddonSide(Vec<PlayerCommand>);
+struct AddonSide(Vec<PlayerCommand>, bool);
 
 impl AddonPlayer for AddonSide {
     fn player(&mut self, command: &PlayerCommand, _now: Instant) {
         self.0.push(command.clone());
     }
+    fn spotify_on(&self) -> bool {
+        !self.1
+    }
+}
+
+/// One pass of the core loop.
+fn pass(route: &mut SpotifyRoute, addons: &mut AddonSide, now: Instant) {
+    route.poll(addons, now);
 }
 
 fn failed(raw: u64) -> PlayerReport {
@@ -556,7 +713,7 @@ fn nothing_is_written_before_a_song_plays_or_is_refused() {
     let setup = setup("route-quiet");
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     route.from_addons(Vec::new(), vec![SpotifyNews::SignedOut], Instant::now());
-    route.poll(Instant::now());
+    route.poll(&mut AddonSide::default(), Instant::now());
     assert!(!setup.dir.join(MARK_FILE).exists());
 }
 
@@ -574,23 +731,122 @@ fn play_on_a_song_that_plays_already_sets_no_deadline() {
 }
 
 #[test]
-fn without_a_mark_spotify_songs_stay_with_the_add_on() {
+fn without_a_setup_spotify_songs_stay_with_the_add_on_and_nothing_starts() {
     let setup = setup("route-addon");
-    let _ = paired(&setup);
+    std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     let mut addons = AddonSide::default();
     let now = Instant::now();
-    route.poll(now);
+    route.poll(&mut AddonSide::default(), now);
     let command = load(window(1, 1, A, true));
     route.player(&command, &mut addons, now);
     route.player(&PlayerCommand::Pause, &mut addons, now);
     assert_eq!(addons.0, [command, PlayerCommand::Pause]);
     assert_eq!(route.take_reports(), []);
-    assert_eq!(
-        setup.runs.count(),
-        3,
-        "only the setup runs: Soloist was not started"
+    assert_eq!(setup.runs.count(), 0);
+}
+
+#[test]
+fn a_soloist_that_is_set_up_starts_only_for_a_spotify_song_that_is_to_play() {
+    let setup = setup("route-only-then");
+    let _ = paired(&setup);
+    let ran = setup.runs.count();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let now = Instant::now();
+    // The Spotify add-on is off or signed out.
+    let mut off = AddonSide(Vec::new(), true);
+    route.poll(&mut off, now);
+    route.player(&load(window(1, 1, A, true)), &mut off, now);
+    assert_eq!(off.0.len(), 1);
+    // "Use Soloist" is off.
+    let mut addons = AddonSide::default();
+    route.soloist_mut().set_use(false);
+    route.player(&load(window(2, 2, A, true)), &mut addons, now);
+    assert_eq!(addons.0.len(), 1);
+    route.soloist_mut().set_use(true);
+    // Another source, and a song that is only loaded paused, as after a restart.
+    route.player(
+        &load(window_with(3, 3, "s2", "track-1", true, 0)),
+        &mut addons,
+        now,
     );
+    route.player(
+        &load(window_with(4, 4, "spotify", A, false, 42_000)),
+        &mut addons,
+        now,
+    );
+    route.poll(&mut addons, now);
+    assert_eq!(setup.runs.count(), ran, "nothing was started");
+    assert_eq!(
+        route.take_reports(),
+        [PlayerReport::Accepted {
+            rev: WindowRev(4),
+            entry: entry(4)
+        }]
+    );
+    // Play does start it, and the song goes on where it was.
+    addons.0.clear();
+    route.player(&PlayerCommand::Play, &mut addons, now);
+    assert_eq!(setup.runs.count(), ran + 1);
+    assert_eq!(addons.0, [PlayerCommand::ResetSession]);
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 4);
+    assert!(heard(&fake, 4)[3].contains("42000"));
+}
+
+#[test]
+fn a_song_goes_to_the_add_on_when_soloist_does_not_start() {
+    let setup = setup("route-fallback");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    let now = Instant::now();
+    let song = load(window(1, 1, A, true));
+    route.player(&song, &mut addons, now);
+    let ran = setup.runs.count();
+    setup.runs.end_last(1);
+    addons.0.clear();
+    route.poll(&mut addons, now);
+    assert_eq!(addons.0, [song]);
+    // Refused there too: it fails, and Soloist is not started again for it or for the next songs right away.
+    let reports = route.from_addons(vec![failed(1)], vec![refusal(1)], now);
+    assert_eq!(reports, [failed(1)]);
+    route.player(&PlayerCommand::ResetSession, &mut addons, now);
+    let next = load(window(2, 2, B, true));
+    route.player(&next, &mut addons, now);
+    assert_eq!(addons.0.last(), Some(&next));
+    let reports = route.from_addons(vec![failed(2)], vec![refusal(2)], now);
+    assert_eq!(reports, [failed(2)]);
+    assert_eq!(setup.runs.count(), ran);
+    // A while later a refused song is worth another try.
+    let later = now + TRY_AGAIN;
+    route.player(&load(window(3, 3, C, true)), &mut addons, later);
+    let reports = route.from_addons(vec![failed(3)], vec![refusal(3)], later);
+    assert_eq!(reports, []);
+    assert_eq!(setup.runs.count(), ran + 1);
+    assert_eq!(route.view().soloist.state, State::Starting);
+}
+
+#[test]
+fn a_song_goes_on_after_soloist_signed_in_again() {
+    let setup = setup("route-login-again");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    let fake = playing_soloist(Login::Done);
+    route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    fake.out.send(Out::Text(auth_state(false))).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while route.view().soloist.state != State::Starting {
+        assert!(Instant::now() < until);
+        pass(&mut route, &mut addons, Instant::now());
+        thread::sleep(Duration::from_millis(5));
+    }
+    fake.out.send(Out::Text(auth_state(true))).unwrap();
+    starts(&mut route, &mut addons, 1);
 }
 
 /// Polls the route with real time until Soloist is ready.
@@ -598,7 +854,7 @@ fn route_ready(route: &mut SpotifyRoute) {
     let until = Instant::now() + Duration::from_secs(5);
     while route.view().soloist.state != State::Ready {
         assert!(Instant::now() < until, "still {:?}", route.view());
-        route.poll(Instant::now());
+        route.poll(&mut AddonSide::default(), Instant::now());
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -615,7 +871,7 @@ fn a_song_through_the_add_on_stops_a_soloist_that_runs_for_nothing() {
     route_ready(&mut route);
     route.from_addons(Vec::new(), vec![SpotifyNews::Played], Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
-    route.poll(Instant::now());
+    route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
 }
 
@@ -637,11 +893,10 @@ fn a_song_soloist_plays_is_not_cut_off_when_the_mark_clears() {
     // The queue changes around the same song: it stays where it is.
     route.player(&load(window(2, 1, A, true)), &mut addons, now);
     assert_eq!(route.view().soloist.state, State::Ready);
-    // The next song goes to the add-on, and Soloist stops.
-    let next = load(window(3, 2, A, true));
-    route.player(&next, &mut addons, now);
-    assert_eq!(addons.0.last(), Some(&next));
-    assert_eq!(route.view().soloist.state, State::Stopped);
+    // The next song is Soloist's too: the listener set it up.
+    route.player(&load(window(3, 2, B, true)), &mut addons, now);
+    assert_eq!(addons.0, [PlayerCommand::ResetSession]);
+    assert_eq!(route.view().soloist.state, State::Ready);
 }
 
 #[test]
@@ -652,7 +907,7 @@ fn a_marked_account_gets_soloist_started_and_its_songs_played_there() {
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     let fake = fake_soloist(true);
     // A marked account alone starts nothing: a song has to need it.
-    route.poll(Instant::now());
+    route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
     route.soloist_mut().start(Instant::now()).unwrap();
     write_port(&setup, fake.port);
@@ -696,7 +951,7 @@ fn a_marked_account_gets_soloist_started_and_its_songs_played_there() {
     let mut reports = Vec::new();
     while !reports.contains(&PlayerReport::Started { entry: entry(1) }) {
         assert!(Instant::now() < until, "only {reports:?}");
-        route.poll(Instant::now());
+        route.poll(&mut AddonSide::default(), Instant::now());
         reports.extend(route.take_reports());
         thread::sleep(Duration::from_millis(5));
     }
@@ -716,9 +971,9 @@ fn a_ready_soloist_takes_over_the_song_spotify_refused() {
     route.soloist_mut().start(Instant::now()).unwrap();
     write_port(&setup, fake.port);
     route_ready(&mut route);
-    let mut addons = AddonSide::default();
+    // The add-on was not up when the song came. Then it had it after all, and Spotify refuses its key.
+    let mut addons = AddonSide(Vec::new(), true);
     let now = Instant::now();
-    // Not marked yet, with one other song refused: the add-on gets the song, and Spotify refuses its key too.
     route.from_addons(Vec::new(), vec![refusal(9)], now);
     route.player(&load(window(1, 1, A, true)), &mut addons, now);
     assert_eq!(addons.0.len(), 1);
@@ -746,6 +1001,99 @@ fn a_ready_soloist_takes_over_the_song_spotify_refused() {
     assert!(route.view().refused && !route.view().needs_setup);
 }
 
+/// Runs the core loop's part until entry `raw` has started. Fails at once when it is reported failed or paused.
+fn starts(route: &mut SpotifyRoute, addons: &mut AddonSide, raw: u64) {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut reports = Vec::new();
+    while !reports.contains(&PlayerReport::Started { entry: entry(raw) }) {
+        assert!(
+            Instant::now() < until,
+            "only {reports:?}, {:?}",
+            route.view()
+        );
+        pass(route, addons, Instant::now());
+        reports.extend(route.take_reports());
+        assert!(
+            !reports.iter().any(|report| matches!(
+                report,
+                PlayerReport::Failed { .. }
+                    | PlayerReport::Paused { .. }
+                    | PlayerReport::PausedElsewhere { .. }
+            )),
+            "{reports:?}, {:?}",
+            route.view()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_refused_song_plays_on_the_soloist_the_listener_just_set_up() {
+    let setup = setup("route-first-refused");
+    let _ = paired(&setup);
+    std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide(Vec::new(), true);
+    let fake = playing_soloist(Login::After(Duration::from_millis(300)));
+    let now = Instant::now();
+    route.player(&load(window(1, 1, A, true)), &mut addons, now);
+    route.from_addons(vec![failed(1)], vec![refusal(1)], now);
+    assert_eq!(route.view().soloist.state, State::Starting);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    assert!(fake.commands.lock().unwrap()[2].contains(A));
+}
+
+#[test]
+fn the_first_song_after_the_setup_goes_to_soloist_without_a_refusal() {
+    let setup = setup("route-first-song");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    let fake = playing_soloist(Login::After(Duration::from_millis(300)));
+    route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+    assert!(
+        !addons
+            .0
+            .iter()
+            .any(|command| matches!(command, PlayerCommand::LoadWindow(_))),
+        "the add-on is not asked"
+    );
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    assert!(fake.commands.lock().unwrap()[2].contains(A));
+
+    // The log tells how far it got, and nothing about whom or what.
+    route.shutdown();
+    let _again = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let log = std::fs::read_to_string(setup.dir.join("logs").join("webview.log")).unwrap();
+    let mut rest = log.as_str();
+    for step in [
+        "soloist at the start use=true set_up=true marked=false",
+        "soloist song goes to=soloist",
+        "soloist state=Starting",
+        "soloist connected",
+        "soloist says signed_in=false",
+        "soloist says signed_in=true",
+        "soloist ready: the song that waited is handed over",
+        "soloist asked to play sent=true activate=true",
+        "soloist heard device_changed active=true",
+        "soloist heard track_changed song=asked",
+        "soloist song started",
+        "soloist ended by Banana in state=Ready",
+        "soloist at the start use=true set_up=true",
+    ] {
+        let at = rest
+            .find(step)
+            .unwrap_or_else(|| panic!("no {step:?} in its place:\n{log}"));
+        rest = &rest[at + step.len()..];
+    }
+    let port = fake.port.to_string();
+    for private in ["spotify:", &A[14..], KEY, "127.0.0.1", port.as_str()] {
+        assert!(!log.contains(private), "{private}\n{log}");
+    }
+}
+
 #[test]
 fn soloist_going_away_under_a_song_fails_it() {
     let setup = setup("route-gone");
@@ -760,10 +1108,10 @@ fn soloist_going_away_under_a_song_fails_it() {
     route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
     route.take_reports();
     setup.runs.end_last(1);
-    route.poll(Instant::now());
+    route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.take_reports(), [failed(1)]);
     // It ended by itself, so it is not started again until the listener acts.
-    route.poll(Instant::now());
+    route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
 }
 
@@ -820,7 +1168,7 @@ fn a_removal_that_fails_says_so_and_is_tried_again_at_the_next_start() {
 }
 
 #[test]
-fn soloist_stops_after_half_an_hour_and_a_paused_song_goes_back_to_the_add_on_first() {
+fn soloist_stops_after_half_an_hour_and_play_starts_it_again_where_the_song_was() {
     let setup = setup("route-idle");
     let _ = paired(&setup);
     std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
@@ -841,11 +1189,11 @@ fn soloist_stops_after_half_an_hour_and_a_paused_song_goes_back_to_the_add_on_fi
         .any(|report| matches!(report, PlayerReport::Started { .. }))
     {
         assert!(Instant::now() < until);
-        route.poll(Instant::now());
+        route.poll(&mut AddonSide::default(), Instant::now());
         thread::sleep(Duration::from_millis(5));
     }
     // A playing song keeps it, however long.
-    route.poll(now + IDLE_LIMIT * 2);
+    route.poll(&mut AddonSide::default(), now + IDLE_LIMIT * 2);
     assert_eq!(route.view().soloist.state, State::Ready);
     let paused_at = now + IDLE_LIMIT * 2;
     route.player(&PlayerCommand::Pause, &mut addons, paused_at);
@@ -856,25 +1204,21 @@ fn soloist_stops_after_half_an_hour_and_a_paused_song_goes_back_to_the_add_on_fi
         &mut addons,
         paused_at,
     );
-    route.poll(paused_at + IDLE_LIMIT - Duration::from_secs(1));
-    assert_eq!(route.view().soloist.state, State::Ready);
-    route.poll(paused_at + IDLE_LIMIT);
-    assert_eq!(route.view().soloist.state, State::Stopped);
-    // Play: the add-on gets the same song at the same place first.
-    addons.0.clear();
-    route.player(&PlayerCommand::Play, &mut addons, paused_at + IDLE_LIMIT);
-    let [PlayerCommand::LoadWindow(loaded)] = addons.0.as_slice() else {
-        panic!("{:?}", addons.0);
-    };
-    assert!(loaded.playing);
-    assert_eq!(loaded.position_ms, 42_000);
-    assert_eq!(
-        loaded.current.as_ref().map(|slot| slot.entry),
-        Some(entry(1))
+    route.poll(
+        &mut AddonSide::default(),
+        paused_at + IDLE_LIMIT - Duration::from_secs(1),
     );
-    // Refused again, Soloist starts and takes it.
-    route.from_addons(Vec::new(), vec![refusal(1)], Instant::now());
+    assert_eq!(route.view().soloist.state, State::Ready);
+    route.poll(&mut AddonSide::default(), paused_at + IDLE_LIMIT);
+    assert_eq!(route.view().soloist.state, State::Stopped);
+    route.player(&PlayerCommand::Play, &mut addons, paused_at + IDLE_LIMIT);
     assert_eq!(route.view().soloist.state, State::Starting);
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    route.take_reports();
+    starts(&mut route, &mut addons, 1);
+    let commands = heard(&fake, 4);
+    assert!(commands[2].contains(A) && commands[3].contains("42000"));
 }
 
 #[test]

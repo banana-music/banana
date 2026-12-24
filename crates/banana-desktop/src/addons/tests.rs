@@ -2375,6 +2375,9 @@ fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
         reports.contains(&PlayerReport::Started { entry: ENTRY() })
     });
     assert_eq!(harness.addons.take_spotify_news(), [SpotifyNews::Played]);
+    assert!(harness.addons.spotify_on());
+    harness.switch("spotify-librespot", false);
+    assert!(!harness.addons.spotify_on(), "off");
 
     let (mut harness, window) = loaded("play-refused", key_refused, true);
     command(&mut harness, PlayerCommand::LoadWindow(window));
