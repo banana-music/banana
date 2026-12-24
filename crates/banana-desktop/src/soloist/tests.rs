@@ -350,11 +350,23 @@ fn the_download_is_taken_in_and_its_build_date_read() {
     assert!(view.program);
     assert_eq!(view.build_date.as_deref(), Some("2026-12-20"));
     assert!(view.days_left.is_some());
-    // The program itself is taken as well, and replaces the one before. The date is read again.
+    // The bare program is not taken, and the one before stays.
     let exe = setup.dir.join("soloist.exe");
     std::fs::write(&exe, SIGNED).unwrap();
-    soloist.take_download(&exe, Instant::now()).unwrap();
-    assert_eq!(soloist.view().build_date, None);
+    assert_eq!(
+        soloist.take_download(&exe, Instant::now()),
+        Err(Problem::NotSoloist)
+    );
+    assert!(soloist.view().program);
+    // A date followed by other than plain letters is read, or passed over, without a panic.
+    assert_eq!(
+        super::runner::build_date("2026\u{fffd}\u{fffd}\u{fffd}"),
+        None
+    );
+    assert_eq!(
+        super::runner::build_date("\u{fffd}2026-12-20\u{fffd}").as_deref(),
+        Some("2026-12-20")
+    );
 }
 
 #[test]

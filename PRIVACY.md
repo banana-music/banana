@@ -168,12 +168,12 @@ When the Spotify add-on shows results, Banana itself downloads their pictures fr
 
 Spotify refuses to play songs for some accounts through the add-on. For those, Banana can play them through **Spotify Soloist**, Spotify's own player. You download it from Spotify yourself. Banana never ships or downloads it, and uses it only after you have set it up. **Use Soloist** in Settings, under Accounts, is on by default and does nothing until then.
 
-- Banana takes `soloist.exe` from the file you choose, checks that Spotify signed it, and keeps a copy in `Soloist\` in its data folder.
+- Banana takes `soloist.exe` from the zip you choose, checks that Spotify signed it, and keeps a copy in `Soloist\` in its data folder.
 - You make your own key on Spotify's developer pages, which open in your browser. Banana passes the key to Soloist once, and Soloist saves it in that folder. Banana does not write it to its settings or logs.
 - You pair Soloist from the Spotify app on the same network, under the device name **Banana**. Soloist keeps that session in the folder.
 - While Soloist runs, it talks to Spotify itself. Spotify receives what a Spotify player sends, such as your IP address, your key, your account and the songs you play, under Spotify's own policies.
-- Banana controls it through a connection on your PC only (`127.0.0.1`). Soloist sets no password on that connection. While it runs, another program on your PC, or a web page that finds the port, could control Spotify playback and see what is playing. It cannot read your key or password that way.
-- Banana runs Soloist only for an account Spotify refuses, and while you set it up. Turning **Use Soloist** off stops it.
+- Banana controls it through a connection on your PC only (`127.0.0.1`). Soloist sets no password on that connection. While it runs, another program on your PC, or a web page that finds the port, could control Spotify playback and see what is playing and what is in your queue. It cannot read your key or password that way.
+- For an account Spotify refuses, Soloist starts when a Spotify song needs it and stops after 30 minutes with no song playing on it, paused time included, or when you quit Banana. It also runs for a moment to read its date and save your key, and while you pair it. Turning **Use Soloist** off stops it.
 - To remove it all, choose **Remove** under **Use Soloist** in Settings, under Accounts. That stops Soloist and deletes the `Soloist\` folder: the program, your key, the pairing, the cache and Banana's settings for it. If Banana says it couldn't, choose **Remove** again.
 - **Use Soloist** is shown only while the Spotify add-on is installed. Uninstalling the add-on also stops Soloist and deletes that folder, as **Remove** does. Updating or reinstalling the add-on, or turning it off, does not. If a file can't be deleted, Banana says so in Settings, keeps a **Remove** button and tries again when it next starts. Your **Use Soloist** choice is kept.
 - Removing it from your PC does not cancel your key at Spotify. The zip you downloaded stays where you saved it until you delete it.
