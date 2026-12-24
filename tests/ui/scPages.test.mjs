@@ -492,8 +492,60 @@ test('an artist with releases but no top songs still asks for the song list, and
  await withArtist({}, ({draw, answer}) => {
   draw();
   answer({tracks: []});
+  assert.match(draw(), /SoundCloud doesn't let these songs play here\./);
+ }, {feed: true});
+});
+
+test('an artist whose songs are all held back says so, without controls or a total, and an artist with none keeps the old line', async () => {
+ await withArtist({}, ({asked, draw, answer}) => {
+  draw();
+  // Empty pages with a next one are read on, three of them, and then the button is offered.
+  for (let page = 1; page <= 4; page++) {
+   assert.equal(asked.length, page);
+   answer({tracks: [], next: 'page-' + (page + 1)});
+   draw();
+  }
+  assert.equal(asked.length, 4);
+  assert.match(draw(), /Show more songs/);
+  requestProviderArtistTracks('soundcloud', 'https://soundcloud.com/uploader');
+  answer({tracks: []});
+  const html = draw();
+  assert.match(html, /SoundCloud doesn't let these songs play here\./);
+  assert.match(html, /8,041 followers/);
+  assert.doesNotMatch(html, /data-act="scRun"|76 tracks|Show more songs|<h2>Songs/);
+ }, {feed: true});
+ // A page that fails stops the reading on and claims nothing.
+ await withArtist({}, ({asked, draw, answer}) => {
+  draw();
+  answer({tracks: [], next: 'page-2'});
+  draw();
+  answer({tracks: [], failed: true});
+  const html = draw();
+  draw();
+  assert.equal(asked.length, 2);
+  assert.match(html, /Try again/);
+  assert.doesNotMatch(html, /doesn't let/);
+ }, {feed: true});
+ await withArtist({artist: {id: 'soundcloud:users:42', name: 'Uploader', permalink: 'https://soundcloud.com/uploader', trackCount: 0}}, ({draw, answer}) => {
+  draw();
+  answer({tracks: []});
   assert.match(draw(), /No public tracks or releases found/);
  }, {feed: true});
+});
+
+test('a release with no playable song says why it is empty, and a playlist claims no songs it may not have', async () => {
+ for (const [kind, line] of [['album', /SoundCloud doesn't let these songs play here\./], ['playlist', /No songs here can play\./]]) {
+  await withArtist({}, () => {
+   setRoute({name: 'scCollection', id: RELEASE});
+   let query = 0;
+   window.banana.providerCollection = () => (query = 5000);
+   viewScCollection(RELEASE);
+   onBridge({op: 'providerCollection', payload: {source: 'soundcloud', query_id: query, failed: false, collection: {id: 'soundcloud:playlists:7', title: 'Held', kind, artist: 'Uploader', permalink: RELEASE, trackCount: 0}, tracks: []}});
+   const html = viewScCollection(RELEASE);
+   assert.match(html, line);
+   assert.doesNotMatch(html, /data-act="scRun"|No public tracks found/);
+  });
+ }
 });
 
 test('a song list that was cut short says so, and no button asks for more that cannot come', async () => {
