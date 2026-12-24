@@ -83,8 +83,8 @@ pub use activation::is_message_ref;
 pub use activation::{activate_message_id, install_activation_hook, is_message, is_message_id};
 pub use browser::open_https_url;
 pub use credential::{
-    MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, read_generic_credential,
-    write_generic_credential,
+    MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, random_bytes,
+    read_generic_credential, write_generic_credential,
 };
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;

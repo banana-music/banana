@@ -296,6 +296,9 @@ pub enum CoreMsg {
     SoloistPicked(Option<std::path::PathBuf>),
     /// Save and end. The sender is dropped as soon as the last save is done.
     Stop(Option<mpsc::Sender<()>>),
+    /// The Banana account: a page request or a call's answer.
+    #[cfg(all(feature = "accounts", windows))]
+    Account(crate::account::AccountMsg),
     /// Listen together: a page request or a network event.
     #[cfg(feature = "listen-together")]
     Listen(crate::listen::ListenMsg),
@@ -335,6 +338,9 @@ pub enum CoreEvent {
     SoundCloudSignIn(SignInWindowCommand),
     /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
     SignInWindow(Option<SignInWindowInfo>),
+    /// The Banana account's status for its page script, as JSON.
+    #[cfg(all(feature = "accounts", windows))]
+    Account(String),
     /// Listen together's status for its panel, as JSON.
     #[cfg(feature = "listen-together")]
     Listen(String),
@@ -439,6 +445,8 @@ impl CoreHandle {
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let apple = apple.map(|start| (start, tx.clone()));
+        #[cfg(all(feature = "accounts", windows))]
+        let account_tx = tx.clone();
         #[cfg(feature = "listen-together")]
         let listen_tx = tx.clone();
         let scan_tx = library.is_some().then(|| tx.clone());
@@ -456,6 +464,8 @@ impl CoreHandle {
                     scan_tx,
                     soundcloud,
                     apple,
+                    #[cfg(all(feature = "accounts", windows))]
+                    account_back: account_tx,
                     #[cfg(feature = "listen-together")]
                     back: listen_tx,
                 };
@@ -846,6 +856,9 @@ struct Startup {
     soundcloud: Option<(Arc<MemoryArt>, mpsc::Sender<CoreMsg>)>,
     /// The Apple side's builder and the way back into this thread's queue.
     apple: Option<(AppleStart, mpsc::Sender<CoreMsg>)>,
+    /// The account's way back into this thread's queue.
+    #[cfg(all(feature = "accounts", windows))]
+    account_back: mpsc::Sender<CoreMsg>,
     /// Listen together's way back into this thread's queue.
     #[cfg(feature = "listen-together")]
     back: mpsc::Sender<CoreMsg>,
@@ -1185,6 +1198,8 @@ fn run(
         scan_tx,
         soundcloud,
         apple,
+        #[cfg(all(feature = "accounts", windows))]
+        account_back,
         #[cfg(feature = "listen-together")]
         back,
     } = start;
@@ -1309,12 +1324,22 @@ fn run(
     // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
     let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
+    #[cfg(all(feature = "accounts", windows))]
+    let mut account = crate::account::Account::new(
+        account_back,
+        data_dir.as_deref(),
+        library
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.indexes())),
+    );
     #[cfg(feature = "listen-together")]
     let mut listen = crate::listen::Listen::new(back, data_dir.as_deref());
 
     loop {
         // A streaming song that fades needs its volume moved between two ticks.
         let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
+        #[cfg(all(feature = "accounts", windows))]
+        let wake = account.wake(Instant::now()).map_or(wake, |at| at.min(wake));
         #[cfg(feature = "listen-together")]
         let wake = listen
             .wake(Instant::now())
@@ -1681,6 +1706,8 @@ fn run(
                 saving = waiting;
                 break;
             }
+            #[cfg(all(feature = "accounts", windows))]
+            Ok(CoreMsg::Account(message)) => account.handle(message, &mut router),
             #[cfg(feature = "listen-together")]
             Ok(CoreMsg::Listen(message)) => {
                 if !deliver(&mut sink, listen.handle(message, &mut router)) {
@@ -1695,6 +1722,16 @@ fn run(
             supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
+        // The account follows the song and makes its calls after every message too, not only on the player's tick.
+        #[cfg(all(feature = "accounts", windows))]
+        {
+            account.step(&mut router, Instant::now());
+            if let Some(status) = account.take_status()
+                && !sink(CoreEvent::Account(status))
+            {
+                break;
+            }
+        }
         let now = Instant::now();
         if now >= next_tick {
             #[cfg(windows)]
@@ -2093,6 +2130,9 @@ fn run(
     flush_listener(&mut router, &mut listener, Instant::now(), true);
     // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
     drop(saving);
+    // What waits to be sent goes to disk, with one short try to send it.
+    #[cfg(all(feature = "accounts", windows))]
+    account.shut(&mut router);
     // The other side hears that the session ended, and the ports close.
     #[cfg(feature = "listen-together")]
     listen.shut();
