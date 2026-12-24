@@ -523,8 +523,39 @@ fn an_account_that_played_before_is_marked_after_three_refused_songs_in_a_row() 
     route.from_addons(Vec::new(), refused(3), now);
     route.from_addons(Vec::new(), refused(4), now);
     assert!(!route.view().refused);
+    // After a restart, the account still counts as one that played: one more refusal does not mark it.
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     route.from_addons(Vec::new(), refused(5), now);
-    assert!(route.view().refused);
+    assert!(route.view().refused, "the third in a row");
+    let mut fresh = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    fresh.from_addons(Vec::new(), vec![SpotifyNews::SignedOut], now);
+    assert!(!setup.dir.join(MARK_FILE).exists());
+    fresh.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
+    let mut restarted = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    restarted.from_addons(Vec::new(), refused(6), now);
+    assert!(!restarted.view().refused);
+}
+
+#[test]
+fn nothing_is_written_before_a_song_plays_or_is_refused() {
+    let setup = setup("route-quiet");
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    route.from_addons(Vec::new(), vec![SpotifyNews::SignedOut], Instant::now());
+    route.poll(Instant::now());
+    assert!(!setup.dir.join(MARK_FILE).exists());
+}
+
+#[test]
+fn play_on_a_song_that_plays_already_sets_no_deadline() {
+    let (mut player, mut sent, now) = playing_a();
+    player.player(&PlayerCommand::Play, &mut sent, now, NOW_MS);
+    player.tick(&mut sent, now + PLAY_TIMEOUT, NOW_MS);
+    assert!(
+        !player
+            .take_reports()
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    );
 }
 
 #[test]

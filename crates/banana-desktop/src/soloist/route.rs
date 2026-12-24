@@ -285,6 +285,11 @@ impl SpotifyRoute {
             return;
         }
         self.mark = mark;
+        // "Played" has to last: after a restart, one refused key must not mark an account that has played before.
+        if mark == Mark::default() {
+            let _ = fs::remove_file(&self.mark_path);
+            return;
+        }
         if let Ok(bytes) = serde_json::to_vec(&mark) {
             let temp = self.mark_path.with_extension("json.tmp");
             if fs::write(&temp, bytes).is_ok() {
