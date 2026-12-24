@@ -5,7 +5,7 @@
 - Choose a service icon beside an artist in search results to open their page there.
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
-- Jump back into music you played recently from Home. Spotify songs show there until Banana quits.
+- Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.
 - Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
 - Open Search with Ctrl+K or /.
@@ -160,7 +160,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
@@ -181,7 +181,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.

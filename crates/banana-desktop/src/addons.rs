@@ -14,13 +14,14 @@
 
 use crate::diag_log::DiagLog;
 use crate::soloist::route::{SPOTIFY_SOURCE, ask_removal, cancel_removal};
+use crate::update_check::spread_out;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
     AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
     Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason, FrameReader,
     HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
     ProviderCollectionSummaryView, ProviderCollectionView, browse_ref, catalog_view, discover,
-    executable_path, hash_file, is_account_token, official, to_artist_view,
+    executable_path, hash_file, is_account_token, is_later_version, official, to_artist_view,
     to_collection_summary_view, to_collection_view, version_at_least, view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -102,6 +103,15 @@ const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 const NOT_REMOVED: &str = "notRemoved";
 /// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
 const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
+/// A running Banana looks for newer add-on releases again after this long, plus a random part of [`CHECK_SPREAD`], so
+/// copies do not all ask at the same time.
+pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(20 * 60 * 60);
+pub(crate) const CHECK_SPREAD: Duration = Duration::from_secs(8 * 60 * 60);
+/// The same after a check that got no answer.
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+pub(crate) const RETRY_SPREAD: Duration = Duration::from_secs(20 * 60);
+/// Opening Settings checks again when the last check is at least this old.
+pub(crate) const SETTINGS_CHECKS_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
 /// answer of a sign-in that ended without an account, as before.
 pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
@@ -268,6 +278,18 @@ pub struct Addons {
     unsigned: BTreeSet<String>,
     /// A check for newer releases is running on its thread.
     checking: bool,
+    /// The button was pressed while another check ran: its own check starts when that one is done.
+    manual_queued: bool,
+    /// When the last check started, and when the next one is due. Both on the monotonic clock, so a changed PC clock
+    /// does nothing, and after sleep one check is due, not one for each day missed.
+    checked_at: Option<Instant>,
+    next_check: Option<Instant>,
+    /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
+    auto_checks: bool,
+    /// A check of this run of checks got no answer, so it is tried again sooner.
+    check_failed: bool,
+    /// Why the button's last check of an add-on did not work, until a later check does.
+    check_problems: BTreeMap<String, &'static str>,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
     manual_check: bool,
     /// A sign-in link the user asked to open, for the shell to take.
@@ -897,6 +919,12 @@ impl Addons {
             updates: BTreeSet::new(),
             unsigned: BTreeSet::new(),
             checking: false,
+            manual_queued: false,
+            checked_at: None,
+            next_check: None,
+            auto_checks: true,
+            check_failed: false,
+            check_problems: BTreeMap::new(),
             manual_check: false,
             open_link: None,
             window_shown: None,
@@ -925,19 +953,29 @@ impl Addons {
         };
         let mut out = self.refresh();
         self.start_ready(now);
-        // Once per launch, on a thread of its own: nothing here waits for the network.
-        self.check_updates(false);
+        // On a thread of its own: nothing here waits for the network. `tick` asks again later.
+        if self.auto_checks {
+            self.check_updates(false, now);
+        } else {
+            // None was made, so one is due once the switch goes on.
+            self.next_check = Some(now);
+        }
         if !self.found.is_empty() {
             out.extend(self.views());
         }
         out
     }
 
+    /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
+    pub fn allow_auto_checks(&mut self, allowed: bool) {
+        self.auto_checks = allowed;
+    }
+
     /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
     /// It reads each newest release's signed file list and nothing else: it never installs, and an add-on is told
     /// about only when the release is newer than the installed one and this Banana can run it. Offline or rate limited
-    /// is no news, except for a check the debug button asked for.
-    fn check_updates(&mut self, manual: bool) {
+    /// is no news, except for a check the button asked for.
+    fn check_updates(&mut self, manual: bool, now: Instant) {
         let Some(installer) = self.installer.clone() else {
             return;
         };
@@ -947,11 +985,21 @@ impl Addons {
             .filter(|one| !self.installing.iter().any(|id| *id == one.id))
             .filter_map(|one| official(&one.id))
             .collect();
-        if listed.is_empty() || self.checking {
+        if self.checking {
+            self.manual_queued |= manual && !self.manual_check;
             return;
+        }
+        self.next_check = Some(now + spread_out(CHECK_EVERY, CHECK_SPREAD));
+        if listed.is_empty() {
+            return;
+        }
+        if manual {
+            self.check_problems.clear();
         }
         self.checking = true;
         self.manual_check = manual;
+        self.checked_at = Some(now);
+        self.check_failed = false;
         let (dir, sink) = (self.dir.clone(), Arc::clone(&self.sink));
         let started = thread::Builder::new()
             .name("banana-addon-check".into())
@@ -978,28 +1026,58 @@ impl Addons {
 
     /// The update check read one add-on's newest release.
     fn checked(&mut self, id: &str, result: Result<Option<String>, Failure>) -> Vec<Outbound> {
-        let installed = self.found.iter().any(|one| one.id == id)
-            && !self.installing.iter().any(|one| one == id);
-        if !installed {
+        let installed = self
+            .found
+            .iter()
+            .find(|one| one.id == id)
+            .filter(|_| !self.installing.iter().any(|one| one == id));
+        let Some(installed) = installed else {
             return Vec::new();
-        }
+        };
+        let version = installed.manifest.as_ref().ok().map(|one| &one.version);
         let manual = self.manual_check;
+        self.check_failed |= matches!(
+            result,
+            Err(Failure::Unreachable | Failure::RateLimited | Failure::Refused | Failure::Download)
+        );
         let changed = match result {
-            Ok(Some(_)) => self.updates.insert(id.to_owned()),
-            Ok(None) => {
+            // An update installed while the check ran is not offered again.
+            Ok(Some(newer)) if version.is_none_or(|one| is_later_version(&newer, one)) => {
+                let cleared = self.check_problems.remove(id).is_some();
+                let notice = self.up_to_date.remove(id);
+                self.updates.insert(id.to_owned()) || cleared || notice
+            }
+            Ok(_) => {
                 let had = self.updates.remove(id);
+                let cleared = self.check_problems.remove(id).is_some();
                 if manual {
                     self.up_to_date.insert(id.to_owned());
                 }
-                had || manual
+                had || cleared || manual
             }
             Err(failure) if manual => {
-                self.install_problems.insert(id.to_owned(), failure.code());
+                self.check_problems.insert(id.to_owned(), failure.code());
                 true
             }
             Err(_) => false,
         };
         if changed { self.views() } else { Vec::new() }
+    }
+
+    /// Every add-on of a check has been through.
+    fn check_done(&mut self, now: Instant) -> Vec<Outbound> {
+        self.checking = false;
+        if self.check_failed {
+            let retry = now + spread_out(RETRY_AFTER, RETRY_SPREAD);
+            self.next_check = Some(self.next_check.map_or(retry, |next| next.min(retry)));
+        }
+        let queued = std::mem::take(&mut self.manual_queued);
+        let asked = self.manual_check || queued;
+        if queued {
+            self.check_updates(true, now);
+        }
+        // The button waits for this.
+        if asked { self.views() } else { Vec::new() }
     }
 
     /// One page request the router queued.
@@ -1058,17 +1136,18 @@ impl Addons {
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
-            // Only a debug build has the button, and only a debug build answers it.
             AddonRequest::CheckUpdates => {
                 let mut out = self.refresh();
-                if cfg!(debug_assertions) {
-                    self.check_updates(true);
-                }
+                self.check_updates(true, now);
                 out.extend(self.views());
                 out
             }
             AddonRequest::Refresh => {
                 let mut out = self.refresh();
+                let stale = |at| now.saturating_duration_since(at) >= SETTINGS_CHECKS_AFTER;
+                if self.auto_checks && self.checked_at.is_none_or(stale) {
+                    self.check_updates(false, now);
+                }
                 out.extend(self.views());
                 out
             }
@@ -1331,10 +1410,7 @@ impl Addons {
             EventKind::Installed(result) => self.installed(&id, result, now),
             EventKind::Stopped => self.stopped(&id, now),
             EventKind::Checked(result) => self.checked(&id, result),
-            EventKind::CheckDone => {
-                self.checking = false;
-                Vec::new()
-            }
+            EventKind::CheckDone => self.check_done(now),
             EventKind::Cover(arrived) => {
                 let covers = self.covers.as_ref();
                 covers
@@ -1523,6 +1599,9 @@ impl Addons {
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         self.tick_play(now);
+        if self.auto_checks && self.next_check.is_some_and(|at| now >= at) {
+            self.check_updates(false, now);
+        }
         let mut out = Vec::new();
         let mut changed = self.restart_due(now);
         let ids: Vec<String> = self.slots.keys().cloned().collect();
@@ -1802,7 +1881,9 @@ impl Addons {
                     None => (AddonState::Off, None),
                 };
                 // A failed update leaves the installed add-on as it was, with the reason on it.
-                let problem = problem.or_else(|| self.install_problems.get(&one.id).copied());
+                let problem = problem
+                    .or_else(|| self.install_problems.get(&one.id).copied())
+                    .or_else(|| self.check_problems.get(&one.id).copied());
                 let enabled = self.enabled.pinned(&one.id).is_some();
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
@@ -1844,7 +1925,9 @@ impl Addons {
         );
         vec![Outbound::Addons {
             addons,
-            can_check_updates: cfg!(debug_assertions) && self.installer.is_some(),
+            can_check_updates: self.installer.is_some()
+                && self.found.iter().any(|one| official(&one.id).is_some()),
+            checking_updates: self.manual_queued || (self.checking && self.manual_check),
         }]
     }
 
@@ -1855,6 +1938,7 @@ impl Addons {
         let mut out = self.refresh();
         if official(id).is_some() && !self.is_busy(id) {
             self.install_problems.remove(id);
+            self.check_problems.remove(id);
             let installed = self.found.iter().any(|one| one.id == id);
             if !installed || self.enabled.pinned(id).is_some() {
                 self.start_on.insert(id.to_owned());
@@ -2070,6 +2154,7 @@ impl Addons {
                 self.missing_session_cleaned = true;
             }
             self.install_problems.remove(id);
+            self.check_problems.remove(id);
             self.updates.remove(id);
             // The release record goes with the folder, in `refresh`, so a copy put there later starts with no claim to be
             // official. A folder that cannot be moved keeps it, and stays the add-on Banana installed.

@@ -4301,6 +4301,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: false,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
@@ -4309,6 +4310,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: true,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})

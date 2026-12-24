@@ -31,6 +31,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+use crate::addons::{CHECK_EVERY, CHECK_SPREAD, RETRY_AFTER, RETRY_SPREAD};
 use crate::{
     addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
     art::{ArtKind, MemoryArt},
@@ -46,7 +47,7 @@ use crate::{
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
-    update_check,
+    update_check::{self, spread_out},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -1221,6 +1222,8 @@ fn run(
     let mut fade_step: Option<Instant> = None;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
+    // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
+    let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
 
     loop {
@@ -1415,6 +1418,7 @@ fn run(
             }
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
+                supervisor.allow_auto_checks(router.preferences().auto_update);
                 let messages = supervisor.start(Instant::now());
                 spotify_route = supervisor.take_spotify_route();
                 addons = Some(supervisor);
@@ -1546,6 +1550,10 @@ fn run(
                 }
             }
             Ok(CoreMsg::UpdateChecked(outcome)) => {
+                if outcome == UpdateOutcome::Failed {
+                    let retry = Instant::now() + spread_out(RETRY_AFTER, RETRY_SPREAD);
+                    next_app_check = next_app_check.map(|next| next.min(retry));
+                }
                 if !deliver(&mut sink, router.finish_update_check(outcome)) {
                     break;
                 }
@@ -1561,6 +1569,10 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Before anything below asks the add-ons to do something: the switch counts at once.
+        if let Some(supervisor) = addons.as_mut() {
+            supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
         let now = Instant::now();
@@ -1841,6 +1853,10 @@ fn run(
                     }
                 }
             }
+        }
+        if updates.is_some() && next_app_check.is_none_or(|at| now >= at) {
+            router.queue_quiet_update_check();
+            next_app_check = Some(now + spread_out(CHECK_EVERY, CHECK_SPREAD));
         }
         // Asked on a thread of its own, so a slow answer holds nothing up.
         if let Some(checker) = &updates
