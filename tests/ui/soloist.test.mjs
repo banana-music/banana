@@ -15,6 +15,7 @@ const body = () => env.el('#soloistBody').innerHTML;
 const sent = () => env.take().filter(([op]) => /oloist/.test(op));
 function reset() {
  s.resetSoloist();
+ s.setSpotifyInstalled(true);
  env.el('#soloist').close();
  env.el('#soloistOff').close();
  env.el('#solKey').value = '';
@@ -153,24 +154,22 @@ test('Cancel in the warning works at once and changes nothing', () => {
 
 test('the Settings row shows the state, the days left and what can be done', () => {
  reset();
- const spotify = {state: 'on'};
- assert.equal(s.soloistRowHtml(spotify), '');
+ assert.equal(s.soloistRowHtml(), '');
  say({refused: false});
- assert.equal(s.soloistRowHtml({state: 'available'}), '');
- assert.match(s.soloistRowHtml(spotify), /Not set up\. Only needed/);
- assert.match(s.soloistRowHtml(spotify), /role="switch" data-act="solToggle" aria-checked="true" aria-labelledby="solRowTitle"/);
+ assert.match(s.soloistRowHtml(), /Not set up\. Only needed/);
+ assert.match(s.soloistRowHtml(), /role="switch" data-act="solToggle" aria-checked="true" aria-labelledby="solRowTitle"/);
  say({program: true, keySaved: true, paired: true, state: 'ready', daysLeft: 62});
- let row = s.soloistRowHtml(spotify);
+ let row = s.soloistRowHtml();
  assert.match(row, />Ready\.</);
  assert.match(row, /62 days left/);
  assert.match(row, /data-act="solPairAgain"/);
  assert.doesNotMatch(row, /data-act="solPick"/);
  press('solRemove');
- assert.match(s.soloistRowHtml(spotify), /Remove Soloist, your key and the pairing from this PC\?/);
+ assert.match(s.soloistRowHtml(), /Remove Soloist, your key and the pairing from this PC\?/);
  press('solRemoveYes');
  assert.deepEqual(sent(), [['soloistRemove', undefined]]);
  say({program: true, keySaved: true, paired: true, state: 'expired', daysLeft: -1});
- row = s.soloistRowHtml(spotify);
+ row = s.soloistRowHtml();
  assert.match(row, /too old and has stopped working/);
  assert.match(row, /data-act="solPick"/);
 });
@@ -185,7 +184,30 @@ test('a message the page does not understand is ignored', () => {
 test('a Remove that did not work says so and keeps the Remove button', () => {
  reset();
  say({program: true, keySaved: true, paired: true, state: 'stopped', problem: 'removeFailed'});
- const row = s.soloistRowHtml({state: 'on'});
+ const row = s.soloistRowHtml();
  assert.match(row, /<b>couldn't remove Soloist<\/b>, so your key may still be on this PC/);
  assert.match(row, /data-act="solRemove"/);
+});
+
+test('without the Spotify add-on nothing of Soloist shows, and an uninstall closes what is open', () => {
+ reset();
+ const list = state => onBridge({op: 'addons', payload: {addons: [{id: 'spotify-librespot', source: 'spotify', official: true, state}]}});
+ list('available');
+ say({needsSetup: true, program: true, keySaved: true});
+ assert.equal(env.el('#soloist').open, false);
+ assert.equal(s.soloistRowHtml(), '');
+ env.take();
+ list('on');
+ assert.equal(env.el('#soloist').open, true);
+ assert.match(s.soloistRowHtml(), /aria-checked="true"/);
+ list('installing');
+ assert.equal(env.el('#soloist').open, true);
+ say({program: true, keySaved: true, state: 'pairing'});
+ press('solToggle');
+ env.take();
+ list('available');
+ assert.equal(env.el('#soloist').open, false);
+ assert.equal(env.el('#soloistOff').open, false);
+ assert.equal(s.soloistRowHtml(), '');
+ assert.deepEqual(sent(), [['soloistCancel', undefined]]);
 });

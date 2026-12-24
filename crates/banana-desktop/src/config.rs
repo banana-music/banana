@@ -127,7 +127,7 @@ pub fn soloist_page(page: banana_ipc::SoloistPage) -> &'static str {
         banana_ipc::SoloistPage::Download => {
             "https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates"
         }
-        banana_ipc::SoloistPage::Key => "https://developer.spotify.com/dashboard/soloist",
+        banana_ipc::SoloistPage::Key => "https://developer.spotify.com/dashboard",
     }
 }
 

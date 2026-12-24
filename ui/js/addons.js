@@ -1,6 +1,6 @@
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
-import {soloistRowHtml} from './soloist.js';
+import {setSpotifyInstalled, soloistRowHtml, spotifyAddonChanged} from './soloist.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
@@ -277,6 +277,10 @@ export function onAddons(payload) {
  if (spotifyChanged) dropPages('spotify');
  const trackedInstallId = installingFocusId
   || (activeAddon && ADDONS.list.some(a => a.id === activeAddon && a.state === 'installing') ? activeAddon : null);
+ // Soloist is only offered beside the Spotify add-on. An update shows it as installing, which changes nothing.
+ const spotifyAddons = ADDONS.list.filter(a => a.source === 'spotify');
+ const soloistChanged = !spotifyAddons.some(a => a.state === 'installing')
+  && setSpotifyInstalled(spotifyAddons.some(a => a.state !== 'available'));
  refreshSettingsSafe();
  if (trackedInstallId) {
   if (focusMovedElsewhere(active, trackedInstallId)) {
@@ -309,6 +313,7 @@ export function onAddons(payload) {
    focusAddonRow(activeAddon);
   }
  }
+ if (soloistChanged) spotifyAddonChanged();
  if (route.name === 'search' || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
@@ -699,7 +704,7 @@ function checkRowHtml() {
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the test-build button.
 export function addonRowsHtml() {
- const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]) + (source === 'spotify' ? soloistRowHtml(serviceAddon(source)) : ''));
+ const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]) + (source === 'spotify' ? soloistRowHtml() : ''));
  for (const addon of ADDONS.list) {
   if (addon.official === false) rows.push(rowHtml(addon, addon.name, true));
  }

@@ -32,11 +32,12 @@ const PROBLEM_TEXT = {
  removeFailed: 'Banana <b>couldn\'t remove Soloist</b>, so your key may still be on this PC. <b>Press Remove again</b>.'
 };
 
-// `view` is the host's last answer; `removing` is Settings asking before it deletes.
-export const SOLOIST = {view: null, step: 1, keyPageOpened: false, removing: false, warned: false};
+// `view` is the host's last answer; `installed` is whether the Spotify add-on is; `removing` is Settings asking before it
+// deletes.
+export const SOLOIST = {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false};
 
 export function resetSoloist() {
- Object.assign(SOLOIST, {view: null, step: 1, keyPageOpened: false, removing: false, warned: false});
+ Object.assign(SOLOIST, {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false});
  stopCountdown();
 }
 
@@ -79,9 +80,33 @@ export function onSoloist(payload) {
  if ($('#settings').open && settingsTab === 'accounts') refreshSettings();
 }
 
+/* The add-on list says whether the Spotify add-on is installed. Without it nothing of Soloist is shown; what is saved
+   on this PC and the Use Soloist switch stay as they are. True when that changed. */
+export function setSpotifyInstalled(installed) {
+ if (SOLOIST.installed === installed) return false;
+ SOLOIST.installed = installed;
+ return true;
+}
+/* Run after such a change, once the list is drawn: show what was waiting for the add-on, or close what is open. */
+export function spotifyAddonChanged() {
+ const v = SOLOIST.view;
+ if (!v) return;
+ if (SOLOIST.installed) {
+  warnAboutAge(v);
+  if (v.needsSetup && !guide().open) openGuide(1);
+  return;
+ }
+ SOLOIST.removing = false;
+ // Not the same as "Not now": the guide can come back with the add-on.
+ dismissGuide();
+ closeOffWarning();
+ focusSettings();
+ if (['pairing', 'starting', 'ready'].includes(v.state)) ask('soloistCancel');
+}
+
 function warnAboutAge(v) {
  const soon = v.daysLeft !== null && v.daysLeft <= WARN_DAYS;
- if (SOLOIST.warned || !v.program || !v.useSoloist || !(expired(v) || soon)) return;
+ if (!SOLOIST.installed || SOLOIST.warned || !v.program || !v.useSoloist || !(expired(v) || soon)) return;
  SOLOIST.warned = true;
  toast(expired(v) ? 'Soloist has stopped working. Update it in Settings, under Accounts.' : 'Soloist stops working ' + inDays(v.daysLeft) + '. Update it in Settings, under Accounts.');
 }
@@ -109,7 +134,13 @@ function stepOne(v) {
 }
 
 function stepTwo() {
- return '<p>Press <b>Open the key page</b> and <b>sign in</b> with your <b>Premium</b> account. On the page <b>Spotify Soloist API Key</b>, accept Spotify\'s terms if it asks, <b>make a key</b> and <b>copy</b> it.</p>' +
+ return '<p>Press <b>Open the key page</b>, then:</p><ol class="sollist">' +
+  '<li><b>Sign in</b> with your <b>Premium</b> account.</li>' +
+  '<li>Press <b>Spotify Soloist API Key</b>, <b>not Create app</b>.</li>' +
+  '<li><b>Accept the terms</b> if it asks.</li>' +
+  '<li>Press <b>Generate API Key</b>.</li>' +
+  '<li><b>Copy the key</b> and <b>come back here</b>.</li></ol>' +
+  '<p><b>Generate API Key greyed out?</b> That account has <b>no Premium</b>. Check it\'s the <b>right account</b>.</p>' +
   '<p><b>Keep it to yourself.</b> It only works for your account.</p>' +
   '<div class="solacts">' + solBtn('solOpenKey', 'Open the key page', {main: !SOLOIST.keyPageOpened}) + '</div>';
 }
@@ -127,7 +158,7 @@ function stepThree(v) {
 }
 
 function stepFour(v) {
- let html = '<p>Open the <b>Spotify app</b> on your <b>phone</b> or this <b>PC</b>, on the <b>same network</b>. Play any song, open <b>Connect to a device</b> and pick <b>Banana</b>.</p>';
+ let html = '<p>Open the <b>Spotify app</b> on your <b>phone</b> or this <b>PC</b>, on the <b>same network</b>. Play any song, press <b>Devices</b> and pick <b>Banana</b>.</p>';
  if (expired(v)) return html + '<p class="solproblem" role="alert">Your Soloist is <b>too old</b>. Go back to <b>step 1</b> and get the new one.</p>';
  html += problemHtml(v, 4);
  if (v.state === 'pairing') return html + '<p role="status">Waiting for you to pick <b>Banana</b>...</p><div class="solacts">' + solBtn('solCancelPair', 'Cancel') + '</div>';
@@ -183,7 +214,7 @@ function showStep(step) {
  announceStep();
 }
 export function openGuide(step) {
- if (!SOLOIST.view) return;
+ if (!SOLOIST.view || !SOLOIST.installed) return;
  const d = guide();
  if (!$('#soloistBody') || !d.innerHTML) d.innerHTML = '<div id="soloistBody"></div><p class="sr" id="soloistSay" role="status"></p>';
  SOLOIST.step = step || firstStep(SOLOIST.view);
@@ -194,13 +225,17 @@ export function openGuide(step) {
 }
 // Closing keeps the progress. The host then doesn't open the guide again by itself until the next start.
 export function closeGuide() {
+ if (!dismissGuide()) return;
+ focusSettings();
+ ask('soloistGuideClosed');
+}
+function dismissGuide() {
  const d = guide();
- if (!d.open) return;
+ if (!d.open) return false;
  const box = $('#solKey');
  if (box) box.value = '';
  d.close();
- focusSettings();
- ask('soloistGuideClosed');
+ return true;
 }
 // The guide can open over Settings by itself, and Settings is redrawn under it: focus goes back into Settings.
 function focusSettings() {
@@ -270,10 +305,10 @@ function ageLine(v) {
  return v.daysLeft + ' days left before it needs an update.';
 }
 
-// Shown once Spotify is installed, or Soloist has anything on this PC, or the account was refused.
-export function soloistRowHtml(spotify) {
+// Shown only while the Spotify add-on is installed.
+export function soloistRowHtml() {
  const v = SOLOIST.view;
- if (!v || !can('soloistPick') || !((spotify && spotify.state !== 'available') || v.program || v.keySaved || v.refused)) return '';
+ if (!v || !can('soloistPick') || !SOLOIST.installed) return '';
  const set = v.program && v.keySaved && v.paired;
  const anything = v.program || v.keySaved;
  const old = v.program && (expired(v) || (v.daysLeft !== null && v.daysLeft <= WARN_DAYS));
