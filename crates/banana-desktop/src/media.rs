@@ -407,6 +407,7 @@ mod tests {
                 },
                 availability: Availability::Confirmed,
                 art_url: None,
+                moved_from: None,
             }),
             playing,
             play_pending: false,

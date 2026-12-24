@@ -34,6 +34,11 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Listen together is off in normal builds; this keeps its desktop part compiling and tested.
+          cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p banana-desktop --features listen-together --lib --locked listen::
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

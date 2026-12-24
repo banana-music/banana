@@ -23,9 +23,9 @@ pub fn guard_delivery_script(script: &str) -> String {
     format!(r#"if (window.location.href === "{DELIVERY_URL}") {{ {script} }}"#)
 }
 
-/// The local `windowTheme` payload: the page's current light/dark choice for the native window frame, and `black` while
-/// Blackout is on. It never goes to the host. Only the exact UI envelope with these booleans is accepted; anything else is
-/// not local and falls through to the normal IPC path.
+/// The local `windowTheme` payload: the page's current light/dark choice for the native window frame, `black` while
+/// Blackout is on and `christmas` while Christmas is on. It never goes to the host. Only the exact UI envelope with these
+/// booleans is accepted; anything else is not local and falls through to the normal IPC path.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WindowThemeEnvelope {
@@ -42,6 +42,8 @@ struct WindowThemePayload {
     light: bool,
     #[serde(default)]
     black: bool,
+    #[serde(default)]
+    christmas: bool,
 }
 
 /// Returns the requested frame when `body` is a well-formed `windowTheme` frame from the UI; `None` for every
@@ -62,8 +64,22 @@ pub fn window_theme(body: &str) -> Option<Frame> {
         WindowThemePayload {
             light: true,
             black: true,
+            ..
+        }
+        | WindowThemePayload {
+            light: true,
+            christmas: true,
+            ..
+        }
+        | WindowThemePayload {
+            black: true,
+            christmas: true,
+            ..
         } => None,
         WindowThemePayload { black: true, .. } => Some(Frame::Black),
+        WindowThemePayload {
+            christmas: true, ..
+        } => Some(Frame::Christmas),
         WindowThemePayload { light: true, .. } => Some(Frame::Light),
         WindowThemePayload { .. } => Some(Frame::Dark),
     }
@@ -187,6 +203,11 @@ impl IpcBridge {
             .unwrap_or(u64::MAX);
         match self.admit_at(source_uri, body, now_ms) {
             Ok(frame) => {
+                #[cfg(feature = "listen-together")]
+                if let Some(request) = crate::listen::page_request(body) {
+                    let _ = core.send(CoreMsg::Listen(crate::listen::ListenMsg::Page(request)));
+                    return;
+                }
                 if let Some(local) = local_frame(body) {
                     on_local(local);
                 } else {

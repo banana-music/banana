@@ -13,14 +13,17 @@
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
 use crate::diag_log::DiagLog;
+use crate::soloist::route::{SPOTIFY_SOURCE, ask_removal, cancel_removal};
+use crate::update_check::spread_out;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
-    AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
-    Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason, FrameReader,
-    HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
-    ProviderCollectionSummaryView, ProviderCollectionView, browse_ref, catalog_view, discover,
-    executable_path, hash_file, is_account_token, official, to_artist_view,
-    to_collection_summary_view, to_collection_view, version_at_least, view, write_message,
+    AddonCollection, AddonCollectionSummary, AddonHomeRow, AddonMessage, AddonState, BrowseKind,
+    CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason,
+    FrameReader, HomeShelf, HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState,
+    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, browse_ref,
+    catalog_view, discover, executable_path, hash_file, is_account_token, is_later_version,
+    official, to_artist_view, to_collection_summary_view, to_collection_view, version_at_least,
+    view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -31,6 +34,7 @@ use banana_host::AddonRequest;
 use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
 use covers::{Covers, Wanted};
+use home::home_page;
 use install::{Failure, Installer, Prepared};
 use library::library_page;
 use listed::{ForPage, Listed};
@@ -45,6 +49,7 @@ use std::{
 };
 
 pub mod covers;
+mod home;
 pub mod install;
 #[cfg(windows)]
 pub mod launch;
@@ -104,6 +109,15 @@ const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 const NOT_REMOVED: &str = "notRemoved";
 /// The row `problem` of an install that stopped because the data of the copy uninstalled before could not be deleted.
 const OLD_DATA_NOT_REMOVED: &str = "oldDataNotRemoved";
+/// A running Banana looks for newer add-on releases again after this long, plus a random part of [`CHECK_SPREAD`], so
+/// copies do not all ask at the same time.
+pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(20 * 60 * 60);
+pub(crate) const CHECK_SPREAD: Duration = Duration::from_secs(8 * 60 * 60);
+/// The same after a check that got no answer.
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+pub(crate) const RETRY_SPREAD: Duration = Duration::from_secs(20 * 60);
+/// Opening Settings checks again when the last check is at least this old.
+pub(crate) const SETTINGS_CHECKS_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The one add-on that may ask for Banana's own sign-in window (`signInWindow`). Any other add-on that asks gets the
 /// answer of a sign-in that ended without an account, as before.
 pub const SIGN_IN_WINDOW_ADDON: &str = "soundcloud-web";
@@ -147,10 +161,14 @@ pub const SPOTIFY_ADDON: &str = "spotify-librespot";
 pub enum SpotifyNews {
     /// A song started playing.
     Played,
+    /// The listener uninstalled the add-on. An update or a reinstall is not this.
+    Uninstalled,
     /// Spotify refused the key for this song, so it never started.
     Refused {
         /// The queue entry of the refused song.
         entry: EntryId,
+        /// The add-on's id for that song.
+        track: String,
     },
     /// The user signed out of Spotify.
     SignedOut,
@@ -259,6 +277,11 @@ pub struct Addons {
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
+    /// The install under way is SoundCloud's first one, not an update.
+    new_soundcloud: bool,
+    /// SoundCloud was just installed for the first time (`true`) or uninstalled (`false`); see
+    /// [`Addons::take_soundcloud_change`].
+    soundcloud_change: Option<bool>,
     /// Installed official add-ons for which the last check found a newer release this Banana can run.
     updates: BTreeSet<String>,
     /// Add-ons with an official id whose files are not a signed release that Banana installed, as of the last
@@ -266,6 +289,18 @@ pub struct Addons {
     unsigned: BTreeSet<String>,
     /// A check for newer releases is running on its thread.
     checking: bool,
+    /// The button was pressed while another check ran: its own check starts when that one is done.
+    manual_queued: bool,
+    /// When the last check started, and when the next one is due. Both on the monotonic clock, so a changed PC clock
+    /// does nothing, and after sleep one check is due, not one for each day missed.
+    checked_at: Option<Instant>,
+    next_check: Option<Instant>,
+    /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
+    auto_checks: bool,
+    /// A check of this run of checks got no answer, so it is tried again sooner.
+    check_failed: bool,
+    /// Why the button's last check of an add-on did not work, until a later check does.
+    check_problems: BTreeMap<String, &'static str>,
     /// Test builds only: a hand-copied folder under an official id may listen ([`Addons::trusting_test_copies`]).
     trust_test_copies: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
@@ -401,6 +436,12 @@ enum Request {
         query_id: u32,
         list: LibraryList,
         epoch: u32,
+    },
+    /// A shelf of Home, with the page's query id. An account shelf carries the account's `epoch`, as a library page does.
+    Home {
+        query_id: u32,
+        shelf: HomeShelf,
+        epoch: Option<u32>,
     },
     /// An account request. Its answer counts only while `epoch` is still the account's.
     Account { action: AccountAction, epoch: u32 },
@@ -684,7 +725,8 @@ impl Running {
             | Request::Collection(_)
             | Request::ArtistTracks(_)
             | Request::Related(_)
-            | Request::Library { .. } => false,
+            | Request::Library { .. }
+            | Request::Home { .. } => false,
         })
     }
 
@@ -702,6 +744,13 @@ impl Running {
         self.pending
             .values()
             .filter(|pending| matches!(pending.request, Request::Library { .. }))
+            .count()
+    }
+
+    fn home_out(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|pending| matches!(pending.request, Request::Home { .. }))
             .count()
     }
 
@@ -805,6 +854,23 @@ fn failed_library(
     }
 }
 
+fn failed_home(
+    source: &str,
+    query_id: u32,
+    shelf: HomeShelf,
+    problem: Option<BrowseProblem>,
+) -> Outbound {
+    Outbound::ProviderHome {
+        source: source.to_owned(),
+        query_id,
+        shelf,
+        tracks: Vec::new(),
+        rows: Vec::new(),
+        failed: true,
+        problem,
+    }
+}
+
 fn failed_collection(source: &str, query_id: u32, problem: Option<BrowseProblem>) -> Outbound {
     Outbound::ProviderCollection {
         source: source.to_owned(),
@@ -896,9 +962,17 @@ impl Addons {
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
             start_on: BTreeSet::new(),
+            new_soundcloud: false,
+            soundcloud_change: None,
             updates: BTreeSet::new(),
             unsigned: BTreeSet::new(),
             checking: false,
+            manual_queued: false,
+            checked_at: None,
+            next_check: None,
+            auto_checks: true,
+            check_failed: false,
+            check_problems: BTreeMap::new(),
             trust_test_copies: false,
             manual_check: false,
             open_link: None,
@@ -928,19 +1002,29 @@ impl Addons {
         };
         let mut out = self.refresh();
         self.start_ready(now);
-        // Once per launch, on a thread of its own: nothing here waits for the network.
-        self.check_updates(false);
+        // On a thread of its own: nothing here waits for the network. `tick` asks again later.
+        if self.auto_checks {
+            self.check_updates(false, now);
+        } else {
+            // None was made, so one is due once the switch goes on.
+            self.next_check = Some(now);
+        }
         if !self.found.is_empty() {
             out.extend(self.views());
         }
         out
     }
 
+    /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
+    pub fn allow_auto_checks(&mut self, allowed: bool) {
+        self.auto_checks = allowed;
+    }
+
     /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
     /// It reads each newest release's signed file list and nothing else: it never installs, and an add-on is told
     /// about only when the release is newer than the installed one and this Banana can run it. Offline or rate limited
-    /// is no news, except for a check the debug button asked for.
-    fn check_updates(&mut self, manual: bool) {
+    /// is no news, except for a check the button asked for.
+    fn check_updates(&mut self, manual: bool, now: Instant) {
         let Some(installer) = self.installer.clone() else {
             return;
         };
@@ -950,11 +1034,21 @@ impl Addons {
             .filter(|one| !self.installing.iter().any(|id| *id == one.id))
             .filter_map(|one| official(&one.id))
             .collect();
-        if listed.is_empty() || self.checking {
+        if self.checking {
+            self.manual_queued |= manual && !self.manual_check;
             return;
+        }
+        self.next_check = Some(now + spread_out(CHECK_EVERY, CHECK_SPREAD));
+        if listed.is_empty() {
+            return;
+        }
+        if manual {
+            self.check_problems.clear();
         }
         self.checking = true;
         self.manual_check = manual;
+        self.checked_at = Some(now);
+        self.check_failed = false;
         let (dir, sink) = (self.dir.clone(), Arc::clone(&self.sink));
         let started = thread::Builder::new()
             .name("banana-addon-check".into())
@@ -981,28 +1075,58 @@ impl Addons {
 
     /// The update check read one add-on's newest release.
     fn checked(&mut self, id: &str, result: Result<Option<String>, Failure>) -> Vec<Outbound> {
-        let installed = self.found.iter().any(|one| one.id == id)
-            && !self.installing.iter().any(|one| one == id);
-        if !installed {
+        let installed = self
+            .found
+            .iter()
+            .find(|one| one.id == id)
+            .filter(|_| !self.installing.iter().any(|one| one == id));
+        let Some(installed) = installed else {
             return Vec::new();
-        }
+        };
+        let version = installed.manifest.as_ref().ok().map(|one| &one.version);
         let manual = self.manual_check;
+        self.check_failed |= matches!(
+            result,
+            Err(Failure::Unreachable | Failure::RateLimited | Failure::Refused | Failure::Download)
+        );
         let changed = match result {
-            Ok(Some(_)) => self.updates.insert(id.to_owned()),
-            Ok(None) => {
+            // An update installed while the check ran is not offered again.
+            Ok(Some(newer)) if version.is_none_or(|one| is_later_version(&newer, one)) => {
+                let cleared = self.check_problems.remove(id).is_some();
+                let notice = self.up_to_date.remove(id);
+                self.updates.insert(id.to_owned()) || cleared || notice
+            }
+            Ok(_) => {
                 let had = self.updates.remove(id);
+                let cleared = self.check_problems.remove(id).is_some();
                 if manual {
                     self.up_to_date.insert(id.to_owned());
                 }
-                had || manual
+                had || cleared || manual
             }
             Err(failure) if manual => {
-                self.install_problems.insert(id.to_owned(), failure.code());
+                self.check_problems.insert(id.to_owned(), failure.code());
                 true
             }
             Err(_) => false,
         };
         if changed { self.views() } else { Vec::new() }
+    }
+
+    /// Every add-on of a check has been through.
+    fn check_done(&mut self, now: Instant) -> Vec<Outbound> {
+        self.checking = false;
+        if self.check_failed {
+            let retry = now + spread_out(RETRY_AFTER, RETRY_SPREAD);
+            self.next_check = Some(self.next_check.map_or(retry, |next| next.min(retry)));
+        }
+        let queued = std::mem::take(&mut self.manual_queued);
+        let asked = self.manual_check || queued;
+        if queued {
+            self.check_updates(true, now);
+        }
+        // The button waits for this.
+        if asked { self.views() } else { Vec::new() }
     }
 
     /// One page request the router queued.
@@ -1017,6 +1141,7 @@ impl Addons {
                 | AddonRequest::ArtistTracks { .. }
                 | AddonRequest::Related { .. }
                 | AddonRequest::Library { .. }
+                | AddonRequest::Home { .. }
         ) {
             self.up_to_date.clear();
         }
@@ -1053,6 +1178,11 @@ impl Addons {
                 list,
                 cursor,
             } => self.library(query_id, &source, list, cursor, now),
+            AddonRequest::Home {
+                query_id,
+                source,
+                shelf,
+            } => self.home(query_id, &source, shelf, now),
             AddonRequest::Related {
                 query_id,
                 source,
@@ -1061,17 +1191,18 @@ impl Addons {
             AddonRequest::SetEnabled { id, enabled } => self.set_enabled(&id, enabled, now),
             AddonRequest::Install { id } => self.install(&id),
             AddonRequest::Uninstall { id } => self.uninstall(&id, now),
-            // Only a debug build has the button, and only a debug build answers it.
             AddonRequest::CheckUpdates => {
                 let mut out = self.refresh();
-                if cfg!(debug_assertions) {
-                    self.check_updates(true);
-                }
+                self.check_updates(true, now);
                 out.extend(self.views());
                 out
             }
             AddonRequest::Refresh => {
                 let mut out = self.refresh();
+                let stale = |at| now.saturating_duration_since(at) >= SETTINGS_CHECKS_AFTER;
+                if self.auto_checks && self.checked_at.is_none_or(stale) {
+                    self.check_updates(false, now);
+                }
                 out.extend(self.views());
                 out
             }
@@ -1334,10 +1465,7 @@ impl Addons {
             EventKind::Installed(result) => self.installed(&id, result, now),
             EventKind::Stopped => self.stopped(&id, now),
             EventKind::Checked(result) => self.checked(&id, result),
-            EventKind::CheckDone => {
-                self.checking = false;
-                Vec::new()
-            }
+            EventKind::CheckDone => self.check_done(now),
             EventKind::Cover(arrived) => {
                 let covers = self.covers.as_ref();
                 covers
@@ -1501,6 +1629,19 @@ impl Addons {
                 },
                 now,
             ),
+            AddonMessage::Home {
+                id: request,
+                tracks,
+                rows,
+            } => self.answer(
+                &id,
+                request,
+                Reply::Home {
+                    tracks: &tracks,
+                    rows: &rows,
+                },
+                now,
+            ),
             AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
             AddonMessage::Error {
                 id: request, code, ..
@@ -1536,6 +1677,9 @@ impl Addons {
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         self.tick_play(now);
+        if self.auto_checks && self.next_check.is_some_and(|at| now >= at) {
+            self.check_updates(false, now);
+        }
         let mut out = Vec::new();
         let mut changed = self.restart_due(now);
         let ids: Vec<String> = self.slots.keys().cloned().collect();
@@ -1592,6 +1736,12 @@ impl Addons {
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_library(&running.source, query_id, list, why));
+                    }
+                    Request::Home {
+                        query_id, shelf, ..
+                    } => {
+                        let why = Some(BrowseProblem::TimedOut);
+                        out.push(failed_home(&running.source, query_id, shelf, why));
                     }
                     Request::Account { action, epoch } => {
                         if let Some(account) = &mut running.account
@@ -1696,8 +1846,7 @@ impl Addons {
                 let _ = thread.join();
             }
             if matches!(stopping.after, After::Uninstall) {
-                let _ = install::remove_folder(&self.dir, &id);
-                self.refresh();
+                self.delete(&id);
             }
         }
     }
@@ -1816,7 +1965,9 @@ impl Addons {
                     None => (AddonState::Off, None),
                 };
                 // A failed update leaves the installed add-on as it was, with the reason on it.
-                let problem = problem.or_else(|| self.install_problems.get(&one.id).copied());
+                let problem = problem
+                    .or_else(|| self.install_problems.get(&one.id).copied())
+                    .or_else(|| self.check_problems.get(&one.id).copied());
                 let enabled = self.enabled.pinned(&one.id).is_some();
                 let mut addon = view(one, enabled, state, problem);
                 addon.notice = self.up_to_date.contains(&one.id).then_some(UP_TO_DATE);
@@ -1858,7 +2009,9 @@ impl Addons {
         );
         vec![Outbound::Addons {
             addons,
-            can_check_updates: cfg!(debug_assertions) && self.installer.is_some(),
+            can_check_updates: self.installer.is_some()
+                && self.found.iter().any(|one| official(&one.id).is_some()),
+            checking_updates: self.manual_queued || (self.checking && self.manual_check),
         }]
     }
 
@@ -1869,7 +2022,11 @@ impl Addons {
         let mut out = self.refresh();
         if official(id).is_some() && !self.is_busy(id) {
             self.install_problems.remove(id);
+            self.check_problems.remove(id);
             let installed = self.found.iter().any(|one| one.id == id);
+            if !installed && id == SIGN_IN_WINDOW_ADDON {
+                self.new_soundcloud = true;
+            }
             if !installed || self.enabled.pinned(id).is_some() {
                 self.start_on.insert(id.to_owned());
             } else {
@@ -2008,7 +2165,15 @@ impl Addons {
                 self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
                 out.extend(self.refresh());
                 if swapped {
+                    if self.is_spotify(id)
+                        && let Some(data_dir) = self.dir.parent()
+                    {
+                        cancel_removal(data_dir);
+                    }
                     self.updates.remove(id);
+                    if id == SIGN_IN_WINDOW_ADDON && std::mem::take(&mut self.new_soundcloud) {
+                        self.soundcloud_change = Some(true);
+                    }
                     // Recorded only here, after the release passed every check and its files are in place, and for
                     // what the signed list vouched for. It is what makes the add-on count as official.
                     let signed = release.executable.clone();
@@ -2050,6 +2215,12 @@ impl Addons {
         }
     }
 
+    /// Whether SoundCloud was installed for the first time or uninstalled since the last call. The preferences that
+    /// follow from it are the core thread's.
+    pub fn take_soundcloud_change(&mut self) -> Option<bool> {
+        self.soundcloud_change.take()
+    }
+
     /// Removes an installed add-on: its process, its saved choice, its folder and its sandbox with the data in it.
     fn uninstall(&mut self, id: &str, now: Instant) -> Vec<Outbound> {
         let mut out = self.refresh();
@@ -2079,10 +2250,11 @@ impl Addons {
                 self.missing_session_cleaned = true;
             }
             self.install_problems.remove(id);
+            self.check_problems.remove(id);
             self.updates.remove(id);
-            // The release record goes with the folder, so a copy put there later starts with no claim to be official.
-            let forgot = self.enabled.forget_verified(id);
-            if self.enabled.turn_off(id) || forgot {
+            // The release record goes with the folder, in `refresh`, so a copy put there later starts with no claim to be
+            // official. A folder that cannot be moved keeps it, and stays the add-on Banana installed.
+            if self.enabled.turn_off(id) {
                 out.extend(self.save());
             }
             self.slots.entry(id.to_owned()).or_default().state = SlotState::OFF;
@@ -2109,12 +2281,37 @@ impl Addons {
     /// Deletes the folder of an add-on that does not run. One that cannot be moved stays listed, turned off, and its row
     /// says so. Once it is gone, `refresh` removes the sandbox.
     fn delete(&mut self, id: &str) -> Vec<Outbound> {
+        let spotify = self.is_spotify(id);
         if let Err(error) = install::remove_folder(&self.dir, id)
             && error.kind() != io::ErrorKind::NotFound
         {
             self.install_problems.insert(id.to_owned(), NOT_REMOVED);
         }
-        self.refresh()
+        let out = self.refresh();
+        if id == SIGN_IN_WINDOW_ADDON && !self.found.iter().any(|one| one.id == id) {
+            self.soundcloud_change = Some(false);
+        }
+        // Soloist goes with the last Spotify add-on.
+        let left = self.found.iter().any(|one| self.is_spotify(&one.id));
+        if spotify && !left {
+            if let Some(data_dir) = self.dir.parent() {
+                ask_removal(data_dir);
+            }
+            self.spotify_news.push(SpotifyNews::Uninstalled);
+        }
+        out
+    }
+
+    /// Whether the installed add-on `id` serves Spotify.
+    fn is_spotify(&self, id: &str) -> bool {
+        self.found.iter().any(|one| {
+            one.id == id
+                && (id == SPOTIFY_ADDON
+                    || one
+                        .manifest
+                        .as_ref()
+                        .is_ok_and(|manifest| manifest.provider.source == SPOTIFY_SOURCE))
+        })
     }
 
     /// Whether add-on `id` is being installed or removed, so nothing else may be done with it.
@@ -2603,7 +2800,10 @@ impl Addons {
         }) else {
             return vec![failed_artist_tracks(source, query_id)];
         };
-        let Some(target) = browse_ref(source, BrowseKind::Artist, &target) else {
+        // An artist's songs, or those of an album or playlist.
+        let Some(target) = browse_ref(source, BrowseKind::Artist, &target)
+            .or_else(|| browse_ref(source, BrowseKind::Collection, &target))
+        else {
             return vec![failed_artist_tracks(source, query_id)];
         };
         if running.searches_out() >= MAX_IN_FLIGHT {
@@ -2651,6 +2851,47 @@ impl Addons {
             Vec::new()
         } else {
             vec![failed_library(source, query_id, list, None)]
+        }
+    }
+
+    /// One shelf of Home, from an add-on that listed `home` in its hello. An account shelf is asked for only while its
+    /// account is signed in.
+    fn home(
+        &mut self,
+        query_id: u32,
+        source: &str,
+        shelf: HomeShelf,
+        now: Instant,
+    ) -> Vec<Outbound> {
+        let Some(running) = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Home)
+            })
+        }) else {
+            let why = Some(BrowseProblem::Off);
+            return vec![failed_home(source, query_id, shelf, why)];
+        };
+        let epoch = if shelf.needs_account() {
+            let Some(epoch) = running.library_epoch() else {
+                let why = Some(BrowseProblem::SignedOut);
+                return vec![failed_home(source, query_id, shelf, why)];
+            };
+            Some(epoch)
+        } else {
+            None
+        };
+        let message = |id| HostMessage::Home { id, shelf };
+        let request = Request::Home {
+            query_id,
+            shelf,
+            epoch,
+        };
+        if running.home_out() < MAX_IN_FLIGHT && running.send(request, message, now) {
+            Vec::new()
+        } else {
+            vec![failed_home(source, query_id, shelf, None)]
         }
     }
 
@@ -2937,6 +3178,40 @@ impl Addons {
                 let problem = running.browse_problem(code);
                 out.push(failed_library(&source, query_id, list, problem));
             }
+            (
+                Request::Home {
+                    query_id,
+                    shelf,
+                    epoch,
+                },
+                Reply::Home { tracks, rows },
+            ) => {
+                // An account shelf of an account that was signed out on the way never reaches the page.
+                if epoch.is_none_or(|epoch| running.library_epoch() == Some(epoch)) {
+                    let page = home_page(&source, shelf, tracks, rows, plays);
+                    let (message, wanted) = page.fit(&source, query_id);
+                    out.push(message);
+                    out.extend(browse_covers(
+                        self.covers.as_ref(),
+                        &source,
+                        query_id,
+                        &wanted,
+                        &self.sink,
+                    ));
+                } else {
+                    let why = Some(BrowseProblem::SignedOut);
+                    out.push(failed_home(&source, query_id, shelf, why));
+                }
+            }
+            (
+                Request::Home {
+                    query_id, shelf, ..
+                },
+                Reply::Error(code),
+            ) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_home(&source, query_id, shelf, problem));
+            }
             (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
                 if let Some(view) = to_collection_view(&source, collection) {
                     let tracks = listed::from_addon(&source, tracks, plays);
@@ -3151,6 +3426,10 @@ enum Reply<'a> {
         artists: &'a [AddonArtist],
         next: Option<String>,
         incomplete: bool,
+    },
+    Home {
+        tracks: &'a [banana_addon::AddonTrack],
+        rows: &'a [AddonHomeRow],
     },
     Account {
         signed_in: bool,
@@ -3419,6 +3698,12 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))
+            }
+            Request::Home {
+                query_id, shelf, ..
+            } => {
+                let why = Some(BrowseProblem::Off);
+                Some(failed_home(&source, query_id, shelf, why))
             }
             Request::Account { .. } | Request::Token { .. } => None,
         })

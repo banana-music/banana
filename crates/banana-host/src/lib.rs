@@ -13,15 +13,18 @@ use banana_core::sound::{
 };
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave, LocalLibrary,
-    LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey, SettingsSnapshot,
-    Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
+    BrowseProblem, Inbound, IpcError, LOCKED_SETTINGS, LibMode, LibrarySnapshot, ListenerSave,
+    LocalLibrary, LockedSetting, MAX_QUERY_BYTES, Outbound, ScanStatus, Sender, SettingKey,
+    SettingsSnapshot, Skipped, SoundChange, SoundLock, SoundSnapshot, TrayActionWire,
 };
 use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
+const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
 
 mod addons;
 mod apple;
@@ -37,8 +40,16 @@ mod stream_fade;
 mod update;
 mod web_output;
 pub use addons::AddonRequest;
+
+/// Something the page asked of the theme gallery. The desktop does it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GalleryAsk {
+    Open,
+    Install(String),
+    Remove(String),
+}
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
-pub use listen::{ListenEvent, ListenSong};
+pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use lyrics::{LyricsRequest, OnlineRequest};
@@ -126,6 +137,8 @@ pub struct Router {
     sleep_at: Option<u64>,
     /// The page asked for the color themes; the shell reads the folder.
     themes_asked: bool,
+    /// What the page asked of the theme gallery, in order, for the shell.
+    gallery_asked: Vec<GalleryAsk>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -143,7 +156,8 @@ pub struct Router {
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
     updates: update::Updates,
-    listen: listen::Listen,
+    /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
+    listens: Vec<Option<listen::Listen>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -163,6 +177,13 @@ fn idle_scan() -> ScanStatus {
 }
 
 impl Router {
+    /// Whether a request for `target` of `source` is a Spotify playlist that the listener does not let Banana show yet.
+    fn spotify_playlist_held(&self, source: &str, target: &str) -> bool {
+        source == "spotify"
+            && target.trim().starts_with("spotify:playlist:")
+            && !self.prefs.spotify_library
+    }
+
     pub fn new(mode: HostMode) -> Self {
         match mode {
             HostMode::Demo => {
@@ -248,6 +269,7 @@ impl Router {
             watching_levels: false,
             sleep_at: None,
             themes_asked: false,
+            gallery_asked: Vec::new(),
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -261,7 +283,7 @@ impl Router {
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
-            listen: listen::Listen::default(),
+            listens: Vec::new(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -296,6 +318,18 @@ impl Router {
         // The supervisor attaches after the saved volume was applied, so it is told what that is.
         self.addons
             .start_at_volume(self.prefs.volume, self.prefs.muted);
+    }
+
+    /// The desktop just installed the SoundCloud add-on for the first time (`true`), or uninstalled it (`false`).
+    /// Installing turns SoundCloud on Home on; uninstalling resets the choice and brings its button back.
+    pub fn soundcloud_home_installed(&mut self, installed: bool) -> Vec<Outbound> {
+        if self.prefs.soundcloud_home == installed && !self.prefs.soundcloud_home_hidden {
+            return Vec::new();
+        }
+        self.prefs.soundcloud_home = installed;
+        self.prefs.soundcloud_home_hidden = false;
+        self.prefs_dirty = true;
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     /// The add-on requests the page sent since the last call, in order.
@@ -504,6 +538,24 @@ impl Router {
         snapshot
     }
 
+    /// The current song and nothing after it, without covers. Cheap enough for every turn of the core loop.
+    pub fn current_only(&self) -> QueueSnapshot {
+        self.session.snapshot_of_current()
+    }
+
+    /// Where the local engine's song is as last heard, in Local mode. Other players give none.
+    pub fn playhead(&self) -> Option<banana_playback::Playhead> {
+        match self.mode {
+            HostMode::Local => self.local_engine.as_deref()?.playhead(),
+            _ => None,
+        }
+    }
+
+    /// The local library's songs, for listen together to look one up by its tags.
+    pub fn local_songs(&self) -> impl Iterator<Item = &TrackMeta> {
+        self.local.songs()
+    }
+
     /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
     /// already had. Nothing is asked for it.
     pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {
@@ -591,6 +643,16 @@ impl Router {
         std::mem::take(&mut self.themes_asked)
     }
 
+    /// What the page asked of the theme gallery since the last call.
+    pub fn take_gallery_asks(&mut self) -> Vec<GalleryAsk> {
+        std::mem::take(&mut self.gallery_asked)
+    }
+
+    fn ask_gallery(&mut self, ask: GalleryAsk) -> Vec<Outbound> {
+        self.gallery_asked.push(ask);
+        Vec::new()
+    }
+
     /// The authoritative settings the page renders. Both modes persist the two
     /// shell settings. Local scan state and folder labels come from the shell.
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
@@ -623,6 +685,9 @@ impl Router {
             discord: self.discord_available && self.prefs.discord,
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
+            spotify_library: self.prefs.spotify_library,
+            soundcloud_home: self.prefs.soundcloud_home,
+            soundcloud_home_hidden: self.prefs.soundcloud_home_hidden,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
             lastfm_now_playing: self.prefs.lastfm_now_playing,
             volume: self.prefs.volume,
@@ -832,6 +897,9 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
+            SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
+            SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
             SettingKey::LastfmNowPlaying => &mut self.prefs.lastfm_now_playing,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
@@ -1045,6 +1113,35 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // A Spotify playlist is part of the account's library: while the listener does not let Banana show it, neither the
+            // playlist nor its songs are asked for.
+            Inbound::ProviderCollection { source, target }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderCollection {
+                    source,
+                    query_id: id,
+                    collection: None,
+                    tracks: Vec::new(),
+                    credits: Vec::new(),
+                    dates: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderArtistTracks { source, target, .. }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderArtistTracks {
+                    source,
+                    query_id: id,
+                    tracks: Vec::new(),
+                    dates: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                }];
+            }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
                     query_id: id,
@@ -1074,6 +1171,23 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // The Spotify library is read only while the listener lets Banana show it.
+            Inbound::ProviderLibrary { source, list, .. }
+                if self.addons.enabled && source == "spotify" && !self.prefs.spotify_library =>
+            {
+                return vec![Outbound::ProviderLibrary {
+                    source,
+                    query_id: id,
+                    list,
+                    tracks: Vec::new(),
+                    collections: Vec::new(),
+                    artists: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
             Inbound::ProviderLibrary {
                 source,
                 list,
@@ -1084,6 +1198,28 @@ impl Router {
                     source,
                     list,
                     cursor,
+                });
+                return Vec::new();
+            }
+            // SoundCloud's Home shelves are asked for only while the listener has it shown there.
+            Inbound::ProviderHome { source, shelf }
+                if self.addons.enabled && source == "soundcloud" && !self.prefs.soundcloud_home =>
+            {
+                return vec![Outbound::ProviderHome {
+                    source,
+                    query_id: id,
+                    shelf,
+                    tracks: Vec::new(),
+                    rows: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderHome { source, shelf } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Home {
+                    query_id: id,
+                    source,
+                    shelf,
                 });
                 return Vec::new();
             }
@@ -1102,9 +1238,16 @@ impl Router {
                 return Vec::new();
             }
             Inbound::AddonAccount { id, sign_in } if self.addons.enabled => {
+                // Connecting Spotify lets Banana show its library, and Disconnect takes that back.
+                let spotify = id == SPOTIFY_ADDON_ID && self.prefs.spotify_library != sign_in;
                 self.addons
                     .requests
                     .push(AddonRequest::Account { id, sign_in });
+                if spotify {
+                    self.prefs.spotify_library = sign_in;
+                    self.prefs_dirty = true;
+                    return vec![Outbound::Settings(self.settings_snapshot())];
+                }
                 return Vec::new();
             }
             Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
@@ -1136,6 +1279,9 @@ impl Router {
                 self.themes_asked = true;
                 return Vec::new();
             }
+            Inbound::RequestThemeGallery => return self.ask_gallery(GalleryAsk::Open),
+            Inbound::InstallTheme { id } => return self.ask_gallery(GalleryAsk::Install(id)),
+            Inbound::RemoveTheme { id } => return self.ask_gallery(GalleryAsk::Remove(id)),
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
@@ -1223,6 +1369,7 @@ impl Router {
             | Inbound::ProviderArtistTracks { .. }
             | Inbound::ProviderRelated { .. }
             | Inbound::ProviderLibrary { .. }
+            | Inbound::ProviderHome { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }
@@ -1753,9 +1900,11 @@ impl Router {
         self.soundcloud.note_input(&input);
         if let Input::Player(report) = &input {
             let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
+            if current {
+                self.listen_song_ended();
+            }
             self.stream_fade
                 .report(report, current, self.session.continues());
-            self.listen.ends += u64::from(current);
         }
         // Clearing the queue also clears what was saved, and what was still waiting to come back.
         if self.mode == HostMode::Local

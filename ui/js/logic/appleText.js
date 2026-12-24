@@ -54,6 +54,8 @@ export const SEARCH_LINES = {
  busy: 'Apple Music is busy. Try again in a moment.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.'
 };
+/* The button of an artist page that cannot open. */
+export const artistSearchLabel = name => 'Search for ' + name;
 /* Artist page lines. */
 export const ARTIST_LINES = {
  title: 'Artist',
@@ -65,7 +67,7 @@ export const ARTIST_LINES = {
  busy: 'Apple Music is busy. Try again in a moment.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.',
  notFound: 'Apple Music has no page for this artist.',
- notListed: 'This artist link is out of date. Search for one of their songs again to open it.',
+ notListed: 'Banana can’t open this artist page right now.',
  empty: 'Apple Music has no songs or albums for this artist.',
  songs: 'Top songs',
  albums: 'Albums',
@@ -98,6 +100,7 @@ export const BROWSE_LINES = {
  forbidden: 'Apple Music refused this library read with the current sign in.',
  reconnect: 'Reconnect Apple Music in Settings.',
  retry: 'Retry',
+ tryAgain: 'Try again',
  seeAll: 'See all',
  loadMore: 'Load more',
  loadingMore: 'Loading more…',
@@ -116,16 +119,16 @@ export const BROWSE_LINES = {
  shuffle: 'Shuffle',
  gone: 'This Apple Music page is no longer available.',
  itemGone: 'This Apple Music item is no longer available.',
- itemAmbiguous: 'This Apple Music item could not be matched after the list changed.',
+ itemAmbiguous: 'Couldn\'t open this from Apple Music.',
  stationFailed: 'Couldn\'t start this station. Try again in a moment.',
  stationEmpty: 'This station has no songs right now.',
  stationEnded: 'Couldn\'t get more songs from this station.'
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
+ sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
+ filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
@@ -176,6 +179,19 @@ export const SC_LIBRARY_LINES = {
  noPlaylists: 'You have no playlists on SoundCloud yet.',
  noLikedPlaylists: 'You haven\'t liked a playlist on SoundCloud yet.',
  noArtists: 'You don\'t follow anyone on SoundCloud yet.'
+};
+/* The Spotify account's liked songs on Liked songs (spotifyLikes.js). */
+export const SPOTIFY_LIKES_LINES = {
+ show: 'Show my Spotify library',
+ loading: 'Loading from Spotify',
+ none: 'No liked songs on Spotify yet.',
+ more: 'Show more songs',
+ partial: 'Some songs could not be listed.',
+ offline: 'Couldn\'t reach Spotify. Check your connection.',
+ rateLimited: 'Spotify asked Banana to slow down. Try again in a few minutes.',
+ timedOut: 'Spotify didn\'t answer in time.',
+ signedOut: 'Spotify no longer accepts this sign-in. Disconnect it in Settings, then sign in again.',
+ failed: 'Couldn\'t load your Spotify likes.'
 };
 /* Why a list of that account could not be loaded. */
 const SC_LIBRARY_WHY = {

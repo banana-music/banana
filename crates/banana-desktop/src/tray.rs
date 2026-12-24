@@ -34,7 +34,7 @@ use std::sync::Arc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::shell::{APP_ICON_ORDINAL, TRAY_ICON_ORDINAL};
+use crate::shell::{APP_ICON_ORDINAL, CHRISTMAS_ICON_ORDINAL, TRAY_ICON_ORDINAL};
 
 const ICON_SIZE: u32 = 32;
 /// The tray cut of the brand icon is drawn for 16 px.
@@ -49,6 +49,8 @@ const NOW_PLAYING_MAX_CHARS: usize = 96;
 pub struct Tray {
     icon: TrayIcon,
     playback: TrayPlayback,
+    /// The Christmas theme is on: its icon stands in for both of the others.
+    christmas: bool,
     menu: Menu,
     now_playing: MenuItem,
     now_playing_rule: PredefinedMenuItem,
@@ -66,7 +68,10 @@ impl Tray {
     /// Left clicks on the icon map to [`TrayAction::ShowWindow`]. The menu opens
     /// on right click. An `Err` is non-fatal for the app: log it and run without
     /// a tray icon (see the module docs).
-    pub fn new(dispatch: impl Fn(TrayAction) + Send + Sync + 'static) -> Result<Self, String> {
+    pub fn new(
+        dispatch: impl Fn(TrayAction) + Send + Sync + 'static,
+        christmas: bool,
+    ) -> Result<Self, String> {
         let dispatch = Arc::new(dispatch);
 
         let menu_dispatch = Arc::clone(&dispatch);
@@ -87,7 +92,7 @@ impl Tray {
             menu.append(&MenuItem::with_id(id, label, true, None))
                 .map_err(|_| "Banana could not build its tray menu.".to_owned())?;
         }
-        let icon = tray_icon_image(false)?;
+        let icon = tray_icon_image(false, christmas)?;
         // The menu handle is shared (muda keeps it behind an Rc), so this clone edits the menu the tray shows.
         let shown_menu = menu.clone();
         let tray = TrayIconBuilder::new()
@@ -100,6 +105,7 @@ impl Tray {
         Ok(Self {
             icon: tray,
             playback: TrayPlayback::default(),
+            christmas,
             menu: shown_menu,
             now_playing: MenuItem::with_id(NOW_PLAYING_ID, "", false, None),
             now_playing_rule: PredefinedMenuItem::separator(),
@@ -111,8 +117,9 @@ impl Tray {
     /// while a song plays. Each part retries on the next snapshot when it fails. The error is a fixed name for the log,
     /// never track data.
     pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), &'static str> {
+        let christmas = self.christmas;
         let icon = self.playback.apply(snapshot, |playing| {
-            let image = tray_icon_image(playing).map_err(|_| "tray icon image")?;
+            let image = tray_icon_image(playing, christmas).map_err(|_| "tray icon image")?;
             self.icon
                 .set_icon(Some(image))
                 .map_err(|_| "TrayIcon::set_icon")
@@ -135,6 +142,19 @@ impl Tray {
                     LineChange::Hide => remove_present(menu, &[item, rule]),
                 });
         icon.and(line)
+    }
+
+    /// Puts the Christmas icon in the tray, or the usual ones back, when the theme changes.
+    pub fn set_christmas(&mut self, on: bool) -> Result<(), &'static str> {
+        if self.christmas == on {
+            return Ok(());
+        }
+        let image = tray_icon_image(self.playback.0, on).map_err(|_| "tray icon image")?;
+        self.icon
+            .set_icon(Some(image))
+            .map_err(|_| "TrayIcon::set_icon")?;
+        self.christmas = on;
+        Ok(())
     }
 }
 
@@ -255,16 +275,22 @@ impl TrayPlayback {
     }
 }
 
-fn icon_ordinal(playing: bool) -> u16 {
-    if playing {
+fn icon_ordinal(playing: bool, christmas: bool) -> u16 {
+    if christmas {
+        CHRISTMAS_ICON_ORDINAL
+    } else if playing {
         APP_ICON_ORDINAL
     } else {
         TRAY_ICON_ORDINAL
     }
 }
 
-fn tray_icon_image(playing: bool) -> Result<Icon, String> {
-    Icon::from_resource(icon_ordinal(playing), Some((TRAY_ICON_PX, TRAY_ICON_PX))).or_else(|_| {
+fn tray_icon_image(playing: bool, christmas: bool) -> Result<Icon, String> {
+    Icon::from_resource(
+        icon_ordinal(playing, christmas),
+        Some((TRAY_ICON_PX, TRAY_ICON_PX)),
+    )
+    .or_else(|_| {
         let mut pixels = icon_rgba();
         if !playing {
             for pixel in pixels.chunks_exact_mut(4).filter(|pixel| pixel[3] != 0) {
@@ -457,7 +483,14 @@ mod tests {
     fn tray_keeps_the_dark_icon_until_playback_is_confirmed_and_dedupes_updates() {
         use crate::shell::tests::open;
 
-        assert_eq!((icon_ordinal(false), icon_ordinal(true)), (2, 1));
+        assert_eq!(
+            (icon_ordinal(false, false), icon_ordinal(true, false)),
+            (2, 1)
+        );
+        assert_eq!(
+            (icon_ordinal(false, true), icon_ordinal(true, true)),
+            (3, 3)
+        );
         let mut playback = TrayPlayback::default();
         let mut transition = |snapshot: &QueueSnapshot| {
             let mut update = None;

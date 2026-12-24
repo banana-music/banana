@@ -104,8 +104,8 @@ export const KEY = 'banana.ui.v1';
    privacy rule wins over keeping the order, so after a restart the Apple Music rows return to Apple's own order. */
 export const PL_ORDER_MAX = 500;
 const APPLE_ROW = /^apple:/;
-/* So does a row of the signed-in SoundCloud account (scLibrary.js): nothing of that account is saved. */
-const SC_ACCOUNT_ROW = /^scl:/;
+/* So does a row of the signed-in SoundCloud or Spotify account (scLibrary.js, spotifyPlaylists.js): nothing of those accounts is saved. */
+const SC_ACCOUNT_ROW = /^(?:scl|spl):/;
 export const persistentOrder = ids => ids.filter(id => !APPLE_ROW.test(id) && !SAVED_APPLE_ROW.test(id) && !SC_ACCOUNT_ROW.test(id));
 function readPlaylistOrder(raw) {
  if (!Array.isArray(raw)) return [];
@@ -355,11 +355,18 @@ export const S = {cur: null, playing: false, playPending: false, fadeMs: 0, posM
    Repeat one restarting the same entry at its end. Never persisted. */
 export const seekMarker = {count: 0};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
+/* The page's song for an identity the host names, if the page already knows it. Never makes one up. */
+export const knownSongOf = ident => ident && typeof ident === 'object' && Lib.byIdent.get(identKey(ident)) || null;
+/* Whether `id` is the song that plays. A row can list it under the id it was queued with, from before Apple moved the song
+   to another one (`was`). */
+export const isCurrentSong = id => !!S.cur && (S.cur.song === id || (!!S.cur.was && S.cur.was === id));
+/* The song whose heart the player shows for `s`, the current song: the one the rows list, so every heart of it agrees. */
+export const currentLikeId = s => s && S.cur && S.cur.song === s.id && S.cur.was && Lib.songs.has(S.cur.was) ? S.cur.was : s && s.id;
 /* How many songs wait in Up next. `S.up` holds the first of them, as many as fit one message from the host, and `S.upMore` counts
    the others. */
 export const upTotal = () => S.up.length + S.upMore;
 /* Whether the player shows this song: the current song or one in Up next. */
-export const inPlayer = id => !!(S.cur && S.cur.song === id) || S.up.some(e => e.song === id);
+export const inPlayer = id => isCurrentSong(id) || S.up.some(e => e.song === id || e.was === id);
 export function position() { const s = curSong(); const p = S.posMs + (S.playing && !seekDrag ? performance.now() - S.at : 0); return s && s.durationMs ? Math.min(p, s.durationMs) : p; }
 export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (Lib.data && Lib.data.local === true));
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it

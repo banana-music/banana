@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -638,6 +638,25 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
 }
 
 #[test]
+fn a_gallery_theme_is_named_by_a_plain_id() {
+    for op in ["installTheme", "removeTheme"] {
+        let bytes = input(&envelope("ui", op, json!({"id":"harbor-2"})));
+        assert!(matches!(
+            decode(&bytes, Sender::Ui).unwrap().1,
+            Inbound::InstallTheme { id } | Inbound::RemoveTheme { id } if id == "harbor-2"
+        ));
+        for id in ["", "..", "a/b", "a\\b", "Sea", &"a".repeat(41)] {
+            let bytes = input(&envelope("ui", op, json!({ "id": id })));
+            assert_eq!(
+                decode(&bytes, Sender::Ui).unwrap_err(),
+                IpcError::Bounds,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
 fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
     for (op, payload) in [
         ("addFolder", json!({})),
@@ -782,6 +801,9 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Rescan,
         OpName::ClearArtCache,
         OpName::RequestThemes,
+        OpName::RequestThemeGallery,
+        OpName::InstallTheme,
+        OpName::RemoveTheme,
         OpName::AppleSignIn,
         OpName::AppleSignOut,
         OpName::AppleRetry,
@@ -804,6 +826,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::ProviderArtistTracks,
         OpName::ProviderRelated,
         OpName::ProviderLibrary,
+        OpName::ProviderHome,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -1677,6 +1700,9 @@ fn settings_serialize_to_the_agreed_json() {
         discord_card: banana_core::discord::DiscordCard::default(),
         online_lyrics: false,
         auto_update: false,
+        spotify_library: false,
+        soundcloud_home: false,
+        soundcloud_home_hidden: false,
         lastfm_now_playing: false,
         volume: 70,
         muted: false,
@@ -1694,7 +1720,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1737,6 +1763,10 @@ fn settings_serialize_to_the_agreed_json() {
     assert_eq!(
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
         json!({"op": "settingsSaveFailed"})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::SettingsReset).unwrap(),
+        json!({"op": "settingsReset"})
     );
     assert_eq!(
         serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
@@ -4050,6 +4080,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
         OpName::ProviderLibrary,
+        OpName::ProviderHome,
         OpName::SetAddonEnabled,
         OpName::InstallAddon,
         OpName::UninstallAddon,
@@ -4299,6 +4330,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: false,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
@@ -4307,6 +4339,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: true,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})

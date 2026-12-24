@@ -10,6 +10,7 @@ import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
 import {arrangeListFor, listEmptyHtml, listToolbarHtml} from './listControls.js';
+import {SC_HELD_BACK} from './scArtist.js';
 import {heartBtn, likeableSong, overflowBtn, setTint} from './shared.js';
 
 /* The header cover: SoundCloud's picture once the host has sent it. */
@@ -68,10 +69,13 @@ export function registerBrowseTrack(track, art, date) {
    `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
    own list names one only when it is someone else. The Album column shows only when some song has an album, which a
    SoundCloud track seldom has. Without one, that column holds the day of each song when some song has a day.
-   `first` is the number of the first row. */
-export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
+   `page` is the page the list belongs to, as [kind, id]: a click plays on through its list (see scPlay.js).
+   `first` is the number of the first row. `homeRow` names the Home row a list belongs to: a click plays on through it, and there
+   is no third column, because the few songs with an album would leave it nearly empty. */
+export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = '', page = ['', '']} = {}) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
- const album = rows.some(({s}) => s.albumName), column = album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
+ const album = rows.some(({s}) => s.albumName), column = homeRow ? '' : album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
+ const play = homeRow ? 'data-act="scHomePlay" data-row="' + esc(homeRow) + '"' : 'data-act="scBrowsePlay" data-kind="' + page[0] + '" data-id="' + esc(page[1]) + '"';
  const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (column ? '<span class="findAlbum">' + column + '</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
@@ -80,9 +84,9 @@ export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
   const acts = heart + more;
   const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? artistLinkHtml(s) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
-   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
+   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
-   '<div><button class="ellipsis" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
+   '<div><button class="ellipsis" ' + play + ' data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
    (column ? '<span class="findAlbum ellipsis">' + esc(album ? s.albumName : dateLabel(s.date)) + '</span>' : '') +
@@ -124,6 +128,10 @@ export function pagedFootHtml({feed, count, have, total, ref, unit}) {
  if (feed.partial) return '<p class="scmsg" role="status">Some songs could not be listed.</p>';
  return '';
 }
+
+/* A release the add-on counts no playable song in. An album without any song at all does not happen, so its songs are held
+   back; a playlist may also simply be empty, so its line holds for both. */
+const noSongsHtml = kind => '<div class="empty"><p>' + (kind === 'playlist' ? 'No songs here can play.' : SC_HELD_BACK) + '</p></div>';
 
 export function viewScCollection(rawRef) {
  const ref = scSetLink(rawRef);
@@ -191,6 +199,6 @@ export function viewScCollection(rawRef) {
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  songListHtml(key, col.title, rows, null, {counted: totalCount > 0}) + shown +
+  (!rows.length && col.trackCount === 0 ? noSongsHtml(col.kind) : songListHtml(key, col.title, rows, null, {counted: totalCount > 0, page: ['collection', ref]})) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

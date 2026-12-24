@@ -2,7 +2,7 @@ import {onLeavingForPage, routeValid} from '../router.js';
 import {canProviderBrowse} from '../addons.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, album, albumTitle, artist, artistName, curSong, song} from '../state.js';
+import {S, album, albumTitle, artist, artistName, curSong, currentLikeId, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
 import {settleSongPlace} from './songTransition.js';
@@ -125,7 +125,7 @@ export function headHtml(s) {
  if (!s) return '<div class="fs-ti"><h2 class="fs-title">Nothing playing</h2></div>';
  const warn = S.cur && S.cur.unavailable ? '<div class="npwarn"><span class="warn" role="status">' + esc(reasonText(S.cur.unavailable)) + '</span>' + curFixButtons() + '</div>' : '';
  const albumPart = albumTitle(s) ? ' · ' + albumLinkHtml(s) : '';
- return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(s) ? heartBtn(s.id, 'fsheart') : '') + warn;
+ return '<div class="fs-ti"><h2 class="fs-title ellipsis" tabindex="0">' + esc(s.title) + '</h2><div class="fs-by ellipsis">' + artistLinkHtml(s) + albumPart + '</div></div>' + (likeableSong(song(currentLikeId(s)) || s) ? heartBtn(currentLikeId(s), 'fsheart') : '') + warn;
 }
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');
@@ -138,7 +138,7 @@ export function queueHtml() {
   '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued.') + '</div>') + '</div>';
 }
 /* The source's title is an artist or album name for these kinds, so it opens that page, by the source's own id. */
-const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify')};
+const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify'), spotifyPlaylist: id => routeValid({name: 'spotifyPlaylist', id}) && canProviderBrowse('spotify')};
 function fromHtml() {
  const src = S.cur && S.source && S.source.title ? S.source : null;
  if (!src) return S.cur ? '' : 'Nothing playing';

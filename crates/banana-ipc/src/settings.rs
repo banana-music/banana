@@ -33,6 +33,12 @@ pub enum SettingKey {
     OnlineLyrics,
     /// Ask GitHub at launch whether a newer Banana is released.
     AutoUpdate,
+    /// Show the Spotify account's library. Requests for it are held back while this is off.
+    SpotifyLibrary,
+    /// Show SoundCloud on Home. Requests for its Home shelves are held back while this is off.
+    SoundcloudHome,
+    /// The button that offers SoundCloud on Home was put away. The menu on the SoundCloud row still turns it on.
+    SoundcloudHomeHidden,
     /// Also show a song on Last.fm while it plays, through the Last.fm add-on.
     LastfmNowPlaying,
 }
@@ -157,6 +163,12 @@ pub struct SettingsSnapshot {
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. False, and listed in `locked`, where the host cannot ask.
     pub auto_update: bool,
+    /// Whether the page may ask for the Spotify account's library.
+    pub spotify_library: bool,
+    /// Whether Home shows SoundCloud.
+    pub soundcloud_home: bool,
+    /// Whether the button that offers it was put away.
+    pub soundcloud_home_hidden: bool,
     /// Also show a song on Last.fm while it plays. Left out while off.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lastfm_now_playing: bool,

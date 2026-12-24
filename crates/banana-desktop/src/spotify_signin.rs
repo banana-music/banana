@@ -190,7 +190,11 @@ impl SignInWindow {
                 return Err(SignInError::Window);
             }
         };
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(
+            &window,
+            window.scale_factor(),
+            banana_win32::window_chrome::Frame::Dark,
+        );
         // Shrink to the monitor work area when the default size would not fit, so the window never opens under a
         // taskbar. On a 1080p screen at 100% scale the default height fits and no scrollbar shows.
         signin_window::fit_to_work_area(&window, (LOGICAL_WIDTH, LOGICAL_HEIGHT));

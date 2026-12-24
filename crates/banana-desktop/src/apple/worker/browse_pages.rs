@@ -130,8 +130,7 @@ impl<P: HelperPort> Worker<P> {
             items.len() + hidden < usize::from(job.limit) && self.additions_settled(&job.key);
         let mut items = items;
         items.truncate(MAX_APPLE_BROWSE_ROWS);
-        // A refreshed library playlist card gets the real count already learned for that stable library id; its
-        // opaque detail handle is new, so a count keyed by the handle would be read again for nothing.
+        // A refreshed library playlist card gets the real count already learned for that library id.
         for item in &mut items {
             let AppleBrowseItem::Card(card) = item else {
                 continue;
@@ -417,11 +416,19 @@ impl<P: HelperPort> Worker<P> {
         if let Some(existing) = self.browse.targets.get(&target)
             && let Some(record) = self.browse.detail_refs.get(existing)
             && record.generation == job.generation
-            && (target.lasting() || (record.owner == job.key && record.owner_scope == job.scope))
+            && (target.lasting()
+                || target.kept()
+                || (record.owner == job.key && record.owner_scope == job.scope))
         {
-            return existing.clone();
+            let existing = existing.clone();
+            self.browse.touch_ref(&existing);
+            return existing;
         }
-        let reference = self.browse.handle("d");
+        let reference = if target.kept() {
+            self.browse.kept_handle(&target)
+        } else {
+            self.browse.handle("d")
+        };
         self.browse.detail_refs.insert(
             reference.clone(),
             DetailRefRecord {
@@ -431,7 +438,12 @@ impl<P: HelperPort> Worker<P> {
                 owner_scope: job.scope,
             },
         );
-        self.browse.targets.insert(target, reference.clone());
+        self.browse
+            .targets
+            .insert(target.clone(), reference.clone());
+        if target.kept() {
+            self.browse.keep_ref(&reference, &target);
+        }
         reference
     }
 

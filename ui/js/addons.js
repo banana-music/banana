@@ -1,16 +1,19 @@
 import {appleOn} from './apple.js';
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
-import {setSpotifyInstalled, soloistRowHtml, spotifyAddonChanged} from './soloist.js';
+import {setSpotifyInstalled, soloistRowHtml, soloistSaved, spotifyAddonChanged} from './soloist.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
+import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
+import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {Lib} from './state.js';
+import {H, Lib, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
+import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -25,7 +28,7 @@ const PROBLEMS = new Set([
  'notPublished', 'unreachable', 'rateLimited', 'refused', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related', 'home']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -92,8 +95,8 @@ const accountProblemText = account => account.problem === 'signInFailed' && acco
  ? 'Sign-in did not work. Check that your account has Premium, then try again.'
  : ACCOUNT_PROBLEM_TEXT[account.problem];
 
-// `canCheck` is true only when the host is a debug build, which has the manual update button.
-export const ADDONS = {list: [], canCheck: false};
+// `canCheck` is true while the host offers a manual update check, `checking` while one runs.
+export const ADDONS = {list: [], canCheck: false, checking: false};
 const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
@@ -157,6 +160,7 @@ function cleanAddon(raw) {
 export function resetAddons() {
  ADDONS.list = [];
  ADDONS.canCheck = false;
+ ADDONS.checking = false;
  pendingUninstall = null;
  installingFocusId = null;
  postUninstallFocusId = null;
@@ -165,6 +169,9 @@ export function resetAddons() {
  searchCache.clear();
  resetProviderBrowse();
  resetScLibrary();
+ resetSpotifyLikes();
+ resetScHome();
+ resetSpotifyPlaylists();
 }
 
 export function clearUninstallConfirm() {
@@ -244,9 +251,14 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify');
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
+ const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
+ // update, a restart or an account check only pauses the add-on, so they stay.
+ const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
  ADDONS.canCheck = payload.can_check_updates === true;
+ ADDONS.checking = payload.checking_updates === true;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -274,6 +286,9 @@ export function onAddons(payload) {
   }
  }
  syncScLibrary();
+ syncSpotifyLikes();
+ const scHomeChanged = syncScHome();
+ syncSpotifyPlaylists();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -316,7 +331,9 @@ export function onAddons(payload) {
   }
  }
  if (soloistChanged) spotifyAddonChanged();
- if (route.name === 'search' || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ // Home and Liked songs point to Search while an add-on can play and nothing else is there.
+ const emptyChanged = ((streamingWas !== streamingReady() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
+ if (route.name === 'search' || emptyChanged || (scHomeChanged && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
@@ -387,6 +404,22 @@ export function activeSearchProviderSources() {
  }
  return out;
 }
+
+/* Whether `source` was left for good: no add-on of it is installed, or each one is off or signed out. */
+function stopped(source) {
+ const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available');
+ return own.every(a => a.state === 'off' || (a.state === 'on' && a.account?.state === 'signedOut'));
+}
+/* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
+function forgetRecentOf(source) {
+ const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
+ const gone = kept.length !== store.recent.length;
+ store.recent = kept;
+ return gone;
+}
+
+/* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
+export const streamingReady = () => activeSearchProviderSources().some(servicePlayable);
 
 export function toggleAddon(id, enabled) {
  if (!hasOp('setAddonEnabled') || typeof id !== 'string' || !id) return false;
@@ -600,7 +633,8 @@ function rowModel(addon, label) {
   return model;
  }
  if (pendingUninstall === addon.id) {
-  model.status = 'Remove ' + label + ' and its saved data?';
+  model.status = addon.source === 'spotify' && soloistSaved()
+   ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
   model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
   return model;
  }
@@ -625,7 +659,8 @@ function rowModel(addon, label) {
   return model;
  }
  if (state === 'off' || state === 'changed') {
-  model.status = state === 'changed' ? 'Changed since you turned it on.' : 'Off';
+  model.status = (state === 'changed' ? 'Changed since you turned it on.' : 'Off')
+   + (update ? ' \u00b7 Update available' : '');
   model.main = rowBtn('turnOnAddon', 'Turn on', id, {disabled: !canToggle});
   model.menu = moreItems(addon, updateItem);
   return model;
@@ -647,7 +682,7 @@ function rowModel(addon, label) {
   return model;
  }
  let accountMain = '';
- let accountItem = null;
+ let accountItem = null, libraryItem = null;
  const canAct = hasOp('addonAccount');
  if (!account) {
   model.status = addon.capabilities.includes('account') ? 'Checking your account...' : 'Installed';
@@ -659,26 +694,35 @@ function rowModel(addon, label) {
   if (account.problem) model.lines.push('<div class="ld">' + esc(accountProblemText(account)) + '</div>');
   accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
+  if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
  } else {
   model.status = account.problem ? accountProblemText(account) : 'Not connected';
   accountMain = rowBtn('addonSignIn', account.problem === 'reconnect' ? 'Connect again' : 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
+  if (showsLibraryChoice(addon)) model.lines.push('<div class="ld">Connecting also shows your Spotify library in Banana.</div>');
   if (canAct && canForgetSession(addon)) {
    accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
   }
  }
+ // SoundCloud on Home can be turned on and off signed in or out.
+ if (showsHomeChoice(addon)) libraryItem = {id: 'soundcloudHome', label: scHomeChoice() ? 'Hide SoundCloud from Home' : 'Show SoundCloud on Home'};
  if (update) {
   model.status += ' \u00b7 Update available';
   model.main = mainUpdate;
   const actions = accountItem ? [accountItem] : [];
+  if (libraryItem?.id === 'soundcloudHome') actions.push(libraryItem);
   if (canAct && canForgetSession(addon)) actions.push({id: 'disconnect', label: 'Forget saved sign-in'});
   model.menu = moreItems(addon, actions);
  } else {
   model.main = accountMain;
-  model.menu = moreItems(addon);
+  model.menu = moreItems(addon, libraryItem ? [libraryItem] : []);
  }
  return model;
 }
+/* The SoundCloud add-on that has shelves for Home, where this Banana keeps the choice. */
+const showsHomeChoice = addon => addon.source === 'soundcloud' && addon.capabilities.includes('home') && hasOp('setSetting') && typeof H.settings?.soundcloudHome === 'boolean';
+/* The Spotify add-on that can read the account's library, where this Banana keeps the choice. */
+const showsLibraryChoice = addon => addon.source === 'spotify' && addon.capabilities.includes('library') && hasOp('setSetting') && typeof H.settings?.spotifyLibrary === 'boolean';
 
 // `manual` is a row of its own, for an add-on that is not one of the services.
 function rowHtml(addon, label, manual = false) {
@@ -702,10 +746,11 @@ function rowHtml(addon, label, manual = false) {
 
 function checkRowHtml() {
  return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
-  + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update</button></div></div>';
+  + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates"'
+  + (ADDONS.checking ? ' disabled>Checking...' : '>Check for update') + '</button></div></div>';
 }
 
-// The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the test-build button.
+// The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
 export function addonRowsHtml() {
  const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]) + (source === 'spotify' ? soloistRowHtml() : ''));
  for (const addon of ADDONS.list) {
@@ -719,7 +764,6 @@ export function addonRowsHtml() {
 export const lastfmRowHtml = () => rowHtml(serviceAddon('lastfm'), 'Last.fm');
 export const lastfmConnected = () => serviceAddon('lastfm')?.account?.state === 'signedIn';
 
-// Debug builds only: the host tells the page, and answers only then.
 export function checkAddonUpdates() {
  if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
@@ -747,6 +791,8 @@ export function pickAddonMore(id, item, trusted) {
   case 'reinstall': return installAddon(id);
   case 'connect': return addonSignIn(id, trusted === true);
   case 'disconnect': return addonSignOut(id);
+  case 'spotifyLibrary': setSpotifyLibrary(!spotifyLibraryChosen()); return true;
+  case 'soundcloudHome': setScHome(!scHomeChoice()); return true;
   case 'uninstall': return requestUninstallAddon(id);
   default: return false;
  }
@@ -1089,6 +1135,9 @@ export function providerSearchStatusHtml(source, raw, singleSource = false) {
 /* The routes of a source's artist and release pages. A SoundCloud route carries the page's address, a Spotify route the bare id. */
 const PAGE_ROUTES = {soundcloud: ['scArtist', 'scCollection'], spotify: ['spotifyArtist', 'spotifyAlbum']};
 function onScreen(entry, artist) {
+ // A Spotify playlist is a collection with a page of its own.
+ const playlist = entry.source === 'spotify' && !artist && spotifyId(entry.ref, 'playlist');
+ if (playlist) return route.name === 'spotifyPlaylist' && route.id === playlist;
  const name = PAGE_ROUTES[entry.source]?.[artist ? 0 : 1];
  const id = entry.source === 'spotify' ? spotifyId(entry.ref, artist ? 'artist' : 'album') : entry.ref;
  return !!name && route.name === name && route.id === id;
@@ -1106,6 +1155,12 @@ export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
+}
+/* The pages of the Spotify account's playlists belong to that account and to the listener's choice to show its library: when
+   either goes, they go, so a private playlist is never shown again from memory. */
+export function dropSpotifyPlaylistPages() {
+ for (const [key, e] of providerCollections) if (e.source === 'spotify' && spotifyId(e.ref, 'playlist')) { clearProviderEntry(e); providerCollections.delete(key); }
+ if (route.name === 'spotifyPlaylist') renderView({keepFocus: true});
 }
 let pagesAsked = 0;
 
@@ -1204,7 +1259,7 @@ const MAX_FEED_PAGES = 40;
 
 const feedOwner = (source, ref) => providerArtists.get(browseKey(source, ref)) || providerCollections.get(browseKey(source, ref)) || null;
 const feedOwners = () => [...providerArtists.values(), ...providerCollections.values()];
-const showingFeed = ref => (route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref;
+const showingFeed = ref => ((route.name === 'scArtist' || route.name === 'scCollection') && route.id === ref) || (route.name === 'spotifyPlaylist' && spotifyId(ref, 'playlist') === route.id);
 
 export function providerFeedState(source, ref) {
  return feedOwner(source, ref)?.feed || null;
@@ -1335,12 +1390,21 @@ function feedArt(entry, page, covers) {
    watchCover(art.querySelector('img'));
   }
  }
+ // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
+ if (shown && entry.source === 'spotify' && !feedArtTimer) {
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  feedArtTimer.unref?.();
+ }
 }
+let feedArtTimer = 0;
 
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
+ if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ // The account's lists and an artist's page also give SoundCloud on Home its pictures.
+ if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);

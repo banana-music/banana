@@ -69,7 +69,7 @@ export function onArtistPlay(payload) {
 const LIST_PART_SONGS = 200;
 // Leaves room for the envelope, the source and the number in a 64 KiB frame.
 const LIST_PART_BYTES = 60000;
-const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist', scLiked: 'liked'};
+const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', spotifyPlaylist: 'playlist', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist', scLiked: 'liked'};
 let listNumber = 0;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
@@ -160,7 +160,7 @@ const CANCELLED_QUIET_MS = 1500;
    song. Anything else (a single song, a mix, the library) may still be followed by Autoplay when the setting is on. The
    page keeps this for the play that is running; a queue restored from an earlier run is treated as not bounded. */
 export const PLAY = {bounded: false};
-const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'scArtist', 'scAlbum', 'scPlaylist', 'scLiked', 'playlist', 'album']);
+const BOUNDED_KINDS = new Set(['artist', 'appleArtist', 'spotifyArtist', 'spotifyAlbum', 'spotifyPlaylist', 'scArtist', 'scAlbum', 'scPlaylist', 'scLiked', 'playlist', 'album']);
 export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || src.bounded === true);
 
 /* Actions: one surface for the UI, two engines behind it */
@@ -250,14 +250,17 @@ export const A = {
   }
  },
  /* The songs of a SoundCloud page, as the add-on listed them: the host has its own copy of each. They start like any other
-    list, the first one playing. Returns the list's number, for the songs of later pages. */
- startTracks(tracks, src, shuffle = false) {
+    list, the first one playing, or the one at `at` when the listener clicked it: then the songs before it wait as in
+    playList. Returns the list's number, for the songs of later pages. */
+ startTracks(tracks, src, shuffle = false, at = null) {
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
   cancelAutoplay();
   cancelQueueJobs();
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-  return startList(tracks, src);
+  if (at === null) return startList(tracks, src);
+  const before = tracks.slice(0, at), rest = tracks.slice(at);
+  return S.shuffle ? startList(rest.concat(before), src, [], true) : startList(rest, src, before, true);
  },
  // Whether the list that plays, or waits behind the listener's own songs, came from `src`.
  playsFrom(src) { return !!S.source && S.source.id === listSource(src).id; },
@@ -437,6 +440,12 @@ export const NOTICE = {
   : k.reason === 'accountUnmatched' ? 'Banana could not confirm this is the same Apple Music account' + (k.removed ? ', so the earlier Apple songs were removed from your queue.' : '.')
   : k.removed ? 'Signed out of Apple Music. Its songs were removed from your queue.' : 'Signed out of Apple Music.'
 };
+/* Takes back the change of a group from quiet(), once its notice has come. False when there is nothing to take back yet. */
+export function undoQuiet(group) {
+ if (!live || !group || group.undo == null) return false;
+ send('undo', {scope: {kind: 'notice', token: group.undo}});
+ return true;
+}
 export function onNotice(p) {
  const k = p && p.kind; if (!k || !NOTICE[k.kind]) return;
  const now = performance.now();
@@ -445,6 +454,8 @@ export function onNotice(p) {
  for (let i = 0; i < quietGroups.length; i++) {
   const q = quietGroups[i];
   if (k.kind !== q.kind) continue;
+  // Kept for an Undo the caller offers itself.
+  if (p.undo != null) q.undo = p.undo;
   if (--q.left <= 0) {
    quietGroups.splice(i, 1); Q = quietGroups[quietGroups.length - 1] || null;
    if (q.text) toast(q.text);

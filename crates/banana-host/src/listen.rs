@@ -1,6 +1,7 @@
-//! What an add-on with `listen` hears of playback: when an Apple Music or Spotify song starts, pauses, resumes, jumps
-//! and ends. Nothing is ever said about any other song, not even that one played. What counts as a listen is the
-//! add-on's business; the shell decides which add-on may hear it at all.
+//! Song events: when a song starts, pauses, resumes, jumps and ends, as it is really heard. A caller asks for a tracker
+//! with [`Router::listen_to_songs`] and says which songs it may hear of ([`Sources`]); nothing is said about any other
+//! song, not even that one played. Without a caller there is no tracker and nothing is collected. What counts as a
+//! listen is the caller's business.
 
 use crate::Router;
 use banana_core::ids::{EntryId, TrackIdentity};
@@ -12,10 +13,14 @@ const MAX_STEP_MS: u64 = 5_000;
 const STEP_SLACK_MS: u64 = 1_500;
 /// A song whose position stands still this long while it should play is told as paused.
 const STALL_MS: u64 = 10_000;
+/// The most events a tracker keeps for its caller. A caller that stops taking them loses the oldest, never memory.
+pub const MAX_EVENTS: usize = 256;
 
-/// A song as the add-on is told about it.
+/// A song as a caller is told about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListenSong {
+    /// Which song this is and where it plays from, for a caller that must tell sources apart.
+    pub identity: TrackIdentity,
     pub artist: String,
     pub title: String,
     pub album: Option<String>,
@@ -62,15 +67,33 @@ struct Play {
     ends: u64,
     /// Set once the song has really been heard.
     id: Option<u32>,
-    /// Told to the add-on as paused.
+    /// Told to the caller as paused.
     paused: bool,
     /// The last position seen while it should play, and when it last moved.
     at: Option<(u32, u64)>,
     position_ms: u32,
+    /// How much of the song was heard: forward movement at normal speed, without jumps.
+    heard_ms: u64,
 }
 
-#[derive(Debug, Default)]
+/// Which songs a tracker may hear of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sources {
+    /// Apple Music and the Spotify add-on, for listening add-ons.
+    AddOns,
+    /// Every song except the demo songs, for a Banana account.
+    AllButDemo,
+}
+
+/// One tracker, from [`Router::listen_to_songs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListenId(usize);
+
+#[derive(Debug)]
 pub(crate) struct Listen {
+    sources: Sources,
+    /// Passed on in [`ListenEvent::Start`].
+    now_playing: bool,
     play: Option<Play>,
     events: Vec<ListenEvent>,
     plays: u32,
@@ -78,25 +101,68 @@ pub(crate) struct Listen {
     pub(crate) ends: u64,
 }
 
-/// Apple Music and the Spotify add-on only. Apple's own song ids are all digits, which leaves out the demo songs.
-fn heard_by_add_ons(identity: &TrackIdentity) -> bool {
-    match identity {
-        TrackIdentity::Catalog(id) => id.as_str().bytes().all(|byte| byte.is_ascii_digit()),
-        TrackIdentity::LibraryUpload(_) => true,
-        TrackIdentity::Addon(track) => track.source() == "spotify",
-        TrackIdentity::Local(_) | TrackIdentity::SoundCloud(_) => false,
+impl Default for Listen {
+    fn default() -> Self {
+        Self::new(Sources::AddOns)
     }
 }
 
+/// Apple's own song ids are all digits, which leaves out the demo songs (their ids are words).
+fn is_apple_song(id: &str) -> bool {
+    id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+impl Sources {
+    fn hears(self, identity: &TrackIdentity) -> bool {
+        match (self, identity) {
+            (_, TrackIdentity::Catalog(id)) => is_apple_song(id.as_str()),
+            (_, TrackIdentity::LibraryUpload(_)) => true,
+            (Self::AddOns, TrackIdentity::Addon(track)) => track.source() == "spotify",
+            (Self::AddOns, TrackIdentity::Local(_) | TrackIdentity::SoundCloud(_)) => false,
+            (Self::AllButDemo, TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_)) => true,
+            // Local songs of the demo library are made up; the demo never reaches a real Router's library.
+            (Self::AllButDemo, TrackIdentity::Local(_)) => true,
+        }
+    }
+}
+
+/// Adds an event, letting the oldest go past [`MAX_EVENTS`].
+fn push(events: &mut Vec<ListenEvent>, event: ListenEvent) {
+    if events.len() == MAX_EVENTS {
+        events.remove(0);
+    }
+    events.push(event);
+}
+
 impl Listen {
+    pub(crate) fn new(sources: Sources) -> Self {
+        Self {
+            sources,
+            now_playing: false,
+            play: None,
+            events: Vec::new(),
+            plays: 0,
+            ends: 0,
+        }
+    }
+
+    /// The play being heard now and how much of it was heard, once it has started.
+    pub(crate) fn heard_now(&self) -> Option<(u32, u64)> {
+        let play = self.play.as_ref()?;
+        Some((play.id?, play.heard_ms))
+    }
+
     fn end(&mut self) {
         if let Some(play) = self.play.take()
             && let Some(id) = play.id
         {
-            self.events.push(ListenEvent::End {
-                id,
-                position_ms: play.position_ms,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::End {
+                    id,
+                    position_ms: play.position_ms,
+                },
+            );
         }
     }
 
@@ -104,7 +170,7 @@ impl Listen {
     fn step(&mut self, now_ms: u64, current: Option<(&Entry, bool, u32)>, now_playing: bool) {
         let current = current.filter(|(entry, ..)| {
             let track = &entry.track;
-            heard_by_add_ons(&track.identity)
+            self.sources.hears(&track.identity)
                 && !track.title.as_str().is_empty()
                 && !track.artist.as_str().is_empty()
         });
@@ -123,6 +189,7 @@ impl Listen {
                 paused: false,
                 at: None,
                 position_ms,
+                heard_ms: 0,
             });
         }
         let Some(play) = self.play.as_mut() else {
@@ -133,10 +200,13 @@ impl Listen {
                 && !play.paused
             {
                 play.paused = true;
-                self.events.push(ListenEvent::Pause {
-                    id,
-                    position_ms: play.position_ms,
-                });
+                push(
+                    &mut self.events,
+                    ListenEvent::Pause {
+                        id,
+                        position_ms: play.position_ms,
+                    },
+                );
             }
             play.at = None;
             return;
@@ -151,10 +221,13 @@ impl Listen {
                 && now_ms.saturating_sub(moved_at) >= STALL_MS
             {
                 play.paused = true;
-                self.events.push(ListenEvent::Pause {
-                    id,
-                    position_ms: last,
-                });
+                push(
+                    &mut self.events,
+                    ListenEvent::Pause {
+                        id,
+                        position_ms: last,
+                    },
+                );
             }
             return;
         }
@@ -167,49 +240,111 @@ impl Listen {
             if !jumped {
                 self.plays = self.plays.wrapping_add(1);
                 play.id = Some(self.plays);
+                play.heard_ms = u64::from(position_ms - last);
                 let track = &entry.track;
-                self.events.push(ListenEvent::Start {
-                    id: self.plays,
-                    song: ListenSong {
-                        artist: track.artist.as_str().to_owned(),
-                        title: track.title.as_str().to_owned(),
-                        album: (track.album.as_ref())
-                            .map(|album| album.as_str().to_owned())
-                            .filter(|album| !album.is_empty()),
-                        duration_ms: track.duration_ms,
+                push(
+                    &mut self.events,
+                    ListenEvent::Start {
+                        id: self.plays,
+                        song: ListenSong {
+                            identity: track.identity.clone(),
+                            artist: track.artist.as_str().to_owned(),
+                            title: track.title.as_str().to_owned(),
+                            album: (track.album.as_ref())
+                                .map(|album| album.as_str().to_owned())
+                                .filter(|album| !album.is_empty()),
+                            duration_ms: track.duration_ms,
+                        },
+                        position_ms: last,
+                        ago_ms: u64::from(position_ms - last),
+                        now_playing,
                     },
-                    position_ms: last,
-                    ago_ms: u64::from(position_ms - last),
-                    now_playing,
-                });
+                );
             }
             return;
         };
+        if !jumped {
+            play.heard_ms = play.heard_ms.saturating_add(u64::from(position_ms - last));
+        }
         if std::mem::take(&mut play.paused) {
-            self.events.push(ListenEvent::Resume {
-                id,
-                position_ms: last,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::Resume {
+                    id,
+                    position_ms: last,
+                },
+            );
         }
         if jumped {
-            self.events.push(ListenEvent::Seek {
-                id,
-                from_ms: last,
-                position_ms,
-            });
+            push(
+                &mut self.events,
+                ListenEvent::Seek {
+                    id,
+                    from_ms: last,
+                    position_ms,
+                },
+            );
         }
     }
 }
 
 impl Router {
+    /// Starts a tracker for the songs `sources` names, in a stopped tracker's place when there is one. Its events wait
+    /// until [`Router::take_listen_events`], at most [`MAX_EVENTS`] of them: past that the oldest go.
+    pub fn listen_to_songs(&mut self, sources: Sources) -> ListenId {
+        let listen = Some(Listen::new(sources));
+        if let Some(free) = self.listens.iter().position(Option::is_none) {
+            self.listens[free] = listen;
+            return ListenId(free);
+        }
+        self.listens.push(listen);
+        ListenId(self.listens.len() - 1)
+    }
+
+    /// Ends a tracker and drops what it still held. Its id means nothing afterwards.
+    pub fn stop_listening(&mut self, id: ListenId) {
+        if let Some(slot) = self.listens.get_mut(id.0) {
+            *slot = None;
+        }
+    }
+
     /// What happened since the last call, in order.
-    pub fn take_listen_events(&mut self) -> Vec<ListenEvent> {
-        std::mem::take(&mut self.listen.events)
+    pub fn take_listen_events(&mut self, id: ListenId) -> Vec<ListenEvent> {
+        self.listen(id)
+            .map(|listen| std::mem::take(&mut listen.events))
+            .unwrap_or_default()
+    }
+
+    fn listen(&mut self, id: ListenId) -> Option<&mut Listen> {
+        self.listens.get_mut(id.0)?.as_mut()
+    }
+
+    /// The play being heard now on this tracker, and how much of it was heard: forward movement at normal speed,
+    /// without jumps or pauses. `None` before the song has really started.
+    pub fn listen_heard_now(&self, id: ListenId) -> Option<(u32, u64)> {
+        self.listens.get(id.0)?.as_ref()?.heard_now()
+    }
+
+    /// Whether the listener wants the playing song shown as what they are playing now, for [`ListenEvent::Start`].
+    pub fn set_listen_now_playing(&mut self, id: ListenId, on: bool) {
+        if let Some(listen) = self.listen(id) {
+            listen.now_playing = on;
+        }
     }
 
     pub(crate) fn tick_listen(&mut self, now_ms: u64) {
-        let now_playing = self.prefs.lastfm_now_playing;
-        self.listen.step(now_ms, self.session.heard(), now_playing);
+        let heard = self.session.heard();
+        for listen in self.listens.iter_mut().flatten() {
+            let now_playing = listen.now_playing;
+            listen.step(now_ms, heard, now_playing);
+        }
+    }
+
+    /// A song played to its end: the next time through is a new play, also with Repeat one.
+    pub(crate) fn listen_song_ended(&mut self) {
+        for listen in self.listens.iter_mut().flatten() {
+            listen.ends += 1;
+        }
     }
 }
 

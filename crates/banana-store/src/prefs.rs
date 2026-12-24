@@ -58,6 +58,15 @@ pub struct Preferences {
     pub online_lyrics: bool,
     /// Ask GitHub at launch whether a newer Banana is released. On until the user turns it off.
     pub auto_update: bool,
+    /// Whether Banana may show the Spotify account's library (liked songs). Yes or no only. Off in files written before it
+    /// existed, so nobody connected before sees it without pressing Show my Spotify library. Connect turns it on, Disconnect
+    /// off.
+    pub spotify_library: bool,
+    /// Whether Home shows SoundCloud. Yes or no only. Off in files written before it existed, so nobody who had the add-on
+    /// before is asked about without pressing Show SoundCloud on Home. Installing the add-on turns it on, uninstalling off.
+    pub soundcloud_home: bool,
+    /// Whether the button that offers SoundCloud on Home was put away. Uninstalling the add-on brings it back.
+    pub soundcloud_home_hidden: bool,
     /// With the Last.fm add-on: also show a song there while it plays. Off until the user turns it on.
     pub lastfm_now_playing: bool,
     /// The newest version whose notice the user put away.
@@ -104,6 +113,9 @@ impl Default for Preferences {
             discord_card: DiscordCard::default(),
             online_lyrics: true,
             auto_update: true,
+            spotify_library: false,
+            soundcloud_home: false,
+            soundcloud_home_hidden: false,
             lastfm_now_playing: false,
             dismissed_update: None,
             playlist_genres: Vec::new(),
@@ -116,6 +128,15 @@ impl Default for Preferences {
 const MAX_PLAYLIST_GENRES: usize = 512;
 
 impl Preferences {
+    /// The settings that replace a file which is there but cannot be used: the defaults, with online lyrics off. A
+    /// listener who turned the lookups off must not have them back without a word.
+    pub fn reset() -> Self {
+        Self {
+            online_lyrics: false,
+            ..Self::default()
+        }
+    }
+
     pub fn playlist_genre(&self, key: &str) -> Option<&str> {
         self.playlist_genres
             .iter()
@@ -208,29 +229,40 @@ pub enum PrefsWarning {
 }
 
 /// Unknown fields are ignored on load and dropped on save. Oversize or invalid
-/// files load defaults and return the warning. Values are clamped.
+/// files load [`Preferences::reset`] and return the warning. Values are clamped.
 pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
     let defaults = Preferences::default();
+    // The update check asks GitHub, so a file that still says it is off keeps it off. A sign-out of Apple Music that Banana
+    // still owes is kept, and so is what the player last said about a sign-in; without them the sign-out never happens.
+    let reset = |bytes: &[u8]| {
+        let mut prefs = Preferences::reset();
+        if let Ok(saved) = serde_json::from_slice::<serde_json::Value>(bytes) {
+            prefs.auto_update = saved["autoUpdate"] != false;
+            prefs.apple_sign_out_owed = saved["appleSignOutOwed"] == true;
+            prefs.apple_signed_in = saved["appleSignedIn"].as_bool();
+        }
+        (prefs, Some(PrefsWarning::ResetToDefaults))
+    };
     match b.read() {
         Ok(None) => (defaults, None),
         Ok(Some(bytes)) => {
             if bytes.len() > MAX_PREFS_BYTES {
-                return (defaults, Some(PrefsWarning::ResetToDefaults));
+                return reset(&[]);
             }
             match serde_json::from_slice::<Preferences>(&bytes) {
                 Ok(mut prefs) => {
                     if prefs.schema != defaults.schema {
-                        return (defaults, Some(PrefsWarning::ResetToDefaults));
+                        return reset(&bytes);
                     }
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
                     prefs.normalize_playlist_genres();
                     (prefs, None)
                 }
-                Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
+                Err(_) => reset(&bytes),
             }
         }
-        Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
+        Err(_) => reset(&[]),
     }
 }
 

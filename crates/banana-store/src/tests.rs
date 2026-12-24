@@ -67,6 +67,19 @@ fn empty_backend_returns_defaults_without_warning() {
 }
 
 #[test]
+fn a_file_from_before_the_spotify_library_choice_loads_with_it_off() {
+    let mut backend = MemoryPrefsBackend::default();
+    save_prefs(&mut backend, &Preferences::default()).expect("save works");
+    let (loaded, _) = load_prefs(&backend);
+    assert!(!loaded.spotify_library);
+    let text = serde_json::to_string(&Preferences::default()).unwrap();
+    let old = text.replace(",\"spotifyLibrary\":false", "");
+    assert!(!old.contains("spotifyLibrary"));
+    let read: Preferences = serde_json::from_str(&old).unwrap();
+    assert!(!read.spotify_library);
+}
+
+#[test]
 fn save_then_load_round_trips() {
     let mut backend = MemoryPrefsBackend::default();
     let prefs = Preferences {
@@ -97,6 +110,9 @@ fn save_then_load_round_trips() {
         },
         online_lyrics: true,
         auto_update: false,
+        spotify_library: true,
+        soundcloud_home: false,
+        soundcloud_home_hidden: false,
         lastfm_now_playing: true,
         dismissed_update: Some("9.0.0".into()),
         playlist_genres: Vec::new(),
@@ -274,7 +290,7 @@ fn a_file_with_an_unknown_preset_or_mode_falls_back_to_all_defaults() {
         backend.write_atomic(text).unwrap();
         let (loaded, warning) = load_prefs(&backend);
         assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
-        assert_eq!(loaded, Preferences::default());
+        assert_eq!(loaded, Preferences::reset());
     }
 }
 
@@ -351,34 +367,92 @@ fn oversize_invalid_or_future_schema_resets_to_defaults() {
     let oversize = vec![b' '; MAX_PREFS_BYTES + 1];
     backend.write_atomic(&oversize).expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend.write_atomic(b"{ not json").expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend
         .write_atomic(br#"{"schema":2,"volume":10,"muted":true}"#)
         .expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     backend
         .write_atomic(br#"{"schema":1,"volume":"loud"}"#)
         .expect("write works");
     let (prefs, warning) = load_prefs(&backend);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+}
+
+#[test]
+fn a_file_that_cannot_be_used_leaves_online_lyrics_off() {
+    let mut backend = MemoryPrefsBackend::default();
+    assert!(load_prefs(&backend).0.online_lyrics, "on for a first start");
+    backend
+        .write_atomic(br#"{"schema":1,"volume":"0","onlineLyrics":false}"#)
+        .expect("write works");
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+    assert!(!prefs.online_lyrics);
+    assert_eq!(
+        Preferences {
+            online_lyrics: true,
+            ..prefs
+        },
+        Preferences::default(),
+        "only that switch differs"
+    );
+}
+
+#[test]
+fn a_reset_keeps_the_update_check_off_when_the_file_says_so() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend)
+    };
+    // A value this build does not know, and a file from a later schema.
+    for bytes in [
+        br#"{"schema":1,"librarySync":"later","onlineLyrics":true,"autoUpdate":false}"#.as_slice(),
+        br#"{"schema":2,"autoUpdate":false}"#,
+    ] {
+        let (prefs, warning) = load(bytes);
+        assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+        assert!(!prefs.auto_update);
+        assert!(!prefs.online_lyrics, "lyrics stay off after any reset");
+    }
+    let (prefs, _) = load(b"not json");
+    assert!(prefs.auto_update && !prefs.online_lyrics);
+}
+
+#[test]
+fn a_reset_keeps_an_owed_apple_sign_out() {
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(br#"{"schema":1,"volume":"0","appleSignOutOwed":true,"appleSignedIn":true}"#)
+        .expect("write works");
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+    assert!(prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, Some(true));
+    // A file that is not JSON says nothing: the player is asked, as at a first start.
+    backend.write_atomic(b"{ not json").expect("write works");
+    let (prefs, _) = load_prefs(&backend);
+    assert!(!prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, None);
 }
 
 #[test]
 fn read_failure_resets_to_defaults_and_write_failure_propagates() {
     let failing = FailingBackend;
     let (prefs, warning) = load_prefs(&failing);
-    assert_eq!(prefs, Preferences::default());
+    assert_eq!(prefs, Preferences::reset());
     assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
 
     let mut failing = FailingBackend;
@@ -469,6 +543,33 @@ fn file_backend_round_trips_and_a_missing_file_is_none() {
 }
 
 #[test]
+fn a_damaged_settings_file_is_copied_aside_and_stays() {
+    let scratch = Scratch::new("damaged-copy");
+    std::fs::create_dir_all(&scratch.0).expect("make the folder");
+    let backend = FileBackend::new(scratch.file("prefs.json"));
+    assert!(backend.keep_damaged_copy().is_err(), "nothing to copy");
+    std::fs::write(scratch.file("prefs.json"), b"{ first").expect("write");
+    backend.keep_damaged_copy().expect("copied");
+    std::fs::write(scratch.file("prefs.json"), b"{ second").expect("write");
+    backend.keep_damaged_copy().expect("copied again");
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json.damaged")).unwrap(),
+        b"{ second",
+        "one copy, the newest"
+    );
+    assert_eq!(
+        std::fs::read(scratch.file("prefs.json")).unwrap(),
+        b"{ second"
+    );
+    std::fs::write(
+        scratch.file("prefs.json"),
+        vec![b' '; MAX_PREFS_BYTES * 16 + 1],
+    )
+    .expect("write");
+    assert!(backend.keep_damaged_copy().is_err(), "too large");
+}
+
+#[test]
 fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
     let scratch = Scratch::new("playlist-genres");
     let path = scratch.file("prefs.json");
@@ -533,7 +634,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
     );
     assert_eq!(
         load_prefs(&backend),
-        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+        (Preferences::reset(), Some(PrefsWarning::ResetToDefaults))
     );
 
     // Garbage.
@@ -541,7 +642,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
         std::fs::write(&path, garbage).expect("write the file");
         assert_eq!(
             load_prefs(&FileBackend::new(&path)),
-            (Preferences::default(), Some(PrefsWarning::ResetToDefaults)),
+            (Preferences::reset(), Some(PrefsWarning::ResetToDefaults)),
             "{garbage:?}"
         );
     }
@@ -551,7 +652,7 @@ fn file_backend_oversize_and_garbage_files_load_defaults_with_a_warning() {
     std::fs::create_dir_all(&path).expect("make a directory at the path");
     assert_eq!(
         load_prefs(&FileBackend::new(&path)),
-        (Preferences::default(), Some(PrefsWarning::ResetToDefaults))
+        (Preferences::reset(), Some(PrefsWarning::ResetToDefaults))
     );
 }
 

@@ -32,6 +32,7 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::start_watch::{LATE_MESSAGE, StartLog, StartWatch};
     use banana_desktop::{
+        addons::install::{GitHub, Releases},
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
@@ -54,6 +55,7 @@ mod desktop {
         spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
+        theme_gallery,
         themes::{self, InstalledThemes},
         tray::Tray,
         update_check,
@@ -103,6 +105,9 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        /// Listen together's status for its panel.
+        #[cfg(feature = "listen-together")]
+        Listen(String),
         SoundCloud(Vec<PlayerCommand>),
         SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
@@ -243,7 +248,7 @@ mod desktop {
         let dialog = rfd::FileDialog::new()
             .set_title("Choose the Soloist zip")
             .set_parent(window)
-            .add_filter("Soloist (zip or exe)", &["zip", "exe"]);
+            .add_filter("Soloist zip", &["zip"]);
         match std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads")) {
             Some(downloads) if downloads.is_dir() => dialog.set_directory(downloads),
             _ => dialog,
@@ -387,7 +392,7 @@ mod desktop {
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
-            let webview = WebViewBuilder::new_with_web_context(&mut self.context)
+            let builder = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
                 .with_incognito(true)
                 .with_devtools(false)
@@ -463,7 +468,11 @@ mod desktop {
                         );
                     }
                 })
-                .with_initialization_script(BRIDGE_INIT_SCRIPT)
+                .with_initialization_script(BRIDGE_INIT_SCRIPT);
+            // Listen together's panel, only in builds with the feature.
+            #[cfg(feature = "listen-together")]
+            let builder = builder.with_initialization_script(banana_desktop::listen::PANEL_SCRIPT);
+            let webview = builder
                 .with_on_page_load_handler(move |event, url| {
                     if is_ui_page(&url) {
                         let _ = proxy.send_event(UserEvent::PageLoad {
@@ -514,6 +523,16 @@ mod desktop {
             }
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
+            }
+            // The Christmas theme brings its own icon for the title bar, the taskbar button and the tray.
+            app_icon::apply(&self.window, self.window.scale_factor(), frame);
+            if let Some(mini) = self.modes.mini() {
+                app_icon::apply(mini, mini.scale_factor(), frame);
+            }
+            if let Some(tray) = self.tray.as_mut()
+                && let Err(error) = tray.set_christmas(frame == Frame::Christmas)
+            {
+                log(&format!("tray icon failed: {error}"));
             }
         }
 
@@ -717,6 +736,22 @@ mod desktop {
     }
 
     /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
+    /// Where the theme gallery's list comes from, or `None` while the gallery is off. A test build can point it at a
+    /// stand-in server on this PC with `BANANA_TEST_THEME_GALLERY=http://127.0.0.1:<port>`.
+    fn gallery_source(diag: &DiagLog) -> Option<Arc<dyn Releases>> {
+        #[cfg(feature = "cdp-test")]
+        if let Some(stand_in) = std::env::var("BANANA_TEST_THEME_GALLERY")
+            .ok()
+            .and_then(|base| theme_gallery::StandIn::new(&base))
+        {
+            return Some(Arc::new(stand_in));
+        }
+        theme_gallery::PUBLIC.then(|| {
+            let github = GitHub::with_timeout(Duration::from_secs(30)).logging_to(diag.clone());
+            Arc::new(github) as Arc<dyn Releases>
+        })
+    }
+
     fn open_soundcloud(
         id: u32,
         target: &EventLoopWindowTarget<UserEvent>,
@@ -850,6 +885,10 @@ mod desktop {
         let (prefs, prefs_warning) = load_prefs(&prefs_store);
         if prefs_warning.is_some() {
             log("settings reset to defaults");
+            // A copy stays for anyone who wants to look, before the next change saves the defaults over it.
+            if prefs_store.keep_damaged_copy().is_err() {
+                log("settings copy not kept");
+            }
         }
         // The saved music folders and the scan cache load now too; the core
         // thread installs the cached library and starts a background rescan.
@@ -914,7 +953,7 @@ mod desktop {
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, Frame::Dark);
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(&window, window.scale_factor(), Frame::Dark);
 
         let taskbar = attach_taskbar(&window, &proxy, false);
 
@@ -938,6 +977,8 @@ mod desktop {
                 core_proxy
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        #[cfg(feature = "listen-together")]
+                        CoreEvent::Listen(status) => UserEvent::Listen(status),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
                         CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
@@ -968,6 +1009,8 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
+        // Told once the page has loaded: replies before that are dropped.
+        let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
@@ -979,12 +1022,31 @@ mod desktop {
                 .logging_to(diag.clone()),
         ));
 
+        // The theme gallery, while it is switched on. It asks for nothing until the listener opens it.
+        let gallery = gallery_source(&diag);
+        let gallery_on = gallery.is_some();
+        if let Some(releases) = gallery {
+            let _ = core.enable_theme_gallery(releases);
+        }
+
         // Sent before the page exists, so its first document finds the file ready.
         let (listener, listener_start) = ListenerData::open(&app_dir);
         if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
             log(&format!("listener data start={listener_start:?}"));
         }
         let saved = listener.page();
+        // Christmas saved as the theme: its frame and icons from the start, so the yellow icon never shows first. The
+        // window is still hidden here.
+        let start_frame = if listener.starts_in_christmas() {
+            Frame::Christmas
+        } else {
+            Frame::Dark
+        };
+        if start_frame == Frame::Christmas {
+            window_chrome::apply(&window, start_frame);
+            window.set_background_color(Some(window_chrome::for_theme(start_frame).background));
+            app_icon::apply(&window, window.scale_factor(), start_frame);
+        }
         let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
         start.step("media controls");
@@ -1017,9 +1079,12 @@ mod desktop {
         start.step("tray");
         // Built once, on this thread: the tray handler slot accepts one registration.
         let tray_proxy = proxy.clone();
-        let tray = match Tray::new(move |action| {
-            let _ = tray_proxy.send_event(UserEvent::Tray(action));
-        }) {
+        let tray = match Tray::new(
+            move |action| {
+                let _ = tray_proxy.send_event(UserEvent::Tray(action));
+            },
+            start_frame == Frame::Christmas,
+        ) {
             Ok(tray) => Some(tray),
             Err(_) => {
                 log("tray unavailable");
@@ -1052,8 +1117,8 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             saved,
-            themes: InstalledThemes::new(&themes::read(&app_dir)),
-            frame: Frame::Dark,
+            themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
+            frame: start_frame,
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1185,6 +1250,14 @@ mod desktop {
                         view.deliver(messages);
                     }
                 }
+                #[cfg(feature = "listen-together")]
+                Event::UserEvent(UserEvent::Listen(status)) => {
+                    if ready && let Some(webview) = &view.webview {
+                        let script =
+                            format!("window.__bananaListen && window.__bananaListen({status})");
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    }
+                }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
                     let (toolbar, controls) = if mini {
                         (&view.mini_taskbar, &mut view.mini_taskbar_controls)
@@ -1302,6 +1375,9 @@ mod desktop {
                     ready = finished;
                     if ready {
                         drop(start_watch.take());
+                        if std::mem::take(&mut settings_reset) {
+                            let _ = view.core.send(CoreMsg::SettingsReset);
+                        }
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(
                                 &diag,
@@ -1506,7 +1582,7 @@ mod desktop {
                         },
                     ..
                 } if window_id == view.active_window().id() => {
-                    app_icon::apply(view.active_window(), scale_factor);
+                    app_icon::apply(view.active_window(), scale_factor, view.frame);
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {

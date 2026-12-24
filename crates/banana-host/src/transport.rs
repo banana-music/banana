@@ -73,7 +73,9 @@ pub(super) fn write_message(
         | Outbound::Settings(_)
         | Outbound::PlaylistGenre { .. }
         | Outbound::Themes(_)
+        | Outbound::ThemeGallery(_)
         | Outbound::SettingsSaveFailed
+        | Outbound::SettingsReset
         | Outbound::FolderRefused { .. }
         | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
@@ -116,6 +118,7 @@ pub(super) fn write_message(
         | Outbound::ProviderArtistTracks { .. }
         | Outbound::ProviderRelated { .. }
         | Outbound::ProviderLibrary { .. }
+        | Outbound::ProviderHome { .. }
         | Outbound::Error { .. } => UI,
     };
     let frame = banana_ipc::encode(message).map_err(|_| TransportError::Protocol)?;

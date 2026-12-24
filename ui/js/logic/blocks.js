@@ -6,13 +6,13 @@
    Keys: l: local song id, a: Apple catalog id, s: SoundCloud link, t: artist and title, p: Apple artist id, n: artist name. */
 
 import {guestCredit} from './artistCredits.js';
+import {LOCAL_ID} from './clean.js';
 
 export const BLOCK_MAX = 500;
 const DAY = 86400000;
 export const BLOCK_LENGTHS = {'1w': 7 * DAY, '1m': 30 * DAY, '3m': 91 * DAY, forever: 0};
 /* With "similar songs" on, one in this many of them is still picked. */
 export const SIMILAR_KEEP = 4;
-const LOCAL_ID = /^l\.[0-9a-f]{16}$/;
 const FEATURING = /(?:\s+|\s*[([]\s*)(?:feat\.?|ft\.?|featuring)\s+(\S.*?)[)\]]?$/iu;
 const GUEST_SPLIT = /\s*(?:,|&|\band\b)\s*/iu;
 const norm = v => typeof v === 'string' ? v.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase() : '';

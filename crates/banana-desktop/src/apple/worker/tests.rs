@@ -180,6 +180,8 @@ struct Answers {
     browse_total: Option<u32>,
     /// A count read of the Road trip playlist fixture also returns two music videos after its three songs.
     browse_playlist_videos: bool,
+    /// Adds two library playlists that share a name.
+    browse_twins: bool,
     /// When nonzero, the recommendations fixture returns this many shelves of ten nested playlists each.
     browse_shelves: usize,
     /// The shelves the first recommendations page answers with, when a test sets them.
@@ -1095,6 +1097,18 @@ fn req(view: AppleBrowseView) -> AppleBrowseRequest {
 
 fn browse_msg(id: u32, request: AppleBrowseRequest) -> WorkerMsg {
     WorkerMsg::Requests(vec![AppleRequest::Browse { id, request }])
+}
+
+/// Opens more lists than the worker keeps, so every list read before is gone.
+fn browse_past_the_cache(rig: &mut Rig, first_id: u32) {
+    for n in 0..=MAX_BROWSE_COLLECTIONS as u32 {
+        let search = AppleBrowseRequest {
+            query: Some(format!("words {first_id} {n}")),
+            ..req(AppleBrowseView::Search)
+        };
+        let out = rig.browse(first_id + n, search);
+        assert!(page_for(&out, first_id + n).is_some(), "{out:?}");
+    }
 }
 
 /// Signs in and returns the new browse account generation from the `BrowseState` the worker emits after the

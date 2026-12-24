@@ -329,8 +329,10 @@ function patchNP() {
 }
 export function markPlaying() {
  const id = S.cur && S.cur.song;
- // A SoundCloud song has an id of its own for every queue entry, so a search or Liked songs row knows it by its link.
- const link = scTrackLink(song(id)), ids = link ? [id, 'sc.search.' + link, 'scLike:' + link] : [id];
+ // A SoundCloud song has an id of its own for every queue entry, so a row of a list knows it by its link.
+ const link = scTrackLink(song(id)), ids = link ? [id, 'sc.search.' + link, 'sc.browse.' + link, 'scLike:' + link] : [id];
+ // A row that lists the song under the id it had before Apple moved it plays too.
+ if (S.cur && S.cur.was) ids.push(S.cur.was);
  // A merged search row lists every version it stands for, and counts as playing when any of them plays.
  $$('[data-song]').forEach(el => { const on = !!id && (ids.includes(el.dataset.song) || (el.dataset.versions || '').split(' ').some(v => ids.includes(v))); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song

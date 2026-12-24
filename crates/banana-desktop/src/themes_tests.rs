@@ -148,6 +148,26 @@ fn blackout_passes_the_rules_for_every_theme() {
     assert!(!is_id("banana:blackout"));
 }
 
+/// Christmas is part of the page too, and passes the same rules.
+#[test]
+fn christmas_passes_the_rules_for_every_theme() {
+    let file = repo("ui/js/logic/christmas.js");
+    let body = file.split_once("CHRISTMAS_FILE = ").unwrap().1;
+    let body = body.split_once("\n};").unwrap().0.to_owned() + "}";
+    let theme = parse(body.as_bytes(), "christmas").unwrap();
+    assert_eq!(
+        (theme.name.as_str(), theme.base),
+        ("Christmas", ThemeBase::Dark)
+    );
+    let own: ThemeFile = serde_json::from_str(&body).unwrap();
+    for (name, value) in &own.colors {
+        assert_eq!(value.as_str(), Some(theme.colors[name.as_str()].as_str()));
+    }
+    // The window frame is painted with the page's background before the page loads.
+    assert_eq!(theme.colors["--bg"], "#0b1524");
+    assert!(!is_id("banana:christmas"));
+}
+
 #[test]
 fn colors_are_plain_hex_and_come_out_in_one_form() {
     let colors =
@@ -389,12 +409,13 @@ fn the_module_is_one_string_and_only_for_its_address() {
         }],
         ..ThemeList::default()
     };
-    let page = InstalledThemes::new(&list);
+    let page = InstalledThemes::new(&list, false);
     let (status, _, body) = page.serve("GET", INSTALLED_URL).unwrap();
     assert_eq!(status, 200);
     assert_eq!(
         std::str::from_utf8(&body).unwrap(),
         r#"export const THEMES = JSON.parse("{\"themes\":[],\"refused\":[{\"folder\":\"a\\\"b\",\"problem\":\"badId\"}],\"more\":false}");
+export const GALLERY = false;
 "#
     );
     assert!(page.serve("POST", INSTALLED_URL).is_none());

@@ -203,6 +203,12 @@ pub enum HostMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
     },
+    /// One shelf of Banana's Home. Only for an add-on whose `hello` listed `home`. The account shelves are asked for only
+    /// while its account is signed in.
+    Home {
+        id: u32,
+        shelf: HomeShelf,
+    },
     Account {
         id: u32,
         action: AccountAction,
@@ -281,6 +287,41 @@ pub enum AccountAction {
     SignOut,
 }
 
+/// The rows of playlists a `picks` shelf holds, and the playlists in one.
+pub const MAX_HOME_ROWS: usize = 3;
+pub const MAX_HOME_PICKS: usize = 20;
+
+/// A shelf of Home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeShelf {
+    /// The service's trending songs. No account.
+    Trending,
+    /// The playlists the service picks for everyone. No account.
+    Picks,
+    /// The songs the account played lately.
+    Recent,
+    /// New songs from the artists the account follows.
+    Feed,
+    /// Songs the service picks for the account.
+    ForYou,
+}
+
+impl HomeShelf {
+    /// True for a shelf made from what the service keeps about the account.
+    pub fn needs_account(self) -> bool {
+        matches!(self, Self::Recent | Self::Feed | Self::ForYou)
+    }
+}
+
+/// A row of playlists under the service's own title.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddonHomeRow {
+    pub title: String,
+    pub collections: Vec<AddonCollectionSummary>,
+}
+
 /// A list of the signed-in account's own library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,6 +397,14 @@ pub enum AddonMessage {
         next: Option<String>,
         #[serde(default)]
         incomplete: bool,
+    },
+    /// A shelf of Home: `picks` fills `rows`, every other shelf `tracks`. An empty shelf has neither.
+    Home {
+        id: u32,
+        #[serde(default)]
+        tracks: Vec<AddonTrack>,
+        #[serde(default)]
+        rows: Vec<AddonHomeRow>,
     },
     Account {
         id: u32,
@@ -505,6 +554,16 @@ impl AddonMessage {
                     && credits_fit(tracks, collections)
                     && next.as_deref().is_none_or(is_cursor)
             }
+            Self::Home { tracks, rows, .. } => {
+                tracks.len() <= MAX_TRACKS
+                    && credits_fit(tracks, &[])
+                    && rows.len() <= MAX_HOME_ROWS
+                    && rows.iter().all(|row| {
+                        row.collections.len() <= MAX_HOME_PICKS
+                            && guests(&row.collections) == 0
+                            && credits_fit(&[], &row.collections)
+                    })
+            }
             Self::Account {
                 signed_in,
                 display,
@@ -550,6 +609,7 @@ impl AddonMessage {
             | Self::Collection { id, .. }
             | Self::ArtistTracks { id, .. }
             | Self::Library { id, .. }
+            | Self::Home { id, .. }
             | Self::Account { id, .. }
             | Self::Error { id, .. } => Some(*id),
         }

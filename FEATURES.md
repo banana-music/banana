@@ -5,7 +5,9 @@
 - Choose a service icon beside an artist in search results to open their page there.
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
-- Jump back into music you played recently from Home.
+- Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.
+- See each music service's shelves on Home under its own logo, the one chosen under Play songs from first. Jump back in sits above them when it holds songs from a service.
+- Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
 - Open Search with Ctrl+K or /.
 - Pick a preferred service in Settings under Accounts for songs available from several sources.
@@ -106,6 +108,7 @@
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Keep seeing which row plays when Apple Music republishes a song you play from Library or a playlist, with the same heart there as in the player bar.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Open an artist from the picture and name above a More from shelf on Apple Music Home.
@@ -131,7 +134,8 @@
 - Browse an artist's top tracks, albums, singles, EPs and playlists without signing in.
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
-- Play or shuffle tracks from an artist page, album or playlist.
+- Get SoundCloud shelves on Home: trending songs and SoundCloud's picks, and your own songs, playlists and artists when signed in. A song you click plays on through its row.
+- Play or shuffle tracks from an artist page, album or playlist. A song you click plays on through its list.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
 - View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
@@ -146,6 +150,9 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Connect your Spotify Premium account in Settings under Accounts. Spotify's sign-in page opens in your browser. Then choose Spotify under Play songs from.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
+- See your Spotify liked songs in Liked songs, newest first, and play or shuffle them. Needs an add-on release that reads them.
+- See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle it. Needs an add-on release that reads them.
+- Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist
 For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key.
@@ -159,14 +166,16 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
+- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray. It stays off until you pick it.
 - Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
+- Get more color themes from the theme gallery in Settings under Appearance: see a small picture of each, then install, update or remove it.
 - Hide or show the Now playing panel in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.
@@ -180,7 +189,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub once at launch, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.

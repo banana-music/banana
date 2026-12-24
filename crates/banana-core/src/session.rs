@@ -280,6 +280,10 @@ pub struct EntryView {
     /// current Apple item's view.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub art_url: Option<String>,
+    /// The id the song had when it was queued, when Apple has since given it another one. The page shows the row that
+    /// still lists the old id as the one that plays.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub moved_from: Option<TrackIdentity>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +506,9 @@ impl Changes {
     }
 }
 
+/// How many entries keep the id their song had before Apple moved it.
+const MOVED_FROM_CAP: usize = 512;
+
 #[derive(Debug, Default)]
 pub struct Session {
     config: SessionConfig,
@@ -557,6 +564,9 @@ pub struct Session {
     run_tail: Option<EntryId>,
     /// The Apple songs of an expired sign-in. While this is set no Apple song can be added.
     apple_aside: Option<apple::AppleSongs>,
+    /// The id each entry had when it was queued, for the entries whose song Apple moved to another id. At most
+    /// [`MOVED_FROM_CAP`], the newest entries.
+    moved_from: BTreeMap<EntryId, TrackIdentity>,
 }
 
 impl Session {
@@ -908,6 +918,7 @@ impl Session {
             entry: entry.clone(),
             availability: self.availability(entry),
             art_url: None,
+            moved_from: self.moved_from.get(&entry.id).cloned(),
         };
         let list = |entries: &[Entry]| match with_queue {
             true => entries.iter().map(view).collect(),
@@ -2431,13 +2442,24 @@ impl Session {
             self.slot_status.remove(id);
             self.queue.passed.remove(id);
         }
-        self.history.edit(|played| {
+        let played_moved = self.history.edit(|played| {
+            let mut ids = Vec::new();
             for entry in played {
                 if entry.track.identity == *from {
                     entry.track.identity = to.clone();
+                    ids.push(entry.id);
                 }
             }
+            ids
         });
+        // The first id is the one the page's rows list, also when Apple moves the song a second time.
+        for id in moved.iter().chain(&played_moved) {
+            self.moved_from.entry(*id).or_insert_with(|| from.clone());
+        }
+        // Entries that left keep theirs, so an Undo that brings them back finds it. The oldest go past the limit.
+        while self.moved_from.len() > MOVED_FROM_CAP {
+            self.moved_from.pop_first();
+        }
         for entry in &mut self.round.songs {
             if entry.track.identity == *from {
                 entry.track.identity = to.clone();
