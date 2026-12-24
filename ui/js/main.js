@@ -17,6 +17,7 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {lookForThemes} from './themes.js';
+import {installTheme, openGallery, removeTheme} from './themeGallery.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
@@ -246,6 +247,9 @@ document.addEventListener('click', e => {
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
+  case 'themeGallery': openGallery(); break;
+  case 'installTheme': installTheme(b.dataset.gid); break;
+  case 'removeTheme': removeTheme(b.dataset.gid); break;
   case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
   case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;

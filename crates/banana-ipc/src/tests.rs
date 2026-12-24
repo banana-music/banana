@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -638,6 +638,25 @@ fn bridge_shell_frames_have_shell_sender_and_exact_payloads() {
 }
 
 #[test]
+fn a_gallery_theme_is_named_by_a_plain_id() {
+    for op in ["installTheme", "removeTheme"] {
+        let bytes = input(&envelope("ui", op, json!({"id":"harbor-2"})));
+        assert!(matches!(
+            decode(&bytes, Sender::Ui).unwrap().1,
+            Inbound::InstallTheme { id } | Inbound::RemoveTheme { id } if id == "harbor-2"
+        ));
+        for id in ["", "..", "a/b", "a\\b", "Sea", &"a".repeat(41)] {
+            let bytes = input(&envelope("ui", op, json!({ "id": id })));
+            assert_eq!(
+                decode(&bytes, Sender::Ui).unwrap_err(),
+                IpcError::Bounds,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
 fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
     for (op, payload) in [
         ("addFolder", json!({})),
@@ -782,6 +801,9 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Rescan,
         OpName::ClearArtCache,
         OpName::RequestThemes,
+        OpName::RequestThemeGallery,
+        OpName::InstallTheme,
+        OpName::RemoveTheme,
         OpName::AppleSignIn,
         OpName::AppleSignOut,
         OpName::AppleRetry,

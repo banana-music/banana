@@ -39,6 +39,14 @@ mod stream_fade;
 mod update;
 mod web_output;
 pub use addons::AddonRequest;
+
+/// Something the page asked of the theme gallery. The desktop does it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GalleryAsk {
+    Open,
+    Install(String),
+    Remove(String),
+}
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -127,6 +135,8 @@ pub struct Router {
     sleep_at: Option<u64>,
     /// The page asked for the color themes; the shell reads the folder.
     themes_asked: bool,
+    /// What the page asked of the theme gallery, in order, for the shell.
+    gallery_asked: Vec<GalleryAsk>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
     soundcloud: soundcloud::SoundCloud,
     apple: apple::Apple,
@@ -248,6 +258,7 @@ impl Router {
             watching_levels: false,
             sleep_at: None,
             themes_asked: false,
+            gallery_asked: Vec::new(),
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
             apple: apple::Apple::default(),
@@ -588,6 +599,16 @@ impl Router {
     /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
     pub fn take_themes_request(&mut self) -> bool {
         std::mem::take(&mut self.themes_asked)
+    }
+
+    /// What the page asked of the theme gallery since the last call.
+    pub fn take_gallery_asks(&mut self) -> Vec<GalleryAsk> {
+        std::mem::take(&mut self.gallery_asked)
+    }
+
+    fn ask_gallery(&mut self, ask: GalleryAsk) -> Vec<Outbound> {
+        self.gallery_asked.push(ask);
+        Vec::new()
     }
 
     /// The authoritative settings the page renders. Both modes persist the two
@@ -1159,6 +1180,9 @@ impl Router {
                 self.themes_asked = true;
                 return Vec::new();
             }
+            Inbound::RequestThemeGallery => return self.ask_gallery(GalleryAsk::Open),
+            Inbound::InstallTheme { id } => return self.ask_gallery(GalleryAsk::Install(id)),
+            Inbound::RemoveTheme { id } => return self.ask_gallery(GalleryAsk::Remove(id)),
             Inbound::SleepAt { at } => {
                 self.sleep_at = at;
                 return Vec::new();
