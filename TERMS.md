@@ -1,6 +1,6 @@
 # Banana Terms of Service
 
-Last updated: December 23, 2026
+Last updated: December 24, 2026
 
 Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
@@ -54,7 +54,7 @@ These terms are governed by the laws of Brazil. If you live elsewhere, you also 
 
 ## Changes to Banana and these terms
 
-Banana is early software, so the app and these terms may change. Material changes to these terms will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+Banana is early software, so the app and these terms may change. Material changes to the terms for what Banana already does will be posted in this repository at least 30 days before they take effect. Terms for a new optional feature that does nothing until you set it up are added to this file on the day it comes out, with a new date at the top and a note in the release notes. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
 
 ## Contact
 
