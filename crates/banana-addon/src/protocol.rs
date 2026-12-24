@@ -34,7 +34,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `releaseDate`: `releaseDate` on a collection summary and a collection.
 /// - `trackDates`: `releaseDate` and `uploadDate` on a track.
 /// - `appearsOn`: `appearsOn` on a collection summary of an `artist` answer.
-pub const FEATURES: &str = "artists releaseDate trackDates appearsOn";
+/// - `playbackReason`: `reason` on a `failed` `playback` event.
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -382,6 +383,9 @@ pub enum AddonMessage {
         position_ms: u32,
         #[serde(default)]
         duration_ms: Option<u32>,
+        /// Why a `failed` play failed. Needs `playbackReason` in [`FEATURES`].
+        #[serde(default)]
+        reason: Option<FailReason>,
     },
     /// Only from an add-on with `listen`, and not an answer: the service no longer takes the sign-in, so the listener
     /// has to connect again.
@@ -401,6 +405,17 @@ pub enum PlaybackState {
     Paused,
     Ended,
     Failed,
+}
+
+/// Why a play failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailReason {
+    /// The service refused the key of the song: it refuses this account, not just this song.
+    KeyRefused,
+    /// A reason this Banana does not know. Read as no reason, so a later add-on does not stop this Banana.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

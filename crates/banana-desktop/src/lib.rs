@@ -32,6 +32,7 @@ pub mod roots;
 pub mod shell;
 #[cfg(windows)]
 pub mod signin_window;
+pub mod soloist;
 pub mod soundcloud;
 #[cfg(windows)]
 pub mod soundcloud_signin;

@@ -16,7 +16,7 @@ import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch} from '../addons.js';
+import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, stoppedSearchAddon} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {purgeLeftSongs} from '../browse/collections.js';
@@ -790,10 +790,15 @@ function localGenreHtml() {
    the connected account. Picking one of them says so instead of looking like a search that found nothing. */
 function noSearchYet(id) {
  if (canProviderSearch(id)) return '';
+ if (stoppedSearchAddon(id)) return 'The ' + sourceName(id) + ' add-on stopped. ';
  if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
  if (id === 'apple' && appleStarting()) return 'Apple Music is still starting. ';
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
+}
+function restartButton(id) {
+ const addon = stoppedSearchAddon(id);
+ return addon ? '<p><button class="btn ghost" data-act="turnOnAddon" data-addon="' + esc(addon.id) + '">Restart</button></p>' : '';
 }
 /* A typed album:, genre: or year: filter leaves out every add-on song that does not say. A song has a year only when its add-on
    sent a day for it (see logic/trackDates.js). */
@@ -836,7 +841,7 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
   return [['artists',r.artists], ['playlists',[...r.yours,...r.others]], ['albums',r.albums]].sort((a, b) => late(a) - late(b));
  }
  let body;
- if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No matching line was found. Try typing more of the line.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'}</div>`;
+ if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No matching line was found. Try typing more of the line.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'+restartButton(filter)}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + cardSections().map(([t, items]) => section(t, items)).join('');
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);

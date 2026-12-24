@@ -68,7 +68,7 @@ export function trackTable(ids, ctx, opts = {}) {
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
    '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
-   '<td class="tm">' + fmt(s.durationMs) + '</td><td class="lk">' + acts + '</td></tr>';
+   '<td class="tm">' + (s.durationMs ? fmt(s.durationMs) : '') + '</td><td class="lk">' + acts + '</td></tr>';
  };
  const range = (from, to) => visibleIds.slice(from, to).map((id, k) => rowHtml(id, from + k)).join('');
  const drawn = drawnCount(key, visibleIds.length);
@@ -125,7 +125,7 @@ export function setTint(color, mode) {
 }
 export function listPage(title, ids, ctxKey, src, emptyText) {
  setTint(null);
- const meta = plural(ids.length, 'song', 'songs') + (ids.length ? ' · ' + fmtTotal(totalMs(ids)) : '');
+ const total = totalMs(ids), meta = plural(ids.length, 'song', 'songs') + (total ? ' · ' + fmtTotal(total) : '');
  return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
   (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title, counted: true}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
 }

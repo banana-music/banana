@@ -1048,7 +1048,11 @@ mod desktop {
             )
             .with_covers(Covers::new(addon_art))
             .trusting_test_copies(cfg!(feature = "cdp-test"))
-            .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix))),
+            .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix)))
+            .with_spotify_route(banana_desktop::soloist::SpotifyRoute::new(
+                &app_dir,
+                Box::new(banana_desktop::soloist::JobLauncher),
+            )),
         ));
         let status = event_loop.run_return(|event, target, control_flow| {
             *control_flow = ControlFlow::WaitUntil(next_probe);
@@ -1409,24 +1413,14 @@ mod desktop {
                             if let Some(cleanup) = spotify_cleanup.take() {
                                 let _ = cleanup.join();
                             }
-                            match spotify_signin::SignInWindow::open(
-                                target,
-                                &app_dir,
-                                &info.url,
-                                info.code.as_deref(),
-                            ) {
-                                Ok(opened) => sign_in_window = Some(opened),
-                                Err(error) => {
-                                    // The window could not open: fall back to the system browser with the same waiting
-                                    // address, the same path Open link used. A refused address is never auto-opened.
-                                    let _ = spotify_signin::clear_profile_dir(&app_dir);
-                                    log(&format!(
-                                        "spotify sign-in window unavailable reason={error:?}"
-                                    ));
-                                    if spotify_signin::opens_in_browser_on_failure(error) {
-                                        open_sign_in(&info.url, &mut last_link);
-                                    }
-                                }
+                            // Spotify's login failed with "Something went wrong." in Banana's own window, while
+                            // the same page works in a normal browser. So the waiting address opens in the system
+                            // browser, the same path Open link uses, and Settings shows the address and code. Only an
+                            // HTTPS Spotify address is opened on its own.
+                            if spotify_signin::allowed_navigation(&info.url) {
+                                open_sign_in(&info.url, &mut last_link);
+                            } else {
+                                log("spotify sign-in address refused");
                             }
                         }
                         Some(_) => {}

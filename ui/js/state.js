@@ -214,6 +214,18 @@ export function ensureScLikeSongs() {
   if (!Lib.songs.has(id)) Lib.songs.set(id, {id, title: rec.title, artistName: rec.artist, albumName: '', durationMs: rec.durationMs, identity: {soundCloud: link}, transient: true, sc: {link, sound: null}});
  }
 }
+/* A like made before the host knew the song's length is kept with 0. The first length known for its link corrects it. */
+export function learnScLength(link, ms) {
+ const rec = Object.hasOwn(store.scLikes, link) ? store.scLikes[link] : null;
+ if (!rec || rec.durationMs || !(ms > 0)) return false;
+ rec.durationMs = Math.min(Math.round(ms), 86400000);
+ const s = Lib.songs.get(scLikeId(link));
+ if (s) s.durationMs = rec.durationMs;
+ save();
+ return true;
+}
+/* The length another record of the page already holds for the same link, or 0. */
+export const heldScLength = link => [...Lib.songs.values()].find(s => s.sc && s.durationMs > 0 && scTrackLink(s) === link)?.durationMs || 0;
 export function scLikedIds() {
  ensureScLikeSongs();
  return Object.keys(store.scLikes).map(scLikeId);

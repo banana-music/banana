@@ -14,6 +14,13 @@ mod activation;
 pub mod audio_sessions;
 mod browser;
 #[cfg(windows)]
+pub mod code_signature;
+#[cfg(not(windows))]
+#[path = "code_signature_stub.rs"]
+pub mod code_signature;
+#[cfg(all(test, windows))]
+mod code_signature_tests;
+#[cfg(windows)]
 mod credential;
 #[cfg(windows)]
 pub use credential::playlist_genre_key;

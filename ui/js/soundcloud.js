@@ -5,7 +5,7 @@ import {cancelAutoplay} from './radio.js';
 import {cancelStation} from './appleStation.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
-import {Lib, S, scTrackLink, song} from './state.js';
+import {Lib, S, learnScLength, scTrackLink, song} from './state.js';
 import {esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
 import {toast} from './ui/toast.js';
@@ -385,6 +385,8 @@ export function scSong(e, art) {
  const s = Lib.songs.get(id) || {id, transient: true};
  Object.assign(s, {title: String(tr.title ?? ''), artistName: String(tr.artist ?? ''), albumName: String(tr.album ?? ''), durationMs: Number.isFinite(ms) && ms > 0 ? Math.min(Math.round(ms), 604800000) : 0, identity: {soundCloud: link}, art: coverFor(s, artPath(o.thumbnailUrl) || artPath(art)), sc: {link, sound: scLink(o.soundUrl)}});
  Lib.songs.set(id, s);
+ // The host learns the length when the song plays. A liked row that lacks it takes it, once the message is applied.
+ if (learnScLength(link, s.durationMs)) queueMicrotask(() => { if (route.name === 'liked') renderView({keepFocus: true}); });
  return id;
 }
 export const isSc = id => !!(song(id) && song(id).sc);
