@@ -626,6 +626,28 @@ function menuItems(id) {
  return menu._items.map(item => item.id);
 }
 
+test('a row says Loading until the host sends its list, and Removing while an add-on goes', () => {
+ resetAddons();
+ for (const id of [SC, SP]) {
+  const row = rowOf(sectionHtml('accounts'), id);
+  assert.equal(statusOf(row), 'Loading...');
+ }
+ onAddons({addons: [soundcloud(), spotify({state: 'available'})]});
+ assert.equal(statusOf(rowOf(sectionHtml('accounts'), SP)), 'Not installed');
+ assert.equal(requestUninstallAddon(SC), true);
+ assert.equal(confirmUninstallAddon(SC), true);
+ const going = rowOf(sectionHtml('accounts'), SC);
+ assert.equal(statusOf(going), 'Removing...');
+ assert.deepEqual(buttons(going), []);
+ assert.deepEqual(menuItems(SC), []);
+ // One that could not be removed is back with its reason.
+ onAddons({addons: [soundcloud({state: 'off', problem: 'notRemoved'})]});
+ const kept = rowOf(sectionHtml('accounts'), SC);
+ assert.equal(statusOf(kept), 'Off');
+ assert.match(kept, /Couldn&#39;t remove it\. Try again\./);
+ resetAddons();
+});
+
 test('focus follows the row: installing holds it on the row, then it returns to the next control', () => {
  resetAddons();
  const prevQs = globalThis.document.querySelector;
