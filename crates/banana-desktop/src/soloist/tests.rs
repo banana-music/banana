@@ -644,7 +644,7 @@ fn a_login_that_comes_after_the_connection_is_waited_for() {
 fn a_session_that_is_gone_asks_for_pairing_again_after_two_starts() {
     let setup = setup("logged-out");
     let mut soloist = paired(&setup);
-    let mut starts_without_a_login = |soloist: &mut Soloist| {
+    let starts_without_a_login = |soloist: &mut Soloist| {
         let fake = fake_soloist(false);
         let start = Instant::now();
         soloist.start(start).unwrap();
