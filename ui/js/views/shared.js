@@ -123,12 +123,15 @@ export function setTint(color, mode) {
  const a = (light ? .26 : .45) * (mode === 'glow' ? .7 : 1);
  t.style.background = 'radial-gradient(54% 46% at 21% 0%,' + rgba(rgb, a) + ',' + rgba(rgb, 0) + ' 100%)';
 }
-export function listPage(title, ids, ctxKey, src, emptyText) {
+/* `emptyButton` is HTML for a button under the empty text. */
+export function listPage(title, ids, ctxKey, src, emptyText, emptyButton = '') {
  setTint(null);
  const total = totalMs(ids), meta = plural(ids.length, 'song', 'songs') + (total ? ' · ' + fmtTotal(total) : '');
  return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
-  (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title, counted: true}) : '<div class="empty"><p>' + esc(emptyText) + '</p></div>');
+  (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title, counted: true}) : '<div class="empty"><p>' + esc(emptyText) + '</p>' + (emptyButton ? '<p>' + emptyButton + '</p>' : '') + '</div>');
 }
+/* Puts the cursor in the search field. */
+export const SEARCH_BUTTON = '<button class="btn primary" data-act="focusSearch">' + icon('search') + 'Search</button>';
 // In Local mode every song in your folders is already in the library, so there is nothing to add.
 export function libButton(ids) {
  if (isLocal()) return '';
