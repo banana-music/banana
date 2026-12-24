@@ -197,6 +197,19 @@ fn bad_entries_are_shown_but_not_installed_and_bad_ids_are_not_shown() {
 }
 
 #[test]
+fn a_gallery_theme_cannot_take_the_name_of_a_built_in_one() {
+    let temp = Temp::new();
+    for name in ["Banana", "BLACKOUT"] {
+        let mut copy = theme("sea", "1.0.0");
+        copy["name"] = json!(name);
+        let mut gallery = gallery_with(&temp, &[copy]);
+        assert_eq!(states(&gallery), one(GalleryState::Broken));
+        gallery.install("sea").unwrap();
+        assert!(!temp.theme("sea").exists());
+    }
+}
+
+#[test]
 fn installed_themes_can_be_removed_without_a_connection() {
     let temp = Temp::new();
     gallery_with(&temp, &[theme("sea", "1.0.0")])

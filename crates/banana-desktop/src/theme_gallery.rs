@@ -119,7 +119,17 @@ fn parse_index(bytes: &[u8]) -> Fetched {
             continue;
         };
         file.push(b'\n');
-        let theme = themes::parse(&file, id);
+        // A gallery theme may not pass for one of Banana's own. A hand-made one may keep such a name.
+        let theme = themes::parse(&file, id).and_then(|theme| {
+            if ["banana", "blackout"]
+                .iter()
+                .any(|own| theme.name.eq_ignore_ascii_case(own))
+            {
+                Err((banana_ipc::ThemeProblem::BadText, Some("name".to_owned())))
+            } else {
+                Ok(theme)
+            }
+        });
         let said =
             |field: &str| themes::shown(value.get(field).and_then(Value::as_str).unwrap_or(""));
         let (name, author) = match &theme {
