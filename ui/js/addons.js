@@ -100,6 +100,10 @@ const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
 let pendingUninstall = null;
+// The add-on the host was asked to remove, until its next list.
+let removing = null;
+// Whether the host has sent its list yet. Before that nothing is known about an add-on.
+let listed = false;
 let installingFocusId = null;
 let postUninstallFocusId = null;
 const addonNotices = new Map();
@@ -158,6 +162,8 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ listed = false;
+ removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
  ADDONS.canCheck = false;
  ADDONS.checking = false;
@@ -266,6 +272,8 @@ export function onAddons(payload) {
  if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
+ listed = true;
+ removing = null;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -521,6 +529,7 @@ export function confirmUninstallAddon(id) {
   return false;
  }
  postUninstallFocusId = addon.id;
+ removing = addon.id;
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
  focusAddonRow(addon.id);
@@ -634,7 +643,7 @@ function rowModel(addon, label) {
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
  const model = {status: '', lines: [], main: '', menu: []};
  if (!addon || state === 'available') {
-  model.status = rowProblem(addon?.problem) || 'Not installed';
+  model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
   model.main = rowBtn('installAddon', 'Install', id, {disabled: !canInstall});
   return model;
  }
@@ -647,6 +656,10 @@ function rowModel(addon, label) {
   model.status = addon.source === 'spotify' && soloistSaved()
    ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
   model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
+  return model;
+ }
+ if (removing === addon.id) {
+  model.status = 'Removing...';
   return model;
  }
  const updateItem = update ? [{id: 'update', label: 'Update'}] : [];
