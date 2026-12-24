@@ -113,6 +113,7 @@
 .empty h2{font-size:22px;color:var(--text);margin-bottom:8px}
 .empty p+p{margin-top:6px}
 .empty .acts{justify-content:center;margin-top:16px}
+.splask{padding:24px 0}
 
 /* SoundCloud credit: SoundCloud's own logo, unaltered, linked to the work. The white logo sits on the
    dark shell and the black one on the light shell, as its guidelines ask (light on dark, dark on light). */
