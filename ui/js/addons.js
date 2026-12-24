@@ -1387,7 +1387,8 @@ function feedArt(entry, page, covers) {
  }
  // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
  if (shown && entry.source === 'spotify' && !feedArtTimer) {
-  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  // Whichever Spotify playlist is open by then: another one opened meanwhile gets its covers drawn too.
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (route.name === 'spotifyPlaylist') renderView({keepFocus: true}); }, 120);
   feedArtTimer.unref?.();
  }
 }
