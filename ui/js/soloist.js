@@ -10,7 +10,7 @@ import {toast} from './ui/toast.js';
 import {refreshSettings, settingsTab} from './views/settings.js';
 
 const STATES = ['notSetUp', 'notPaired', 'checking', 'savingKey', 'pairing', 'starting', 'ready', 'expired', 'stopped', 'noWebSocket'];
-const PROBLEMS = ['notFound', 'notSoloist', 'notSpotify', 'keyInvalid', 'keyNotSaved', 'pairFailed', 'startFailed', 'ended'];
+const PROBLEMS = ['notFound', 'notSoloist', 'notSpotify', 'keyInvalid', 'keyNotSaved', 'pairFailed', 'startFailed', 'ended', 'removeFailed'];
 // The step a problem belongs to. `notFound` is a file that can't be read, so it is step 1's.
 const PROBLEM_STEP = {notFound: 1, notSoloist: 1, notSpotify: 1, keyInvalid: 3, keyNotSaved: 3, pairFailed: 4, startFailed: 4, ended: 4};
 export const STEP_NAMES = ['Get Soloist', 'Get your key', 'Paste the key', 'Pick Banana in Spotify'];
@@ -28,7 +28,8 @@ const PROBLEM_TEXT = {
  keyNotSaved: 'Soloist <b>didn\'t save the key</b>. Paste it and try again.',
  pairFailed: '<b>Pairing didn\'t work.</b> If you didn\'t pick Banana in time, <b>try again</b>. If you did, the <b>key is probably wrong</b>: go back to step 3 and paste it again.',
  startFailed: 'Soloist <b>didn\'t start</b>. Try again.',
- ended: 'Soloist <b>closed by itself</b>.'
+ ended: 'Soloist <b>closed by itself</b>.',
+ removeFailed: 'Banana <b>couldn\'t remove Soloist</b>, so your key may still be on this PC. <b>Press Remove again</b>.'
 };
 
 // `view` is the host's last answer; `removing` is Settings asking before it deletes.

@@ -181,3 +181,11 @@ test('a message the page does not understand is ignored', () => {
  assert.equal(s.cleanSoloist(null), null);
  assert.equal(s.cleanSoloist({state: 'ready', problem: '<b>'}).problem, null);
 });
+
+test('a Remove that did not work says so and keeps the Remove button', () => {
+ reset();
+ say({program: true, keySaved: true, paired: true, state: 'stopped', problem: 'removeFailed'});
+ const row = s.soloistRowHtml({state: 'on'});
+ assert.match(row, /<b>couldn't remove Soloist<\/b>, so your key may still be on this PC/);
+ assert.match(row, /data-act="solRemove"/);
+});
