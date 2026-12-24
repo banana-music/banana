@@ -5,6 +5,7 @@ import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
+import {SPOTIFY_LIKES_LINES} from './logic/appleText.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
@@ -14,6 +15,7 @@ import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
+import {onSpotifyHomeArt, syncSpotifyHome} from './views/spotifyHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -293,6 +295,7 @@ export function onAddons(payload) {
  syncSpotifyLikes();
  const scHomeChanged = syncScHome();
  syncSpotifyPlaylists();
+ syncSpotifyHome();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -698,11 +701,13 @@ function rowModel(addon, label) {
   accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
   if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
+  // Before the yes, the row says what Show my Spotify library lets Banana read.
+  if (showsLibraryChoice(addon) && !spotifyLibraryChosen()) model.lines.push('<div class="ld">' + esc(libraryAsk(addon)) + '</div>');
  } else {
   model.status = account.problem ? accountProblemText(account) : 'Not connected';
   accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
-  if (showsLibraryChoice(addon)) model.lines.push('<div class="ld">Connecting also shows your Spotify library in Banana.</div>');
+  if (showsLibraryChoice(addon)) model.lines.push('<div class="ld">' + esc(addon.capabilities.includes('home') ? SPOTIFY_LIKES_LINES.connectHistory : SPOTIFY_LIKES_LINES.connect) + '</div>');
   if (canAct && canForgetSession(addon)) {
    accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
   }
@@ -725,6 +730,7 @@ function rowModel(addon, label) {
 /* The SoundCloud add-on that has shelves for Home, where this Banana keeps the choice. */
 const showsHomeChoice = addon => addon.source === 'soundcloud' && addon.capabilities.includes('home') && hasOp('setSetting') && typeof H.settings?.soundcloudHome === 'boolean';
 /* The Spotify add-on that can read the account's library, where this Banana keeps the choice. */
+const libraryAsk = addon => addon.capabilities.includes('home') ? SPOTIFY_LIKES_LINES.askHistory : SPOTIFY_LIKES_LINES.ask;
 const showsLibraryChoice = addon => addon.source === 'spotify' && addon.capabilities.includes('library') && hasOp('setSetting') && typeof H.settings?.spotifyLibrary === 'boolean';
 
 // `manual` is a row of its own, for an add-on that is not one of the services.
@@ -1423,7 +1429,7 @@ function homeArt() {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
  // The account's lists and an artist's page also give SoundCloud on Home its pictures.
  if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;

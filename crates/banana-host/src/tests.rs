@@ -3705,6 +3705,51 @@ fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
 }
 
 #[test]
+fn spotify_home_is_held_back_while_the_spotify_library_is_not_shown() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    for (id, shelf) in [(80, "recent"), (81, "top")] {
+        let ask = wire(
+            "ui",
+            id,
+            "providerHome",
+            &format!(r#"{{"source":"spotify","shelf":"{shelf}"}}"#),
+        );
+        let reply = router.handle(Sender::Ui, &ask);
+        assert!(
+            matches!(
+                reply.as_slice(),
+                [Outbound::ProviderHome {
+                    failed: true,
+                    problem: Some(banana_ipc::BrowseProblem::Off),
+                    ..
+                }]
+            ),
+            "{reply:?}"
+        );
+    }
+    assert!(
+        router.take_addon_requests().is_empty(),
+        "nothing reaches the add-on"
+    );
+    let show = wire(
+        "ui",
+        82,
+        "setSetting",
+        r#"{"key":"spotifyLibrary","value":true}"#,
+    );
+    router.handle(Sender::Ui, &show);
+    let ask = wire(
+        "ui",
+        83,
+        "providerHome",
+        r#"{"source":"spotify","shelf":"top"}"#,
+    );
+    assert!(router.handle(Sender::Ui, &ask).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
+}
+
+#[test]
 fn soundcloud_home_is_held_back_until_shown_and_an_install_turns_it_on() {
     let mut router = Router::new(HostMode::Demo);
     router.enable_addons();

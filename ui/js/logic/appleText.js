@@ -183,6 +183,11 @@ export const SC_LIBRARY_LINES = {
 /* The Spotify account's liked songs on Liked songs (spotifyLikes.js). */
 export const SPOTIFY_LIKES_LINES = {
  show: 'Show my Spotify library',
+ // The question beside the button. With an add-on that also reads what the account played (`home`), it says so.
+ ask: 'Your Spotify playlists and liked songs can show in Banana too.',
+ askHistory: 'Your Spotify playlists, liked songs, and what you\'ve played lately and most can show in Banana too.',
+ connect: 'Connecting also shows your Spotify library in Banana.',
+ connectHistory: 'Connecting also shows your Spotify library in Banana, with what you\'ve played lately and most.',
  loading: 'Loading from Spotify',
  none: 'No liked songs on Spotify yet.',
  more: 'Show more songs',

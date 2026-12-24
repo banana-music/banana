@@ -25,6 +25,7 @@ import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt,
 import {askSoloist, onSoloist} from './soloist.js';
 import {onProviderLibrary} from './scLibrary.js';
 import {onScHome, scHomeMoved, scHomeSettingChanged} from './views/scHome.js';
+import {onSpotifyHome, syncSpotifyHome} from './views/spotifyHome.js';
 import {onSpotifyLikes, spotifyLibrarySettingChanged} from './spotifyLikes.js';
 import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyLikesPage} from './spotifyRun.js';
@@ -182,7 +183,7 @@ export function onSettings(p) {
  const s = cleanSettings(p); if (!s) return;
  const prev = H.settings; H.settings = s; SET.got = true;
  if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
- if (!prev || prev.spotifyLibrary !== s.spotifyLibrary) { spotifyLibrarySettingChanged(); syncSpotifyPlaylists(); }
+ if (!prev || prev.spotifyLibrary !== s.spotifyLibrary) { spotifyLibrarySettingChanged(); syncSpotifyPlaylists(); syncSpotifyHome(); }
  if (!prev || prev.soundcloudHome !== s.soundcloudHome || prev.soundcloudHomeHidden !== s.soundcloudHomeHidden) scHomeSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
@@ -251,7 +252,7 @@ export function onBridge(m) {
     if (onSpotifyLikes(m.payload)) onSpotifyLikesPage();
     else if (!onSpotifyPlaylists(m.payload)) { onProviderLibrary(m.payload); scHomeMoved(); }
     break;
-   case 'providerHome': onScHome(m.payload); break;
+   case 'providerHome': if (!onSpotifyHome(m.payload)) onScHome(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',
    //   account?: display name only, never an email or token (max 64 characters),
