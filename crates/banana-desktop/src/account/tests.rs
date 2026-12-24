@@ -616,9 +616,17 @@ fn account_calls_go_through_the_proxy_they_are_given() {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
-    let mut first = [0; 64];
-    let n = std::io::Read::read(&mut stream, &mut first).unwrap();
-    let line = String::from_utf8_lossy(&first[..n]).to_string();
+    // The request may come in pieces: read until its first line has ended.
+    let mut got = Vec::new();
+    let mut chunk = [0; 256];
+    while !got.windows(2).any(|w| w == b"\r\n") && got.len() < 4096 {
+        let n = std::io::Read::read(&mut stream, &mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&chunk[..n]);
+    }
+    let line = String::from_utf8_lossy(&got).to_string();
     assert!(line.starts_with("CONNECT banana.invalid:443"), "{line}");
     assert!(
         !line.contains("key"),
