@@ -67,6 +67,19 @@ fn empty_backend_returns_defaults_without_warning() {
 }
 
 #[test]
+fn a_file_from_before_the_spotify_library_choice_loads_with_it_off() {
+    let mut backend = MemoryPrefsBackend::default();
+    save_prefs(&mut backend, &Preferences::default()).expect("save works");
+    let (loaded, _) = load_prefs(&backend);
+    assert!(!loaded.spotify_library);
+    let text = serde_json::to_string(&Preferences::default()).unwrap();
+    let old = text.replace(",\"spotifyLibrary\":false", "");
+    assert!(!old.contains("spotifyLibrary"));
+    let read: Preferences = serde_json::from_str(&old).unwrap();
+    assert!(!read.spotify_library);
+}
+
+#[test]
 fn save_then_load_round_trips() {
     let mut backend = MemoryPrefsBackend::default();
     let prefs = Preferences {
@@ -97,6 +110,7 @@ fn save_then_load_round_trips() {
         },
         online_lyrics: true,
         auto_update: false,
+        spotify_library: true,
         dismissed_update: Some("9.0.0".into()),
         playlist_genres: Vec::new(),
         apple_sign_out_owed: false,
