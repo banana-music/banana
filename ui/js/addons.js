@@ -90,8 +90,8 @@ const accountProblemText = account => account.problem === 'signInFailed' && acco
  ? 'Sign-in did not work. Check that your account has Premium, then try again.'
  : ACCOUNT_PROBLEM_TEXT[account.problem];
 
-// `canCheck` is true only when the host is a debug build, which has the manual update button.
-export const ADDONS = {list: [], canCheck: false};
+// `canCheck` is true while the host offers a manual update check, `checking` while one runs.
+export const ADDONS = {list: [], canCheck: false, checking: false};
 const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
@@ -155,6 +155,7 @@ function cleanAddon(raw) {
 export function resetAddons() {
  ADDONS.list = [];
  ADDONS.canCheck = false;
+ ADDONS.checking = false;
  pendingUninstall = null;
  installingFocusId = null;
  postUninstallFocusId = null;
@@ -249,6 +250,7 @@ export function onAddons(payload) {
  // update, a restart or an account check only pauses the add-on, so they stay.
  const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
  ADDONS.canCheck = payload.can_check_updates === true;
+ ADDONS.checking = payload.checking_updates === true;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -645,7 +647,8 @@ function rowModel(addon, label) {
   return model;
  }
  if (state === 'off' || state === 'changed') {
-  model.status = state === 'changed' ? 'Changed since you turned it on.' : 'Off';
+  model.status = (state === 'changed' ? 'Changed since you turned it on.' : 'Off')
+   + (update ? ' \u00b7 Update available' : '');
   model.main = rowBtn('turnOnAddon', 'Turn on', id, {disabled: !canToggle});
   model.menu = moreItems(addon, updateItem);
   return model;
@@ -722,10 +725,11 @@ function rowHtml(addon, label, manual = false) {
 
 function checkRowHtml() {
  return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
-  + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update</button></div></div>';
+  + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates"'
+  + (ADDONS.checking ? ' disabled>Checking...' : '>Check for update') + '</button></div></div>';
 }
 
-// The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the test-build button.
+// The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
 export function addonRowsHtml() {
  const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]) + (source === 'spotify' ? soloistRowHtml() : ''));
  for (const addon of ADDONS.list) {
@@ -735,7 +739,6 @@ export function addonRowsHtml() {
  return rows.join('');
 }
 
-// Debug builds only: the host tells the page, and answers only then.
 export function checkAddonUpdates() {
  if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
