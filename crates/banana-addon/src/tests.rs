@@ -1255,3 +1255,17 @@ fn a_track_takes_its_release_date_and_only_then_the_day_of_its_upload() {
     }
     assert_eq!(dated(json!({})), None);
 }
+
+#[test]
+fn the_top_shelf_is_an_account_shelf_named_top() {
+    let message = HostMessage::Home {
+        id: 4,
+        shelf: HomeShelf::Top,
+    };
+    assert_eq!(
+        serde_json::to_value(&message).unwrap(),
+        json!({"type": "home", "id": 4, "shelf": "top"})
+    );
+    assert!(HomeShelf::Top.needs_account());
+    assert!(!HomeShelf::Trending.needs_account());
+}

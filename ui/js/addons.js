@@ -14,6 +14,7 @@ import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
+import {onSpotifyHomeArt, syncSpotifyHome} from './views/spotifyHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -293,6 +294,7 @@ export function onAddons(payload) {
  syncSpotifyLikes();
  const scHomeChanged = syncScHome();
  syncSpotifyPlaylists();
+ syncSpotifyHome();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -1423,7 +1425,7 @@ function homeArt() {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
  // The account's lists and an artist's page also give SoundCloud on Home its pictures.
  if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;

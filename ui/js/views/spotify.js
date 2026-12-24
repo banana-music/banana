@@ -98,7 +98,7 @@ const day = col => /^\d{4}(-\d{2}){0,2}$/.test(col.releaseDate || '') ? col.rele
 const yearOf = col => day(col).slice(0, 4);
 const dayText = col => { const d = day(col); return d.length === 10 ? longDate(d) : d.slice(0, 4); };
 
-const openAttrs = col => ' data-act="go" data-route="spotifyAlbum" data-id="' + esc(col.key) + '"';
+const openAttrs = col => ' data-act="go" data-route="' + (col.route || 'spotifyAlbum') + '" data-id="' + esc(col.key) + '"';
 const releaseArt = col => artHtml({cover: fallbackCover(col.key), art: col.art});
 
 function latestHtml(col) {
