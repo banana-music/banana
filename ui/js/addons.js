@@ -242,7 +242,7 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify');
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady();
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
@@ -314,7 +314,9 @@ export function onAddons(payload) {
   }
  }
  if (soloistChanged) spotifyAddonChanged();
- if (route.name === 'search' || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ // Home and Liked songs point to Search while an add-on can play and nothing else is there.
+ const emptyChanged = streamingWas !== streamingReady() && (route.name === 'home' || route.name === 'liked');
+ if (route.name === 'search' || emptyChanged || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
@@ -385,6 +387,9 @@ export function activeSearchProviderSources() {
  }
  return out;
 }
+
+/* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
+export const streamingReady = () => activeSearchProviderSources().some(servicePlayable);
 
 export function toggleAddon(id, enabled) {
  if (!hasOp('setAddonEnabled') || typeof id !== 'string' || !id) return false;

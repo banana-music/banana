@@ -5,7 +5,8 @@
 - Choose a service icon beside an artist in search results to open their page there.
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
-- Jump back into music you played recently from Home.
+- Jump back into music you played recently from Home. Spotify songs show there until Banana quits.
+- Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
 - Open Search with Ctrl+K or /.
 - Pick a preferred service in Settings under Accounts for songs available from several sources.

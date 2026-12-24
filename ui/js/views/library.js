@@ -4,6 +4,7 @@ import {SC_LIB_SECTIONS, libRoute, likedState, libState, sectionLabel} from '../
 import {LIBRARY_LINES as L, SC_LIBRARY_LINES} from '../logic/appleText.js';
 import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
+import {canProviderSearch, servicePlayable} from '../addons.js';
 import {providerLikedIds} from '../providers.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
@@ -12,7 +13,7 @@ import {icon} from '../ui/icons.js';
 import {appleListActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, likedListHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
 import {appendAppleRows} from './appleBrowse.js';
 import {scLibraryBody, scLibraryMeta, scLikesActs, scLikesBody, scLikesMeta, scSourceShown} from './scLibrary.js';
-import {listPage, setTint, trackTable} from './shared.js';
+import {SEARCH_BUTTON, listPage, setTint, trackTable} from './shared.js';
 
 export function libraryIds() {
  if (isLocal()) return localLibraryIds(Lib);
@@ -90,7 +91,11 @@ export function viewLiked(r) {
  const liked = new Set(local.map(id => song(id)).filter(s => s && s.apple && s.identity).map(s => s.identity.catalog));
  const likedHere = it => { const s = it.sid ? song(it.sid) : null; return !!(s && s.identity && liked.has(s.identity.catalog)); };
  const st = likedState(r), sources = sourcesFor(st.filter);
- if (sources.length === 1) return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, 'Tap the heart on a song to keep it here.');
+ if (sources.length === 1) {
+  // A Spotify song can't be liked in Banana, so with only Spotify the tip about the heart would point nowhere.
+  const spotify = !local.length && !Lib.data?.songs?.length && canProviderSearch('spotify') && servicePlayable('spotify');
+  return listPage('Liked songs', local, 'liked', {kind: 'liked', id: 'liked', title: 'Liked songs'}, spotify ? 'Spotify likes don\'t show here yet.' : 'Tap the heart on a song to keep it here.', spotify ? SEARCH_BUTTON : '');
+ }
  setTint(null);
  const filter = st.filter === 'all' || sources.includes(st.filter) ? st.filter : 'all';
  const withApple = sources.includes('apple'), withSc = sources.includes('soundcloud');
