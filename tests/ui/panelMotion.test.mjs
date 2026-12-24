@@ -78,3 +78,16 @@ test('the CSS times match the module', () => {
  assert.match(css, new RegExp(`\\.app\\.np-moving\\.no-np\\{transition-duration:${PANEL_CLOSE_MS}ms\\}`));
  assert.match(css, /\.app\.np-moving \.np\{width:var\(--np\);min-width:var\(--np\);justify-self:start\}/);
 });
+
+test('on the search page the panel does not play its entrance again once the slide brought it in', () => {
+ const done = [];
+ np.getAnimations = () => [{ animationName: 'findPanel', finish() { done.push('findPanel'); } }, { animationName: 'other', finish() { done.push('other'); } }];
+ setPanelShown(false);
+ end();
+ assert.deepEqual(done, [], 'closing leaves animations alone');
+ setPanelShown(true);
+ assert.deepEqual(done, [], 'not before the slide ends');
+ end();
+ assert.deepEqual(done, ['findPanel']);
+ delete np.getAnimations;
+});

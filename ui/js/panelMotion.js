@@ -22,18 +22,21 @@ let watched = null;
 const app = () => $('#app');
 const panel = () => $('#np');
 
-function settle(a, on) {
+function settle(a, on, moved = false) {
  clearTimeout(timer);
  timer = 0;
  a.classList.remove('np-moving');
  a.classList.toggle('np-gone', !on);
+ // On the search page the panel's own entrance (findPanel) would start now, right after the slide brought it in.
+ const p = moved && on ? panel() : null;
+ for (const x of (p && typeof p.getAnimations === 'function' ? p.getAnimations() : [])) if (x.animationName === 'findPanel') x.finish();
 }
 
 function watch(a) {
  if (watched === a) return;
  watched = a;
  a.addEventListener('transitionend', e => {
-  if (e.target === a && e.propertyName === 'grid-template-columns' && a.classList.contains('np-moving')) settle(a, shown);
+  if (e.target === a && e.propertyName === 'grid-template-columns' && a.classList.contains('np-moving')) settle(a, shown, true);
  });
 }
 
@@ -61,8 +64,6 @@ export function setPanelShown(on) {
  a.classList.add('np-moving');
  a.classList.toggle('no-np', !on);
  clearTimeout(timer);
- timer = setTimeout(() => settle(a, on), SETTLE_LATE_MS);
+ timer = setTimeout(() => settle(a, on, true), SETTLE_LATE_MS);
 }
 
-/* For tests: what the module thinks now. */
-export const panelState = () => shown;
