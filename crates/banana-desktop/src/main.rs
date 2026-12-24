@@ -105,6 +105,9 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        /// Listen together's status for its panel.
+        #[cfg(feature = "listen-together")]
+        Listen(String),
         SoundCloud(Vec<PlayerCommand>),
         SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
@@ -389,7 +392,7 @@ mod desktop {
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
-            let webview = WebViewBuilder::new_with_web_context(&mut self.context)
+            let builder = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
                 .with_incognito(true)
                 .with_devtools(false)
@@ -465,7 +468,11 @@ mod desktop {
                         );
                     }
                 })
-                .with_initialization_script(BRIDGE_INIT_SCRIPT)
+                .with_initialization_script(BRIDGE_INIT_SCRIPT);
+            // Listen together's panel, only in builds with the feature.
+            #[cfg(feature = "listen-together")]
+            let builder = builder.with_initialization_script(banana_desktop::listen::PANEL_SCRIPT);
+            let webview = builder
                 .with_on_page_load_handler(move |event, url| {
                     if is_ui_page(&url) {
                         let _ = proxy.send_event(UserEvent::PageLoad {
@@ -970,6 +977,8 @@ mod desktop {
                 core_proxy
                     .send_event(match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        #[cfg(feature = "listen-together")]
+                        CoreEvent::Listen(status) => UserEvent::Listen(status),
                         CoreEvent::SoundCloud(commands) => UserEvent::SoundCloud(commands),
                         CoreEvent::SoundCloudFade(steps) => UserEvent::SoundCloudFade(steps),
                         CoreEvent::SoundCloudOutput(output) => UserEvent::SoundCloudOutput(output),
@@ -1238,6 +1247,14 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    }
+                }
+                #[cfg(feature = "listen-together")]
+                Event::UserEvent(UserEvent::Listen(status)) => {
+                    if ready && let Some(webview) = &view.webview {
+                        let script =
+                            format!("window.__bananaListen && window.__bananaListen({status})");
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
