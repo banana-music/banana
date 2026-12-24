@@ -179,6 +179,7 @@ export const SC_LIBRARY_LINES = {
 };
 /* The Spotify account's liked songs on Liked songs (spotifyLikes.js). */
 export const SPOTIFY_LIKES_LINES = {
+ show: 'Show my Spotify library',
  loading: 'Loading from Spotify',
  none: 'No liked songs on Spotify yet.',
  more: 'Show more songs',

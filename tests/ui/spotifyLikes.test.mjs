@@ -5,7 +5,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
-const {resetAddons} = await import('../../ui/js/addons.js');
+const {pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
 const {SPL, moreSpotifyLikes, retrySpotifyLikes} = await import('../../ui/js/spotifyLikes.js');
 const {Lib, listenerDocument} = await import('../../ui/js/state.js');
 const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
@@ -29,12 +29,15 @@ let nextRequest = 0;
 const bridge = globalThis.window.banana;
 const liked = (filter = 'all') => { setRoute({name: 'liked', filter}); return viewLiked({name: 'liked', filter}); };
 
-function start(list = [spotify()]) {
+const settings = spotifyLibrary => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, ...(spotifyLibrary === undefined ? {} : {spotifyLibrary})}});
+
+function start(list = [spotify()], chosen = true) {
  // Not on Liked songs, or the page would ask while the add-ons arrive.
  setRoute({name: 'home'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  bridge.providerLibrary = p => { env.calls.push(['providerLibrary', p]); return ++nextRequest; };
+ settings(chosen);
  addons(list);
  env.take();
 }
@@ -102,6 +105,46 @@ test('a failure says why, Try again asks again, and a refused sign-in points to 
  html = liked('spotify');
  assert.match(html, /no longer accepts this sign-in/);
  assert.match(html, /data-act="appleSettings"/);
+});
+
+test('a place the add-on no longer knows starts the list again, once', () => {
+ start();
+ liked('spotify');
+ answer(nextRequest, [1, 2].map(track), {next: 'a'.repeat(32)});
+ assert.ok(moreSpotifyLikes());
+ env.take();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'notFound'}});
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}], 'the first page again');
+ assert.equal(SPL.ids.length, 0);
+ answer(nextRequest, [1, 2].map(track), {next: 'b'.repeat(32)});
+ assert.ok(moreSpotifyLikes());
+ env.take();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'notFound'}});
+ assert.deepEqual(asked(), [], 'not a second time');
+ assert.equal(SPL.state, 'failed');
+ assert.match(liked('spotify'), /data-act="spotifyLikesRetry"/);
+});
+
+test('nothing of the account is read until the listener chooses Show my Spotify library, and Hide drops it at once', () => {
+ start([spotify()], false);
+ let html = liked();
+ assert.match(html, /data-filter="spotify"/, 'Spotify is a source, to offer the choice');
+ assert.match(html, /data-act="showSpotifyLibrary"[^>]*>Show my Spotify library</);
+ assert.deepEqual(asked(), [], 'no request while it is off');
+ assert.ok(pickAddonMore('spotify-librespot', 'spotifyLibrary'));
+ assert.deepEqual(env.take().filter(([op]) => op === 'setSetting').map(([, p]) => p), [{key: 'spotifyLibrary', value: true}]);
+ settings(true);
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}], 'the list loads once the host says yes');
+ answer(nextRequest, [1, 2].map(track));
+ assert.equal(SPL.ids.length, 2);
+ pickAddonMore('spotify-librespot', 'spotifyLibrary');
+ assert.deepEqual(env.take().filter(([op]) => op === 'setSetting').map(([, p]) => p), [{key: 'spotifyLibrary', value: false}]);
+ settings(false);
+ assert.equal(SPL.ids.length, 0, 'gone at once');
+ assert.match(liked('spotify'), /Show my Spotify library/);
+ // A host that does not know the choice never shows the list.
+ settings(undefined);
+ assert.match(liked('spotify'), /Show my Spotify library/);
 });
 
 test('an empty list says so, and another account starts over', () => {

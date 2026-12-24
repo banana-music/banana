@@ -6,7 +6,7 @@ import {ADDONS} from './addons.js';
 import {hasOp, send} from './host.js';
 import {artPath} from './logic/clean.js';
 import {route} from './router.js';
-import {Lib, songFromMeta} from './state.js';
+import {H, Lib, songFromMeta} from './state.js';
 import {artArrived} from './ui/art.js';
 import {renderView} from './views/index.js';
 
@@ -17,14 +17,20 @@ const MAX_ENTRIES = 50;
 const TIMEOUT_MS = 17000;
 const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 
-const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0});
+const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false});
 export const SPL = {key: null, ...idle()};
 
-/* The running Spotify add-on that can list the signed-in account's likes, or null. */
-export function spotifyLikesAddon() {
+/* The running Spotify add-on that could list the signed-in account's library, whether or not the listener lets it. */
+export function spotifyLibraryAddon() {
  if (!hasOp('providerLibrary')) return null;
  return ADDONS.list.find(a => a.state === 'on' && a.source === 'spotify' && a.capabilities.includes('library') && a.account?.state === 'signedIn') || null;
 }
+/* "Show my Spotify library": the host keeps the choice, and holds the requests back while it is off. */
+export const spotifyLibraryChosen = () => H.settings?.spotifyLibrary === true;
+export const spotifyLibraryAsk = () => !!spotifyLibraryAddon() && !spotifyLibraryChosen();
+export function setSpotifyLibrary(on) { return send('setSetting', {key: 'spotifyLibrary', value: on === true}); }
+/* The add-on that may list the likes now, or null. */
+export const spotifyLikesAddon = () => spotifyLibraryChosen() ? spotifyLibraryAddon() : null;
 export const spotifyLikesOn = () => !!spotifyLikesAddon();
 
 function clear() {
@@ -41,6 +47,12 @@ export function syncSpotifyLikes() {
  SPL.key = key;
 }
 export function resetSpotifyLikes() { clear(); SPL.key = null; }
+/* After every `settings` message: turning the choice off drops the list at once. */
+export function spotifyLibrarySettingChanged() {
+ const was = SPL.key;
+ syncSpotifyLikes();
+ if (was !== SPL.key) redraw();
+}
 
 export const spotifyLikesMore = () => !!SPL.next && SPL.pages.length < MAX_PAGES;
 export const spotifyLikesCapped = () => !!SPL.next && SPL.pages.length >= MAX_PAGES;
@@ -52,7 +64,7 @@ export function moreSpotifyLikes() {
  const request = send('providerLibrary', SPL.next ? {source: 'spotify', list: 'likes', cursor: SPL.next} : {source: 'spotify', list: 'likes'});
  if (request === null || request === undefined) { SPL.state = 'failed'; SPL.problem = 'off'; return false; }
  SPL.state = 'loading'; SPL.problem = null;
- const busy = SPL.busy = {request, timer: 0};
+ const busy = SPL.busy = {request, cursor: SPL.next, timer: 0};
  busy.timer = setTimeout(() => { if (SPL.busy === busy) { SPL.busy = null; SPL.state = 'failed'; SPL.problem = 'timedOut'; redraw(); } }, TIMEOUT_MS);
  busy.timer.unref?.();
  return true;
@@ -72,7 +84,13 @@ export function onSpotifyLikes(payload) {
  if (!payload || typeof payload !== 'object' || payload.source !== 'spotify' || payload.list !== 'likes' || !busy || payload.query_id !== busy.request) return false;
  clearTimeout(busy.timer);
  SPL.busy = null;
- if (payload.failed !== false) {
+ if (payload.failed !== false && payload.problem === 'notFound' && busy.cursor && !SPL.restarted) {
+  // The add-on no longer knows that place in the list (it restarted, or many pages came since): start the list again, once.
+  const key = SPL.key;
+  clear();
+  Object.assign(SPL, {key, restarted: true});
+  moreSpotifyLikes();
+ } else if (payload.failed !== false) {
   SPL.state = 'failed';
   SPL.problem = PROBLEMS.has(payload.problem) ? payload.problem : null;
  } else {

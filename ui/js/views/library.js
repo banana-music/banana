@@ -6,7 +6,7 @@ import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {canProviderSearch, servicePlayable} from '../addons.js';
 import {providerLikedIds} from '../providers.js';
-import {SPL, ensureSpotifyLikes, spotifyLikesCapped, spotifyLikesMore, spotifyLikesOn} from '../spotifyLikes.js';
+import {SPL, ensureSpotifyLikes, spotifyLibraryAddon, spotifyLibraryAsk, spotifyLikesCapped, spotifyLikesMore} from '../spotifyLikes.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
 import {$, esc} from '../ui/dom.js';
@@ -108,6 +108,8 @@ function spotifyLikesFoot() {
  return '';
 }
 function spotifyLikesBody(counted = false) {
+ // Nothing of the account is read before the listener says so.
+ if (spotifyLibraryAsk()) return '<div class="splask"><button class="btn primary" data-act="showSpotifyLibrary" data-fk="sp:library:show">' + esc(SP.show) + '</button></div>';
  ensureSpotifyLikes();
  if (!SPL.ids.length && ['idle', 'loading'].includes(SPL.state)) return '<div aria-busy="true"><p class="scmsg" role="status">' + esc(SP.loading) + '</p></div>';
  const foot = spotifyLikesFoot();
@@ -127,7 +129,7 @@ export function viewLiked(r) {
  const local = localLikedIds();
  const liked = new Set(local.map(id => song(id)).filter(s => s && s.apple && s.identity).map(s => s.identity.catalog));
  const likedHere = it => { const s = it.sid ? song(it.sid) : null; return !!(s && s.identity && liked.has(s.identity.catalog)); };
- const st = likedState(r), sources = [...sourcesFor(st.filter), ...(spotifyLikesOn() ? ['spotify'] : [])];
+ const st = likedState(r), sources = [...sourcesFor(st.filter), ...(spotifyLibraryAddon() ? ['spotify'] : [])];
  if (sources.length === 1) {
   // A Spotify song can't be liked in Banana, so with only Spotify the tip about the heart would point nowhere.
   const spotify = !local.length && !Lib.data?.songs?.length && canProviderSearch('spotify') && servicePlayable('spotify');

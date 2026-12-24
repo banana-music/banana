@@ -1,6 +1,6 @@
 import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOnApple, setFollow} from './appleLibraryWrites.js';
 import {unblock} from './dontRecommend.js';
-import {moreSpotifyLikes, retrySpotifyLikes} from './spotifyLikes.js';
+import {moreSpotifyLikes, retrySpotifyLikes, setSpotifyLibrary} from './spotifyLikes.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {bindSoloistDialogs, soloistAction} from './soloist.js';
@@ -276,6 +276,7 @@ document.addEventListener('click', e => {
   case 'focusSearch': focusSearchBox(); break;
   case 'spotifyLikesMore': if (moreSpotifyLikes()) renderView({keepFocus: true}); break;
   case 'spotifyLikesRetry': if (retrySpotifyLikes()) renderView({keepFocus: true}); break;
+  case 'showSpotifyLibrary': setSpotifyLibrary(true); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);

@@ -6,10 +6,10 @@ import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
-import {onSpotifyLikesArt, resetSpotifyLikes, spotifyLikesOn, syncSpotifyLikes} from './spotifyLikes.js';
+import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {Lib} from './state.js';
+import {H, Lib} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
@@ -244,7 +244,7 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = spotifyLikesOn();
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
@@ -318,7 +318,7 @@ export function onAddons(payload) {
  }
  if (soloistChanged) spotifyAddonChanged();
  // Home and Liked songs point to Search while an add-on can play and nothing else is there.
- const emptyChanged = (streamingWas !== streamingReady() && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== spotifyLikesOn()) && route.name === 'liked');
+ const emptyChanged = (streamingWas !== streamingReady() && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
  if (route.name === 'search' || emptyChanged || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
@@ -653,7 +653,7 @@ function rowModel(addon, label) {
   return model;
  }
  let accountMain = '';
- let accountItem = null;
+ let accountItem = null, libraryItem = null;
  const canAct = hasOp('addonAccount');
  if (!account) {
   model.status = addon.capabilities.includes('account') ? 'Checking your account...' : 'Installed';
@@ -665,10 +665,12 @@ function rowModel(addon, label) {
   if (account.problem) model.lines.push('<div class="ld">' + esc(accountProblemText(account)) + '</div>');
   accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
+  if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
  } else {
   model.status = account.problem ? accountProblemText(account) : 'Not connected';
   accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
+  if (showsLibraryChoice(addon)) model.lines.push('<div class="ld">Connecting also shows your Spotify library in Banana.</div>');
   if (canAct && canForgetSession(addon)) {
    accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
   }
@@ -681,10 +683,12 @@ function rowModel(addon, label) {
   model.menu = moreItems(addon, actions);
  } else {
   model.main = accountMain;
-  model.menu = moreItems(addon);
+  model.menu = moreItems(addon, libraryItem ? [libraryItem] : []);
  }
  return model;
 }
+/* The Spotify add-on that can read the account's library, where this Banana keeps the choice. */
+const showsLibraryChoice = addon => addon.source === 'spotify' && addon.capabilities.includes('library') && hasOp('setSetting') && typeof H.settings?.spotifyLibrary === 'boolean';
 
 // `manual` is a row of its own, for an add-on that is not one of the services.
 function rowHtml(addon, label, manual = false) {
@@ -749,6 +753,7 @@ export function pickAddonMore(id, item, trusted) {
   case 'reinstall': return installAddon(id);
   case 'connect': return addonSignIn(id, trusted === true);
   case 'disconnect': return addonSignOut(id);
+  case 'spotifyLibrary': setSpotifyLibrary(!spotifyLibraryChosen()); return true;
   case 'uninstall': return requestUninstallAddon(id);
   default: return false;
  }
