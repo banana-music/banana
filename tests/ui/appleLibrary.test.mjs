@@ -13,3 +13,4 @@ import './appleLibrary/likedLibrary.mjs';
 import './appleLibrary/recovery.mjs';
 import './appleLibrary/limits.mjs';
 import './appleLibrary/history.mjs';
+import './appleLibrary/movedId.mjs';
