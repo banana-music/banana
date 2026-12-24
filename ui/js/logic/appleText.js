@@ -54,6 +54,8 @@ export const SEARCH_LINES = {
  busy: 'Apple Music is busy. Try again in a moment.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.'
 };
+/* The button of an artist page that cannot open. */
+export const artistSearchLabel = name => 'Search for ' + name;
 /* Artist page lines. */
 export const ARTIST_LINES = {
  title: 'Artist',
@@ -65,7 +67,7 @@ export const ARTIST_LINES = {
  busy: 'Apple Music is busy. Try again in a moment.',
  timeout: 'Apple Music didn\'t answer. Try again in a moment.',
  notFound: 'Apple Music has no page for this artist.',
- notListed: 'This artist link is out of date. Search for one of their songs again to open it.',
+ notListed: 'Banana can’t open this artist page right now.',
  empty: 'Apple Music has no songs or albums for this artist.',
  songs: 'Top songs',
  albums: 'Albums',
