@@ -667,6 +667,73 @@ fn run_real_device(path: &Path) {
     assert!(reports.contains(&PlayerReport::Started { entry }));
 }
 
+/// A Mac's device runs at one rate for every app, so playing a file of another rate must leave it alone. Plays three
+/// seconds of silence at volume zero per file. Run by hand while no other app plays, or with the name of an idle output
+/// in `BANANA_AUDIO_OUTPUT`: `cargo test -p banana-audio -- --ignored --nocapture keeps_its_rate`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires an audio output device"]
+#[allow(clippy::print_stderr)]
+fn a_real_mac_device_keeps_its_rate_whatever_plays() {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let chosen = std::env::var("BANANA_AUDIO_OUTPUT").ok().map(|name| {
+        let device = output::devices().into_iter().find(|it| it.name == name);
+        device.expect("no output has this name").id
+    });
+    let device_rate = || {
+        let host = cpal::default_host();
+        let device = match &chosen {
+            Some(id) => host.device_by_id(&id.parse().unwrap()),
+            None => host.default_output_device(),
+        };
+        let config = device.unwrap().default_output_config().unwrap();
+        config.sample_rate()
+    };
+    let files = Fixtures::new();
+    let mut seen = Vec::new();
+    for rate in [44_100, 96_000] {
+        let song = files.write("silence.wav", &wav(rate, rate * 3, |_| 0));
+        let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+        engine.select_output_device(chosen.clone());
+        engine
+            .apply(&PlayerCommand::SetVolume {
+                percent: 0,
+                muted: true,
+            })
+            .unwrap();
+        let before = device_rate();
+        play_window(&mut engine, &[1]);
+        let mut during = std::collections::BTreeSet::new();
+        let mut stream = None;
+        let mut reports = Vec::new();
+        wait(|| {
+            if let Some(path) = engine.native_output().unwrap().path {
+                assert!(!path.used_system_fallback, "the chosen output did not open");
+                stream = Some(path.stream_rate);
+                during.insert(device_rate());
+            }
+            reports.extend(engine.drain_reports());
+            reports.contains(&PlayerReport::Ended {
+                entry: slot(1).entry,
+            })
+        });
+        drop(engine);
+        // The stream closes on the worker's thread.
+        thread::sleep(Duration::from_millis(300));
+        let after = device_rate();
+        // Shown with --nocapture.
+        eprintln!(
+            "{rate} Hz file: stream {stream:?}, device {before} Hz before, {during:?} during, {after} Hz after"
+        );
+        seen.push((before, stream, during, after));
+    }
+    let own = seen[0].0;
+    for (before, stream, during, after) in seen {
+        assert_eq!((before, stream, after), (own, Some(own), own));
+        assert_eq!(during.into_iter().collect::<Vec<_>>(), [own]);
+    }
+}
+
 fn shared_fixtures() -> PathBuf {
     let root = std::env::var_os("BANANA_AUDIO_FIXTURES").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../banana-library/tests/fixtures"),
@@ -2229,6 +2296,46 @@ fn a_new_resampler_quality_restarts_only_a_song_that_is_being_converted() {
     });
     thread::sleep(Duration::from_millis(50));
     assert_eq!(same.controls.generation.load(Ordering::Acquire), generation);
+}
+
+/// Two songs of different rates on a device that runs at a third one. On a Mac the stream keeps the device's rate, so the
+/// one that is open plays both; elsewhere each song asks for a stream of its own. The path names the stream's real rate.
+#[test]
+fn a_song_of_another_rate_keeps_the_stream_on_a_mac_and_opens_a_new_one_elsewhere() {
+    let files = Fixtures::new();
+    let first = files.write("first.wav", &wav(44_100, 44_100 / 4, |_| 1000));
+    let second = files.write("second.wav", &wav(96_000, 96_000, |_| 2000));
+    let mut engine = NativeEngine::new(resolver([(1, first), (2, second)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, Some(RATE), None);
+    play_window(&mut engine, &[1, 2]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let mut reopened = 0;
+    let mut paths = Vec::new();
+    // The device asks for 10 ms at a time until the second song is heard.
+    wait(|| {
+        if let Ok((_, next)) = fake.opened.try_recv() {
+            render = next;
+            reopened += 1;
+        }
+        let mut block = [0.0_f32; RATE as usize / 100];
+        render.write(&mut block, Duration::ZERO);
+        if let Some(path) = engine.native_output().unwrap().path {
+            let path = (path.entry, path.source_rate, path.stream_rate);
+            if paths.last() != Some(&path) {
+                paths.push(path);
+            }
+        }
+        block
+            .iter()
+            .any(|sample| (sample - 2000.0 / 32768.0).abs() < 0.0001)
+            && paths.len() == 2
+    });
+    assert_eq!(reopened, usize::from(!cfg!(target_os = "macos")));
+    assert_eq!(
+        paths,
+        [(slot(1).entry, 44_100, RATE), (slot(2).entry, 96_000, RATE)]
+    );
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
 }
 
 /// The 16-bit exclusive output skips dither only for a file's own samples. A crossfade changes them while the two songs

@@ -668,7 +668,8 @@ impl OutputRequest {
         }
     }
 
-    /// The rate the stream should run at: the fixed choice, or the file's own.
+    /// The rate the stream should run at: the fixed choice, or the file's own. A shared stream on a Mac runs at the
+    /// device's rate instead, see [`shared_rate`].
     pub(crate) fn stream_rate(&self) -> u32 {
         self.choice.rate.fixed().unwrap_or(self.source_rate)
     }
@@ -812,8 +813,16 @@ impl LiveStream {
     /// exclusive mode at the file's own depth a deeper file needs a deeper stream, unless this one was already opened
     /// for a file at least as deep (the device gave what it could).
     pub(crate) fn carries(&self, active: &OutputRequest, rate: u32, bits: Option<u16>) -> bool {
-        // A fixed stream rate takes every file; otherwise the stream follows the file's rate.
-        if active.choice.rate.fixed().is_none() && active.source_rate != rate {
+        self.carries_on(cfg!(target_os = "macos"), active, rate, bits)
+    }
+
+    /// [`Self::carries`] for a named system: `mac` is true on a Mac.
+    fn carries_on(&self, mac: bool, active: &OutputRequest, rate: u32, bits: Option<u16>) -> bool {
+        // A fixed stream rate takes every file, and so does a shared stream on a Mac, which never follows the file's rate
+        // (see [`shared_rate`]). Otherwise the stream follows it.
+        let takes_every_rate =
+            active.choice.rate.fixed().is_some() || (mac && !self.is_exclusive());
+        if !takes_every_rate && active.source_rate != rate {
             return false;
         }
         let Some(samples) = self.exclusive else {
@@ -895,6 +904,35 @@ fn open_on(
     ))
 }
 
+/// The rate a shared stream is opened at. A Mac's device runs at one rate for every app, and cpal sets that rate to the
+/// stream's and never puts it back. So on a Mac the stream takes the rate the device already has, and Banana resamples.
+const fn shared_rate(mac: bool, wanted: u32, device: u32) -> u32 {
+    if mac { device } else { wanted }
+}
+
+/// Tries the configurations of a shared stream in order until `open` takes one: at the rate from [`shared_rate`], in the
+/// device's own configuration when that has it, else in a matching one from `supported`, and at last as the device runs
+/// now. `supported` is read only when the first try did not open.
+fn open_configured<T>(
+    default: cpal::SupportedStreamConfig,
+    supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+    wanted: u32,
+    mut open: impl FnMut(cpal::SupportedStreamConfig) -> Option<T>,
+) -> Option<T> {
+    let rate = shared_rate(cfg!(target_os = "macos"), wanted, default.sample_rate());
+    if default.sample_rate() == rate
+        && let Some(opened) = open(default)
+    {
+        return Some(opened);
+    }
+    for config in matching_configs(&default, supported, rate) {
+        if let Some(opened) = open(config) {
+            return Some(opened);
+        }
+    }
+    open(default)
+}
+
 fn open_shared(
     id: Option<&str>,
     rate: u32,
@@ -906,18 +944,13 @@ fn open_shared(
         None => host.default_output_device()?,
     };
     let default = device.default_output_config().ok()?;
-    if default.sample_rate() == rate
-        && let Ok(opened) = open_stream(&device, default, controls)
-    {
-        return Some(opened);
-    }
-    let supported = device.supported_output_configs().into_iter().flatten();
-    for config in matching_configs(&default, supported, rate) {
-        if let Ok(opened) = open_stream(&device, config, controls) {
-            return Some(opened);
-        }
-    }
-    open_stream(&device, default, controls).ok()
+    // The driver is asked for its list only when the list is read.
+    let supported = std::iter::once_with(|| device.supported_output_configs())
+        .flatten()
+        .flatten();
+    open_configured(default, supported, rate, |config| {
+        open_stream(&device, config, controls).ok()
+    })
 }
 
 /// Whether another app holds the system default output for itself, so that Windows refuses every shared stream on it:
@@ -1284,7 +1317,109 @@ mod tests {
         let opened_shared = OutputRequest::new(None, 44_100, Some(16), StreamChoice::default());
         assert_eq!(opened_shared.source_bits, None);
         assert!(shared.carries(&opened_shared, 44_100, Some(24)));
-        assert!(!shared.carries(&opened_shared, 48_000, Some(24)));
+        // Another rate needs a new shared stream too, except on a Mac.
+        assert!(!shared.carries_on(false, &opened_shared, 48_000, Some(24)));
+    }
+
+    /// On a Mac a shared stream runs at the device's rate, whatever the file's, so it plays every file and is not closed
+    /// and opened again between songs of different rates.
+    #[test]
+    fn a_shared_stream_on_a_mac_carries_files_of_every_rate() {
+        const MAC: bool = true;
+        let controls = Arc::new(Controls::default());
+        let (stream, _pipe, _render) = LiveStream::fake(48_000, &controls);
+        let fixed = StreamChoice {
+            rate: SampleRateChoice::Hz96000,
+            ..StreamChoice::default()
+        };
+        // Exclusive mode is refused on a Mac, so a saved choice of it plays through a shared stream like this one.
+        let exclusive = StreamChoice {
+            exclusive: true,
+            ..StreamChoice::default()
+        };
+        for choice in [StreamChoice::default(), fixed, exclusive] {
+            let active = OutputRequest::new(None, 44_100, Some(16), choice);
+            for (rate, bits) in [(44_100, Some(16)), (96_000, Some(24)), (0, None)] {
+                assert!(
+                    stream.carries_on(MAC, &active, rate, bits),
+                    "{choice:?} at {rate} Hz"
+                );
+            }
+        }
+        // What the worker asks follows the system it runs on.
+        let active = OutputRequest::new(None, 44_100, Some(16), StreamChoice::default());
+        assert_eq!(
+            stream.carries(&active, 96_000, Some(24)),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn a_shared_stream_takes_the_devices_rate_on_a_mac_and_the_wanted_one_elsewhere() {
+        for device in [44_100, 48_000, 96_000] {
+            for wanted in [0, 44_100, 48_000, 96_000, 192_000] {
+                assert_eq!(shared_rate(true, wanted, device), device);
+                assert_eq!(shared_rate(false, wanted, device), wanted);
+            }
+        }
+    }
+
+    /// Asking a Mac's device for another rate changes it for every app, so there no try may name one, even when the device
+    /// offers it or refuses to open. Elsewhere the wanted rate comes first.
+    #[test]
+    fn a_shared_stream_never_asks_a_mac_for_another_rate() {
+        let mac = cfg!(target_os = "macos");
+        let default =
+            SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let range = SupportedStreamConfigRange::new(
+            2,
+            44_100,
+            96_000,
+            SupportedBufferSize::Unknown,
+            SampleFormat::F32,
+        );
+        let tried = |wanted: u32, takes: bool| {
+            let mut rates = Vec::new();
+            let opened = open_configured(default, [range].into_iter(), wanted, |config| {
+                rates.push(config.sample_rate());
+                takes.then_some(config.sample_rate())
+            });
+            (opened, rates)
+        };
+        for wanted in [44_100, 96_000] {
+            let rate = if mac { 48_000 } else { wanted };
+            assert_eq!(tried(wanted, true), (Some(rate), vec![rate]));
+            let (opened, rates) = tried(wanted, false);
+            assert_eq!(opened, None);
+            assert_eq!(rates.first(), Some(&rate));
+            assert_eq!(
+                rates.last(),
+                Some(&48_000),
+                "at last as the device runs now"
+            );
+            assert!(
+                !mac || rates.iter().all(|rate| *rate == 48_000),
+                "{rates:?}"
+            );
+        }
+        // The device's own rate, or one it does not offer, opens as the device runs now.
+        for wanted in [0, 48_000, 192_000] {
+            assert_eq!(tried(wanted, true), (Some(48_000), vec![48_000]));
+        }
+    }
+
+    /// The driver is asked for its list of formats only when its own configuration is not enough.
+    #[test]
+    fn a_device_is_not_asked_for_its_formats_when_its_own_fits() {
+        let default =
+            SupportedStreamConfig::new(2, 48_000, SupportedBufferSize::Unknown, SampleFormat::F32);
+        let supported = std::iter::from_fn(|| -> Option<SupportedStreamConfigRange> {
+            panic!("the list was read")
+        });
+        assert_eq!(
+            open_configured(default, supported, 48_000, Some),
+            Some(default)
+        );
     }
 
     /// Frames in, device bytes out: the file's 16-bit samples arrive unchanged at full volume with nothing in the path,
