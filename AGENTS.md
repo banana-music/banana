@@ -54,7 +54,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | `banana-apple` | Spawns and supervises the Apple helper, its protocol, cover downloads. Enabled by `APPLE_HOST_ENABLED` |
 | `banana-auth` | Developer and user token separation, credential store |
 | `banana-store` | Preferences, resume state, in-memory search index |
-| `banana-os` | Media control, single instance and tray contracts, redacted diagnostics |
+| `banana-os` | Media control, single instance and tray contracts, window themes, redacted diagnostics |
 | `banana-win32` | The only crate with `unsafe`: message box, single-instance guard and activation, process spawning in a job object, the add-on AppContainer (`sandbox.rs`), Credential Manager, folder watch, WASAPI exclusive mode, names of the helpers in the Volume mixer (`audio_sessions.rs`), taskbar, start at sign in, window chrome, work area and the WebView2 process failure hook |
 
 ### UI (`ui/js`)

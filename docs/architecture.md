@@ -67,7 +67,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-addon` | Optional add-ons: manifest checks, finding them, which are on, their stdio protocol, track checks, the official list and the checks on its signed releases |
 | `banana-auth` | Keeps developer and user tokens apart, credential storage |
 | `banana-store` | Preferences, resume state and the in-memory search index |
-| `banana-os` | Contracts for media controls, single instance and the tray, and redacted diagnostics |
+| `banana-os` | Contracts for media controls, single instance and the tray, the window themes and redacted diagnostics |
 | `banana-win32` | Windows calls that need `unsafe`, each with a safety comment |
 
 `crates/banana-core/src/ids.rs`, `track.rs`, `account.rs` and `secret.rs` are marked `FROZEN SHARED CONTRACT`. Every crate builds on them, so they change only in a pull request of their own.
