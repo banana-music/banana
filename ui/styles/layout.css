@@ -2,7 +2,12 @@
 html{--ui-zoom:1;--ui-view-w:100vw;--ui-view-h:100vh;zoom:var(--ui-zoom)}
 .app{position:relative;display:grid;width:var(--ui-view-w);height:var(--ui-view-h);overflow:hidden;grid-template-columns:var(--sidebar) minmax(0,1fr) var(--np);grid-template-rows:minmax(0,1fr) var(--bar);grid-template-areas:"side main np" "bar bar bar"}
 .app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}
-.app.no-np .np{display:none}
+/* Hidden for good only once the slide out ended (panelMotion.js); while it slides it keeps its full width and is cut off
+   at the window's edge, so its content never wraps. */
+.app.no-np.np-gone .np{display:none}
+.app.np-moving{transition:grid-template-columns 220ms cubic-bezier(.2,.8,.2,1)}
+.app.np-moving.no-np{transition-duration:170ms}
+.app.np-moving .np{width:var(--np);min-width:var(--np);justify-self:start}
 
 /* Draggable sidebars: invisible 14px hit area centered on the divider, full content height above the bar.
    The yellow pill is hidden at rest and springs out on hover, keyboard focus or drag; dragging widens it. */

@@ -109,6 +109,16 @@ function latestHtml(col) {
   '<button class="t"' + openAttrs(col) + ' data-fk="' + fk + ':t">' + esc(col.title) + '</button>' +
   (col.trackCount ? '<div class="s">' + esc(plural(col.trackCount, 'song', 'songs')) + '</div>' : '') + '</section>';
 }
+/* The artist's own releases on an artist answer, newest first, with their places for pictures (Home's More from shelves). */
+export function spotifyReleases(entry) {
+ const first = 1 + entry.tracks.length;
+ return entry.collections.flatMap((col, i) => {
+  const key = spotifyId(col?.id, 'album');
+  return key && col.appearsOn !== true ? [{...col, key, at: first + i, art: entry.art[first + i]}] : [];
+ }).sort((a, b) => day(b).localeCompare(day(a)));
+}
+export const spotifyReleaseCard = col => cardHtml(col);
+export const spotifyArtistFace = (entry, id) => artHtml(avatarOf(entry, id));
 function cardHtml(col) {
  // Someone else's release always names whose it is.
  const sub = [col.kind === 'album' || col.appearsOn === true ? col.artist : kindLabel(col.kind), yearOf(col)].filter(Boolean).join(' · ');

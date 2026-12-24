@@ -109,3 +109,18 @@ test('the page preloads the scrollbar script and starts it beside the other page
   assert.match(main, /import \{initScrollbars\} from '\.\/ui\/scrollbars\.js';/);
   assert.match(main, /initHover\(\);\ninitScrollbars\(\);/);
 });
+
+test('the player column of Full screen gets the same thin bar, shown while the pointer is over it', () => {
+  const doc = makeDoc();
+  initScrollbars(doc);
+  const column = makeList('.fs-main');
+  doc.fire('pointerover', { target: column });
+  assert.ok(column.classes.has('scroll-on'));
+  doc.fire('pointerout', { target: column, relatedTarget: outside });
+  assert.ok(!column.classes.has('scroll-on'));
+  const css = readFileSync(join(UI, 'styles', 'nowplaying-views.css'), 'utf8');
+  assert.match(css, /\.fs-main::-webkit-scrollbar\{width:4px\}/);
+  assert.match(css, /\.fs-main::-webkit-scrollbar-button\{display:none\}/, 'no arrows');
+  assert.match(css, /\.fs-main::-webkit-scrollbar-thumb\{background:transparent;border-radius:4px\}/, 'hidden until wanted');
+  assert.match(css, /\.fs-main\.scroll-on::-webkit-scrollbar-thumb/);
+});
