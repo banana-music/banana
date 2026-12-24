@@ -370,11 +370,11 @@ impl Soloist {
         if bytes.len() as u64 > unpack::MAX_ZIP {
             return Err(Problem::NotSoloist);
         }
-        let exe = if unpack::is_zip(&bytes) {
-            unpack::soloist_exe(&bytes).map_err(|_| Problem::NotSoloist)?
-        } else {
-            bytes
-        };
+        // Only the zip: any other program Spotify signed would pass the check below.
+        if !unpack::is_zip(&bytes) {
+            return Err(Problem::NotSoloist);
+        }
+        let exe = unpack::soloist_exe(&bytes).map_err(|_| Problem::NotSoloist)?;
         let folder = self.program_path().with_file_name("");
         fs::create_dir_all(&folder).map_err(|_| Problem::StartFailed)?;
         let fresh = folder.join("soloist.exe.new");
@@ -797,16 +797,11 @@ pub fn build_date(output: &str) -> Option<String> {
     let bytes = output.as_bytes();
     (0..bytes.len().saturating_sub(9)).find_map(|at| {
         let candidate = output.get(at..at + 10)?;
-        let digits = |range: std::ops::Range<usize>| {
-            candidate
-                .get(range)
-                .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        };
-        let shaped = digits(0..4)
-            && &candidate[4..5] == "-"
-            && digits(5..7)
-            && &candidate[7..8] == "-"
-            && digits(8..10);
+        // By bytes: the text may hold characters of more than one byte anywhere.
+        let shaped = candidate.bytes().enumerate().all(|(i, byte)| match i {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
         let alone = at == 0 || !bytes[at - 1].is_ascii_digit();
         (shaped && alone && day_number(candidate).is_some()).then(|| candidate.to_owned())
     })
