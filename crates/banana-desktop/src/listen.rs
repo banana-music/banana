@@ -115,6 +115,9 @@ struct Status {
     role: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    /// The host: guests in the session now, counted from the paired, open links (one at most today).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connected: Option<u8>,
     /// Wrong codes the host still takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<u8>,
@@ -764,12 +767,15 @@ impl Listen {
                 state: "waiting",
                 role: Some("host"),
                 code: Some(leading.host.code.clone()),
+                connected: Some(0),
                 left: leading.wrong_left,
                 ..Status::default()
             },
             Role::Leading(leading) => Status {
                 state: "together",
                 role: Some("host"),
+                // `joined` is set only once the guest proved the code, and the role ends the moment its link does.
+                connected: Some(u8::from(leading.joined)),
                 title: leading.song.as_ref().map(|song| song.title.clone()),
                 artist: leading.song.as_ref().map(|song| song.artist.clone()),
                 missing: leading.guest_has == Some((leading.n, false)),

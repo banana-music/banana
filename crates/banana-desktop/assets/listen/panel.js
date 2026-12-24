@@ -15,14 +15,21 @@
     const css = `
 #ltBtn .dot{transform:scale(0)}
 #ltBtn.live .dot{transform:scale(1)}
-.ltpanel{width:296px;padding:14px 16px 16px;cursor:default}
+.ltpanel{width:320px;padding:14px 16px 16px;cursor:default}
 .ltpanel:focus{outline:none}
 .ltpanel .mh{padding:0 0 8px}
 .ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
 .ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
 .ltpanel .lt-warn{color:var(--accent-text)}
-.ltpanel .uprow{min-height:48px;margin:2px 0 4px;cursor:default}
-.ltpanel .acts{display:flex;gap:8px;margin-top:12px}
+.ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
+.ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
+.ltpanel .uprow .tl{font-size:15px;line-height:19px}
+.ltpanel .uprow .ar{font-size:13px;line-height:18px}
+.ltpanel .lt-foot{display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--b2)}
+.ltpanel .lt-who{display:flex;align-items:center;gap:8px;flex:1;min-width:0;font-size:13px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-who svg{flex:none;width:16px;height:16px}
+.ltpanel .lt-who.on{color:var(--text)}
+.ltpanel .lt-who.on svg{color:var(--accent-text)}
 .ltpanel .btn{height:36px;padding:0 16px;font-size:14px}
 .ltpanel .btn.wide{width:100%}
 .ltpanel .lt-or{height:1px;margin:14px 0 12px;background:var(--b2)}
@@ -55,6 +62,30 @@
     let panel = null;
     let drawn = "";
     let mods = null;
+    let said = null;
+
+    const SMALL_ICON = ICON.replace('viewBox', 'width="16" height="16" viewBox');
+    const people = (n) => n === 0 ? "No one connected" : n === 1 ? "1 person connected" : `${n} people connected`;
+    // The connection as the session knows it now. Only paired, open links count; nothing is shown that is not true now.
+    function who() {
+        const host = status.role === "host";
+        if (status.state === "joining") return { text: "Joining…", on: false };
+        if (status.state === "waiting") return { text: people(0), on: false };
+        if (status.state === "together") {
+            return host ? { text: people(status.connected || 0), on: (status.connected || 0) > 0 } : { text: "Connected to the host", on: true };
+        }
+        return null;
+    }
+    // The row at the bottom of a running session: who is connected, then its buttons.
+    function foot(buttons) {
+        const row = el("div", "lt-foot");
+        const state = who();
+        const line = el("span", "lt-who" + (state && state.on ? " on" : ""));
+        line.insertAdjacentHTML("afterbegin", SMALL_ICON);
+        line.append(el("span", "", state ? state.text : ""));
+        row.append(line, ...buttons);
+        return row;
+    }
 
     // Banana's own modules, for the cover, the toast and the zoom. Loaded once, when first needed.
     const load = () => mods || (mods = Promise.all([
@@ -128,9 +159,7 @@
         switch (status.state) {
             case "waiting": {
                 parts.push(el("div", "mh", "Your code"), el("div", "lt-code", status.code || ""));
-                parts.push(el("p", "lt-line", "Waiting for someone to join"));
                 if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
-                const acts = el("div", "acts");
                 const copy = btn("Copy", "ghost", async () => {
                     try {
                         await navigator.clipboard.writeText(status.code || "");
@@ -138,24 +167,18 @@
                         setTimeout(() => { copy.textContent = "Copy"; }, 1500);
                     } catch { /* the code stays on screen to read out */ }
                 });
-                acts.append(copy, btn("End", "ghost", () => send({ do: "leave" })));
-                parts.push(acts);
+                parts.push(foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
-            case "joining": {
-                const acts = el("div", "acts");
-                acts.append(btn("Cancel", "ghost", () => send({ do: "leave" })));
-                parts.push(el("div", "mh", "Listen together"), el("p", "lt-line", "Joining…"), acts);
+            case "joining":
+                parts.push(el("div", "mh", "Listen together"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
                 break;
-            }
             case "together": {
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", host ? "They don't have this song" : "You don't have this song"));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
-                const acts = el("div", "acts");
-                acts.append(btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" })));
-                parts.push(acts);
+                parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
             default: {
@@ -169,7 +192,7 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist,
-        status.missing, status.unshared, status.reason, m && m.state.curSong()?.id]);
+        status.missing, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -192,6 +215,7 @@
         if (button) {
             button.classList.toggle("on", live());
             button.classList.toggle("live", live());
+            label();
         }
         if (!panel || panel.hidden) return;
         const key = drawKey(m);
@@ -221,15 +245,37 @@
     }
 
     // With the panel closed, the things the listener must not miss come as Banana's normal toast.
+    // Joins, leaves and a missing song: Banana's toast while the panel is closed, a polite announcement while it is open
+    // (the toast is a status region itself, so a message is never said twice).
     async function notify() {
-        if (isOpen()) return;
-        const m = await load().catch(() => null);
-        if (!m) return;
         const host = status.role === "host";
-        if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
-            m.toast.toast(host ? "They don't have this song" : "You don't have this song");
+        let text = null;
+        if (host && status.state === "together" && (status.connected || 0) > (before.state === "together" ? before.connected || 0 : 0)) {
+            text = "Someone joined";
+        } else if (!host && status.state === "together" && before.state !== "together") {
+            text = "Connected to the host";
+        } else if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
+            text = host ? "They don't have this song" : "You don't have this song";
         } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
-            m.toast.toast(reasonText(status));
+            text = reasonText(status);
+        }
+        if (!text) return;
+        if (isOpen()) {
+            said.textContent = "";
+            setTimeout(() => { said.textContent = text; }, 50);
+            return;
+        }
+        const m = await load().catch(() => null);
+        if (m) m.toast.toast(text);
+    }
+
+    // The button names the state too, so it is clear with the panel closed.
+    function label() {
+        const state = who();
+        const name = state ? "Listen together, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Listen together";
+        if (button) {
+            button.title = name;
+            button.setAttribute("aria-label", name);
         }
     }
 
@@ -277,7 +323,9 @@
         panel.tabIndex = -1;
         panel.setAttribute("role", "dialog");
         panel.setAttribute("aria-label", "Listen together");
-        document.body.append(panel);
+        said = el("div", "sr");
+        said.setAttribute("aria-live", "polite");
+        document.body.append(panel, said);
         document.addEventListener("keydown", (event) => {
             if (event.key === "Escape" && isOpen()) {
                 event.stopPropagation();
