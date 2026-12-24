@@ -327,8 +327,12 @@ fn art_agent(timeout: Duration) -> ureq::Agent {
 
 /// One GET with the agent's rules, reading at most `cap + 1` bytes.
 fn read_capped(agent: &ureq::Agent, url: &ArtworkUrl, cap: u64) -> Result<Vec<u8>, ArtError> {
+    // Read for each request, as the agent lives as long as Banana: a proxy switched on or off meanwhile counts.
     let response = agent
         .get(url.as_str())
+        .config()
+        .proxy(banana_api::system_proxy())
+        .build()
         .call()
         .map_err(|_| ArtError::Fetch)?;
     if response.status().as_u16() != 200 {
