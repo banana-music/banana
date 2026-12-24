@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
@@ -78,10 +79,21 @@ if (process.platform === 'darwin') {
   }
 
   /** A PATH where a shell script stands in for `command`. */
-  function fake(dir, command, script) {
+  function fake(dir, command, script, rest = process.env.PATH) {
     const bin = fs.mkdtempSync(path.join(dir, 'bin-'));
     fs.writeFileSync(path.join(bin, command), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    return { PATH: `${bin}:${process.env.PATH}` };
+    return { PATH: `${bin}:${rest}` };
+  }
+
+  /** How many rows of a PNG are empty, counted from the top. */
+  function emptyRows(png) {
+    const data = [];
+    for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+      if (png.toString('latin1', at + 4, at + 8) === 'IDAT') data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    }
+    // A row starts with the number of its filter and has four bytes for each pixel.
+    const row = 1 + 4 * png.readUInt32BE(16);
+    return Math.floor(inflateSync(Buffer.concat(data)).findIndex((byte, i) => byte && i % row) / row);
   }
 
   /** Every file in the app with the hash of its bytes. */
@@ -94,8 +106,10 @@ if (process.platform === 'darwin') {
   test('package.sh makes a signed app with every icon size, and the same bytes the second time', (t) => {
     const { dir, program, out } = standIn(t);
     const app = path.join(out, 'Banana.app');
+    fs.chmodSync(program, 0o644); // A download can lose the permission to run.
     const first = pack(['--binary', program, '--out', out]);
     assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /^The signature is temporary/m);
     assert.match(first.stderr, /^Warning: the app has no THIRD-PARTY-LICENSES\.txt/m);
     assert.doesNotMatch(first.stderr, /folder names/); // /Users/Shared belongs to everyone.
     const files = contents(app);
@@ -106,6 +120,9 @@ if (process.platform === 'darwin') {
     const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(app, 'Contents/Info.plist')]).stdout);
     const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
     assert.deepEqual([info.CFBundleShortVersionString, info.CFBundleVersion, info.LSMinimumSystemVersion], [version, version, '15.0']);
+    assert.deepEqual([info.CFBundleIdentifier, info.CFBundlePackageType, info.LSApplicationCategoryType], [identifier, 'APPL', 'public.app-category.music']);
+    // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
+    assert.equal(fs.statSync(path.join(app, 'Contents/MacOS', info.CFBundleExecutable)).mode & 0o777, 0o755);
     const signature = run('codesign', ['--verify', '--strict', '--verbose=2', app]);
     assert.equal(signature.status, 0, signature.stderr);
 
@@ -114,27 +131,41 @@ if (process.platform === 'darwin') {
     // Bytes 16 to 23 of a PNG are its width and height.
     const sizes = Object.fromEntries(fs.readdirSync(icons).map((name) => {
       const png = fs.readFileSync(path.join(icons, name));
-      return [name, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`];
+      return [name, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, margin ${emptyRows(png)}`];
     }));
+    const picture = (size) => `${size}x${size}, margin ${Math.floor(size * 100 / 1024)}`;
     assert.deepEqual(sizes, Object.fromEntries([16, 32, 128, 256, 512].flatMap((size) => [
-      [`icon_${size}x${size}.png`, `${size}x${size}`],
-      [`icon_${size}x${size}@2x.png`, `${size * 2}x${size * 2}`],
+      [`icon_${size}x${size}.png`, picture(size)],
+      [`icon_${size}x${size}@2x.png`, picture(size * 2)],
     ])));
   });
 
-  test('package.sh puts the old app back when the new one cannot take its place', (t) => {
-    const { dir, out } = standIn(t);
+  test('package.sh keeps the old app when it cannot finish the new one', (t) => {
+    const { dir, program, out } = standIn(t);
     const old = path.join(out, 'Banana.app/Contents/Info.plist');
     fs.mkdirSync(path.dirname(old), { recursive: true });
     fs.writeFileSync(old, `<plist><dict><key>CFBundleIdentifier</key><string>${identifier}</string></dict></plist>`);
     const files = contents(out);
-    // By the time this fails, the script has moved the old app away.
-    const failing = fake(dir, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"');
+    const fail = (binary, command, script, env) => {
+      const result = pack(['--binary', binary, '--out', out], { ...fake(dir, command, script), ...env });
+      assert.equal(result.status, 1, command);
+      assert.deepEqual(contents(out), files, command);
+      return result.stderr;
+    };
+
+    // The real sips skips a picture it can't use and still ends well. This one makes only the smallest.
+    assert.match(fail(program, 'sips', 'case $* in *icon_16x16.png*) exec /usr/bin/sips "$@" ;; esac'), /The icon does not have all 10 sizes/);
+
+    // This codesign writes down what it is asked, and then finds the signature not valid.
+    const [asked, certificate] = [path.join(dir, 'asked'), 'Developer ID Application: Nobody (TEAM)'];
+    fail(program, 'codesign', `printf '%s\\n' "$@" >>'${asked}'; [ "$1" != --verify ]`, { BANANA_SIGN_IDENTITY: certificate });
+    assert.deepEqual(fs.readFileSync(asked, 'utf8').trim().split('\n').map((line) => path.basename(line)),
+      ['--force', '--sign', certificate, '--options', 'runtime', '--timestamp', 'Banana.app', '--verify', '--strict', 'Banana.app']);
+
+    // By the time this mv fails, the script has moved the old app away.
     const foreign = compile(path.join(dir, 'foreign'), { folder: '/Users/someone/' });
-    const result = pack(['--binary', foreign, '--out', out], failing);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /^Warning: .*foreign contains folder names of the Mac that built it/m);
-    assert.deepEqual(contents(out), files);
+    assert.match(fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"'),
+      /^Warning: .*foreign contains folder names of the Mac that built it/m);
   });
 
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
@@ -148,6 +179,7 @@ if (process.platform === 'darwin') {
     fs.mkdirSync(locked, { mode: 0o555 });
     const taken = path.join(dir, 'taken');
     fs.mkdirSync(path.join(taken, 'Banana.app'), { recursive: true });
+    const system = '/usr/bin:/bin:/usr/sbin:/sbin';
     for (const [args, message, env] of [
       [['--binary', path.join(dir, 'missing'), '--out', out], /There is no program at .*missing/],
       [['--binary', path.join(dir, 'program.c'), '--out', out], /program\.c is not a macOS program/],
@@ -159,6 +191,8 @@ if (process.platform === 'darwin') {
       [['--binary', program, '--out', out], /program needs macOS 15\.1, but Banana\.app has to open on macOS 15\.0/, fake(dir, 'vtool', 'echo "  version 15.1"')],
       [['--binary', program, '--out', locked], /Can't write to the folder .*locked/],
       [['--binary', program, '--out', taken], /Banana\.app is a different app/],
+      [['--out', out], /cargo is not on the PATH/, { PATH: system }],
+      [['--out', out], /node is not on the PATH/, fake(dir, 'cargo', 'exit 1', system)],
       [['--binary'], /--binary needs a file/],
       [['--bin', program], /Unknown option: --bin/],
     ]) {
@@ -177,11 +211,12 @@ if (process.platform === 'darwin') {
     // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus.
     const cargo = fake(dir, 'cargo', `printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"${dir}/asked-$1"
 [ "$1" != metadata ] || exec cat '${dir}/metadata.json'
+[ -z "$ELSEWHERE" ] || exit 0
 mkdir -p '${target}/release'
 cc $CPPFLAGS -o '${target}/release/banana' '${library}'`);
-    const build = (text) => {
+    const build = (text, env) => {
       fs.writeFileSync(library, `const char text[] = ${text};\nint main(void) { return 0; }\n`);
-      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo });
+      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo, ...env });
     };
 
     const built = build('__FILE__');
@@ -205,6 +240,11 @@ cc $CPPFLAGS -o '${target}/release/banana' '${library}'`);
     assert.equal(unlicensed.status, 1);
     assert.match(unlicensed.stderr, /a 1\.0\.0 \(MIT\) ships no licence text/);
     assert.deepEqual(contents(path.join(out, 'Banana.app')), files);
+
+    // Cargo settings can put the program in another folder. The one from an earlier build must not pass for it.
+    const elsewhere = build('__FILE__', { ELSEWHERE: 'yes' });
+    assert.equal(elsewhere.status, 1);
+    assert.match(elsewhere.stderr, /There is no program at .*release\/banana/);
 
     fs.rmSync(out, { recursive: true });
     for (const folder of [dir, '/Users/someone']) {
