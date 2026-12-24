@@ -8,6 +8,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -1309,6 +1310,7 @@ export function onProviderArtistTracks(payload) {
   feed.state = 'ready';
  }
  if (showingFeed(entry.ref)) renderView({keepFocus: true});
+ if (entry.source === 'spotify') onSpotifyPlaylistPage(entry.ref);
  runBus.wake();
 }
 

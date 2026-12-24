@@ -176,9 +176,9 @@ Banana can show your Spotify library. This is on when you connect Spotify in a v
 
 While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
 
-- your liked songs when you open Liked songs, about 30 at a time, and more only when you choose **Show more**
+- your liked songs when you open Liked songs, about 30 at a time, and more when you choose **Show more**, or the rest of them, up to 1,200, when you press **Play all** or **Shuffle** or play one of them
 - the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
-- the songs of a playlist when you open it, 50 at a time, and more only when you choose **Show more songs**
+- the songs of a playlist when you open it, 50 at a time, and more when you choose **Show more songs**, or the rest of the playlist when you press **Play** or **Shuffle** or play one of its songs
 
 The add-on sends these requests with your Spotify sign-in to Spotify's own servers. Banana only reads these lists. It never likes, follows or changes anything on Spotify. The lists stay in memory while Banana runs, are not written to Banana's files or the page's web storage, and are kept apart from the likes and playlists you make in Banana. They disappear when you turn this off, disconnect, sign in to another account, turn the add-on off or quit. Banana downloads the pictures of the songs and playlists from `i.scdn.co`, as for other results.
 
