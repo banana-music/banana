@@ -136,3 +136,15 @@ test('hiding the library or signing out drops the rows at once; another sign-in 
  spotifyHomeDraw();
  assert.deepEqual(asked(), ['recent'], 'a new sign-in asks again');
 });
+
+test('pressing Show my Spotify library redraws an open Home: the button goes and Recently played is asked for', () => {
+ start({library: false});
+ assert.match(env.el('#view').innerHTML, /data-act="showSpotifyLibrary"/);
+ assert.deepEqual(asked(), []);
+ settings(true);
+ assert.deepEqual(asked(), ['recent'], 'without any other repaint of Home');
+ assert.doesNotMatch(env.el('#view').innerHTML, /data-act="showSpotifyLibrary"/);
+ settings(false);
+ assert.match(env.el('#view').innerHTML, /data-act="showSpotifyLibrary"/, 'Hide brings the button back');
+ assert.doesNotMatch(env.el('#view').innerHTML, /data-ctx="spx:/);
+});

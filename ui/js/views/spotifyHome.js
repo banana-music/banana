@@ -105,7 +105,10 @@ function historyRound(key) {
 /* After every `addons` and `settings` message: a sign-out, another account or hiding the library drops what came at once,
    also while Home is not open. */
 export function syncSpotifyHome() {
+ const was = SPX.key, asked = spotifyLibraryAsk();
  historyRound(browseStatus('spotify') === 'ready' ? spotifyBrowseRound() : null);
+ // Show or Hide my Spotify library, pressed on Home or anywhere else: Home loses the button and gets the rows, or the reverse.
+ if (SPX.key !== was || spotifyLibraryAsk() !== asked) redraw();
 }
 
 function askHistory() {
