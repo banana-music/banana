@@ -296,6 +296,9 @@ pub enum CoreMsg {
     SoloistPicked(Option<std::path::PathBuf>),
     /// Save and end. The sender is dropped as soon as the last save is done.
     Stop(Option<mpsc::Sender<()>>),
+    /// Listen together: a page request or a network event.
+    #[cfg(feature = "listen-together")]
+    Listen(crate::listen::ListenMsg),
 }
 
 #[derive(Debug)]
@@ -332,6 +335,9 @@ pub enum CoreEvent {
     SoundCloudSignIn(SignInWindowCommand),
     /// Open (Some) or close (None) the Spotify add-on's own sign-in window on the main thread. Sent once per change.
     SignInWindow(Option<SignInWindowInfo>),
+    /// Listen together's status for its panel, as JSON.
+    #[cfg(feature = "listen-together")]
+    Listen(String),
     Quit,
 }
 
@@ -433,6 +439,8 @@ impl CoreHandle {
     ) -> io::Result<(Self, JoinHandle<()>)> {
         let (tx, rx) = mpsc::channel();
         let apple = apple.map(|start| (start, tx.clone()));
+        #[cfg(feature = "listen-together")]
+        let listen_tx = tx.clone();
         let scan_tx = library.is_some().then(|| tx.clone());
         let soundcloud = soundcloud_art
             .filter(|_| soundcloud_route(library.is_some(), true))
@@ -448,6 +456,8 @@ impl CoreHandle {
                     scan_tx,
                     soundcloud,
                     apple,
+                    #[cfg(feature = "listen-together")]
+                    back: listen_tx,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -836,6 +846,9 @@ struct Startup {
     soundcloud: Option<(Arc<MemoryArt>, mpsc::Sender<CoreMsg>)>,
     /// The Apple side's builder and the way back into this thread's queue.
     apple: Option<(AppleStart, mpsc::Sender<CoreMsg>)>,
+    /// Listen together's way back into this thread's queue.
+    #[cfg(feature = "listen-together")]
+    back: mpsc::Sender<CoreMsg>,
 }
 
 /// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
@@ -1172,6 +1185,8 @@ fn run(
         scan_tx,
         soundcloud,
         apple,
+        #[cfg(feature = "listen-together")]
+        back,
     } = start;
     let resume_store = library
         .as_ref()
@@ -1294,10 +1309,16 @@ fn run(
     // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
     let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
+    #[cfg(feature = "listen-together")]
+    let mut listen = crate::listen::Listen::new(back, data_dir.as_deref());
 
     loop {
         // A streaming song that fades needs its volume moved between two ticks.
         let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
+        #[cfg(feature = "listen-together")]
+        let wake = listen
+            .wake(Instant::now())
+            .map_or(wake, |step| step.min(wake));
         match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
@@ -1660,6 +1681,12 @@ fn run(
                 saving = waiting;
                 break;
             }
+            #[cfg(feature = "listen-together")]
+            Ok(CoreMsg::Listen(message)) => {
+                if !deliver(&mut sink, listen.handle(message, &mut router)) {
+                    break;
+                }
+            }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -1819,6 +1846,17 @@ fn run(
         let saved = flush_listener(&mut router, &mut listener, now, false);
         if !deliver(&mut sink, saved) {
             break;
+        }
+        #[cfg(feature = "listen-together")]
+        {
+            if !deliver(&mut sink, listen.step(&mut router, now)) {
+                break;
+            }
+            if let Some(status) = listen.take_status()
+                && !sink(CoreEvent::Listen(status))
+            {
+                break;
+            }
         }
         let moved_on = router.advance_stream_fade(
             now.duration_since(clock)
@@ -2055,6 +2093,9 @@ fn run(
     flush_listener(&mut router, &mut listener, Instant::now(), true);
     // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
     drop(saving);
+    // The other side hears that the session ended, and the ports close.
+    #[cfg(feature = "listen-together")]
+    listen.shut();
 }
 
 #[cfg(test)]

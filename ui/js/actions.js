@@ -3,7 +3,7 @@ import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, albumTitle, curSong, ensureScLikeSongs, heldScLength, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, currentLikeId, ensureScLikeSongs, heldScLength, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
@@ -183,7 +183,8 @@ export function openSongContextMenu(id, at, opts = {}) {
 /* The L shortcut likes the current song through the same path as every heart: local songs keep store.likes, Apple catalog and
    SoundCloud songs keep the Banana-owned like on this PC, and unresolved Apple items are left alone. */
 export function likeCurrentShortcut() {
- const s = curSong();
+ const playing = curSong();
+ const s = playing && (song(currentLikeId(playing)) || playing);
  if (!s) return false;
  if (s.apple || s.sc) {
   if (!likeSlot(s)) return false;

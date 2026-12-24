@@ -108,6 +108,7 @@
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Keep seeing which row plays when Apple Music republishes a song you play from Library or a playlist, with the same heart there as in the player bar.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Open an artist from the picture and name above a More from shelf on Apple Music Home.
@@ -168,10 +169,12 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
+- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray. It stays off until you pick it.
 - Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
+- Get more color themes from the theme gallery in Settings under Appearance: see a small picture of each, then install, update or remove it.
 - Hide or show the Now playing panel in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.

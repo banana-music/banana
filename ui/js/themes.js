@@ -1,4 +1,5 @@
 import {applySettings} from './appearance.js';
+import {setChristmas} from './christmas.js';
 import {hasOp, send} from './host.js';
 import {THEMES} from './installedThemes.js';
 import {allThemes, cleanThemes, themeChoices, themesNote} from './logic/themes.js';
@@ -6,7 +7,7 @@ import {store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {refreshSettings} from './views/settings.js';
 
-/* ---------- Color themes: Blackout and the ones from the listener's PC ----------
+/* ---------- Color themes: Blackout, Christmas and the ones from the listener's PC ----------
    A theme is a set of values for the variables in tokens.css, set on <html> like the accent from the album cover. Its base,
    dark or light, decides everything it leaves out, and what the window frame shows. */
 let found = cleanThemes(THEMES);
@@ -21,7 +22,7 @@ let painted = [], key = '';
 export const themeKey = () => key;
 /* Sets the active theme's colors and takes the last one's away. Says whether anything changed. */
 export function paintTheme(root) {
- const t = activeTheme(), next = t ? JSON.stringify([t.light, !!t.black, t.colors]) : '';
+ const t = activeTheme(), next = t ? JSON.stringify([t.light, !!t.black, !!t.christmas, t.colors]) : '';
  if (next === key) return false;
  for (const name of painted) root.style.removeProperty(name);
  painted = t ? t.colors.map(([name]) => name) : [];
@@ -29,6 +30,8 @@ export function paintTheme(root) {
  // For the few colors in the stylesheets that are no variable (themes.css).
  root.classList.toggle('themed', !!t);
  root.classList.toggle('blackout', !!t?.black);
+ root.classList.toggle('christmas', !!t?.christmas);
+ setChristmas(t?.christmas);
  key = next;
  return true;
 }

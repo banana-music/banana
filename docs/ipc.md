@@ -30,6 +30,8 @@ Decoding has two stages: first the envelope with the payload left raw, then a ty
 
 A `snapshot` holds the whole state of the player and as much of Up next as fits one message; `upcomingCount` is the real number of songs, and the page says how many more there are. It is sent when something in it changes. While a song plays or the seek bar is dragged only the place moves, so the host sends `position` instead: `{"entry":7,"position_ms":61250}`, about four times a second. The page ignores one for any other entry than its current one, because a new song always comes in a `snapshot`.
 
+When Apple Music answers a queued song with another catalog id (the song was withdrawn and published again), the host gives every row of that song the new id and checks it again. Those rows, in Up next and in history, then carry `movedFrom`: the identity they were queued with, such as `{"catalog":"123"}`. It stays on the row after later moves and through Undo, and is left out when the row never moved. The host keeps it for at most 512 rows. The page uses it only to find the song it already lists under the old id, so the row in the Apple library or a playlist shows as playing and the play bar heart is that row's heart. It asks Apple nothing about the old id and changes no like or playlist.
+
 **To the page.** The router answers with `Outbound` values. Each one is serialized as `{"op": "<name>", "payload": ...}` and delivered by running `window.__bananaReceive(<json>)` in the page. `to_ui_script` in `crates/banana-ipc/src/bridge.rs` builds that script and escapes `<`, `>`, `&` and the two Unicode line separators so the JSON cannot break out of it. `onBridge` in `ui/js/host.js` switches on `op` and passes the payload to the module that owns it. Examples are `snapshot` (the queue), `position` (the place in the song that plays), `libraryBegin` and `libraryPage` (the library in pages), `settings`, `notice` and `searchResults`. `Outbound::Player` carries commands for a player and never reaches the page.
 
 ```mermaid
@@ -158,6 +160,10 @@ The page asks when its window gets the focus, at most once a second. For the fir
 - `answered` comes with the answer to an install or remove: `{id, problem?}`, where `problem` is `full` or `notWritten`. A `themes` message is sent before it.
 
 The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
+
+## Listen together (test builds only)
+
+Only builds with the `listen-together` feature of `banana-desktop` have this; normal builds carry none of it. Its button in the player bar (between the Now playing button and the volume) and the panel above it are a second injected script (`crates/banana-desktop/assets/listen/panel.js`), not a file in `ui/`. The script uses the page's own modules for the cover, the toast and the zoom, and does not use `window.banana`. It posts its own frame, `{v: 1, id, sender: "ui", op: "listenTogether", payload: {do}}`, with `do` one of `host`, `join` (with `code`), `leave` or `status`. `bridge.rs` takes it before the router does. The answer is the panel's status, passed to `window.__bananaListen(status)`: `state` (`off`, `waiting`, `joining`, `together` or `ended`), `role`, `code`, `connected` (the host's guests on paired, open links), `left`, `title`, `artist`, `missing`, `unshared`, `offMs` and `reason`. The network messages between two Bananas are in `crates/banana-listen/src/wire.rs`.
 
 ## Adding a command
 

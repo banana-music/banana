@@ -21,6 +21,24 @@ export const ARTIST_TIMEOUT_MS = 15000;
 export const AA = {cache: new Map(), pending: new Map()};
 export const appleArtistOf = id => AA.cache.get(id) || null;
 
+/* The names artists were shown under, so a page that cannot open still says whose it is and can search for them. */
+const names = new Map();
+const NAMES_MAX = 4096;
+export function noteArtistName(id, name) {
+ if (!name) return;
+ if (names.size >= NAMES_MAX) names.clear();
+ names.set(id, name);
+}
+/* A song with one artist leaves that artist unnamed in its credit: the song's own artist line is the name. */
+function artistNameOf(id) {
+ if (names.has(id)) return names.get(id);
+ for (const s of Lib.songs.values()) {
+  const credit = s.apple && Array.isArray(s.appleArtists) ? s.appleArtists.find(c => c.id === id) : null;
+  if (credit) return credit.name || (s.appleArtists.length === 1 && s.artistName) || '';
+ }
+ return '';
+}
+
 const repaint = () => { if (route.name === 'appleArtist' || route.name === 'search') renderView({keepFocus: true}); };
 // Artist links also show on Apple Music list pages (Recently played, a playlist, an album): those redraw when links arrive.
 const repaintLinks = () => { if (route.name === 'appleList') renderView({keepFocus: true}); else repaint(); };
@@ -87,8 +105,9 @@ export function forgetArtistLinks() {
    It never waits for ever: the entry ends with a message after ARTIST_TIMEOUT_MS. */
 export function requestAppleArtist(id) {
  if (!live || !appleConnected() || typeof id !== 'string' || !APPLE_ID.test(id)) return;
- retire(AA.cache.get(id));
- const entry = {key: id, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, singles: null, appearsOn: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, motion: false, hasBanner: false, timer: 0};
+ const old = AA.cache.get(id), known = artistNameOf(id) || (old && (old.name || old.known)) || '';
+ retire(old);
+ const entry = {key: id, known, id: null, state: 'failed', error: 'unavailable', name: '', songs: [], albums: [], latest: null, singles: null, appearsOn: null, similar: [], years: new Map(), art: undefined, banner: undefined, logo: undefined, motion: false, hasBanner: false, timer: 0};
  remember(entry);
  const rid = send(WIRE.in.artist, {[WIRE.field.artist]: id});
  if (!Number.isSafeInteger(rid)) return;
@@ -99,8 +118,8 @@ export function requestAppleArtist(id) {
 export const retryAppleArtist = requestAppleArtist;
 
 /* The host no longer holds this artist (it forgot it after its cap): no song links to it any more, so no link sends a request
-   that cannot work. Its name in a credit line becomes plain text; the song's other artists keep their links. Searching for a
-   song of the artist names it again. */
+   that cannot work. Its name in a credit line becomes plain text; the song's other artists keep their links. Any later answer
+   that names the artist, such as a search for the name, brings them back. */
 function forgetArtistLink(artist) {
  let any = false;
  for (const [song, list] of credits) if (list.some(c => c.id === artist)) credits.delete(song);
@@ -115,12 +134,12 @@ function forgetArtistLink(artist) {
 }
 
 /* Called when an artist page is drawn. An artist with no entry (never asked, or pushed out of the cache) is asked now, and so is
-   a failed one when the page got here by navigating, so Back never shows a stale failure. A page redrawn for any other reason
-   leaves the entry as it is. */
+   a failed one when the page got here by navigating, so Back never shows a stale failure: the host may have named the artist
+   since. A page redrawn for any other reason leaves the entry as it is. */
 export function ensureAppleArtist(id, navigated) {
  if (!live || !appleConnected()) return;
  const entry = AA.cache.get(id);
- if (!entry || (navigated && entry.state === 'failed' && entry.error !== 'notListed')) requestAppleArtist(id);
+ if (!entry || (navigated && entry.state === 'failed')) requestAppleArtist(id);
 }
 
 const pendingFor = request => Number.isSafeInteger(request) && AA.pending.has(request) ? AA.pending.get(request) : null;
@@ -133,6 +152,8 @@ export function onAppleArtistPage(p) {
  // The page must be the artist that was asked for: another artist's page is no answer, so it never takes this route.
  if (a.artist !== entry.key) { settle(entry, 'failed', 'unavailable'); return; }
  entry.name = a.name;
+ noteArtistName(a.artist, a.name);
+ for (const o of a.similar) noteArtistName(o.id, o.name);
  entry.songs = a.songs.map(appleTrackId);
  entry.playSongs = a.playExcluded ? entry.songs.filter((_, i) => !a.playExcluded.has(a.songs[i].identity.catalog)) : entry.songs;
  entry.albums = a.albums;
@@ -164,6 +185,7 @@ export function onAppleTrackArtists(p) {
  for (const {id, artists, album} of cleanTrackArtists(p)) {
   // An artist the host named again is open to ask for again: a page that ended as out of date starts over.
   for (const c of artists) {
+   noteArtistName(c.id, c.name);
    const held = AA.cache.get(c.id);
    if (held && held.state === 'failed' && held.error === 'notListed') { AA.cache.delete(c.id); changed = true; }
   }

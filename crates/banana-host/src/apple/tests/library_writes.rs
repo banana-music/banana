@@ -164,7 +164,7 @@ fn a_lost_connection_or_sign_in_answers_every_waiting_change_and_frees_its_place
 fn only_a_song_or_artist_the_page_was_given_can_stop_being_a_favorite() {
     let (mut router, _) = router();
     found(&mut router, &[apple("100", "Song")]);
-    router.apple.artists.insert(cid("5765"));
+    router.allow_apple_artist(cid("5765"));
     router.take_apple_requests();
     let song = |id: &str| Write::UnfavoriteSong { song: id.into() };
     let artist = |id: &str| Write::UnfavoriteArtist { artist: id.into() };
@@ -202,7 +202,7 @@ fn only_a_song_or_artist_the_page_was_given_can_stop_being_a_favorite() {
 #[test]
 fn only_an_artist_the_page_was_given_can_become_a_favorite() {
     let (mut router, _) = router();
-    router.apple.artists.insert(cid("5765"));
+    router.allow_apple_artist(cid("5765"));
     let artist = |id: &str| Write::FavoriteArtist { artist: id.into() };
     assert_eq!(
         told(&ask(&mut router, 3, artist("999"))),

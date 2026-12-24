@@ -20,8 +20,8 @@ export const WIRE = {
  field: {click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request'}
 };
 /* Artist pages (added to the contract above):
-     appleArtist {artist}                      artist is the catalog id of an artist the host named in appleTrackArtists or on an
-                                               artist page; the host refuses any other with notAllowed
+     appleArtist {artist}                      artist is the catalog id of an artist the host named in appleTrackArtists, on a
+                                               search card, a shelf title or an artist page; any other gets appleArtistFailed notListed
      appleTrackArtists {tracks: [{id, artist}]}   the first artist of songs the page already has (id is the song's catalog id)
      appleArtistPage {request, artist, name, songs, albums, latest?, similar?, years?, motion?, banner?}   request is the id of the appleArtist
                                                message; at most 20 songs (track metadata) and 24 albums ({id, name, year?,

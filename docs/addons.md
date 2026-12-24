@@ -116,7 +116,7 @@ Every add-on process runs:
 1. **In its own AppContainer**, named `Banana.Addon.<id>`, with only the `internetClient` capability. It cannot read the user's files, Banana's data or other add-ons. Banana lets it read and run its own add-on folder.
 2. **With one writable folder**, its AppContainer folder under `%LOCALAPPDATA%\Packages`. Its path is in `BANANA_ADDON_DATA`. Keep any state there, such as a sign-in.
 3. **In a kill-on-close job**, so it ends when Banana ends.
-4. **With a clean environment**: `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP` (all inside its own folder), `BANANA_ADDON_DATA`, `BANANA_ADDON_PROTOCOL=1` and `BANANA_ADDON_FEATURES` (see [Optional fields](#optional-fields)). Nothing else from Banana or the user is passed on.
+4. **With a clean environment**: `SystemRoot`, `LOCALAPPDATA`, `TEMP` and `TMP` (all inside its own folder), `BANANA_ADDON_DATA`, `BANANA_ADDON_PROTOCOL=1` and `BANANA_ADDON_FEATURES` (see [Optional fields](#optional-fields)). When Banana itself goes through a proxy, `HTTPS_PROXY` names it. A proxy on the user's PC is left out, because the AppContainer can't reach it, and so is one whose address holds a name or password. The bypass list is not passed on: it can name a company's internal hosts, and an add-on only reaches its service on the internet. The add-on reads them when it starts; a proxy switched on or off later counts from its next start. Nothing else from Banana or the user is passed on.
 
 Nothing from an add-on runs in the page. The page only gets tracks and states that Banana built and checked.
 
@@ -226,7 +226,7 @@ The fields of `artist` and of a `collections` entry are those of `catalogSearch`
 | Source | `ref` | `id` and `permalink` |
 |---|---|---|
 | `soundcloud` | the page's permalink | A profile `https://soundcloud.com/<user>` or a set `https://soundcloud.com/<user>/sets/<slug>`. |
-| `spotify` | `spotify:artist:<id>` or `spotify:album:<id>`; anything else is answered `notFound` without asking the add-on | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>` or `https://open.spotify.com/album/<id>` with the same id. `artistPermalink` is the page of the first of `artists`. |
+| `spotify` | `spotify:artist:<id>`, `spotify:album:<id>` or `spotify:playlist:<id>`; anything else is answered `notFound` without asking the add-on. `artistTracks` takes any of the three | `<id>` is exactly 22 letters and digits, and the permalink is `https://open.spotify.com/artist/<id>`, `/album/<id>` or `/playlist/<id>` with the same id. A playlist has `kind: "playlist"`, and an album never has. `artistPermalink` is the page of the first of `artists`. |
 | others | 1 to 500 printable ASCII characters without `<`, `>` or quotes | Any plain `https://` address. |
 
 An `artist` answer holds at most 50 releases of the artist's own, and 20 more with `appearsOn: true`. Put those last, because Banana leaves out releases from the end when a page is too long for one message. They get a shelf of their own, which names whose release each one is. Leave them out when `appearsOn` is not in `BANANA_ADDON_FEATURES`. Banana stops an add-on that sends the field in any other answer.
