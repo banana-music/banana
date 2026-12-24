@@ -328,13 +328,12 @@ fn the_catalog_sets_a_lowest_allowed_version_for_each_add_on() {
     for bad in ["0.1.0", "0.1.1", "0.1.9", "0.0.9", "dev", ""] {
         assert!(!soundcloud.allows_install(bad), "{bad}");
     }
-    // Spotify has no release yet: 0.0.0 lets its first release through.
     let spotify = official("spotify-librespot").unwrap();
-    assert_eq!(spotify.min_version, "0.0.0");
-    for good in ["0.0.0", "0.0.1", "0.1.0", "1.0"] {
+    assert_eq!(spotify.min_version, "0.1.0");
+    for good in ["0.1.0", "0.1.1", "0.2.0", "1.0"] {
         assert!(spotify.allows_install(good), "{good}");
     }
-    for bad in ["dev", ""] {
+    for bad in ["0.0.0", "0.0.9", "dev", ""] {
         assert!(!spotify.allows_install(bad), "{bad}");
     }
 }
