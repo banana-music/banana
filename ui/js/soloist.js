@@ -34,10 +34,10 @@ const PROBLEM_TEXT = {
 
 // `view` is the host's last answer; `installed` is whether the Spotify add-on is; `removing` is Settings asking before it
 // deletes.
-export const SOLOIST = {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false};
+export const SOLOIST = {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false, auto: false};
 
 export function resetSoloist() {
- Object.assign(SOLOIST, {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false});
+ Object.assign(SOLOIST, {view: null, installed: false, step: 1, keyPageOpened: false, removing: false, warned: false, auto: false});
  stopCountdown();
 }
 
@@ -73,9 +73,15 @@ export function askSoloist() {
 export function onSoloist(payload) {
  const view = cleanSoloist(payload);
  if (!view) return;
+ const wasRefused = SOLOIST.view?.refused === true;
  SOLOIST.view = view;
  warnAboutAge(view);
- if (view.needsSetup && !guide().open) openGuide(1);
+ // A guide that opened by itself goes again when a song plays after all, unless something is under way in it.
+ if (wasRefused && !view.refused && SOLOIST.auto && guide().open && !['checking', 'savingKey', 'pairing', 'starting'].includes(view.state)) {
+  dismissGuide();
+  focusSettings();
+ }
+ if (view.needsSetup && !guide().open) openByItself();
  else if (guide().open) renderGuide();
  if ($('#settings').open && settingsTab === 'accounts') refreshSettings();
 }
@@ -87,13 +93,16 @@ export function setSpotifyInstalled(installed) {
  SOLOIST.installed = installed;
  return true;
 }
+// Whether there is a Soloist setup that an uninstall of the add-on would take with it.
+export const soloistSaved = () => !!SOLOIST.view && (SOLOIST.view.program || SOLOIST.view.keySaved);
+
 /* Run after such a change, once the list is drawn: show what was waiting for the add-on, or close what is open. */
 export function spotifyAddonChanged() {
  const v = SOLOIST.view;
  if (!v) return;
  if (SOLOIST.installed) {
   warnAboutAge(v);
-  if (v.needsSetup && !guide().open) openGuide(1);
+  if (v.needsSetup && !guide().open) openByItself();
   return;
  }
  SOLOIST.removing = false;
@@ -213,7 +222,12 @@ function showStep(step) {
  renderGuide(true);
  announceStep();
 }
+function openByItself() {
+ openGuide(1);
+ SOLOIST.auto = true;
+}
 export function openGuide(step) {
+ SOLOIST.auto = false;
  if (!SOLOIST.view || !SOLOIST.installed) return;
  const d = guide();
  if (!$('#soloistBody') || !d.innerHTML) d.innerHTML = '<div id="soloistBody"></div><p class="sr" id="soloistSay" role="status"></p>';
@@ -305,10 +319,11 @@ function ageLine(v) {
  return v.daysLeft + ' days left before it needs an update.';
 }
 
-// Shown only while the Spotify add-on is installed.
+// Shown only while the Spotify add-on is installed, except when its uninstall could not delete Soloist.
 export function soloistRowHtml() {
  const v = SOLOIST.view;
- if (!v || !can('soloistPick') || !SOLOIST.installed) return '';
+ if (!v || !can('soloistPick')) return '';
+ if (!SOLOIST.installed) return v.problem === 'removeFailed' ? leftoverRowHtml() : '';
  const set = v.program && v.keySaved && v.paired;
  const anything = v.program || v.keySaved;
  const old = v.program && (expired(v) || (v.daysLeft !== null && v.daysLeft <= WARN_DAYS));
@@ -333,6 +348,9 @@ export function soloistRowHtml() {
   (acts ? '<div class="addonacts solrowacts">' + acts + '</div>' : '') + '</div>' +
   '<button type="button" class="switch" role="switch" data-act="solToggle" aria-checked="' + v.useSoloist + '" aria-labelledby="solRowTitle" aria-describedby="solRowText"></button></div>';
 }
+
+const leftoverRowHtml = () => '<div class="srow acctrow solrow"><div class="l"><div class="lt">Soloist</div><div class="ld addonproblem" role="status">' +
+ PROBLEM_TEXT.removeFailed + '</div><div class="addonacts solrowacts">' + rowBtn('solRemoveYes', 'Remove') + '</div></div></div>';
 
 const redrawRow = () => { if ($('#settings').open) refreshSettings(); };
 /* Every button of the guide, the Settings part and the warning. `trusted` is false for a click made by a script, which

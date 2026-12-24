@@ -2313,10 +2313,10 @@ fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
             reason: UnavailableReason::AddonUnavailable,
         })
     });
-    assert_eq!(
-        harness.addons.take_spotify_news(),
-        [SpotifyNews::Refused { entry: ENTRY() }]
-    );
+    assert!(matches!(
+        harness.addons.take_spotify_news().as_slice(),
+        [SpotifyNews::Refused { entry, track }] if *entry == ENTRY() && !track.is_empty()
+    ));
 
     // A failure without the reason, as from an older add-on, is no refusal.
     let (mut harness, window) = loaded("play-plain-fail", cannot_play, true);

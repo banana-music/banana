@@ -245,7 +245,7 @@ mod desktop {
         let dialog = rfd::FileDialog::new()
             .set_title("Choose the Soloist zip")
             .set_parent(window)
-            .add_filter("Soloist (zip or exe)", &["zip", "exe"]);
+            .add_filter("Soloist zip", &["zip"]);
         match std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads")) {
             Some(downloads) if downloads.is_dir() => dialog.set_directory(downloads),
             _ => dialog,

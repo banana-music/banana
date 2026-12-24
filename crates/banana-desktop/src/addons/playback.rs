@@ -174,7 +174,9 @@ impl Addons {
             }
             PlaybackState::Failed => {
                 if addon == SPOTIFY_ADDON && reason == Some(FailReason::KeyRefused) {
-                    self.spotify_news.push(SpotifyNews::Refused { entry });
+                    let track = play.track.clone();
+                    self.spotify_news
+                        .push(SpotifyNews::Refused { entry, track });
                 }
                 self.fail_play();
             }

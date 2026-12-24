@@ -276,6 +276,7 @@ document.addEventListener('click', e => {
   case 'scBrowseQueue': queuePage(id); break;
   case 'appleSettings': setSettingsTab('accounts'); openSettings(); break;
   case 'librarySettings': openSettingsAt('library'); break;
+  case 'focusSearch': focusSearchBox(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);
