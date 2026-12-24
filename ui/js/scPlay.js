@@ -1,7 +1,7 @@
 import {canBrowseTracks, feedHasMore, providerArtistState, providerCollectionState, providerFeedState, requestProviderArtistTracks} from './addons.js';
 import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
-import {playRowFrom, playRun, queueRun} from './soundcloud.js';
+import {playLink, playRowFrom, playRun, queueRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
 import {moreOf, scItems, scList, scListMore} from './scLibrary.js';
 import {songFilterText} from './views/scCollection.js';
@@ -106,14 +106,22 @@ export function playHomeRow(key, link) {
 }
 
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
-   the button was pressed. */
-export function playPage(kind, ref, shuffle) {
+   the button was pressed. `from` is the link of a song that was clicked instead. An artist's Top songs have no filter box and
+   come before the whole list, and a song of that list is followed by the ones below it: `top` says which was clicked. */
+export function playPage(kind, ref, shuffle, {from = null, top = false} = {}) {
  if (!ref) return false;
- if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, {shuffle: !!shuffle});
+ const how = {shuffle: !!shuffle, from};
+ if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, how);
  const artist = kind === 'artist';
- const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
+ const query = top ? '' : listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
  const entry = artist ? providerArtistState('soundcloud', ref) : providerCollectionState('soundcloud', ref);
  const page = (artist ? entry?.artist : entry?.collection) || {};
  const src = {kind: artist ? 'scArtist' : page.kind === 'playlist' ? 'scPlaylist' : 'scAlbum', id: ref, title: String((artist ? page.name : page.title) || '')};
- return playRun(artist ? artistRunSource(ref, SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), src, {shuffle: !!shuffle});
+ return playRun(artist ? artistRunSource(ref, from && !top ? 0 : SC_ARTIST_TOP_ROWS, query) : collectionRunSource(ref, query), src, how);
+}
+
+/* A clicked song of a page plays, and the rest of its list follows. One the page does not hold any more plays by itself. */
+export function playPageFrom(kind, ref, link, top) {
+ const from = scLink(link);
+ if (from && !playPage(kind, ref, false, {from, top})) playLink(from);
 }

@@ -289,21 +289,25 @@ const newRun = (source, rest) => ({source, links: new Set(), loading: false, wan
 function startRun(run, tracks) {
  const at = run.shuffle ? Math.floor(SC.random() * tracks.length) : 0;
  run.wantStart = false;
- run.list = A.startTracks(tracks.slice(at).concat(tracks.slice(0, at)), run.src, run.shuffle);
+ run.list = run.from
+  ? A.startTracks(tracks, run.src, false, tracks.findIndex(track => linkOf(track) === run.from))
+  : A.startTracks(tracks.slice(at).concat(tracks.slice(0, at)), run.src, run.shuffle);
  run.chosen = songStarts.chosen;
  // Everything is there: nothing is left to wait for.
  SC.run = run.source ? run : null;
 }
 export function cancelRun() { SC.run = null; }
-/* `src` names the page: {kind, id, title}. */
-export function playRun(source, src, {shuffle = false} = {}) {
+/* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked: it plays, and the list goes on
+   behind it. False when the page does not hold that song any more. */
+export function playRun(source, src, {shuffle = false, from = null} = {}) {
  cancelRun();
- const run = newRun(source, {src, shuffle, list: null, seen: false, starts: songStarts.n});
+ const run = newRun(source, {src, shuffle, from, list: null, seen: false, starts: songStarts.n});
  const tracks = takeSongs(run);
+ if (from && !tracks.some(track => linkOf(track) === from)) return false;
  if (!tracks.length && !run.loading) return false;
  cancelAdds();
  // Outside the desktop app the first song says why nothing plays.
- if (!live) { if (tracks.length) addLink(linkOf(tracks[0]), 'now'); return tracks.length > 0; }
+ if (!live) { if (tracks.length) addLink(from || linkOf(tracks[0]), 'now'); return tracks.length > 0; }
  if (tracks.length) { startRun(run, tracks); return true; }
  // The first page is still on its way: the start waits for it, so the press is not lost.
  run.wantStart = true;

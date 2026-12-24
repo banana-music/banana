@@ -135,7 +135,7 @@
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Get SoundCloud shelves on Home: trending songs and SoundCloud's picks, and your own songs, playlists and artists when signed in. A song you click plays on through its row.
-- Play or shuffle tracks from an artist page, album or playlist.
+- Play or shuffle tracks from an artist page, album or playlist. A song you click plays on through its list.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
 - View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
