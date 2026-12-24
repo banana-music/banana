@@ -29,8 +29,9 @@ Banana has a built-in list of the add-ons it can install:
 |---|---|---|
 | `soundcloud-web` | `banana-music/banana-soundcloud` | `soundcloud` |
 | `spotify-librespot` | `banana-music/banana-spotify` | `spotify` |
+| `lastfm` | `banana-music/banana-lastfm` | `lastfm` |
 
-The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts. The only other network use is the update check described below. One install runs at a time, on its own thread:
+The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts, or the Last.fm row of Settings > Integrations. The only other network use is the update check described below. One install runs at a time, on its own thread:
 
 1. Banana asks `github.com/<repo>/releases/latest` where the newest release is, and takes the tag from the redirect. It does not use GitHub's API, which answers only 60 anonymous requests an hour from one IP address. It says nothing about itself beyond the user agent `Banana`. A repository without a release shows `notPublished`, which is a normal state.
 2. It downloads the file list `banana-addon.json` and its signature, and checks the signature with the key built into Banana before it reads the list.
@@ -99,7 +100,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
-| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `browseTracks`, `play`, `account`, `library`, `catalogSearch` and `related`. `related` names songs similar to one track (see `providerRelated` below); a Banana that does not know the word refuses the manifest, and its update check never offers such an add-on. `library` needs `account`: Banana then shows the signed-in account's own lists (see [The account's library](#the-accounts-library-library)). `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). `browseTracks` needs `browse` and lists artist, album or playlist tracks in pages. Banana uses all but `resolve` today. |
+| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `browseTracks`, `play`, `account`, `library`, `catalogSearch`, `related` and `listen`. `listen` needs `account` (see [Listening](#listening-listen)). `related` names songs similar to one track (see `providerRelated` below); a Banana that does not know the word refuses the manifest, and its update check never offers such an add-on. `library` needs `account`: Banana then shows the signed-in account's own lists (see [The account's library](#the-accounts-library-library)). `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). `browseTracks` needs `browse` and lists artist, album or playlist tracks in pages. Banana uses all but `resolve` today. |
 
 Banana cleans every text field before the page sees it, and the page draws it as plain text.
 
@@ -153,6 +154,9 @@ Banana to the add-on:
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
 | `volume` | `id`, `percent` (0 to 100) | none |
+| `listenStart` | `id`, `title`, `artist`, optional `album` and `durationMs`, `positionMs`, `startedAt` (seconds since 1970), `nowPlaying` | none |
+| `listenPause`, `listenResume`, `listenEnd` | `id`, `positionMs` | none |
+| `listenSeek` | `id`, `fromMs`, `positionMs` | none |
 | `shutdown` | none | none; exit |
 
 The `resolve` request is reserved for later add-ons.
@@ -169,6 +173,7 @@ The add-on to Banana:
 | `artist` | `id`, `artist`, `tracks` (at most 50), `collections` (at most 50, see below) |
 | `collection` | `id`, `collection`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode`, or `signInWindow: true` |
+| `signedOut` | none. Only with `listen`: the service no longer takes the sign-in, so the row says to connect again |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported`, `failed`, or `signedOut` (only in answer to `library`, or to `collection` and `artistTracks` for a playlist that `library` listed); optional `retryAfterMs` |
 
@@ -331,6 +336,14 @@ An add-on with `play` plays its own tracks through the computer's audio. Banana 
 - More than 100 `playback` events in a second stops the add-on.
 
 Only one add-on track plays at a time. The queue shows one that cannot play as unavailable, with Skip and Retry. Add-on tracks are not saved with the queue, liked or added to playlists, and Banana's equalizer, loudness and crossfade do not apply to them.
+
+### Listening (`listen`)
+
+An add-on with `listen` is told what plays from Apple Music and from the Spotify add-on, so that it can keep a listening history such as Last.fm's. It is told nothing about any other song: songs from the PC, SoundCloud and the demo are not sent, not even as skipped. No path, account or sign-in is sent.
+
+Only a signed release that Banana installed (`Addons::is_verified`) is told, and only while its account is signed in. A folder copied in by hand is told nothing. Test builds (`cdp-test`) also tell a copied folder under an official id, to try an add-on before it has a release.
+
+`listenStart` comes when the song is really heard, not when Play is pressed. Its `id` names this play, and the other messages carry it. A song that plays again with Repeat one is a new play. `listenPause` also comes when the position has not moved for 10 seconds. `listenSeek` says the part between `fromMs` and `positionMs` was not heard. An add-on that signs in halfway through a song hears of the next one. What counts as a listen is up to the add-on. Banana never waits for it.
 
 ### Tracks
 

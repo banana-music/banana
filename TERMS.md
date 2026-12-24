@@ -24,7 +24,7 @@ You agree not to use Banana to break the law or to interfere with a service or a
 
 ## Add-ons
 
-Add-ons are optional. Banana lists two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Banana can install both from Settings. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+Add-ons are optional. Banana lists three add-ons: SoundCloud and Spotify, which the app marks as unofficial, and Last.fm, which sends your Apple Music and Spotify plays to your Last.fm account under Last.fm's own terms. Banana can install them from Settings. Their listings say SoundCloud is used at your own risk and Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
 
 You can also copy other add-ons into Banana's add-ons folder. Banana does not install or vouch for those add-ons. Only use add-ons you trust. Add-ons may stop working if a service changes its rules or technology, and your use of an add-on and its service must follow that service's terms.
 
@@ -34,7 +34,7 @@ Banana does not update itself. It can tell you that a newer version is out and o
 
 ## No affiliation
 
-Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
+Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud, Discord or Last.fm. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
 
 ## No warranty
 
@@ -52,7 +52,7 @@ These terms are governed by the laws of Brazil. If you live elsewhere, you also 
 
 ## Changes to Banana and these terms
 
-Banana is early software, so the app and these terms may change. Material changes to these terms will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+Banana is early software, so the app and these terms may change. Material changes to terms about what Banana already does will be posted in this repository at least 30 days before they take effect. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Terms for a new optional feature that stays off until you turn it on are added on the day it comes out, with a new date at the top and a note in the release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
 
 ## Contact
 

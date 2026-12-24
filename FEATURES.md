@@ -185,6 +185,15 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
 
+## Last.fm
+
+### Last.fm add-on
+Install it from Settings under Integrations. Banana tells it only about songs from Apple Music and Spotify.
+
+- Connect your Last.fm account, and disconnect to remove the sign-in and the scrobbles still waiting.
+- Scrobble songs you play for half their length or 4 minutes. Songs of 30 seconds or less don't count. Scrobbles are sent in groups, so they can reach your profile late.
+- Show on Last.fm what is playing now. This is off by default.
+
 ## Discord
 - Choose the cover, small image, time display, line order and name in the member list.
 - Hide your status while paused or show the paused song.
