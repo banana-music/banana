@@ -3791,3 +3791,175 @@ fn a_spotify_playlist_and_its_songs_are_held_back_with_the_library() {
     assert!(router.handle(Sender::Ui, &songs(95)).is_empty());
     assert_eq!(router.take_addon_requests().len(), 2);
 }
+
+/// A Spotify playlist that is longer than its page (ui/js/spotifyRun.js): the list starts with the page's songs and the rest
+/// comes in later messages. The songs are ones an add-on answer listed, as the router allows only those.
+mod spotify_whole_playlist {
+    use super::*;
+    use banana_core::ids::{AddonTrackRef, SourceId, TrackIdentity};
+    use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
+
+    fn song(n: usize) -> TrackMeta {
+        TrackMeta {
+            identity: TrackIdentity::Addon(
+                AddonTrackRef::new("spotify", &format!("spotify:track:{n:0>22}")).unwrap(),
+            ),
+            library_id: None,
+            title: format!("Song {n}").into(),
+            artist: "Made-up Band".to_owned().into(),
+            album: None,
+            duration_ms: Some(180_000),
+        }
+    }
+    fn songs(from: usize, to: usize) -> Vec<TrackMeta> {
+        (from..=to).map(song).collect()
+    }
+    /// A router with an add-on whose answers listed songs 1..=total, a page of 50 at a time.
+    fn router(total: usize) -> Router {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_addons();
+        router.take_addon_commands();
+        let pages: Vec<_> = (0..total.div_ceil(50))
+            .map(|page| Outbound::ProviderArtistTracks {
+                source: "spotify".into(),
+                query_id: 10 + page as u32,
+                tracks: songs(page * 50 + 1, total.min(page * 50 + 50)),
+                dates: Vec::new(),
+                next: None,
+                partial: false,
+                failed: false,
+            })
+            .collect();
+        router.allow_addon_tracks(&pages);
+        router
+    }
+    fn start(router: &mut Router, tracks: Vec<TrackMeta>) {
+        let source = SourceRef {
+            kind: SourceKind::Playlist,
+            id: SourceId::new("MadeUpPlaylist00000132").unwrap(),
+            title: PlainText::sanitize("Long Road"),
+        };
+        let out = router.relay(Inbound::Command(Command::StartList {
+            list: 7,
+            source,
+            tracks,
+            picked: false,
+        }));
+        assert!(
+            !out.iter().any(|m| matches!(m, Outbound::Error { .. })),
+            "{out:?}"
+        );
+    }
+    fn extend(router: &mut Router, tracks: Vec<TrackMeta>) {
+        let out = router.relay(Inbound::Command(Command::ExtendList {
+            list: 7,
+            tracks,
+            earlier: false,
+        }));
+        assert!(
+            !out.iter().any(|m| matches!(m, Outbound::Error { .. })),
+            "{out:?}"
+        );
+    }
+    /// The song that plays, then the songs waiting, in their order.
+    fn queue(router: &Router) -> (Option<String>, Vec<String>) {
+        match router.snapshot() {
+            QueueSnapshot::Open {
+                current,
+                picks,
+                lane,
+                tail,
+                ..
+            } => (
+                current.map(|view| view.entry.track.title.to_string()),
+                picks
+                    .iter()
+                    .chain(&lane)
+                    .chain(&tail)
+                    .map(|view| view.entry.track.title.to_string())
+                    .collect(),
+            ),
+            other => panic!("expected a queue, got {other:?}"),
+        }
+    }
+    fn names(from: usize, to: usize) -> Vec<String> {
+        (from..=to).map(|n| format!("Song {n}")).collect()
+    }
+
+    #[test]
+    fn play_queues_all_132_songs_in_order_and_goes_on_from_song_50_to_51() {
+        let mut router = router(132);
+        start(&mut router, songs(1, 50));
+        extend(&mut router, songs(51, 100));
+        extend(&mut router, songs(101, 132));
+        let (current, waiting) = queue(&router);
+        assert_eq!(current.as_deref(), Some("Song 1"));
+        assert_eq!(waiting, names(2, 132), "every song once, in playlist order");
+        for _ in 0..49 {
+            router.relay(Inbound::Command(Command::Next));
+        }
+        assert_eq!(queue(&router).0.as_deref(), Some("Song 50"));
+        router.relay(Inbound::Command(Command::Next));
+        assert_eq!(
+            queue(&router).0.as_deref(),
+            Some("Song 51"),
+            "the first song of a later page"
+        );
+        assert_eq!(queue(&router).1, names(52, 132));
+    }
+
+    #[test]
+    fn shuffle_on_180_songs_plays_each_once_with_the_later_pages_mixed_in() {
+        let mut router = router(180);
+        router.relay(Inbound::Command(Command::SetShuffle { on: true }));
+        // As the page sends it: a random first song, then the rest of the page.
+        let mut first = songs(39, 50);
+        first.extend(songs(1, 38));
+        start(&mut router, first);
+        for (from, to) in [(51, 100), (101, 150), (151, 180)] {
+            extend(&mut router, songs(from, to));
+        }
+        let mut played = vec![queue(&router).0.unwrap()];
+        for _ in 0..179 {
+            router.relay(Inbound::Command(Command::Next));
+            played.push(queue(&router).0.unwrap());
+        }
+        assert_eq!(played[0], "Song 39");
+        let mut sorted = played.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 180, "each song plays once");
+        let late = |title: &String| title["Song ".len()..].parse::<usize>().unwrap() > 50;
+        let early_late = played[1..51].iter().filter(|t| late(t)).count();
+        assert!(
+            early_late >= 20,
+            "songs of the later pages come early too, not as a block after the first page: {early_late} of the next 50"
+        );
+        let page_one_late = played[130..].iter().filter(|t| !late(t)).count();
+        assert!(
+            page_one_late > 0,
+            "and songs of the first page also come late"
+        );
+    }
+
+    #[test]
+    fn clear_halfway_leaves_no_later_songs_behind() {
+        let mut router = router(230);
+        start(&mut router, songs(1, 50));
+        extend(&mut router, songs(51, 100));
+        router.relay(Inbound::Command(Command::ClearQueue));
+        // Pages that were on their way when the listener cleared.
+        for (from, to) in [(101, 150), (151, 200), (201, 230)] {
+            router.relay(Inbound::Command(Command::ExtendList {
+                list: 7,
+                tracks: songs(from, to),
+                earlier: false,
+            }));
+        }
+        assert_eq!(
+            queue(&router).1,
+            Vec::<String>::new(),
+            "nothing waits after Clear"
+        );
+    }
+}

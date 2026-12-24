@@ -30,7 +30,8 @@ const sameList = (a, b) => a.length === b.length && a.every((sid, i) => sid === 
 const PLAYLIST = {
  loaded: run => playable(ctxs.get('spotifyPlaylist:' + run.src.id)?.ids || []),
  key: () => SPP.key,
- there: run => !!providerCollectionState('spotify', run.ref),
+ round: () => SPP.round,
+ there: run => SPP.round === run.round && !!providerCollectionState('spotify', run.ref),
  state: run => providerFeedState('spotify', run.ref)?.state,
  more: run => { const feed = providerFeedState('spotify', run.ref); return !feed || !feed.pages.length || feedHasMore(feed); },
  ask: run => requestProviderArtistTracks('spotify', run.ref),
@@ -52,6 +53,7 @@ const PLAYLIST = {
 const LIKES = {
  loaded: () => playable(SPL.ids),
  key: () => SPL.key,
+ round: () => SPL.round,
  there: run => SPL.round === run.round,
  state: () => SPL.state,
  more: () => spotifyLikesMore(),
@@ -74,7 +76,7 @@ export function spotifyListStarted(list, src, ids) {
   kind = LIKES;
   if (!spotifyLikesMore() && !SPL.busy) return;
  } else return;
- const run = {kind, list, src, ref, key: kind.key(), round: SPL.round, chosen: songStarts.chosen, seen: false, added: new Set(ids), count: ids.length, timer: 0};
+ const run = {kind, list, src, ref, key: kind.key(), round: kind.round(), chosen: songStarts.chosen, seen: false, added: new Set(ids), count: ids.length, timer: 0};
  if (!run.key || ids.length >= total || !sameList(ids, kind.loaded(run))) return;
  RUN.run = run;
  run.timer = setTimeout(() => step(run), PACE_MS);
@@ -82,7 +84,8 @@ export function spotifyListStarted(list, src, ids) {
 
 function alive(run) {
  if (RUN.run !== run || run.kind.key() !== run.key || songStarts.chosen !== run.chosen) return false;
- // The page went with the library or the account, or Liked songs started again from the top.
+ // The account or the choice to show the library changed since, even back to the same name; the page went with them; or
+ // Liked songs started again from the top.
  if (!run.kind.there(run)) return false;
  // Once its songs reached the queue, the list must still be there: Clear or Undo takes it back.
  if (A.playsFrom(run.src)) run.seen = true;

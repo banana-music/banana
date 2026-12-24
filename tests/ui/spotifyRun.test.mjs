@@ -7,6 +7,7 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 const {A, onBridge, send} = await import('../../ui/js/host.js');
 const {resetAddons} = await import('../../ui/js/addons.js');
+globalThis.__addons = await import('../../ui/js/addons.js');
 const {MAX_RUN_SONGS, RUN, stopSpotifyRun} = await import('../../ui/js/spotifyRun.js');
 const {listenerDocument, store} = await import('../../ui/js/state.js');
 const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
@@ -270,5 +271,50 @@ test('Clear stops the reading at once, even before the host reports the list', (
  A.clear();
  tick();
  assert.deepEqual(sent('providerArtistTracks'), []);
+ assert.equal(RUN.run, null);
+});
+
+test('a run of an account that signed out does not go on for another account of the same name', () => {
+ const ctx = open();
+ A.playList(ctx.ids, 0, ctx.src);
+ tick();
+ env.take();
+ // Signed out while a page was on its way, then signed in again under the same name, before that page came.
+ onBridge({op: 'addons', payload: {addons: [spotify({account: {state: 'signedOut'}})]}});
+ onBridge({op: 'addons', payload: {addons: [spotify()]}});
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'playlists', collections: [{id: REF, title: 'Long one', kind: 'playlist', artist: 'nate', permalink: 'https://open.spotify.com/playlist/' + PID, trackCount: 132}], failed: false}});
+ setRoute({name: 'spotifyPlaylist', id: PID});
+ viewSpotifyPlaylist(PID);
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {id: REF, title: 'Long one', kind: 'playlist', artist: 'nate', permalink: 'https://open.spotify.com/playlist/' + PID, trackCount: 132}, tracks: range(1, 50), failed: false}});
+ // The new account asks for more songs itself (Show more songs).
+ const {requestProviderArtistTracks} = globalThis.__addons;
+ assert.ok(requestProviderArtistTracks('spotify', REF));
+ page(range(1, 50), 'p2');
+ tick();
+ page(range(51, 100), 'p3');
+ tick();
+ setRoute({name: 'home'});
+ assert.deepEqual(sent('extendList'), [], 'none of its songs join the list of the account before');
+ assert.deepEqual(sent('providerArtistTracks').filter(p => p.cursor === 'p3'), [], 'and nothing more is read without a press');
+ assert.equal(RUN.run, null);
+});
+
+test('hiding and showing the library again ends a run as well', () => {
+ const ctx = open();
+ A.playList(ctx.ids, 0, ctx.src);
+ tick();
+ env.take();
+ settings(false);
+ settings(true);
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'playlists', collections: [{id: REF, title: 'Long one', kind: 'playlist', artist: 'nate', permalink: 'https://open.spotify.com/playlist/' + PID, trackCount: 132}], failed: false}});
+ setRoute({name: 'spotifyPlaylist', id: PID});
+ viewSpotifyPlaylist(PID);
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {id: REF, title: 'Long one', kind: 'playlist', artist: 'nate', permalink: 'https://open.spotify.com/playlist/' + PID, trackCount: 132}, tracks: range(1, 50), failed: false}});
+ const {requestProviderArtistTracks} = globalThis.__addons;
+ assert.ok(requestProviderArtistTracks('spotify', REF));
+ page(range(1, 50), 'p2');
+ tick();
+ setRoute({name: 'home'});
+ assert.deepEqual(sent('extendList'), []);
  assert.equal(RUN.run, null);
 });
