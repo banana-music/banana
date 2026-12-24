@@ -75,6 +75,8 @@ test('Recently played, then Most played, one at a time; the songs, and the album
  assert.match(html, new RegExp('data-route="spotifyAlbum" data-id="' + AL + '"'));
  assert.match(html, new RegExp('data-route="spotifyPlaylist" data-id="' + PL + '"'), 'a playlist opens its playlist page');
  assert.match(html, /data-ctx="spx:top"[^]*Played 7/);
+ assert.doesNotMatch(html, /<div data-ctx=/, 'no wrapper around a shelf, which would take its top margin away');
+ assert.match(html, /<button class="open" data-act="playTop" data-ctx="spx:recent"/);
  spotifyHomeDraw();
  assert.deepEqual(asked(), [], 'each shelf once for the sign-in');
 });

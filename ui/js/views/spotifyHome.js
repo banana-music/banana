@@ -178,7 +178,7 @@ function historySongs(entry) {
 }
 function historySongCard(id, name) {
  const s = song(id);
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" data-act="playTop" data-id="' + esc(id) + '" data-fk="spx:' + name + ':' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml({cover: fallbackCover(s.title || id), art: s.art}) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button><span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" data-act="playTop" data-ctx="spx:' + name + '" data-id="' + esc(id) + '" data-fk="spx:' + name + ':' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + artHtml({cover: fallbackCover(s.title || id), art: s.art}) + '<span class="hoverplay" aria-hidden="true">' + icon('play') + '</span></button><span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
 function historySongShelf(name, title) {
  const entry = SPX.shelves.get(name);
@@ -187,7 +187,9 @@ function historySongShelf(name, title) {
  if (!ids.length) return '';
  const key = 'spx:' + name;
  ctxs.set(key, {key, ids, src: {kind: 'spotifyHome', id: 'spotify-home-' + name, title}});
- return '<div data-ctx="' + key + '">' + serviceShelfHtml({id: 'spx' + name, key, title, cols: shelfCols, cards: ids.map(id => historySongCard(id, name))}) + '</div>';
+ // The play context rides on each song's button, not on a wrapper: a wrapper would make the shelf a first child and take
+ // its top margin away.
+ return serviceShelfHtml({id: 'spx' + name, key, title, cols: shelfCols, cards: ids.map(id => historySongCard(id, name))});
 }
 /* The albums and playlists the recent songs were played from, under the add-on's own title. */
 function historyRowShelf() {
