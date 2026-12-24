@@ -21,6 +21,127 @@ fn windows_proxy() -> Option<Proxy> {
     settings_proxy(WINDOWS_SETTINGS)
 }
 
+/// The proxy an add-on is told about, as `HTTPS_PROXY`. The bypass list is not passed on: on a work PC it names
+/// internal hosts, and add-ons only reach services on the internet, where it never applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddonProxy {
+    pub https_proxy: String,
+}
+
+/// The same proxy as [`system_proxy`], for an add-on. None when there is none, when it is on this PC (an add-on's
+/// sandbox can't reach this PC), when its address holds a name or password (an add-on gets no sign-in of the user's),
+/// and when the bypass list sends everything direct.
+pub fn addon_proxy() -> Option<AddonProxy> {
+    let this_pc = std::env::var("COMPUTERNAME").ok();
+    match env_addon_proxy(|name| std::env::var(name).ok(), this_pc.as_deref()) {
+        Some(found) => found,
+        None => windows_addon_proxy(this_pc.as_deref()),
+    }
+}
+
+/// The names ureq reads a proxy from, in its order, so this is the one Banana uses itself. Windows ignores the case.
+const PROXY_NAMES: [&str; 6] = [
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+];
+
+/// From Banana's own environment: None when it names no proxy that reads, else what the add-on gets of the first one.
+fn env_addon_proxy(
+    get: impl Fn(&str) -> Option<String>,
+    this_pc: Option<&str>,
+) -> Option<Option<AddonProxy>> {
+    let proxy = PROXY_NAMES
+        .iter()
+        .find_map(|name| get(name).and_then(|value| Proxy::new(&value).ok()))?;
+    let bypass = ["NO_PROXY", "no_proxy"]
+        .iter()
+        .find_map(|name| get(name))
+        .unwrap_or_default();
+    Some(for_addon(&proxy, bypass.split(','), this_pc))
+}
+
+#[cfg(windows)]
+fn windows_addon_proxy(this_pc: Option<&str>) -> Option<AddonProxy> {
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    let settings = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(WINDOWS_SETTINGS)
+        .ok()?;
+    if settings.get_value::<u32, _>("ProxyEnable").ok()? != 1 {
+        return None;
+    }
+    let server: String = settings.get_value("ProxyServer").ok()?;
+    let bypass: String = settings.get_value("ProxyOverride").unwrap_or_default();
+    for_addon(&from_windows(&server, &bypass)?, bypass.split(';'), this_pc)
+}
+
+#[cfg(not(windows))]
+fn windows_addon_proxy(_this_pc: Option<&str>) -> Option<AddonProxy> {
+    None
+}
+
+/// `proxy` written for an add-on: `scheme://host:port` only. A bypass list of `*` sends everything direct.
+fn for_addon<'a>(
+    proxy: &Proxy,
+    bypass: impl Iterator<Item = &'a str>,
+    this_pc: Option<&str>,
+) -> Option<AddonProxy> {
+    if proxy.username().is_some() || proxy.password().is_some() || on_this_pc(proxy.host(), this_pc)
+    {
+        return None;
+    }
+    let scheme = match proxy.protocol() {
+        ProxyProtocol::Http => "http",
+        ProxyProtocol::Https => "https",
+        _ => return None,
+    };
+    let host = proxy.host();
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    if bypass.map(str::trim).any(|entry| entry == "*") {
+        return None;
+    }
+    Some(AddonProxy {
+        https_proxy: format!("{scheme}://{host}:{}", proxy.port()),
+    })
+}
+
+/// Whether `host` names this PC: a loopback or unspecified address, `localhost`, or the PC's own name.
+fn on_this_pc(host: &str, this_pc: Option<&str>) -> bool {
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        let mapped = match address {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map(std::net::IpAddr::V4),
+            v4 => Some(v4),
+        };
+        return [Some(address), mapped]
+            .into_iter()
+            .flatten()
+            .any(|one| one.is_loopback() || one.is_unspecified());
+    }
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    this_pc.is_some_and(|name| {
+        let name = name.to_ascii_lowercase();
+        host == name
+            || host
+                .strip_prefix(&name)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
 #[cfg(not(windows))]
 fn windows_proxy() -> Option<Proxy> {
     None
@@ -125,6 +246,104 @@ mod tests {
         ] {
             assert_eq!(read(server), None, "{server}");
         }
+    }
+
+    fn for_pc(server: &str, bypass: &str) -> Option<AddonProxy> {
+        for_addon(
+            &from_windows(server, bypass)?,
+            bypass.split(';'),
+            Some("NATE-PC"),
+        )
+    }
+
+    #[test]
+    fn an_add_on_gets_a_proxy_elsewhere_without_the_bypass_list() {
+        assert_eq!(
+            for_pc("proxy.corp:8080", "<local>; *.corp ;10.0.0.5;192.168.*"),
+            Some(AddonProxy {
+                https_proxy: "http://proxy.corp:8080".into(),
+            })
+        );
+        assert_eq!(
+            for_pc("http=10.0.0.1:1;https=https://10.0.0.2:3128", "").map(|p| p.https_proxy),
+            Some("https://10.0.0.2:3128".into())
+        );
+        assert_eq!(
+            for_pc("proxy.corp:8080", "*"),
+            None,
+            "everything goes direct"
+        );
+    }
+
+    #[test]
+    fn an_add_on_gets_no_proxy_on_this_pc_or_with_a_sign_in() {
+        for server in [
+            "127.0.0.1:8080",
+            "127.8.9.1:8080",
+            "localhost:8080",
+            "[::1]:8080",
+            "0.0.0.0:8080",
+            "nate-pc:8080",
+            "NATE-PC.home:8080",
+        ] {
+            assert_eq!(for_pc(server, ""), None, "{server}");
+        }
+        assert!(for_pc("nate-pc2:8080", "").is_some());
+        let signed = Proxy::new("http://user:secret@proxy.corp:8080").unwrap();
+        assert_eq!(for_addon(&signed, "".split(','), None), None);
+        let named = Proxy::new("http://user@proxy.corp:8080").unwrap();
+        assert_eq!(for_addon(&named, "".split(','), None), None);
+    }
+
+    #[test]
+    fn a_proxy_banana_inherited_reaches_an_add_on_only_when_it_can_and_without_a_sign_in() {
+        let from = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).into(), (*v).into()))
+                .collect();
+            env_addon_proxy(
+                move |name| {
+                    pairs
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .map(|(_, v)| v.clone())
+                },
+                Some("NATE-PC"),
+            )
+        };
+        assert_eq!(
+            from(&[]),
+            None,
+            "nothing set: Windows' own setting is asked"
+        );
+        for (name, value) in [
+            ("ALL_PROXY", "http://127.0.0.1:7890"),
+            ("all_proxy", "http://localhost:7890"),
+            ("HTTPS_PROXY", "http://[::1]:8888"),
+            ("https_proxy", "http://nate-pc:3128"),
+            ("HTTP_PROXY", "http://user:secret@proxy.corp:8080"),
+            ("http_proxy", "http://user@proxy.corp:8080"),
+        ] {
+            assert_eq!(from(&[(name, value)]), Some(None), "{name}={value}");
+        }
+        // The first one ureq reads wins, as for Banana's own requests.
+        assert_eq!(
+            from(&[
+                ("HTTPS_PROXY", "http://proxy.corp:8080"),
+                ("ALL_PROXY", "http://127.0.0.1:1")
+            ]),
+            Some(None)
+        );
+        assert_eq!(
+            from(&[
+                ("HTTPS_PROXY", "http://proxy.corp:8080"),
+                ("NO_PROXY", "*.corp, intranet")
+            ]),
+            Some(Some(AddonProxy {
+                https_proxy: "http://proxy.corp:8080".into(),
+            }))
+        );
     }
 
     #[test]

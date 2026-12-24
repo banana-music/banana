@@ -172,7 +172,7 @@ fn the_artist_a_shelf_title_names_opens_and_a_card_of_another_kind_is_left_out()
     for other in 1..4 {
         assert!(items[other].get("artist").is_none(), "{other}: {items}");
     }
-    assert!(router.apple.artists.contains(&cid("5765")));
-    assert!(!router.apple.artists.contains(&cid("5766")));
-    assert!(!router.apple.artists.contains(&cid("5767")));
+    assert!(router.apple.artists.contains_key(&cid("5765")));
+    assert!(!router.apple.artists.contains_key(&cid("5766")));
+    assert!(!router.apple.artists.contains_key(&cid("5767")));
 }

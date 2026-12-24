@@ -2751,6 +2751,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                                 "liveLyrics": false},
                 "onlineLyrics": true,
                 "autoUpdate": false,
+                "spotifyLibrary": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -3327,7 +3328,13 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             error_code(&plain.handle(Sender::Ui, frame)),
             Some(IpcError::NotAllowed)
         );
-        assert!(router.handle(Sender::Ui, frame).is_empty());
+        let reply = router.handle(Sender::Ui, frame);
+        // Connecting and disconnecting Spotify also switch whether Banana may show its library, and say so.
+        if frame == &sign_in || frame == &sign_out {
+            assert_eq!(settings_of(&reply)["spotifyLibrary"], frame == &sign_in);
+        } else {
+            assert!(reply.is_empty());
+        }
     }
     assert!(plain.take_addon_requests().is_empty());
     assert_eq!(
@@ -3587,6 +3594,35 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
 }
 
 #[test]
+fn a_quiet_update_check_shows_only_an_answer() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_update_check();
+    // Not before the check at launch, which it would otherwise double.
+    router.queue_quiet_update_check();
+    assert!(router.take_update_check());
+    assert!(!router.take_update_check());
+    router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()));
+
+    router.queue_quiet_update_check();
+    assert!(router.take_update_check());
+    assert!(router.finish_update_check(UpdateOutcome::Failed).is_empty());
+    // The notice is still there to open.
+    router.relay(Inbound::OpenReleasePage);
+    assert_eq!(router.take_release_page().as_deref(), Some("9.0.0"));
+
+    // Pressed by hand, a failure is told.
+    router.relay(Inbound::CheckForUpdate);
+    assert!(router.take_update_check());
+    assert!(!router.finish_update_check(UpdateOutcome::Failed).is_empty());
+
+    // With the switch off nothing asks by itself.
+    let off = r#"{"key":"autoUpdate","value":false}"#;
+    router.handle(Sender::Ui, &wire("ui", 1, "setSetting", off));
+    router.queue_quiet_update_check();
+    assert!(!router.take_update_check());
+}
+
+#[test]
 fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
     let frame = wire("ui", 90, "setUseSoloist", r#"{"on":false}"#);
     let mut router = Router::new(HostMode::Demo);
@@ -3602,4 +3638,54 @@ fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
         [banana_ipc::SoloistOp::Use(false)]
     ));
     assert!(router.take_addon_requests().is_empty());
+}
+
+#[test]
+fn the_spotify_library_is_held_back_until_the_listener_lets_banana_show_it() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let ask = |id| {
+        wire(
+            "ui",
+            id,
+            "providerLibrary",
+            r#"{"source":"spotify","list":"likes"}"#,
+        )
+    };
+    let reply = router.handle(Sender::Ui, &ask(80));
+    let [
+        Outbound::ProviderLibrary {
+            failed: true,
+            query_id: 80,
+            ..
+        },
+    ] = reply.as_slice()
+    else {
+        panic!("expected a held-back answer, got {reply:?}");
+    };
+    assert!(
+        router.take_addon_requests().is_empty(),
+        "nothing reaches the add-on"
+    );
+    // SoundCloud's library is not part of this choice.
+    let soundcloud = wire(
+        "ui",
+        81,
+        "providerLibrary",
+        r#"{"source":"soundcloud","list":"likes"}"#,
+    );
+    assert!(router.handle(Sender::Ui, &soundcloud).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
+    let on = wire(
+        "ui",
+        82,
+        "setSetting",
+        r#"{"key":"spotifyLibrary","value":true}"#,
+    );
+    assert_eq!(
+        settings_of(&router.handle(Sender::Ui, &on))["spotifyLibrary"],
+        true
+    );
+    assert!(router.handle(Sender::Ui, &ask(83)).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
 }

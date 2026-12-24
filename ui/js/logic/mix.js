@@ -85,8 +85,7 @@ export function localMix(seedId, opts = {}) {
   groups.get(key).list.push(s.id);
  }
  const order = [...groups.values()].sort((a, b) => b.tier - a.tier || b.band - a.band)
-  .flatMap(g => shuffleInPlace(g.list.slice(), rng))
-  .filter(id => !thinned(songs.get(id)));
+  .flatMap(g => shuffleInPlace(g.list.slice(), rng));
  const counts = new Map();
  const picked = [];
  const take = id => {
@@ -97,9 +96,10 @@ export function localMix(seedId, opts = {}) {
   picked.push(id);
  };
  if (includeSeed) { picked.push(seed.id); const key = artistKey(seed); counts.set(key, 1); }
+ // Asked only until the mix is full: with a long block list, asking about every song of a large library held up the page.
  for (const id of order) {
   if (picked.length >= max) break;
-  take(id);
+  if (!thinned(songs.get(id))) take(id);
  }
  return picked;
 }

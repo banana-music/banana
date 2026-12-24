@@ -98,6 +98,9 @@ pub enum OpName {
     Rescan,
     ClearArtCache,
     RequestThemes,
+    RequestThemeGallery,
+    InstallTheme,
+    RemoveTheme,
     AppleSignIn,
     AppleSignOut,
     AppleRetry,
@@ -305,6 +308,15 @@ pub enum Inbound {
     ClearArtCache,
     /// Read the themes folder and list what is in it.
     RequestThemes,
+    /// The listener opened the theme gallery, or asked again.
+    RequestThemeGallery,
+    /// Install a theme from the gallery, or update it.
+    InstallTheme {
+        id: String,
+    },
+    RemoveTheme {
+        id: String,
+    },
     Activate,
     WindowClosed,
     Quit,
@@ -501,6 +513,9 @@ impl fmt::Debug for Inbound {
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
             Self::RequestThemes => f.write_str("RequestThemes"),
+            Self::RequestThemeGallery => f.write_str("RequestThemeGallery"),
+            Self::InstallTheme { .. } => f.write_str("InstallTheme"),
+            Self::RemoveTheme { .. } => f.write_str("RemoveTheme"),
             Self::RequestDiagnostics => f.write_str("RequestDiagnostics"),
             Self::Activate => f.write_str("Activate"),
             Self::WindowClosed => f.write_str("WindowClosed"),
@@ -812,9 +827,14 @@ pub enum Outbound {
     },
     /// The color themes in the themes folder, and the folders Banana could not use.
     Themes(ThemeList),
+    /// The theme gallery's list, after it is asked for and after an install or remove.
+    ThemeGallery(GalleryList),
     /// A settings change could not be written to disk. It still applies for
     /// this run. The page owns the wording; there is no payload.
     SettingsSaveFailed,
+    /// The settings file could not be used at this start, so the defaults apply. Sent once, when the page has loaded.
+    /// The page owns the wording; there is no payload.
+    SettingsReset,
     /// A folder the user picked was not added to the library. The page owns the wording.
     FolderRefused {
         reason: FolderRefusal,
@@ -875,9 +895,12 @@ pub enum Outbound {
     /// nothing new.
     Addons {
         addons: Vec<banana_addon::AddonView>,
-        /// True only in a debug build, which shows a manual "Check for update" button.
+        /// True while an official add-on is installed: Settings then shows "Check for update".
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         can_check_updates: bool,
+        /// True while a check that button asked for runs.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        checking_updates: bool,
     },
     /// The answer to `providerSearch`. `failed` is true when the source could not be searched; `tracks` is then empty.
     /// `credits` holds the credited artists of each track, in the order of `tracks`, and is left out when no track has any.
@@ -2200,6 +2223,9 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | Rescan
                 | ClearArtCache
                 | RequestThemes
+                | RequestThemeGallery
+                | InstallTheme
+                | RemoveTheme
                 | AppleSignIn
                 | AppleSignOut
                 | AppleRetry
@@ -2804,6 +2830,18 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::OpenAddonSignIn { id }
         }
+        InstallTheme | RemoveTheme => {
+            let AddonIdPayload { id } = parse(payload)?;
+            // The same characters a theme's folder may have; the desktop checks the rest.
+            let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(plain) {
+                return Err(IpcError::Bounds);
+            }
+            match op {
+                InstallTheme => Inbound::InstallTheme { id },
+                _ => Inbound::RemoveTheme { id },
+            }
+        }
         CheckAddonUpdates => {
             match payload {
                 Value::Null => {}
@@ -3012,7 +3050,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let SleepAtPayload { at } = parse(payload)?;
             Inbound::SleepAt { at }
         }
-        AddFolder | Rescan | ClearArtCache | RequestThemes => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes | RequestThemeGallery => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -3022,6 +3060,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
                 RequestThemes => Inbound::RequestThemes,
+                RequestThemeGallery => Inbound::RequestThemeGallery,
                 _ => unreachable!(),
             }
         }

@@ -10,6 +10,7 @@ import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {MARK_SMALL, SERVICE_PATHS, icon} from '../ui/icons.js';
 import {arrangeListFor, listEmptyHtml, listToolbarHtml} from './listControls.js';
+import {SC_HELD_BACK} from './scArtist.js';
 import {heartBtn, likeableSong, overflowBtn, setTint} from './shared.js';
 
 /* The header cover: SoundCloud's picture once the host has sent it. */
@@ -125,6 +126,10 @@ export function pagedFootHtml({feed, count, have, total, ref, unit}) {
  return '';
 }
 
+/* A release the add-on counts no playable song in. An album without any song at all does not happen, so its songs are held
+   back; a playlist may also simply be empty, so its line holds for both. */
+const noSongsHtml = kind => '<div class="empty"><p>' + (kind === 'playlist' ? 'No songs here can play.' : SC_HELD_BACK) + '</p></div>';
+
 export function viewScCollection(rawRef) {
  const ref = scSetLink(rawRef);
  if (!ref) {
@@ -191,6 +196,6 @@ export function viewScCollection(rawRef) {
  return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel(col.kind)) + '</div><h1>' + esc(col.title) + '</h1>' +
   byline + chipsHtml +
   '<div class="colacts">' + playBtn + queueBtn + '<span class="spacer"></span>' + moreBtn + '</div></div></div>' +
-  songListHtml(key, col.title, rows, null, {counted: totalCount > 0}) + shown +
+  (!rows.length && col.trackCount === 0 ? noSongsHtml(col.kind) : songListHtml(key, col.title, rows, null, {counted: totalCount > 0})) + shown +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
 }

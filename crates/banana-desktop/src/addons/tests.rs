@@ -1271,6 +1271,44 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
     harness.until(has_state("second", AddonState::On));
 }
 
+/// A proxy reaches the add-on only as Banana hands it over, never from Banana's own environment.
+#[test]
+fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
+    use super::launch::environment;
+    let names = |proxy| {
+        environment("C:\\Windows".into(), Path::new("C:\\data"), proxy)
+            .into_iter()
+            .map(|(name, _)| name.to_string_lossy().to_ascii_uppercase())
+            .collect::<Vec<_>>()
+    };
+    let none = names(None);
+    assert!(!none.iter().any(|name| name.contains("PROXY")), "{none:?}");
+    let passed = environment(
+        "C:\\Windows".into(),
+        Path::new("C:\\data"),
+        Some(banana_api::AddonProxy {
+            https_proxy: "http://proxy.corp:8080".into(),
+        }),
+    );
+    let proxies: Vec<_> = passed
+        .iter()
+        .filter(|(name, _)| name.to_string_lossy().contains("PROXY"))
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        proxies,
+        [(
+            "HTTPS_PROXY".to_owned(),
+            "http://proxy.corp:8080".to_owned()
+        )]
+    );
+}
+
 /// The real launcher, with a copy of `cmd.exe` standing in for an add-on: it runs in its container, sees only the
 /// environment Banana gives it, and can write its own folder.
 #[cfg(windows)]
@@ -1429,6 +1467,39 @@ fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
     let out = harness.uninstall("a");
     assert_eq!(state_of(&out, "a"), None);
     assert!(!harness.folder("a").exists());
+}
+
+#[test]
+fn an_uninstall_that_cannot_move_the_folder_keeps_the_add_on_from_banana() {
+    let mut harness = Harness::new(
+        "uninstall-in-use-release",
+        &[(SPOTIFY_ADDON, "spotify", hello_only)],
+    );
+    harness.addons.start(harness.now);
+    harness.record_release(SPOTIFY_ADDON);
+    let unverified = |out: &[Outbound]| {
+        list(out)
+            .and_then(|views| views.iter().find(|view| view.id == SPOTIFY_ADDON))
+            .map(|view| view.unverified)
+    };
+    let open =
+        std::fs::File::open(harness.folder(SPOTIFY_ADDON).join("bin").join("addon.exe")).unwrap();
+    let out = harness.uninstall(SPOTIFY_ADDON);
+    assert_eq!(
+        state_of(&out, SPOTIFY_ADDON),
+        Some((AddonState::Off, Some("notRemoved")))
+    );
+    assert_eq!(unverified(&out), Some(false));
+    drop(open);
+    let out = harness.uninstall(SPOTIFY_ADDON);
+    // Listed again as one that can be installed.
+    assert_eq!(
+        state_of(&out, SPOTIFY_ADDON),
+        Some((AddonState::Available, None))
+    );
+    assert!(!harness.folder(SPOTIFY_ADDON).exists());
+    // Once the folder is gone, so is the record.
+    assert!(!harness.addons.enabled.forget_verified(SPOTIFY_ADDON));
 }
 
 #[test]
