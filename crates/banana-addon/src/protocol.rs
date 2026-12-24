@@ -272,12 +272,14 @@ pub enum HomeShelf {
     Feed,
     /// Songs the service picks for the account.
     ForYou,
+    /// The songs the account played most.
+    Top,
 }
 
 impl HomeShelf {
     /// True for a shelf made from what the service keeps about the account.
     pub fn needs_account(self) -> bool {
-        matches!(self, Self::Recent | Self::Feed | Self::ForYou)
+        matches!(self, Self::Recent | Self::Feed | Self::ForYou | Self::Top)
     }
 }
 
@@ -365,7 +367,9 @@ pub enum AddonMessage {
         #[serde(default)]
         incomplete: bool,
     },
-    /// A shelf of Home: `picks` fills `rows`, every other shelf `tracks`. An empty shelf has neither.
+    /// A shelf of Home: songs in `tracks`, rows of albums and playlists in `rows`. `picks` fills `rows`; `recent` may fill both
+    /// (the songs played lately and the releases and playlists they were played from); the others fill `tracks`. An empty
+    /// shelf has neither.
     Home {
         id: u32,
         #[serde(default)]

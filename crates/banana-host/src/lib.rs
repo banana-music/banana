@@ -1208,9 +1208,12 @@ impl Router {
                 });
                 return Vec::new();
             }
-            // SoundCloud's Home shelves are asked for only while the listener has it shown there.
+            // SoundCloud's Home shelves are asked for only while the listener has it shown there, and Spotify's, which are made
+            // of what the account played, only while the listener lets Banana show the Spotify library.
             Inbound::ProviderHome { source, shelf }
-                if self.addons.enabled && source == "soundcloud" && !self.prefs.soundcloud_home =>
+                if self.addons.enabled
+                    && ((source == "soundcloud" && !self.prefs.soundcloud_home)
+                        || (source == "spotify" && !self.prefs.spotify_library)) =>
             {
                 return vec![Outbound::ProviderHome {
                     source,

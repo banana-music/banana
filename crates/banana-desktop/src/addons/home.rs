@@ -13,7 +13,8 @@ pub(super) struct HomePage {
     pictures: Vec<Option<String>>,
 }
 
-/// Checks the entries of the kind `shelf` holds: rows of playlists for `picks`, songs for every other one.
+/// Checks the entries a shelf holds: its songs first, then its rows of albums and playlists. Pictures are numbered in the
+/// same order: the songs from 1, then the collections row after row.
 pub(super) fn home_page(
     source: &str,
     shelf: HomeShelf,
@@ -27,26 +28,23 @@ pub(super) fn home_page(
         rows: Vec::new(),
         pictures: Vec::new(),
     };
-    if shelf == HomeShelf::Picks {
-        for row in rows {
-            let title = PlainText::sanitize(row.title.trim());
-            let (collections, pictures): (Vec<_>, Vec<_>) = row
-                .collections
-                .iter()
-                .filter_map(|item| {
-                    let view = to_collection_summary_view(source, item)?;
-                    Some((view, item.artwork_url.clone()))
-                })
-                .unzip();
-            if !title.as_str().is_empty() && !collections.is_empty() {
-                page.rows.push(HomeRowView { title, collections });
-                page.pictures.extend(pictures);
-            }
+    let listed = listed::from_addon(source, tracks, plays);
+    page.tracks = listed::for_page(&listed).tracks;
+    page.pictures = listed.into_iter().map(|one| one.picture).collect();
+    for row in rows {
+        let title = PlainText::sanitize(row.title.trim());
+        let (collections, pictures): (Vec<_>, Vec<_>) = row
+            .collections
+            .iter()
+            .filter_map(|item| {
+                let view = to_collection_summary_view(source, item)?;
+                Some((view, item.artwork_url.clone()))
+            })
+            .unzip();
+        if !title.as_str().is_empty() && !collections.is_empty() {
+            page.rows.push(HomeRowView { title, collections });
+            page.pictures.extend(pictures);
         }
-    } else {
-        let listed = listed::from_addon(source, tracks, plays);
-        page.tracks = listed::for_page(&listed).tracks;
-        page.pictures = listed.into_iter().map(|one| one.picture).collect();
     }
     page
 }
