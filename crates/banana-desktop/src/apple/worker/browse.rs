@@ -58,6 +58,9 @@ impl<P: HelperPort> Worker<P> {
         self.browse.song_albums.clear();
         self.browse.song_album_order.clear();
         self.browse.targets.clear();
+        self.browse.kept_library.clear();
+        self.browse.kept_catalog.clear();
+        self.browse.handle_salt = std::hash::RandomState::new();
         self.browse.editable.clear();
         self.browse.deletable.clear();
         self.browse.edits.clear();
@@ -227,6 +230,7 @@ impl<P: HelperPort> Worker<P> {
                 return;
             }
             target = Some(record.target.clone());
+            self.browse.touch_ref(&detail.id);
         }
         if matches!(
             request.view,

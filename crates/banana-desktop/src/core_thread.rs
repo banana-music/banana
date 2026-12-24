@@ -2047,6 +2047,11 @@ fn run(
         {
             break;
         }
+        if let Some(installed) = addons.as_mut().and_then(|s| s.take_soundcloud_change())
+            && !deliver(&mut sink, router.soundcloud_home_installed(installed))
+        {
+            break;
+        }
         if let Some(supervisor) = addons.as_mut()
             && !pump_addons(
                 &mut router,

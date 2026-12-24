@@ -21,6 +21,7 @@ import {appendLibrarySongs, viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
+import {viewScShelf} from './scHome.js';
 import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist, viewSpotifyPlaylist} from './spotify.js';
 import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
 import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
@@ -98,6 +99,7 @@ export function renderView(opts = {}) {
   case 'appleArtist': ensureAppleArtist(route.id, !opts.keepFocus); html = viewAppleArtist(route.id); break;
   case 'scArtist': html = viewScArtist(route.id); break;
   case 'scCollection': html = viewScCollection(route.id); break;
+  case 'scShelf': html = viewScShelf(route.id); break;
   case 'spotifyArtist': html = viewSpotifyArtist(route.id); break;
   case 'spotifyAlbum': html = viewSpotifyAlbum(route.id); break;
   case 'spotifyPlaylist': html = viewSpotifyPlaylist(route.id); break;

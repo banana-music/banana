@@ -69,10 +69,12 @@ export function registerBrowseTrack(track, art, date) {
    `owner` is the artist whose page this is: a release lists every song's uploader (releases mix uploaders), while an artist's
    own list names one only when it is someone else. The Album column shows only when some song has an album, which a
    SoundCloud track seldom has. Without one, that column holds the day of each song when some song has a day.
-   `first` is the number of the first row. */
-export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
+   `first` is the number of the first row. `homeRow` names the Home row a list belongs to: a click plays on through it, and there
+   is no third column, because the few songs with an album would leave it nearly empty. */
+export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = ''} = {}) {
  if (!rows.length) return '<div class="empty"><p>No public tracks found in this release.</p></div>';
- const album = rows.some(({s}) => s.albumName), column = album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
+ const album = rows.some(({s}) => s.albumName), column = homeRow ? '' : album ? 'Album' : dateHeading(rows.map(({s}) => s.date));
+ const play = homeRow ? 'data-act="scHomePlay" data-row="' + esc(homeRow) + '"' : 'data-act="scBrowsePlay"';
  const head = '<div class="findRow findHead"><span>#</span><span>Title</span>' + (column ? '<span class="findAlbum">' + column + '</span>' : '') + '<span>Time</span></div>';
  const body = rows.map(({s, at}, i) => {
   const playing = S.cur && S.cur.song === s.id;
@@ -81,9 +83,9 @@ export function trackRowsHtml(rows, owner, first = 1, {hearts = true} = {}) {
   const acts = heart + more;
   const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? artistLinkHtml(s) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
-   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
+   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
-   '<div><button class="ellipsis" data-act="scBrowsePlay" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
+   '<div><button class="ellipsis" ' + play + ' data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
    (column ? '<span class="findAlbum ellipsis">' + esc(album ? s.albumName : dateLabel(s.date)) + '</span>' : '') +

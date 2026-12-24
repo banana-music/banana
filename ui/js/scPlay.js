@@ -1,10 +1,11 @@
 import {canBrowseTracks, feedHasMore, providerArtistState, providerCollectionState, providerFeedState, requestProviderArtistTracks} from './addons.js';
 import {scLink} from './logic/clean.js';
 import {filterListItems, listQueryOf} from './logic/listTools.js';
-import {playRun, queueRun} from './soundcloud.js';
+import {playRowFrom, playRun, queueRun} from './soundcloud.js';
 import {SC_ARTIST_TOP_ROWS} from './views/scArtist.js';
 import {moreOf, scItems, scList, scListMore} from './scLibrary.js';
 import {songFilterText} from './views/scCollection.js';
+import {homeRow} from './views/scHome.js';
 import {SC_LIKES_KEY} from './views/scLibrary.js';
 
 /* What Play and Shuffle on a SoundCloud artist or release page queue. The page is read when the button is pressed and
@@ -96,6 +97,12 @@ export function likedRunSource(query = '') {
   if (!wantMore) return {tracks, state: 'more'};
   return {tracks, state: moreOf('likes') && scList('likes').state === 'loading' ? 'wait' : 'failed'};
  };
+}
+
+/* A song of a Home row, or of the page behind its See all: the songs shown there follow it. Nothing more is asked for. */
+export function playHomeRow(key, link) {
+ const {title, tracks} = homeRow(key);
+ playRowFrom(songsOf(tracks), scLink(link), {kind: 'scHome', id: 'soundcloud-home-' + key, title});
 }
 
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment

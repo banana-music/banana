@@ -68,6 +68,19 @@ fn add(card: &AppleBrowseCard, songs: &[&str]) -> Ask {
 }
 
 #[test]
+fn songs_go_into_a_sidebar_playlist_after_its_list_left_the_cache() {
+    let mut rig = signed_in(Duration::from_secs(5), &["1"]);
+    let mine = card(&mut rig, 201, "Mine");
+    browse_past_the_cache(&mut rig, 300);
+    let list = BrowseCollectionKey::LibraryPlaylists;
+    assert!(!rig.worker.browse.collections.contains_key(&list));
+    let out = ask(&mut rig, 7, add(&mine, &["102"]));
+    assert_eq!(told(&out), [(7, Told::Added)]);
+    rig.drain(Duration::from_millis(60));
+    assert_eq!(sent(&rig), [("add", "p.mine".to_owned(), names(&["102"]))]);
+}
+
+#[test]
 fn songs_go_into_an_editable_playlist_once_and_in_order() {
     let mut rig = signed_in(Duration::from_secs(5), &["1"]);
     let mine = card(&mut rig, 201, "Mine");

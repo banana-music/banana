@@ -101,6 +101,30 @@ test('a Library section redraws on its own when its covers arrive', async () => 
   back();
 });
 
+test('a sidebar playlist that could not be opened keeps its cover, and Try again opens it', () => {
+  connect();
+  const list = lastId('libraryPlaylists');
+  page(list, 'libraryPlaylists', [{ ...plCard('sb1', 'Road trip'), artKey: 'b9-0' }]);
+  bart(list, 'b9-0', 'sb1');
+  browseAct('appleSidebarOpen', { dataset: { id: 'apple:library.playlist.sb1' } });
+  const detail = ref('playlist', 'sb1', 'library');
+  assert.deepEqual(imgs(view()), [ART1]);
+  failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail });
+  // The list it came from now names another playlist of the same name, and that one is not opened in its place.
+  page(lastId('libraryPlaylists'), 'libraryPlaylists', [plCard('sb2', 'Road trip')]);
+  const html = view();
+  assert.match(html, /Couldn&#39;t open this from Apple Music\./);
+  assert.match(html, /<h1>Road trip<\/h1>/);
+  assert.deepEqual(imgs(html), [ART1], 'the page keeps the cover of the row');
+  const before = lastId('playlistTracks');
+  browseAct('browseRetry', { dataset: { ai: /data-act="browseRetry" data-ai="(a\d+)"[^>]*>Try again</.exec(html)[1] } });
+  const again = lastId('playlistTracks');
+  assert.notEqual(again, before, 'one more read per press');
+  page(again, 'playlistTracks', [row(960, { position: 0 })], { detail });
+  assert.match(view(), /Song 960/);
+  back();
+});
+
 test('a cover that fails to load draws the placeholder until the host sends that path again', async () => {
   const { markArtBroken, artBroken, artHtml } = await import('../../../ui/js/ui/art.js');
   const { rec } = connect();

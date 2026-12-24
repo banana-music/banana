@@ -407,7 +407,8 @@ fn coalesced_playlist_requests_echo_each_waiters_own_detail_handle() {
             .unwrap_or_else(|| panic!("card {title}"))
     };
 
-    // Two live pages of the same collection show the same playlists, each page issuing its own detail handle.
+    // Two live pages of the same collection show the same playlists with the same references. An album also gets one of
+    // its own from a song's menu, so one target can still have two; the test gives each playlist a second one.
     let out = rig.browse(760, req(AppleBrowseView::LibraryPlaylists));
     let first_page = page_for(&out, 760).expect("first playlists page");
     let cursor = first_page.5.clone().expect("second playlists page cursor");
@@ -421,10 +422,19 @@ fn coalesced_playlist_requests_echo_each_waiters_own_detail_handle() {
         },
     );
     let second_page = page_for(&out, 761).expect("second playlists page");
-    let road_second = card_ref(&second_page.4, "Road trip");
-    let focus_second = card_ref(&second_page.4, "Focus");
+    assert_eq!(card_ref(&second_page.4, "Road trip"), road_first);
+    assert_eq!(card_ref(&second_page.4, "Focus"), focus_first);
+    let mut second_ref = |first: &ResourceRef, handle: &str| -> ResourceRef {
+        let refs = &mut rig.worker.browse.detail_refs;
+        let record = refs[&first.id].clone();
+        let second = record.target.reference(handle);
+        refs.insert(handle.to_owned(), record);
+        second
+    };
+    let road_second = second_ref(&road_first, "dsecond1");
+    let focus_second = second_ref(&focus_first, "dsecond2");
     for (first, second) in [(&road_first, &road_second), (&focus_first, &focus_second)] {
-        assert_ne!(first.id, second.id, "each live page issues its own handle");
+        assert_ne!(first.id, second.id);
         assert_eq!(
             (&first.provider, &first.namespace, &first.kind),
             (&second.provider, &second.namespace, &second.kind)
