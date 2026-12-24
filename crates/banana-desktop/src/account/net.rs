@@ -17,6 +17,8 @@ use zeroize::Zeroizing;
 const SIGN_IN_FOR: Duration = Duration::from_secs(600);
 /// The browser's whole request to `127.0.0.1` must fit in this.
 const MAX_REQUEST: usize = 4096;
+/// The time one connection has for its whole request.
+const CONNECTION_FOR: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ANSWER: u64 = 1024 * 1024;
 
@@ -285,20 +287,46 @@ fn wait_for_browser(
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        if let Some(code) = answer_browser(stream, state) {
+        if let Some(code) = answer_browser(stream, state, cancel, until) {
             return Some(code);
         }
     }
     None
 }
 
-fn answer_browser(mut stream: TcpStream, state: &str) -> Option<Zeroizing<String>> {
+/// One connection to the port. It has [`CONNECTION_FOR`] in all for its request, so a slow one can't hold the sign-in
+/// past a cancel or past its ten minutes.
+pub(super) fn answer_browser(
+    mut stream: TcpStream,
+    state: &str,
+    cancel: &AtomicBool,
+    until: Instant,
+) -> Option<Zeroizing<String>> {
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let ends = (Instant::now() + CONNECTION_FOR).min(until);
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
     while request.len() < MAX_REQUEST && !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = stream.read(&mut chunk).ok()?;
+        let left = ends.checked_duration_since(Instant::now())?;
+        if cancel.load(Ordering::SeqCst) || left.is_zero() {
+            return None;
+        }
+        // Short reads, so a cancel is seen within a quarter second.
+        stream
+            .set_read_timeout(Some(left.min(Duration::from_millis(250))))
+            .ok()?;
+        let n = match stream.read(&mut chunk) {
+            Ok(n) => n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return None,
+        };
         if n == 0 {
             break;
         }
@@ -321,6 +349,7 @@ fn answer_browser(mut stream: TcpStream, state: &str) -> Option<Zeroizing<String
         },
         page.len()
     );
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = stream.write_all(reply.as_bytes());
     code
 }

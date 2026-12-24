@@ -207,10 +207,10 @@ fn an_idle_signed_in_account_lets_the_core_thread_sleep() {
     account.next_likes_down = Some(now + LIKES_EVERY);
     assert_eq!(account.wake(now), Some(now + LIKES_EVERY));
 
-    // With Sync off only the state call is left.
+    // With Sync off nothing is due, also no state call.
     account.saved.sync = false;
     account.next_likes_down = Some(now);
-    assert_eq!(account.wake(now), Some(now + STATE_EVERY));
+    assert_eq!(account.wake(now), None);
 
     // While a call is out, its answer wakes the thread.
     account.saved.sync = true;
@@ -414,4 +414,126 @@ fn an_unlike_on_the_site_of_a_song_banana_sent_carries_banana_s_key() {
         incoming.key.as_deref(),
         Some("soundcloud:https://soundcloud.com/band/song")
     );
+}
+
+#[test]
+fn a_song_named_after_its_file_is_never_sent() {
+    let memo = Path::new(r"C:\Music\Voice memo - Dr Lee results 2026-03-02.m4a");
+    assert!(!has_own_title(
+        memo,
+        "Voice memo - Dr Lee results 2026-03-02"
+    ));
+    assert!(!has_own_title(Path::new("a.mp3"), "Unknown Title"));
+    assert!(has_own_title(
+        Path::new(r"C:\Music\03 long way home.flac"),
+        "Long Way Home"
+    ));
+
+    // A like of a PC song goes only when the host could check its title; without the library's paths, never.
+    let (mut account, _jobs) = signed_in();
+    let like = |source: Source, local: Option<&str>| PageLike {
+        title: "Voice memo".to_owned(),
+        artist: "Me".to_owned(),
+        album: String::new(),
+        length_ms: Some(60_000),
+        source,
+        reference: (source == Source::Apple).then(|| "1440857781".to_owned()),
+        liked: true,
+        at: None,
+        local: local.map(str::to_owned),
+    };
+    account.likes(
+        vec![
+            like(Source::Pc, None),
+            like(Source::Pc, Some("l.0123456789abcdef0123456789abcdef")),
+        ],
+        Instant::now(),
+    );
+    assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    account.likes(vec![like(Source::Apple, None)], Instant::now());
+    assert_eq!(account.saved.outbox.waiting_likes(), 1);
+}
+
+#[test]
+fn many_pages_of_site_likes_take_a_breath() {
+    let (mut account, _jobs) = signed_in();
+    let now = Instant::now();
+    for n in 0..PAGES_IN_A_ROW {
+        account.likes_down(
+            &serde_json::json!({"changes": [change(n.into())], "cursor": "c", "more": true}),
+            now,
+        );
+        account.saved.incoming.clear();
+    }
+    assert_eq!(account.next_likes_down, Some(now + SEND_AFTER));
+}
+
+#[test]
+fn with_sync_off_the_site_hears_nothing_at_all() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.saved.sync = false;
+    account.next_state = Some(now);
+    account.next_likes_down = Some(now);
+    assert_eq!(account.wake(now), None);
+    account.step(&mut router, now);
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn a_slow_browser_connection_lets_a_cancel_through() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Connects and never sends a byte.
+    let _quiet = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let later = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        later.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let code = net::answer_browser(
+        stream,
+        "state",
+        &cancel,
+        Instant::now() + Duration::from_secs(600),
+    );
+    assert!(code.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // Without a cancel, one connection has five seconds in all.
+    let _quiet = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    let started = Instant::now();
+    let code = net::answer_browser(
+        stream,
+        "state",
+        &AtomicBool::new(false),
+        Instant::now() + Duration::from_secs(600),
+    );
+    assert!(code.is_none());
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_like_book_stays_small() {
+    let mut book = LikeBook::default();
+    for n in 0..banana_account::MAX_MARKS + 10 {
+        let song = Song::new(&format!("Song {n}"), "Band", None, None, Source::Pc, None).unwrap();
+        book.local(format!("op{n}"), song, true, n as u64);
+    }
+    assert_eq!(book.len(), banana_account::MAX_MARKS);
+    let first = Song::new("Song 0", "Band", None, None, Source::Pc, None).unwrap();
+    assert!(book.mark(&first).is_none(), "the oldest went");
 }

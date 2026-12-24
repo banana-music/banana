@@ -42,6 +42,9 @@
         } else if (id.local === undefined) return null;
         const out = { title: s.title, artist: st.artistName(s), album: text(st.albumTitle(s)), lengthMs: ms(s.durationMs), source };
         if (ref) out.ref = ref;
+        // The host checks a PC song's title against its file by this id, and sends neither the id nor a title that
+        // came from the file name.
+        if (source === "pc" && id.local !== undefined) out.local = String(id.local);
         return out;
     }
 

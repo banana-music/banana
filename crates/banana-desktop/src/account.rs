@@ -11,10 +11,13 @@ mod net;
 mod tests;
 
 use crate::core_thread::CoreMsg;
-use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source};
-use banana_core::ids::TrackIdentity;
+use crate::library_worker::Indexes;
+use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
+use banana_audio::PathResolver as _;
+use banana_core::ids::{LocalId, TrackIdentity};
 use banana_host::{ListenEvent, ListenId, ListenSong, Router, Sources};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +55,10 @@ const SITE_PAGE: usize = 2000;
 const MAX_INCOMING: usize = 2500;
 /// Site likes handed to the page in one status, so a long list doesn't go along with every change.
 const INCOMING_PER_STATUS: usize = 100;
+/// Pages of site likes read one right after another; then a short wait.
+const PAGES_IN_A_ROW: u8 = 5;
+/// The most site songs whose Banana key is remembered.
+const MAX_SITE_KEYS: usize = 20_000;
 
 /// Where the site is. Fixed when Banana is built (`BANANA_ACCOUNT_SITE`, https only). A `cdp-test` build may point it
 /// at a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) through the environment; that build
@@ -154,6 +161,9 @@ pub struct PageLike {
     /// Milliseconds since 1970, from the page. Ignored when it lies in the future.
     #[serde(default)]
     at: Option<u64>,
+    /// A song from the PC: its library id, so the host can check where its title came from. Never sent on.
+    #[serde(default)]
+    local: Option<String>,
 }
 
 impl PageLike {
@@ -258,6 +268,8 @@ struct Incoming {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Saved {
+    /// A short hash of the key this file belongs to. A file left from another key is not used.
+    key_check: String,
     handle: String,
     name: String,
     sync: bool,
@@ -356,6 +368,9 @@ pub struct Account {
     attempts: u32,
     /// Keys to cancel on the site that couldn't wait in Credential Manager because one already waits there.
     discard: Vec<Zeroizing<String>>,
+    /// The library's paths, to tell a song named by its tags from one named after its file.
+    paths: Option<Arc<Indexes>>,
+    pages_in_a_row: u8,
     failures: usize,
     next_try: Option<Instant>,
     next_plays: Option<Instant>,
@@ -427,19 +442,36 @@ pub fn song_of(song: &ListenSong) -> Option<Song> {
 }
 
 impl Account {
-    pub fn new(back: mpsc::Sender<CoreMsg>, data_dir: Option<&Path>) -> Self {
+    pub fn new(
+        back: mpsc::Sender<CoreMsg>,
+        data_dir: Option<&Path>,
+        paths: Option<Arc<Indexes>>,
+    ) -> Self {
         let site = Site::from_build();
         let jobs = site
             .as_ref()
             .and_then(|site| net::start(site.clone(), back));
         let mut account = Self::blank(site, jobs, data_dir);
+        account.paths = paths;
         if account.jobs.is_none() {
             return account;
         }
         account.revoke = read_text(&account.revoke_target);
         account.token = read_text(&account.key_target);
-        if account.token.is_some() {
+        if account.token.is_some() && account.revoke.as_deref() == account.token.as_deref() {
+            // A sign-out whose key couldn't be deleted: it stays signed out.
+            let _ = banana_win32::delete_generic_credential(&account.key_target);
+            account.token = None;
+        }
+        if let Some(token) = &account.token {
+            let check = key_check(token);
             account.saved = account.read_file();
+            if account.saved.key_check != check {
+                account.saved = Saved {
+                    key_check: check,
+                    ..Saved::default()
+                };
+            }
             account.phase = Phase::SignedIn;
             let now = Instant::now();
             account.next_state = Some(now);
@@ -473,6 +505,8 @@ impl Account {
             sign_in: None,
             attempts: 0,
             discard: Vec::new(),
+            paths: None,
+            pages_in_a_row: 0,
             failures: 0,
             next_try: None,
             next_plays: None,
@@ -618,6 +652,15 @@ impl Account {
             let Some(song) = like.song() else {
                 continue;
             };
+            if song.source == Source::Pc
+                && !like
+                    .local
+                    .as_deref()
+                    .and_then(|id| LocalId::parse(id).ok())
+                    .is_some_and(|id| self.tagged(&id, &song.title))
+            {
+                continue;
+            }
             let Some(op) = uuid() else {
                 continue;
             };
@@ -666,6 +709,15 @@ impl Account {
         self.connect_url = None;
         self.dirty = true;
         self.save(Instant::now(), true);
+    }
+
+    /// Whether a song from the PC has a title of its own. The library names a song without a title tag after its file,
+    /// and a file name may say anything, so such a song is never sent. Without the library's paths nothing is sent.
+    fn tagged(&self, id: &LocalId, title: &str) -> bool {
+        self.paths
+            .as_ref()
+            .and_then(|paths| paths.resolve(id))
+            .is_some_and(|path| has_own_title(&path, title))
     }
 
     /// Stops the sign-in that waits for the browser, if there is one. Only that attempt's own switch is set.
@@ -729,9 +781,11 @@ impl Account {
                     self.cancel_on_site(token);
                     return;
                 }
+                let check = key_check(&token);
                 self.token = Some(token);
                 self.phase = Phase::SignedIn;
                 self.saved = Saved {
+                    key_check: check,
                     handle,
                     name,
                     sync: true,
@@ -903,9 +957,13 @@ impl Account {
                             .filter(|id| site_id(id)),
                         sent.iter().find(|c| c.op_id == op),
                     ) {
-                        self.saved
-                            .site_keys
-                            .insert(song_id.to_owned(), change.song.key());
+                        if self.saved.site_keys.len() < MAX_SITE_KEYS
+                            || self.saved.site_keys.contains_key(song_id)
+                        {
+                            self.saved
+                                .site_keys
+                                .insert(song_id.to_owned(), change.song.key());
+                        }
                     }
                 }
                 let before = self.saved.outbox.waiting_likes();
@@ -994,7 +1052,15 @@ impl Account {
         if !more {
             self.saved.merged = true;
         }
-        self.next_likes_down = Some(if more { now } else { now + LIKES_EVERY });
+        self.pages_in_a_row = if more { self.pages_in_a_row + 1 } else { 0 };
+        self.next_likes_down = Some(match (more, self.pages_in_a_row >= PAGES_IN_A_ROW) {
+            (false, _) => now + LIKES_EVERY,
+            (true, false) => now,
+            (true, true) => {
+                self.pages_in_a_row = 0;
+                now + SEND_AFTER
+            }
+        });
         self.dirty = true;
     }
 
@@ -1023,8 +1089,9 @@ impl Account {
         if !self.sync_told {
             return Some(now);
         }
-        let mut due = vec![self.next_state];
+        let mut due = Vec::new();
         if self.saved.sync {
+            due.push(self.next_state);
             due.push(
                 self.next_plays
                     .filter(|_| self.saved.outbox.waiting_plays() > 0 && !self.history_paused),
@@ -1089,7 +1156,8 @@ impl Account {
                 token,
             ));
         }
-        if due(self.next_state) {
+        // With Sync off the site hears nothing from this PC, also no state call.
+        if due(self.next_state) && self.saved.sync {
             return self.send(net::Job::call(
                 Kind::State,
                 "GET",
@@ -1164,11 +1232,24 @@ impl Account {
                     ago_ms,
                     ..
                 } => {
-                    self.following = song_of(&song).zip(uuid()).map(|(song, play_id)| Following {
-                        listen_play,
-                        play: Play::new(play_id, song, now_ms().saturating_sub(ago_ms), self.tz),
-                        heard: 0,
-                    });
+                    let untagged = match &song.identity {
+                        TrackIdentity::Local(id) => !self.tagged(id, &song.title),
+                        _ => false,
+                    };
+                    self.following =
+                        song_of(&song)
+                            .filter(|_| !untagged)
+                            .zip(uuid())
+                            .map(|(song, play_id)| Following {
+                                listen_play,
+                                play: Play::new(
+                                    play_id,
+                                    song,
+                                    now_ms().saturating_sub(ago_ms),
+                                    self.tz,
+                                ),
+                                heard: 0,
+                            });
                 }
                 ListenEvent::End {
                     id: listen_play, ..
@@ -1279,6 +1360,21 @@ impl Account {
             }
         }
     }
+}
+
+/// Whether `title` is a song's own and not the name of its file (or the library's "Unknown Title").
+fn has_own_title(path: &Path, title: &str) -> bool {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let title = fold(title);
+    !title.is_empty() && title != fold(stem) && title != "unknown title"
+}
+
+/// A short name for a key, so account.json can say which key it belongs to without holding it.
+fn key_check(token: &str) -> String {
+    Sha256::digest(token.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn read_text(target: &str) -> Option<Zeroizing<String>> {

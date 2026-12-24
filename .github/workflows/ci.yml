@@ -39,6 +39,11 @@ jobs:
           cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Banana accounts are off in normal builds too; this keeps the app side compiling and tested.
+          cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p banana-desktop --features accounts --lib --locked account::
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

@@ -1325,7 +1325,13 @@ fn run(
     let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
     #[cfg(all(feature = "accounts", windows))]
-    let mut account = crate::account::Account::new(account_back, data_dir.as_deref());
+    let mut account = crate::account::Account::new(
+        account_back,
+        data_dir.as_deref(),
+        library
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.indexes())),
+    );
     #[cfg(feature = "listen-together")]
     let mut listen = crate::listen::Listen::new(back, data_dir.as_deref());
 
