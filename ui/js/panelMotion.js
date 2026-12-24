@@ -5,7 +5,7 @@
    narrow width or the divider. With reduced motion it switches at once, as before. A press in the middle of the
    movement turns it around from where it is, because a CSS transition starts from the value it has reached.
    Closing: the panel can't be clicked or reached with Tab (inert) from the first frame, and display:none comes at the
-   end. */
+   end. The end is the grid's own transitionend, with a timer behind it for a transition that never runs. */
 import {motionReduced} from './motion.js';
 import {NP_NARROW} from './player/nowplaying.js';
 import {$} from './ui/dom.js';
@@ -13,8 +13,11 @@ import {$} from './ui/dom.js';
 /* The same as layout.css: open with the search panel's 220 ms, close a little faster, both on MOTION.ease. */
 export const PANEL_OPEN_MS = 220;
 export const PANEL_CLOSE_MS = 170;
+/* Longer than either movement. Only reached when no transitionend comes. */
+const SETTLE_LATE_MS = 2000;
 let shown = null;
 let timer = 0;
+let watched = null;
 
 const app = () => $('#app');
 const panel = () => $('#np');
@@ -26,10 +29,19 @@ function settle(a, on) {
  a.classList.toggle('np-gone', !on);
 }
 
+function watch(a) {
+ if (watched === a) return;
+ watched = a;
+ a.addEventListener('transitionend', e => {
+  if (e.target === a && e.propertyName === 'grid-template-columns' && a.classList.contains('np-moving')) settle(a, shown);
+ });
+}
+
 /* Shows or hides the panel. The first call, at start, never moves. */
 export function setPanelShown(on) {
  const a = app(), p = panel();
  if (!a || !p) return;
+ watch(a);
  const first = shown === null;
  if (shown === on && !first) return;
  shown = on;
@@ -41,7 +53,6 @@ export function setPanelShown(on) {
   settle(a, on);
   return;
  }
- const ms = on ? PANEL_OPEN_MS : PANEL_CLOSE_MS;
  if (on && a.classList.contains('np-gone')) {
   // Back in the layout at zero width first, so the column has something to grow from.
   a.classList.remove('np-gone');
@@ -50,7 +61,7 @@ export function setPanelShown(on) {
  a.classList.add('np-moving');
  a.classList.toggle('no-np', !on);
  clearTimeout(timer);
- timer = setTimeout(() => settle(a, on), ms + 40);
+ timer = setTimeout(() => settle(a, on), SETTLE_LATE_MS);
 }
 
 /* For tests: what the module thinks now. */
