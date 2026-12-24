@@ -22,9 +22,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Off until the repository exists, so nobody is shown an empty gallery. Test builds turn the gallery on against a
-/// stand-in server instead (see `main.rs`).
-pub const PUBLIC: bool = false;
+/// Whether Settings offers the gallery. A test build can point it at a stand-in server instead of GitHub (see
+/// `main.rs`).
+pub const PUBLIC: bool = true;
 /// The one repository themes come from.
 pub const REPO: &str = "banana-music/banana-themes";
 /// The one release file that is read.

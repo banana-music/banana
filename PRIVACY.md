@@ -20,7 +20,7 @@ The Banana maintainer reads and answers privacy emails himself. Emails sent to n
 
 - Banana runs on your device and has no user accounts. A build can have the address of one small server, which Banana asks only for an Apple Music token, when Apple's own can't be used. The server may have none to give. It uses your IP address to limit how often it can be asked ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
-- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out and for optional add-ons, and services you reach through an installed add-on.
+- Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out, for optional add-ons and for the theme gallery when you open it, and services you reach through an installed add-on.
 - Discord sharing is off by default. Online lyrics are on by default: Banana sends the title, artist, album and length of songs you play to LRCLIB, and asks Apple about Apple Music songs while you are signed in ([details and how to turn it off](#online-lyrics-lrclib)). Add-ons are optional. Installing a listed add-on from Settings also turns it on.
 
 ## What stays on your PC
@@ -135,7 +135,7 @@ If you choose an output device other than the Windows default, WebView2 only let
 
 ### GitHub
 
-Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog. The [theme gallery](#theme-gallery) will use it too, once it is switched on.
+Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog. The [theme gallery](#theme-gallery) uses it too.
 
 **Newer versions of Banana.** While **Check for updates automatically** in Settings under System is on, which it is by default, Banana asks GitHub for the newest release of `banana-music/banana` once each time it starts, then about once a day while it stays open, and again about an hour after a check that got no answer. **Check now** asks again when you press it, also while the switch is off. The request does not include your version: Banana compares on your PC. It reads only the version number from the answer and does not save the result. If it is newer than yours, a notice offers to open that release page in your browser. Banana does not download or run anything. To stop these automatic checks, turn the switch off. A check that was already sent when you turn it off still finishes.
 
@@ -148,7 +148,7 @@ Banana asks `github.com` release pages, not GitHub's API. Like its other request
 
 ### Theme gallery
 
-The theme gallery is not switched on yet. Once it is, pressing **Browse** under Settings, Appearance asks GitHub for the newest release of the `banana-music/banana-themes` repository and downloads its list of themes. Nothing is asked for before you press it, there is no check at startup or on a timer, and a theme changes only when you press **Install**, **Update** or **Remove**. Installing uses the list that was already downloaded. GitHub receives the request like any other download, with your IP address. Banana sends only the word `Banana` about itself, through your PC's proxy when one is set.
+Pressing **Browse** under Settings, Appearance asks GitHub for the newest release of the `banana-music/banana-themes` repository and downloads its list of themes. Nothing is asked for before you press it, there is no check at startup or on a timer, and a theme changes only when you press **Install**, **Update** or **Remove**. Installing uses the list that was already downloaded. GitHub receives the request like any other download, with your IP address. Banana sends only the word `Banana` about itself, through your PC's proxy when one is set.
 
 ### Add-ons you choose to install
 
