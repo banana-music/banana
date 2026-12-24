@@ -16,8 +16,8 @@ use crate::diag_log::DiagLog;
 use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
     AddonCollection, AddonCollectionSummary, AddonMessage, AddonState, BrowseKind, CATALOG,
-    Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FrameReader, HostMessage,
-    LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
+    Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason, FrameReader,
+    HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState, ProviderArtistView,
     ProviderCollectionSummaryView, ProviderCollectionView, browse_ref, catalog_view, discover,
     executable_path, hash_file, is_account_token, official, to_artist_view,
     to_collection_summary_view, to_collection_view, version_at_least, view, write_message,
@@ -51,6 +51,7 @@ pub mod launch;
 mod library;
 mod listed;
 mod playback;
+pub use playback::PLAY_TIMEOUT;
 
 /// An add-on must answer `hello` within this time after it starts.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -137,6 +138,20 @@ pub enum SignInWindowCommand {
 
 /// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
 pub const SPOTIFY_ADDON: &str = "spotify-librespot";
+
+/// What the Spotify add-on said about the signed-in account, taken with [`Addons::take_spotify_news`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpotifyNews {
+    /// A song started playing.
+    Played,
+    /// Spotify refused the key for this song, so it never started.
+    Refused {
+        /// The queue entry of the refused song.
+        entry: EntryId,
+    },
+    /// The user signed out of Spotify.
+    SignedOut,
+}
 
 /// A started add-on process, as the supervisor needs it.
 pub trait AddonProcess: Send {
@@ -270,6 +285,10 @@ pub struct Addons {
     volume: u8,
     /// Playback reports for the router, for the core thread to take.
     reports: Vec<PlayerReport>,
+    /// What the Spotify add-on's plays and account say about whether Spotify refuses the account.
+    spotify_news: Vec<SpotifyNews>,
+    /// Soloist and the choice between it and the add-on, carried to the core thread with the supervisor.
+    spotify_route: Option<Box<crate::soloist::SpotifyRoute>>,
     /// The picture address of each artist an add-on described, by profile link, for the Discord card.
     artist_pictures: BTreeMap<String, String>,
 }
@@ -820,6 +839,16 @@ impl Addons {
         self
     }
 
+    /// Soloist and the choice between it and the add-on, for the core thread to take with [`Addons::take_spotify_route`].
+    pub fn with_spotify_route(mut self, route: crate::soloist::SpotifyRoute) -> Self {
+        self.spotify_route = Some(Box::new(route));
+        self
+    }
+
+    pub fn take_spotify_route(&mut self) -> Option<Box<crate::soloist::SpotifyRoute>> {
+        self.spotify_route.take()
+    }
+
     /// The picture address of the artist whose profile the SoundCloud song at `link` belongs to, when their page was opened.
     pub fn artist_picture(&self, link: &str) -> Option<&str> {
         let owner = link
@@ -874,6 +903,8 @@ impl Addons {
             play: None,
             volume: 100,
             reports: Vec::new(),
+            spotify_news: Vec::new(),
+            spotify_route: None,
             artist_pictures: BTreeMap::new(),
         }
     }
@@ -1254,6 +1285,9 @@ impl Addons {
                 self.set_problem(id, SIGN_OUT_FAILED);
                 return self.views();
             }
+            if id == SPOTIFY_ADDON {
+                self.spotify_news.push(SpotifyNews::SignedOut);
+            }
             AccountAction::SignOut
         };
         if let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) {
@@ -1458,7 +1492,8 @@ impl Addons {
                 state,
                 position_ms,
                 duration_ms,
-            } => self.playback(&id, request, state, position_ms, duration_ms, now),
+                reason,
+            } => self.playback(&id, request, state, (position_ms, duration_ms), reason, now),
             AddonMessage::Account {
                 id: request,
                 signed_in,

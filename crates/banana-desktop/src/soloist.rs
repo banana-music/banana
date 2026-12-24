@@ -8,15 +8,23 @@
 //! - [`runner`]: starts Soloist, saves the key, pairs, finds the port and keeps the connection.
 //! - [`protocol`]: the commands and events of Soloist's WebSocket API.
 //! - [`ws`]: the WebSocket client.
+//! - [`player`]: plays Banana's songs through it, one at a time.
+//! - [`route`]: sends a Spotify song to the add-on or to Soloist, and keeps the note that Spotify refuses the account.
 
+pub mod player;
 pub mod protocol;
+pub mod route;
 pub mod runner;
 pub mod unpack;
 pub mod ws;
 
 #[cfg(test)]
+mod player_tests;
+#[cfg(test)]
 mod tests;
 
+pub use player::SoloistPlayer;
+pub use route::{RouteView, SpotifyRoute};
 pub use runner::{LaunchError, Launcher, Problem, Process, Soloist, State, View};
 
 /// The folder in Banana's data folder that holds Soloist's data, cache and Banana's few settings for it.

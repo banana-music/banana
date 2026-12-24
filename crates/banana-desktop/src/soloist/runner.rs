@@ -42,6 +42,8 @@ const VERSION_LIMIT: Duration = Duration::from_secs(10);
 /// How long a starting Soloist may take to write `ws.port`.
 const PORT_LIMIT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long after [`PORT_LIMIT`] a connected Soloist may take to say whether it is signed in.
+const AUTH_LIMIT: Duration = Duration::from_secs(15);
 /// Events kept for the player between two polls. Far more than Soloist sends in that time.
 const MAX_EVENTS: usize = 256;
 const SETTINGS_FILE: &str = "soloist.json";
@@ -632,6 +634,11 @@ impl Soloist {
                     return;
                 }
             }
+        }
+        // Connected, but Soloist never said whether it is signed in.
+        if self.state == State::Starting && now >= port_until + AUTH_LIMIT {
+            self.give_up();
+            return;
         }
         while let Some(message) = self.connection.as_mut().and_then(Connection::try_next) {
             match message {

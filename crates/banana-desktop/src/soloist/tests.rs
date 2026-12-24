@@ -148,6 +148,13 @@ pub(crate) fn setup(name: &str) -> Setup {
     }
 }
 
+/// The fake launcher, for a Soloist that something else makes.
+pub(crate) fn launcher(setup: &Setup) -> Box<dyn Launcher> {
+    Box::new(FakeLauncher {
+        runs: setup.runs.clone(),
+    })
+}
+
 pub(crate) fn soloist(setup: &Setup) -> Soloist {
     Soloist::new(
         setup.dir.join("Soloist"),
@@ -286,6 +293,28 @@ pub(crate) fn ready(setup: &Setup) -> (Soloist, FakeSoloist) {
     let mut soloist = paired(setup);
     let fake = start_ready(setup, &mut soloist);
     (soloist, fake)
+}
+
+#[test]
+fn a_soloist_that_never_says_whether_it_is_signed_in_is_given_up() {
+    let setup = setup("no-auth");
+    let mut soloist = paired(&setup);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Answers the handshake, then says nothing.
+    let silent = thread::spawn(move || {
+        let stream = server::accept(&listener).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        drop(stream);
+    });
+    let start = Instant::now();
+    soloist.start(start).unwrap();
+    write_port(&setup, port);
+    poll_until(&mut soloist, Soloist::connected_for_tests);
+    assert_eq!(soloist.state(), State::Starting);
+    soloist.poll(start + Duration::from_secs(31));
+    assert_eq!(soloist.state(), State::NoWebSocket);
+    silent.join().unwrap();
 }
 
 #[test]

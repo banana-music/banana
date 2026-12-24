@@ -731,6 +731,25 @@ fn playback_messages_have_stable_wire_names_and_bounded_times() {
         decode(json!({"type": "playback", "id": 4, "state": "playing", "positionMs": 10, "durationMs": 20}))
             .is_ok()
     );
+    // A reason Banana knows, and one from a later add-on that it reads as none.
+    assert!(matches!(
+        decode(
+            json!({"type": "playback", "id": 4, "state": "failed", "positionMs": 0, "reason": "keyRefused"})
+        ),
+        Ok(AddonMessage::Playback {
+            reason: Some(crate::FailReason::KeyRefused),
+            ..
+        })
+    ));
+    assert!(matches!(
+        decode(
+            json!({"type": "playback", "id": 4, "state": "failed", "positionMs": 0, "reason": "later"})
+        ),
+        Ok(AddonMessage::Playback {
+            reason: Some(crate::FailReason::Other),
+            ..
+        })
+    ));
     let day = 24 * 60 * 60 * 1000 + 1;
     for bad in [
         json!({"type": "playback", "id": 4, "state": "buffering", "positionMs": 0}),
