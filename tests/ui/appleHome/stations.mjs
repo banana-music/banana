@@ -141,6 +141,14 @@ test('nothing is asked for with Repeat on, after Clear, after another start or a
   assert.equal(STATION.run, null);
 });
 
+test('Next while a station loads does not lose the station', () => {
+  home(station('d1'));
+  play();
+  send('next', {}); env.take();
+  answer(songs(1, 10));
+  assert.equal(source.id, 'station:d1');
+});
+
 test('late songs never take over: another start wins, and of two stations the last click does', () => {
   home(station('d1'), station('d2'));
   play();

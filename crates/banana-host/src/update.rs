@@ -23,6 +23,8 @@ pub(crate) struct Updates {
     launched: bool,
     /// The shell has not taken the queued question yet.
     queued: bool,
+    /// The question out now was nobody's click: a failure changes nothing.
+    quiet: bool,
     state: UpdateState,
     version: Option<String>,
     /// The version whose release page the listener asked to open, until the shell takes it.
@@ -39,8 +41,8 @@ impl Router {
         self.updates.enabled
     }
 
-    /// True when the shell should ask now: once at launch while the switch is on (or when it is first turned on), and
-    /// each time the listener presses Check now.
+    /// True when the shell should ask now: once at launch while the switch is on (or when it is first turned on), when a
+    /// quiet check was queued, and each time the listener presses Check now.
     pub fn take_update_check(&mut self) -> bool {
         let updates = &mut self.updates;
         if updates.enabled && !updates.launched && self.prefs.auto_update {
@@ -51,7 +53,24 @@ impl Router {
         std::mem::take(&mut updates.queued)
     }
 
+    /// The daily question of a Banana that stays open, after the one at launch and only while the switch is on. It shows
+    /// nothing until it has an answer, and no answer is no news.
+    pub fn queue_quiet_update_check(&mut self) {
+        let updates = &mut self.updates;
+        if updates.enabled
+            && updates.launched
+            && self.prefs.auto_update
+            && updates.state != UpdateState::Checking
+        {
+            updates.queued = true;
+            updates.quiet = true;
+        }
+    }
+
     pub fn finish_update_check(&mut self, outcome: UpdateOutcome) -> Vec<Outbound> {
+        if std::mem::take(&mut self.updates.quiet) && outcome == UpdateOutcome::Failed {
+            return Vec::new();
+        }
         let (state, version) = match outcome {
             UpdateOutcome::Newer(version) => (UpdateState::Available, Some(version)),
             UpdateOutcome::Current => (UpdateState::Current, None),
@@ -89,6 +108,7 @@ impl Router {
         // A check by hand also stands for the one at launch.
         self.updates.launched = true;
         self.updates.queued = true;
+        self.updates.quiet = false;
         self.updates.state = UpdateState::Checking;
         vec![self.update_status()]
     }

@@ -4,10 +4,20 @@
 use crate::addons::install::{Releases, latest_tag};
 use banana_addon::is_later_version;
 use banana_host::UpdateOutcome;
+use std::{
+    hash::{BuildHasher, RandomState},
+    time::Duration,
+};
 
 const REPO: &str = "banana-music/banana";
 /// The longest a tag may be.
 const MAX_TAG_BYTES: usize = 32;
+
+/// `base` and a random part of `range` on top, to spread repeated checks out.
+pub(crate) fn spread_out(base: Duration, range: Duration) -> Duration {
+    let random = RandomState::new().hash_one(0u8);
+    base + Duration::from_millis(random % (range.as_millis() as u64 + 1))
+}
 
 /// The version a release tag names: `v` and two to four numbers with dots between them, such as `v1.2.0`.
 fn tag_version(tag: &str) -> Option<&str> {

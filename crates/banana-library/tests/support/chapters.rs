@@ -210,6 +210,35 @@ pub fn too_many_ape_items() -> Vec<u8> {
     [edge(0xA000_0000), items.clone(), edge(0x8000_0000)].concat()
 }
 
+/// A RIFF LIST INFO chunk holding a subject, far more items than a song has, and then a source.
+pub fn too_many_info_items() -> Vec<u8> {
+    let item = |id: &[u8; 4], value: &str| {
+        let mut data = [value.as_bytes(), &[0]].concat();
+        let size = u32::try_from(data.len()).unwrap().to_le_bytes();
+        data.resize(data.len().next_multiple_of(2), 0);
+        [id.as_slice(), &size, &data].concat()
+    };
+    let mut body = b"INFO".to_vec();
+    body.extend(item(b"ISBJ", "Good subject"));
+    for number in 0..2_500 {
+        body.extend(item(b"ICMT", &format!("note {number}")));
+    }
+    body.extend(item(b"ISRC", "Late source"));
+    let size = u32::try_from(body.len()).unwrap().to_le_bytes();
+    [b"LIST".as_slice(), &size, &body].concat()
+}
+
+/// A WAV file with `chunk` added after its own chunks.
+pub fn write_wav_with(tones: &Path, path: &Path, chunk: &[u8]) {
+    let mut wav = fs::read(tones.join("tone.wav")).unwrap();
+    wav.resize(wav.len().next_multiple_of(2), 0);
+    wav.extend_from_slice(chunk);
+    wav.resize(wav.len().next_multiple_of(2), 0);
+    let riff = u32::try_from(wav.len() - 8).unwrap();
+    wav[4..8].copy_from_slice(&riff.to_le_bytes());
+    fs::write(path, wav).unwrap();
+}
+
 /// Small frames that are all different.
 fn fillers(numbers: std::ops::Range<u32>) -> Vec<u8> {
     numbers
