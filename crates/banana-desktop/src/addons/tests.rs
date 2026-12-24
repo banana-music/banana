@@ -1432,6 +1432,39 @@ fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
 }
 
 #[test]
+fn an_uninstall_that_cannot_move_the_folder_keeps_the_add_on_from_banana() {
+    let mut harness = Harness::new(
+        "uninstall-in-use-release",
+        &[(SPOTIFY_ADDON, "spotify", hello_only)],
+    );
+    harness.addons.start(harness.now);
+    harness.record_release(SPOTIFY_ADDON);
+    let unverified = |out: &[Outbound]| {
+        list(out)
+            .and_then(|views| views.iter().find(|view| view.id == SPOTIFY_ADDON))
+            .map(|view| view.unverified)
+    };
+    let open =
+        std::fs::File::open(harness.folder(SPOTIFY_ADDON).join("bin").join("addon.exe")).unwrap();
+    let out = harness.uninstall(SPOTIFY_ADDON);
+    assert_eq!(
+        state_of(&out, SPOTIFY_ADDON),
+        Some((AddonState::Off, Some("notRemoved")))
+    );
+    assert_eq!(unverified(&out), Some(false));
+    drop(open);
+    let out = harness.uninstall(SPOTIFY_ADDON);
+    // Listed again as one that can be installed.
+    assert_eq!(
+        state_of(&out, SPOTIFY_ADDON),
+        Some((AddonState::Available, None))
+    );
+    assert!(!harness.folder(SPOTIFY_ADDON).exists());
+    // Once the folder is gone, so is the record.
+    assert!(!harness.addons.enabled.forget_verified(SPOTIFY_ADDON));
+}
+
+#[test]
 fn quitting_during_an_uninstall_finishes_it() {
     let mut harness = Harness::new("quit-uninstall", &[("a", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
