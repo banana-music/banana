@@ -149,3 +149,41 @@ test('nothing of the shelves is saved', async () => {
  const doc = JSON.stringify(listenerDocument(id => !madeUpId(id) && !accountId(id)));
  assert.doesNotMatch(doc, /Record 1\.1|MadeUpArtist/);
 });
+
+test('signing in again with the same account brings the shelves back; an account check does not', () => {
+ start();
+ played(1);
+ spotifyHomeDraw();
+ refused('rateLimited');
+ assert.equal(spotifyHomeDraw(), null);
+ // A check of the account (the add-on restarting or asking again) keeps the stop.
+ onBridge({op: 'addons', payload: {addons: [spotify({account: {state: 'checking'}})]}});
+ onBridge({op: 'addons', payload: {addons: [spotify()]}});
+ env.take();
+ spotifyHomeDraw();
+ assert.deepEqual(asked(), [], 'still stopped after a check');
+ // A sign-out and a sign-in with the same name start a new round. The sign-out also takes the Spotify songs out of
+ // what was played, so a song is played again.
+ onBridge({op: 'addons', payload: {addons: [spotify({account: {state: 'signedOut'}})]}});
+ onBridge({op: 'addons', payload: {addons: [spotify()]}});
+ env.take();
+ played(1);
+ spotifyHomeDraw();
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);
+ assert.equal(SPH.stopped, false);
+});
+
+test('a refusal of an artist page the listener opened stops the shelves too, also while Home is closed', async () => {
+ const {requestProviderArtist} = await import('../../ui/js/addons.js');
+ start();
+ played(1); played(2);
+ // Not on Home: the listener opens an artist page, and Spotify asks Banana to wait.
+ setRoute({name: 'spotifyArtist', id: ART(9)});
+ requestProviderArtist('spotify', 'spotify:artist:' + ART(9));
+ env.take();
+ refused('rateLimited');
+ setRoute({name: 'home'});
+ assert.equal(spotifyHomeDraw(), null, 'no placeholder and no shelf');
+ assert.deepEqual(asked(), [], 'Home does not ask for its own pages after that');
+ assert.equal(SPH.stopped, true);
+});

@@ -157,6 +157,7 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ SPOTIFY_BROWSE.refusedIn = null;
  ADDONS.canCheck = false;
  ADDONS.checking = false;
  pendingUninstall = null;
@@ -255,6 +256,8 @@ export function onAddons(payload) {
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // The same end of a Spotify sign-in starts a new round for Home's Spotify shelves (views/spotifyHome.js).
+ if (playedWas.includes('spotify') && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
  pendingUninstall = null;
@@ -1144,6 +1147,15 @@ function pageSong(source, track) {
 /* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
+/* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
+   `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
+   page asked and whether or not Home was open. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+/* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
+export function spotifyBrowseRound() {
+ const addon = browseAddonFor('spotify');
+ return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
+}
 export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
@@ -1327,6 +1339,7 @@ export function onProviderArtist(payload) {
   entry.collections = [];
   entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
+  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) SPOTIFY_BROWSE.refusedIn = spotifyBrowseRound();
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];

@@ -4,7 +4,7 @@
    for one at a time, only while Spotify's pages can open, and none more for the session once Spotify refuses the sign-in or
    asks Banana to wait. An artist with no releases, or whose page failed, has no shelf. While the listener has not chosen
    "Show my Spotify library", the section also offers that button. */
-import {browseAddonFor, browseStatus, providerArtistState, requestProviderArtist} from '../addons.js';
+import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist, spotifyBrowseRound} from '../addons.js';
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {spotifyLibraryAsk} from '../spotifyLikes.js';
 import {addonSong, song, store} from '../state.js';
@@ -17,9 +17,10 @@ import {spotifyArtistFace, spotifyReleaseCard, spotifyReleases} from './spotify.
 const MAX_ARTISTS = 3;
 /* Problems after which no further page is asked for in this session. */
 const STOPPING = new Set(['rateLimited', 'signedOut']);
-/* `stopped` holds for one sign-in: another account, or the same one after signing in again, may ask again. `asked` holds
-   the artist pages asked for under this sign-in: a refusal counts only for the sign-in it came to, and a page another
-   sign-in was refused is asked for again. */
+/* One round per sign-in (spotifyBrowseRound in addons.js): another account, or the same one after a sign-out, Turn off or
+   Uninstall, starts a new one; an account check does not. A refusal of any Spotify artist page in the round, noted as it
+   arrives, also for a page the listener opened, stops the shelves asking until the next round. `asked` holds the pages
+   asked for in this round: one an earlier round was refused is asked for again. */
 export const SPH = {key: null, stopped: false, asked: new Set()};
 
 const refOf = id => 'spotify:artist:' + id;
@@ -40,11 +41,11 @@ export function playedArtists() {
 
 /* Asks for the next artist page that is wanted, unless one is on its way already. */
 function pump(artists) {
+ if (SPOTIFY_BROWSE.refusedIn === SPH.key) SPH.stopped = true;
  if (SPH.stopped) return;
  const refs = artists.map(a => refOf(a.id));
  const states = refs.map(ref => providerArtistState('spotify', ref));
  const refusedBefore = (e, i) => e?.state === 'failed' && STOPPING.has(e.problem) && !SPH.asked.has(refs[i]);
- if (states.some((e, i) => e?.state === 'failed' && STOPPING.has(e.problem) && SPH.asked.has(refs[i]))) { SPH.stopped = true; return; }
  if (states.some(e => e?.state === 'loading')) return;
  const i = states.findIndex((e, n) => !e || refusedBefore(e, n));
  if (i < 0) return;
@@ -66,7 +67,7 @@ function shelfOf(artist, n) {
 
 export function spotifyHomeDraw() {
  if (browseStatus('spotify') !== 'ready') return null;
- const addon = browseAddonFor('spotify'), key = addon.id + '\u0000' + (addon.account?.display || '');
+ const key = spotifyBrowseRound();
  if (key !== SPH.key) Object.assign(SPH, {key, stopped: false, asked: new Set()});
  const artists = playedArtists();
  pump(artists);
