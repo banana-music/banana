@@ -3585,3 +3585,21 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
         );
     }
 }
+
+#[test]
+fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
+    let frame = wire("ui", 90, "setUseSoloist", r#"{"on":false}"#);
+    let mut router = Router::new(HostMode::Demo);
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &frame)),
+        Some(IpcError::NotAllowed)
+    );
+    assert!(router.take_soloist_requests().is_empty());
+    router.enable_addons();
+    assert!(router.handle(Sender::Ui, &frame).is_empty());
+    assert!(matches!(
+        router.take_soloist_requests()[..],
+        [banana_ipc::SoloistOp::Use(false)]
+    ));
+    assert!(router.take_addon_requests().is_empty());
+}

@@ -20,6 +20,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -128,6 +129,19 @@ impl ChildProcess {
             self.exit_code()
         } else {
             Err(io::Error::last_os_error())
+        }
+    }
+
+    /// Ends the process and waits up to `limit` until Windows has let go of it, so its files can be deleted.
+    #[allow(unsafe_code)]
+    pub fn kill_and_wait(&mut self, limit: Duration) -> io::Result<()> {
+        self.kill()?;
+        let millis = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the process handle is owned by `self` and open; the wait is bounded.
+        match unsafe { WaitForSingleObject(self.raw(), millis) } {
+            WAIT_OBJECT_0 => Ok(()),
+            WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
+            _ => Err(io::Error::last_os_error()),
         }
     }
 
