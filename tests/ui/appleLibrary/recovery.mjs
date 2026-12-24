@@ -72,7 +72,7 @@ test('a stale card directly in Recently played refreshes that top-level feed and
  assert.match(tableOf(view()), /Song 502/);
 });
 
-test('a stale detail recovery is bounded: a second refusal shows the honest item line with no Retry and no more requests', () => {
+test('a stale detail recovery is bounded: a second refusal shows the honest item line and sends nothing more on its own', () => {
  openHome([shelf('g1', 'Mix', [card('album', 'e1', 'Gone album', 'Artist')])]);
  browseAct('appleOpen', el(tok('appleOpen', 'Open Gone album')));
  failed(lastId('albumTracks'), 'albumTracks', 'notFound', { detail: ref('album', 'e1') });
@@ -85,8 +85,9 @@ test('a stale detail recovery is bounded: a second refusal shows the honest item
  failed(retry, 'albumTracks', 'notFound', { detail: ref('album', 'e1') });
  assert.deepEqual(browses(), [], 'the owning feed is never refreshed a second time');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">This Apple Music item is no longer available\.<\/p><\/div>/);
- assert.doesNotMatch(html, /browseRetry/, 'no Retry button sends the dead handle again');
+ assert.match(html, /<div class="amsg"><p role="status">This Apple Music item is no longer available\.<\/p><button [^>]*data-act="browseRetry"[^>]*>Try again<\/button><\/div>/);
+ renderView({ keepFocus: true });
+ assert.deepEqual(browses(), [], 'only a press of Try again asks once more');
  assert.equal(router.route.ref.id, 'e1');
 });
 
@@ -99,7 +100,7 @@ test('a stale card whose refreshed feed no longer lists it ends on the honest it
  page(refresh, 'recommendations', [shelf('g1', 'Mix', [card('album', 'other', 'Another album', 'Artist')])]);
  assert.deepEqual(browses(), [], 'no detail request is sent for a card that is gone');
  assert.match(view(), /This Apple Music item is no longer available\./);
- assert.doesNotMatch(view(), /browseRetry/);
+ assert.match(view(), /data-act="browseRetry"/);
  assert.equal(AB.cols.get('recommendations').state, 'done', 'the refreshed owning feed stays usable');
 });
 
@@ -162,8 +163,7 @@ test('stale card recovery stops on ambiguous duplicate-title cards instead of op
  page(refresh, 'libraryAlbums', [card('album', 'y2', 'Twin album', 'Artist', { ns: 'library' }), card('album', 'y3', 'Twin album', 'Artist', { ns: 'library' })]);
  assert.deepEqual(browses(), [], 'ambiguous duplicates do not send a detail request');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
- assert.doesNotMatch(html, /browseRetry/, 'ambiguity offers no Retry that could pick the wrong card');
+ assert.match(html, /<div class="amsg"><p role="status">Couldn&#39;t open this from Apple Music\.<\/p><button [^>]*data-act="browseRetry"[^>]*>Try again<\/button><\/div>/);
 });
 
 test('stale card recovery refuses a unique metadata-only match when handles rotate and a cursorless page cannot prove exhaustion', () => {
@@ -178,8 +178,7 @@ test('stale card recovery refuses a unique metadata-only match when handles rota
  page(refresh, 'libraryAlbums', [card('album', 'u4', 'Second card', 'Artist', { ns: 'library' }), card('album', 'u3', 'First card', 'Artist', { ns: 'library' })]);
  assert.deepEqual(browses(), [], 'a unique metadata match with a new handle is not proof of the same item');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
- assert.doesNotMatch(html, /browseRetry/);
+ assert.match(html, /<div class="amsg"><p role="status">Couldn&#39;t open this from Apple Music\.<\/p><button [^>]*data-act="browseRetry"[^>]*>Try again<\/button><\/div>/);
 });
 
 test('stale card recovery follows the raw host cursor past a duplicate-only page and never opens its metadata-only candidate', () => {
@@ -237,8 +236,7 @@ test('stale card recovery refuses a metadata-only candidate when the UI row cap 
  assert.equal(parent.rawCursor, 'q' + (browse.RECOVERY_MAX_PAGES + 1), 'the raw host cursor remains separate');
  assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'the unique same-title candidate is never opened after a capped scan');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
- assert.doesNotMatch(html, /browseRetry/);
+ assert.match(html, /<div class="amsg"><p role="status">Couldn&#39;t open this from Apple Music\.<\/p><button [^>]*data-act="browseRetry"[^>]*>Try again<\/button><\/div>/);
 });
 
 test('stale card recovery follows the fresh feed cursor to a later page and finds the exact reference there', () => {
@@ -306,8 +304,7 @@ test('stale card recovery refuses an unverified metadata fallback when the scan 
  }
  assert.equal(browses().some(b => b.view === 'playlistTracks'), false, 'no unverified metadata fallback is opened at the bound');
  const html = view();
- assert.match(html, /<div class="amsg"><p role="status">This Apple Music item could not be matched after the list changed\.<\/p><\/div>/);
- assert.doesNotMatch(html, /browseRetry/);
+ assert.match(html, /<div class="amsg"><p role="status">Couldn&#39;t open this from Apple Music\.<\/p><button [^>]*data-act="browseRetry"[^>]*>Try again<\/button><\/div>/);
 });
 
 test('stale card recovery stops honestly when fresh cursor pages are exhausted or hit the page bound', () => {
@@ -325,7 +322,7 @@ test('stale card recovery stops honestly when fresh cursor pages are exhausted o
  page(exhaustedMore, 'libraryPlaylists', [card('playlist', 'other3', 'Other Three', 'Curator', { ns: 'library' })], { more: true });
  assert.deepEqual(browses(), [], 'an exhausted fresh feed sends no detail request');
  assert.match(view(), /This Apple Music item is no longer available\./);
- assert.doesNotMatch(view(), /browseRetry/);
+ assert.match(view(), /data-act="browseRetry"/);
  // Bounded follow: a cursor that never ends stops after RECOVERY_MAX_PAGES fresh pages.
  connectApple();
  openLibrary('playlists', 'apple');
@@ -348,4 +345,21 @@ test('stale card recovery stops honestly when fresh cursor pages are exhausted o
  renderView({ keepFocus: true });
  assert.equal(sentLog.length, before);
  assert.match(view(), /This Apple Music item is no longer available\./);
+});
+
+test('two sidebar playlists with the same name: after their list was read again, each opens by its own reference', () => {
+ connectApple();
+ const twins = () => [card('playlist', 'twin1', 'Twin', 'Me', { ns: 'library' }), card('playlist', 'twin2', 'Twin', 'Me', { ns: 'library' })];
+ page(lastId('libraryPlaylists'), 'libraryPlaylists', twins());
+ for (const id of ['twin1', 'twin2']) {
+  const detail = ref('playlist', id, 'library');
+  browseAct('appleSidebarOpen', { dataset: { id: 'apple:library.playlist.' + id } });
+  failed(lastId('playlistTracks'), 'playlistTracks', 'notFound', { detail });
+  env.take(); sentLog.length = 0;
+  // The host gives a library item the same reference each time it is listed; here in another order.
+  page(lastId('libraryPlaylists') || AB.cols.get('libraryPlaylists').reqId, 'libraryPlaylists', twins().reverse());
+  assert.deepEqual(browses(), [{ view: 'playlistTracks', detail, refresh: false }], id + ' opens itself, not its namesake');
+  page(lastId('playlistTracks'), 'playlistTracks', [songRow(701, { pos: 0, key: 'row-' + id })], { detail });
+  assert.match(tableOf(view()), /Song 701/);
+ }
 });

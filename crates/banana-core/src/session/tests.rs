@@ -3438,6 +3438,104 @@ fn a_pause_report_from_before_play_was_pressed_again_changes_nothing() {
     assert_eq!((shown(&s), s.position_ms), ((false, false), 6_000));
 }
 
+/// Whether the page's clock stands still while the song plays.
+fn held(s: &Session) -> bool {
+    matches!(s.snapshot(), QueueSnapshot::Open { held: true, .. })
+}
+
+fn sound(s: &mut Session, position_ms: u32) -> Vec<Effect> {
+    let entry = now_id(s);
+    s.handle(Input::Player(PlayerReport::Position { entry, position_ms }))
+}
+
+#[test]
+fn a_soundcloud_song_s_clock_waits_until_its_sound_moves() {
+    let mut s = session();
+    soundcloud_list(&mut s, &["one", "two"]);
+    assert!(
+        !held(&s),
+        "a start that is not heard yet is pending, not held"
+    );
+    plays(&mut s);
+    // The widget said play: the Play button shows it, and only the clock waits.
+    assert_eq!((shown(&s), held(&s)), ((true, false), true));
+    sound(&mut s, 0);
+    assert!(held(&s), "the same place again is no motion");
+    let effects = sound(&mut s, 20);
+    assert_eq!((shown(&s), held(&s)), ((true, false), false));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::State(QueueSnapshot::Open {
+            held: false,
+            position_ms: 20,
+            ..
+        })]
+    ));
+    // Once it moved, later reports leave it alone.
+    sound(&mut s, 230);
+    assert!(!held(&s));
+    // After a pause the widget's play comes early again.
+    command(&mut s, Command::TogglePlay);
+    s.handle(Input::Player(PlayerReport::Paused {
+        entry: now_id(&s),
+        position_ms: 230,
+    }));
+    assert!(!held(&s));
+    command(&mut s, Command::TogglePlay);
+    plays(&mut s);
+    assert!(held(&s));
+    sound(&mut s, 250);
+    assert!(!held(&s));
+}
+
+#[test]
+fn an_apple_song_that_waits_for_sound_holds_only_the_clock() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let entry = now_id(&s);
+    let report = |held| Input::Player(PlayerReport::Held { entry, held });
+    // Before the start the pending flag holds the clock already.
+    s.handle(report(true));
+    assert_eq!((shown(&s), held(&s)), ((false, true), false));
+    plays(&mut s);
+    sound(&mut s, 5_000);
+    assert!(!held(&s), "Apple's clock is not held by its first report");
+    let effects = s.handle(report(true));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::State(QueueSnapshot::Open {
+            playing: true,
+            play_pending: false,
+            held: true,
+            position_ms: 5_000,
+            ..
+        })]
+    ));
+    assert!(s.handle(report(true)).is_empty(), "no change, no snapshot");
+    // A report for another song does nothing.
+    let other = EntryId::from_raw(999);
+    s.handle(Input::Player(PlayerReport::Held {
+        entry: other,
+        held: false,
+    }));
+    assert!(held(&s));
+    s.handle(report(false));
+    assert_eq!((shown(&s), held(&s)), ((true, false), false));
+    // A pause ends the wait, and so does a new start.
+    s.handle(report(true));
+    s.handle(Input::Player(PlayerReport::Paused {
+        entry,
+        position_ms: 5_000,
+    }));
+    assert!(!held(&s));
+    command(&mut s, Command::TogglePlay);
+    plays(&mut s);
+    assert!(!held(&s));
+    s.handle(report(true));
+    command(&mut s, Command::Next);
+    assert!(!held(&s), "the next song does not inherit the wait");
+}
+
 #[test]
 fn soundcloud_failures_between_other_songs_do_not_add_up() {
     let mut s = session();

@@ -145,12 +145,12 @@ const skeletonShelf = (id, title, pick) => {
    sign in. Apple can do that in passing, so Retry is always there. */
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
- const retry = () => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button>';
+ const retry = (label = W.retry) => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(label) + '</button>';
  if (kind === 'expired' || kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(kind === 'expired' ? W.reconnect : W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button>' + retry() + '</div>';
- // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
- // with no Retry loop.
- if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
- if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
+ // The item could not be found again after its list was read once more. Nothing repeats that on its own; the button does it
+ // once more per press.
+ if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p>' + retry(W.tryAgain) + '</div>';
+ if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p>' + retry(W.tryAgain) + '</div>';
  const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
  return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p>' + retry() + '</div>';
 }

@@ -251,3 +251,176 @@ fn refreshing_distinct_collections_stays_within_the_sixteen_collection_cap() {
         "the eviction retired the evicted page scope"
     );
 }
+
+fn cards(rig: &mut Rig, id: u32, request: AppleBrowseRequest) -> Vec<AppleBrowseCard> {
+    let out = rig.browse(id, request);
+    let page = page_for(&out, id).unwrap_or_else(|| panic!("no list: {out:?}"));
+    page.4
+        .into_iter()
+        .filter_map(|item| match item {
+            AppleBrowseItem::Card(card) => Some(card),
+            _ => None,
+        })
+        .collect()
+}
+
+fn open(view: AppleBrowseView, reference: &ResourceRef) -> AppleBrowseRequest {
+    AppleBrowseRequest {
+        detail: Some(reference.clone()),
+        ..req(view)
+    }
+}
+
+#[test]
+fn a_sidebar_playlist_and_an_album_open_after_their_list_left_the_cache() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_twins = true;
+    sign_in_browse(&mut rig);
+    let playlists = cards(&mut rig, 1, req(AppleBrowseView::LibraryPlaylists));
+    let albums = cards(&mut rig, 2, req(AppleBrowseView::LibraryAlbums));
+    let artists = cards(&mut rig, 3, req(AppleBrowseView::LibraryArtists));
+    browse_past_the_cache(&mut rig, 100);
+    for key in [
+        BrowseCollectionKey::LibraryPlaylists,
+        BrowseCollectionKey::LibraryAlbums,
+        BrowseCollectionKey::LibraryArtists,
+    ] {
+        assert!(!rig.worker.browse.collections.contains_key(&key), "{key:?}");
+    }
+
+    // Two playlists share a name, and each opens its own songs.
+    let mut opened = Vec::new();
+    for (n, card) in playlists.iter().enumerate() {
+        let id = 200 + n as u32;
+        let out = rig.browse(id, open(AppleBrowseView::PlaylistTracks, &card.reference));
+        let page = page_for(&out, id).unwrap_or_else(|| panic!("{} : {out:?}", card.title));
+        let AppleBrowseItem::Song(row) = &page.4[0] else {
+            panic!("a song: {:?}", page.4[0]);
+        };
+        let song = row
+            .track
+            .library_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
+        opened.push((card.title.clone(), song.unwrap_or_default()));
+    }
+    let opened: Vec<(&str, &str)> = opened
+        .iter()
+        .map(|(title, song)| (title.as_str(), song.as_str()))
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            ("Road trip", "i.t1"),
+            ("Focus", "i.p.lib2"),
+            ("Twin", "i.p.twin1"),
+            ("Twin", "i.p.twin2"),
+        ]
+    );
+    for (id, view, card) in [
+        (300, AppleBrowseView::AlbumTracks, &albums[0]),
+        (301, AppleBrowseView::ArtistAlbums, &artists[0]),
+    ] {
+        let out = rig.browse(id, open(view, &card.reference));
+        assert!(page_for(&out, id).is_some(), "{} : {out:?}", card.title);
+    }
+}
+
+#[test]
+fn a_library_playlist_has_the_same_reference_in_every_list_until_the_account_changes() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    rig.link.0.lock().unwrap().browse_twins = true;
+    sign_in_browse(&mut rig);
+    let refs = |cards: &[AppleBrowseCard]| -> Vec<ResourceRef> {
+        cards.iter().map(|card| card.reference.clone()).collect()
+    };
+    let first = refs(&cards(&mut rig, 1, req(AppleBrowseView::LibraryPlaylists)));
+    let distinct: HashSet<&String> = first.iter().map(|reference| &reference.id).collect();
+    assert_eq!(distinct.len(), 4, "also the two that share a name");
+    for reference in &first {
+        assert!(!reference.id.contains("p."), "not Apple's id");
+        assert!(
+            reference
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric())
+        );
+    }
+
+    // Even when the references themselves were dropped, a fresh list hands out the same ones.
+    browse_past_the_cache(&mut rig, 100);
+    for reference in &first {
+        rig.worker.browse.detail_refs.remove(&reference.id);
+    }
+    rig.worker.browse.targets.clear();
+    rig.worker.browse.kept_library.clear();
+    let again = refs(&cards(&mut rig, 2, req(AppleBrowseView::LibraryPlaylists)));
+    assert_eq!(again, first);
+
+    // After a sign-out nothing opens, and the next account gets other references for the same playlists.
+    rig.send(auth(AuthState::SignedOut));
+    assert!(rig.worker.browse.detail_refs.is_empty());
+    assert!(rig.worker.browse.kept_library.is_empty());
+    assert!(rig.worker.browse.kept_catalog.is_empty());
+    sign_in_browse(&mut rig);
+    let out = rig.browse(3, open(AppleBrowseView::PlaylistTracks, &first[0]));
+    assert_eq!(
+        failure_for(&out, 3).expect("a reference of before").4,
+        AppleBrowseFailure::NotFound
+    );
+    let next = refs(&cards(&mut rig, 4, req(AppleBrowseView::LibraryPlaylists)));
+    assert!(next.iter().all(|reference| !first.contains(reference)));
+}
+
+#[test]
+fn kept_references_are_bounded_and_searches_do_not_push_library_ones_out() {
+    let mut rig = new_rig(&[]);
+    quick_browse(&mut rig);
+    sign_in_browse(&mut rig);
+    let playlist = cards(&mut rig, 1, req(AppleBrowseView::LibraryPlaylists))[0].clone();
+    let browse = &mut rig.worker.browse;
+    let generation = browse.generation;
+    let mut keep = |target: DetailTarget| -> String {
+        let handle = browse.kept_handle(&target);
+        browse.detail_refs.insert(
+            handle.clone(),
+            DetailRefRecord {
+                target: target.clone(),
+                generation,
+                owner: BrowseCollectionKey::Recent,
+                owner_scope: 0,
+            },
+        );
+        browse.targets.insert(target.clone(), handle.clone());
+        browse.keep_ref(&handle, &target);
+        handle
+    };
+    for n in 0..KEPT_REFS + 10 {
+        keep(DetailTarget::CatalogAlbum(format!("{n}")));
+    }
+    let first = keep(DetailTarget::LibraryAlbum("l.0".to_owned()));
+    for n in 1..KEPT_REFS - 2 {
+        keep(DetailTarget::LibraryAlbum(format!("l.{n}")));
+    }
+    assert_eq!(rig.worker.browse.kept_catalog.len(), KEPT_REFS);
+    assert_eq!(rig.worker.browse.kept_library.len(), KEPT_REFS);
+
+    // Opening the playlist makes it the latest one, so the next to go is another.
+    let out = rig.browse(
+        2,
+        open(AppleBrowseView::PlaylistTracks, &playlist.reference),
+    );
+    assert!(page_for(&out, 2).is_some(), "{out:?}");
+    let browse = &mut rig.worker.browse;
+    for n in 0..2 {
+        let target = DetailTarget::LibraryAlbum(format!("l.more{n}"));
+        let handle = browse.kept_handle(&target);
+        browse.keep_ref(&handle, &target);
+    }
+    assert_eq!(browse.kept_library.len(), KEPT_REFS);
+    assert!(browse.detail_refs.contains_key(&playlist.reference.id));
+    assert!(!browse.detail_refs.contains_key(&first));
+    assert!(!browse.targets.values().any(|handle| *handle == first));
+}

@@ -1368,6 +1368,7 @@ mod tests {
             }),
             playing,
             play_pending: false,
+            held: false,
             position_ms,
             crossfade_ms: None,
             picks: Vec::new(),

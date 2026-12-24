@@ -80,7 +80,7 @@ export function applySnapshot(p) {
  const prevKey = S.cur && S.cur.key, prevFailed = !!(S.cur && S.cur.unavailable);
  const prevSong = curSong();
  const prevSongId = prevSong ? prevSong.id : null;
- const prevPlaying = S.playing, prevPending = S.playPending;
+ const prevPlaying = S.playing, prevPending = S.playPending, prevHeld = S.held;
  const prevUpKeys = S.up.map(e => e.key);
  const heldPos = position();
  S.locked = !open;
@@ -104,12 +104,21 @@ export function applySnapshot(p) {
  if (open) onLinkQueued([p.current].concat(p.picks || [], p.lane || [], p.tail || []).map(v => v && v.entry));
  S.playing = open && !!p.playing;
  S.playPending = open && !!field(p, 'playPending', 'play_pending');
+ S.held = open && !!p.held;
  S.fadeMs = open && +field(p, 'crossfadeMs', 'crossfade_ms') || 0;
  const now = performance.now();
  if (!seekDrag) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
   const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
+  const posBefore = S.posMs, atBefore = S.at;
   setClock(snapMs, {apple: sameApple, playing: prevPlaying, pending: prevPending, pos: heldPos}, now);
+  const moved = S.posMs !== posBefore || S.at !== atBefore;
+  // The sound of the same song started to wait: the clock stops where it stood, with no jump back to the last sample. When
+  // the sound goes on, the clock goes on from there, not from where it stopped plus the wait.
+  if (S.cur && S.cur.key === prevKey && S.held !== prevHeld && !moved) {
+   if (S.held && prevPlaying && !prevPending) S.posMs = heldPos;
+   S.at = now;
+  }
  }
  S.shuffle = open && !!p.shuffle; S.repeat = open ? (p.repeat || 'off') : 'off';
  S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
