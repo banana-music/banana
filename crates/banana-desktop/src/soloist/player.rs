@@ -93,6 +93,18 @@ impl SoloistPlayer {
         self.play.as_ref().map(|play| play.entry)
     }
 
+    /// Whether the queue wants its song to be heard now.
+    pub fn is_playing(&self) -> bool {
+        self.play
+            .as_ref()
+            .is_some_and(|play| play.playing && !play.ended)
+    }
+
+    /// Where a paused song stands.
+    pub fn position_ms(&self) -> u32 {
+        self.play.as_ref().map_or(0, |play| play.position_ms)
+    }
+
     /// The volume Banana wants, 0 to 100.
     pub fn volume(&self) -> u8 {
         self.volume
