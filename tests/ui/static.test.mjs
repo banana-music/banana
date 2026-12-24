@@ -83,10 +83,10 @@ test('every import is a static relative path to a page module that exists', () =
   }
 });
 
-test('stylesheets only load the bundled fonts and the GTA logo mask, by absolute path', () => {
+test('stylesheets only load the bundled fonts, the GTA logo mask and the Christmas pictures, by absolute path', () => {
   for (const [name, src] of text.filter(([n]) => n.endsWith('.css'))) {
     for (const m of src.matchAll(/url\(([^)]*)\)/g)) {
-      assert.match(m[1], /^\/(fonts\/[a-z-]+\.woff2|img\/gta-logo-mask\.svg)$/, name + ': ' + m[1]);
+      assert.match(m[1], /^\/(fonts\/[a-z-]+\.woff2|img\/gta-logo-mask\.svg|img\/christmas-(?:snow|snow-edge|holly)\.svg)$/, name + ': ' + m[1]);
       assert.ok(existsSync(join(UI, m[1])), m[1] + ' exists');
     }
     assert.doesNotMatch(src, /@import/, name + ': no @import');
@@ -94,9 +94,11 @@ test('stylesheets only load the bundled fonts and the GTA logo mask, by absolute
 });
 
 test('only the expected kinds of files ship under ui/', () => {
-  const odd = files.map(rel).filter(n => !/^(index\.html|js\/.+\.js|styles\/[a-z-]+\.css|fonts\/[a-z-]+\.woff2|fonts\/OFL-[A-Za-z]+\.txt|img\/soundcloud-logo-(?:white|black)\.png|img\/gta-logo(?:-mask)?\.svg)$/.test(n));
+  const odd = files.map(rel).filter(n => !/^(index\.html|js\/.+\.js|styles\/[a-z-]+\.css|fonts\/[a-z-]+\.woff2|fonts\/OFL-[A-Za-z]+\.txt|img\/soundcloud-logo-(?:white|black)\.png|img\/gta-logo(?:-mask)?\.svg|img\/christmas-(?:snow|snow-edge|holly)\.svg)$/.test(n));
   assert.deepEqual(odd, []);
-  // Besides the GTA VI logo, the only images are SoundCloud's own attribution logos, unaltered PNGs, used where its items show.
+  // The Christmas theme's snow and holly are plain shapes with no script or link in them.
+  for (const name of ['snow', 'snow-edge', 'holly']) assert.doesNotMatch(readFileSync(join(UI, 'img/christmas-' + name + '.svg'), 'utf8'), /<script|href|url\(|on[a-z]+=/i, name);
+  // Besides the GTA VI and Christmas pictures, the only images are SoundCloud's own attribution logos, unaltered PNGs, used where its items show.
   for (const name of ['white', 'black']) {
     const png = readFileSync(join(UI, 'img/soundcloud-logo-' + name + '.png'));
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', name + ' logo is a PNG');

@@ -10,6 +10,7 @@ const vars = new Map();
 document.documentElement.style = { setProperty: (k, v) => vars.set(k, v), removeProperty: k => vars.delete(k) };
 const { cleanThemes, themeChoices, themesNote } = await import('../../ui/js/logic/themes.js');
 const { BLACKOUT, BLACKOUT_FILE } = await import('../../ui/js/logic/blackout.js');
+const { CHRISTMAS, CHRISTMAS_FILE } = await import('../../ui/js/logic/christmas.js');
 const { activeTheme, lookForThemes, themeKey } = await import('../../ui/js/themes.js');
 const { applySettings } = await import('../../ui/js/appearance.js');
 const { onBridge } = await import('../../ui/js/host.js');
@@ -115,7 +116,7 @@ test('a theme that goes away or breaks gives way to Banana\'s own colors, says w
 test('the picker names every theme once and tells about folders that cannot be used', () => {
  const found = cleanThemes({ themes: [theme('a', {}, { name: 'Sea' }), theme('b', {}, { name: 'Sea' }), theme('c', {}, { name: 'Banana' }), theme('d', {}, { name: '<b>' })],
   refused: ['1', '2', '3', '4', '5'].map(folder => ({ folder, problem: folder === '1' ? 'somethingNew' : 'badId' })), more: true });
- assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['banana:blackout', 'Blackout'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
+ assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['banana:blackout', 'Blackout'], ['banana:christmas', 'Christmas'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
  const note = themesNote(found, '');
  assert.equal(note[1], 'Can\'t use "1": Banana can\'t use it.');
  assert.deepEqual(note.slice(-2), ['And 2 more that can\'t be used.', 'Only the first 24 folders are read.']);
@@ -149,11 +150,62 @@ test('Blackout is there without a folder, blackens the frame and leaves nothing 
  assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false }]);
 });
 
+test('Christmas is there without a folder, tells the window, and leaves nothing behind', () => {
+ arrive([]);
+ applySettings();
+ const before = own();
+ env.take();
+ assert.match(sectionHtml('appearance'), /<option value="banana:christmas">Christmas<\/option>/);
+ setSetting('themePack', CHRISTMAS.id);
+ assert.deepEqual(own(), Object.entries(CHRISTMAS_FILE.colors).sort());
+ assert.equal(env.classes.has('christmas'), true);
+ assert.equal(env.classes.has('blackout'), false);
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false, christmas: true }]);
+ setSetting('themePack', BLACKOUT.id);
+ assert.equal(env.classes.has('christmas'), false);
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false, black: true }]);
+ setSetting('themePack', '');
+ assert.deepEqual(own(), before);
+ assert.equal(env.classes.has('christmas'), false);
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowTheme').map(([, p]) => p), [{ light: false }]);
+});
+
+test('a theme from the folder cannot turn on the Christmas extras', () => {
+ const same = theme('christmas', CHRISTMAS_FILE.colors, { christmas: true });
+ const found = cleanThemes({ themes: [same, { ...same, id: CHRISTMAS.id }], refused: [] });
+ assert.deepEqual(found.themes.map(t => [t.id, 'christmas' in t]), [['christmas', false]]);
+ arrive([same]);
+ setSetting('themePack', 'christmas');
+ assert.equal(env.classes.has('christmas'), false);
+});
+
+test('From album art works on top of Christmas, as on Blackout', () => {
+ setSetting('themePack', CHRISTMAS.id);
+ Lib.songs.set('t1', { id: 't1', title: 'T', artistName: 'A', albumName: '', durationMs: 1000, transient: true, art: null });
+ S.cur = { key: 1, song: 't1' };
+ setSetting('accent', 'art');
+ assert.match(vars.get('--accent'), /^rgb\(/);
+ assert.equal(vars.get('--bg'), CHRISTMAS_FILE.colors['--bg']);
+ setSetting('accent', 'banana');
+ assert.equal(vars.get('--accent'), CHRISTMAS_FILE.colors['--accent']);
+ Lib.songs.delete('t1');
+});
+
+test('every Christmas rule needs .christmas, and the stylesheet comes after the themes', () => {
+ const css = read('ui/styles/christmas.css').replace(/\/\*[^]*?\*\//g, '').replace(/@keyframes[^{]+\{(?:[^{}]*\{[^}]*\})*[^}]*\}/g, '');
+ const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap(m => m[1].split(/,(?![^(]*\))/)).map(s => s.trim()).filter(Boolean);
+ assert.ok(selectors.length > 10);
+ // The one rule without it hides the snow, which only the Christmas theme puts on the page.
+ for (const s of selectors) if (s !== '.xmas-snow') assert.match(s, /^:root\.christmas(?![\w-])/, s);
+ const html = read('ui/index.html');
+ assert.ok(html.indexOf('/styles/christmas.css') > html.indexOf('/styles/themes.css'));
+});
+
 test('a theme from the folder cannot pass for Blackout or get more than colors', () => {
  const same = theme('blackout', BLACKOUT_FILE.colors, { black: true });
  const found = cleanThemes({ themes: [same, { ...same, id: BLACKOUT.id }], refused: [] });
  assert.deepEqual(found.themes.map(t => [t.id, 'black' in t]), [['blackout', false]]);
- assert.deepEqual(themeChoices(found, '').slice(1), [[BLACKOUT.id, 'Blackout'], ['blackout', 'Blackout (blackout)']]);
+ assert.deepEqual(themeChoices(found, '').slice(1), [[BLACKOUT.id, 'Blackout'], [CHRISTMAS.id, 'Christmas'], ['blackout', 'Blackout (blackout)']]);
  arrive([same]);
  setSetting('themePack', BLACKOUT.id);
  const key = themeKey();

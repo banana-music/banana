@@ -47,6 +47,9 @@ pub enum Capability {
     /// Names songs similar to one of its tracks (`related`), which Autoplay and a search pick add to Up next. A Banana
     /// that does not know it refuses the manifest, and its update check never offers such an add-on.
     Related,
+    /// Has shelves for Banana's Home, asked for one at a time (`home`). As with `catalogSearch`, a Banana that does not
+    /// know it refuses the manifest.
+    Home,
 }
 
 #[derive(Deserialize)]

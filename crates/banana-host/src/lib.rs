@@ -177,6 +177,13 @@ fn idle_scan() -> ScanStatus {
 }
 
 impl Router {
+    /// Whether a request for `target` of `source` is a Spotify playlist that the listener does not let Banana show yet.
+    fn spotify_playlist_held(&self, source: &str, target: &str) -> bool {
+        source == "spotify"
+            && target.trim().starts_with("spotify:playlist:")
+            && !self.prefs.spotify_library
+    }
+
     pub fn new(mode: HostMode) -> Self {
         match mode {
             HostMode::Demo => {
@@ -311,6 +318,18 @@ impl Router {
         // The supervisor attaches after the saved volume was applied, so it is told what that is.
         self.addons
             .start_at_volume(self.prefs.volume, self.prefs.muted);
+    }
+
+    /// The desktop just installed the SoundCloud add-on for the first time (`true`), or uninstalled it (`false`).
+    /// Installing turns SoundCloud on Home on; uninstalling resets the choice and brings its button back.
+    pub fn soundcloud_home_installed(&mut self, installed: bool) -> Vec<Outbound> {
+        if self.prefs.soundcloud_home == installed && !self.prefs.soundcloud_home_hidden {
+            return Vec::new();
+        }
+        self.prefs.soundcloud_home = installed;
+        self.prefs.soundcloud_home_hidden = false;
+        self.prefs_dirty = true;
+        vec![Outbound::Settings(self.settings_snapshot())]
     }
 
     /// The add-on requests the page sent since the last call, in order.
@@ -519,6 +538,24 @@ impl Router {
         snapshot
     }
 
+    /// The current song and nothing after it, without covers. Cheap enough for every turn of the core loop.
+    pub fn current_only(&self) -> QueueSnapshot {
+        self.session.snapshot_of_current()
+    }
+
+    /// Where the local engine's song is as last heard, in Local mode. Other players give none.
+    pub fn playhead(&self) -> Option<banana_playback::Playhead> {
+        match self.mode {
+            HostMode::Local => self.local_engine.as_deref()?.playhead(),
+            _ => None,
+        }
+    }
+
+    /// The local library's songs, for listen together to look one up by its tags.
+    pub fn local_songs(&self) -> impl Iterator<Item = &TrackMeta> {
+        self.local.songs()
+    }
+
     /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
     /// already had. Nothing is asked for it.
     pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {
@@ -649,6 +686,8 @@ impl Router {
             discord_card: self.prefs.discord_card,
             online_lyrics: self.prefs.online_lyrics,
             spotify_library: self.prefs.spotify_library,
+            soundcloud_home: self.prefs.soundcloud_home,
+            soundcloud_home_hidden: self.prefs.soundcloud_home_hidden,
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
@@ -858,6 +897,8 @@ impl Router {
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
+            SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
+            SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -1070,6 +1111,35 @@ impl Router {
                 });
                 return Vec::new();
             }
+            // A Spotify playlist is part of the account's library: while the listener does not let Banana show it, neither the
+            // playlist nor its songs are asked for.
+            Inbound::ProviderCollection { source, target }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderCollection {
+                    source,
+                    query_id: id,
+                    collection: None,
+                    tracks: Vec::new(),
+                    credits: Vec::new(),
+                    dates: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderArtistTracks { source, target, .. }
+                if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
+            {
+                return vec![Outbound::ProviderArtistTracks {
+                    source,
+                    query_id: id,
+                    tracks: Vec::new(),
+                    dates: Vec::new(),
+                    next: None,
+                    partial: false,
+                    failed: true,
+                }];
+            }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
                     query_id: id,
@@ -1126,6 +1196,28 @@ impl Router {
                     source,
                     list,
                     cursor,
+                });
+                return Vec::new();
+            }
+            // SoundCloud's Home shelves are asked for only while the listener has it shown there.
+            Inbound::ProviderHome { source, shelf }
+                if self.addons.enabled && source == "soundcloud" && !self.prefs.soundcloud_home =>
+            {
+                return vec![Outbound::ProviderHome {
+                    source,
+                    query_id: id,
+                    shelf,
+                    tracks: Vec::new(),
+                    rows: Vec::new(),
+                    failed: true,
+                    problem: Some(BrowseProblem::Off),
+                }];
+            }
+            Inbound::ProviderHome { source, shelf } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Home {
+                    query_id: id,
+                    source,
+                    shelf,
                 });
                 return Vec::new();
             }
@@ -1275,6 +1367,7 @@ impl Router {
             | Inbound::ProviderArtistTracks { .. }
             | Inbound::ProviderRelated { .. }
             | Inbound::ProviderLibrary { .. }
+            | Inbound::ProviderHome { .. }
             | Inbound::SetAddonEnabled { .. }
             | Inbound::InstallAddon { .. }
             | Inbound::UninstallAddon { .. }

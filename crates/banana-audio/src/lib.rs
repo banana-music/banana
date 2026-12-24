@@ -201,6 +201,14 @@ impl PlaybackEngine for NativeEngine {
         EngineKind::Native
     }
 
+    fn playhead(&self) -> Option<banana_playback::Playhead> {
+        *self
+            .controls
+            .playhead
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError> {
         self.commands
             .send(EngineCmd::Player(Box::new(cmd.clone())))

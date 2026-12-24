@@ -22,9 +22,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Off until the repository exists, so nobody is shown an empty gallery. Test builds turn the gallery on against a
-/// stand-in server instead (see `main.rs`).
-pub const PUBLIC: bool = false;
+/// Whether Settings offers the gallery. A test build can point it at a stand-in server instead of GitHub (see
+/// `main.rs`).
+pub const PUBLIC: bool = true;
 /// The one repository themes come from.
 pub const REPO: &str = "banana-music/banana-themes";
 /// The one release file that is read.
@@ -121,7 +121,7 @@ fn parse_index(bytes: &[u8]) -> Fetched {
         file.push(b'\n');
         // A gallery theme may not pass for one of Banana's own. A hand-made one may keep such a name.
         let theme = themes::parse(&file, id).and_then(|theme| {
-            if ["banana", "blackout"]
+            if ["banana", "blackout", "christmas"]
                 .iter()
                 .any(|own| theme.name.eq_ignore_ascii_case(own))
             {

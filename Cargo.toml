@@ -16,6 +16,7 @@ members = [
     "crates/banana-apple",
     "crates/banana-addon",
     "crates/banana-account",
+    "crates/banana-listen",
 ]
 # Changed copies of published crates (see vendor/README.md). Workspace lints, tests and formatting leave them alone.
 exclude = ["vendor/lofty", "vendor/symphonia-metadata"]
@@ -56,6 +57,7 @@ banana-host = { path = "crates/banana-host" }
 banana-win32 = { path = "crates/banana-win32" }
 banana-addon = { path = "crates/banana-addon" }
 banana-account = { path = "crates/banana-account" }
+banana-listen = { path = "crates/banana-listen" }
 # The release already in the lock file; hashes an add-on's executable when the user turns it on.
 sha2 = "0.11"
 # Already part of the app through ureq's TLS; checks the signature on an official add-on's release. It cannot sign.
