@@ -138,7 +138,7 @@ export function queueHtml() {
   '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued.') + '</div>') + '</div>';
 }
 /* The source's title is an artist or album name for these kinds, so it opens that page, by the source's own id. */
-const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify')};
+const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify'), spotifyPlaylist: id => routeValid({name: 'spotifyPlaylist', id}) && canProviderBrowse('spotify')};
 function fromHtml() {
  const src = S.cur && S.source && S.source.title ? S.source : null;
  if (!src) return S.cur ? '' : 'Nothing playing';

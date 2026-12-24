@@ -207,8 +207,8 @@ fn refresh_replaces_only_that_collection_and_retires_its_old_handles() {
     let unique: std::collections::HashSet<&String> = occurrences.iter().map(|(k, _)| k).collect();
     assert_eq!(unique.len(), 3);
 
-    // Refreshing library playlists retires its scope and the detail references its pages issued, while the
-    // playlist-tracks collection itself remains usable.
+    // Refreshing library playlists retires its scope. The playlist-tracks collection stays usable, and so does the
+    // reference the page already shows: the fresh listing carries the same one.
     let mut out = rig.send(browse_msg(
         27,
         AppleBrowseRequest {
@@ -222,22 +222,8 @@ fn refresh_replaces_only_that_collection_and_retires_its_old_handles() {
         AppleBrowseItem::Card(card) => card.reference.clone(),
         other => panic!("{other:?}"),
     };
-    let out = rig.browse(
-        28,
-        AppleBrowseRequest {
-            view: AppleBrowseView::PlaylistTracks,
-            detail: Some(detail),
-            cursor: None,
-            refresh: false,
-            query: None,
-        },
-    );
-    assert_eq!(
-        failure_for(&out, 28).expect("retired reference").4,
-        AppleBrowseFailure::NotFound
-    );
-    // The tracks collection is still cached: the refreshed listing's new reference opens the warm tracks page
-    // without another upstream read.
+    assert_eq!(refreshed_ref, detail);
+    // The tracks collection is still cached: the reference opens the warm tracks page without another upstream read.
     let sent_before = rig.browse_sent().len();
     let out = rig.browse(
         29,

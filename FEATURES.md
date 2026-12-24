@@ -6,6 +6,7 @@
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.
+- See each music service's shelves on Home under its own logo, the one chosen under Play songs from first. Jump back in sits above them when it holds songs from a service.
 - Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
 - Open Search with Ctrl+K or /.
@@ -133,7 +134,8 @@
 - Browse an artist's top tracks, albums, singles, EPs and playlists without signing in.
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
-- Play or shuffle tracks from an artist page, album or playlist.
+- Get SoundCloud shelves on Home: trending songs and SoundCloud's picks, and your own songs, playlists and artists when signed in. A song you click plays on through its row.
+- Play or shuffle tracks from an artist page, album or playlist. A song you click plays on through its list.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
 - View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
@@ -149,6 +151,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them. Needs an add-on release that reads them.
+- See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle it. Needs an add-on release that reads them.
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist

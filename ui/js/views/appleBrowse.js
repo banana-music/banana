@@ -12,7 +12,8 @@ import {fmt, plural} from '../logic/util.js';
 import {S, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
-import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
+import {MARK_SMALL, icon} from '../ui/icons.js';
+import {addHomeService, serviceSectionHtml} from './homeServices.js';
 import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
@@ -144,12 +145,12 @@ const skeletonShelf = (id, title, pick) => {
    sign in. Apple can do that in passing, so Retry is always there. */
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
- const retry = () => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button>';
+ const retry = (label = W.retry) => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(label) + '</button>';
  if (kind === 'expired' || kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(kind === 'expired' ? W.reconnect : W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button>' + retry() + '</div>';
- // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
- // with no Retry loop.
- if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
- if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
+ // The item could not be found again after its list was read once more. Nothing repeats that on its own; the button does it
+ // once more per press.
+ if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p>' + retry(W.tryAgain) + '</div>';
+ if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p>' + retry(W.tryAgain) + '</div>';
  const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
  return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p>' + retry() + '</div>';
 }
@@ -279,7 +280,6 @@ export function homeShelves() {
  return out;
 }
 
-const appleLockup = '<h2 id="src-apple" class="applelock" aria-label="Apple Music"><svg class="applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + APPLE_FRUIT + '</svg><span class="amword" aria-hidden="true">music</span></h2>';
 
 /* Real Apple catalog genres as browse chips. Clicking one opens its most-played songs chart; when the host does not
    advertise both reads, or Apple returns no genres, the section is omitted rather than drawn empty. */
@@ -306,9 +306,10 @@ export function appleGenreBrowseHtml(tag = 'h3', scope = 'home') {
  return '<section class="sec genredisc" aria-labelledby="' + id + '">' + head + '<div class="genrechips" role="group" aria-label="' + esc(label) + '">' + chips + '</div></section>';
 }
 
-/* The Apple Music section of a connected Home. Feeds load on their own: a finished feed shows while the other still loads. */
-export function appleHomeHtml() {
- if (!homeOn()) return '';
+/* The Apple Music shelves of a connected Home, drawn inside the shared service section (homeServices.js). Feeds load on
+   their own: a finished feed shows while the other still loads. */
+addHomeService('apple', () => {
+ if (!homeOn()) return null;
  noteN = 0;
  const feeds = HOME_FEEDS.filter(viewOn).map(v => colOf(v) || ensureCol(v)).filter(Boolean);
  const loading = feeds.filter(e => e.state === 'loading' || e.state === 'idle');
@@ -336,8 +337,8 @@ export function appleHomeHtml() {
  body += genreBrowse;
  if (loading.length) announceLoading('home');
  if (!shelves.length && !loading.length && !failed.length && !genreBrowse) body += '<p class="scmsg">' + esc(W.allEmpty) + '</p>';
- return '<section class="src applesrc" aria-labelledby="src-apple"' + (loading.length ? ' aria-busy="true"' : '') + '><div class="srchead">' + appleLockup + '</div>' + body + '</section>';
-}
+ return {body, busy: loading.length > 0};
+});
 
 /* The signed-out line: one sentence and the way to the Settings card. */
 export function appleConnectLineHtml() {
@@ -346,7 +347,7 @@ export function appleConnectLineHtml() {
 /* Signed out with Apple Music available to set up: one line under the local music, and the way to the Settings card. */
 export function appleConnectHtml() {
  if (!AP.status || AP.status.state !== 'signedOut') return '';
- return '<section class="sec applesrc" aria-labelledby="src-apple"><div class="srchead">' + appleLockup + '</div>' + appleConnectLineHtml() + '</section>';
+ return serviceSectionHtml('apple', appleConnectLineHtml(), {tag: 'sec'});
 }
 
 /* ---------- The list page: a full shelf, Recently played, or an Apple album or playlist ---------- */

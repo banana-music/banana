@@ -469,6 +469,14 @@ impl HelperLink for Link {
                                 items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": name, "trackCount": 5, "canEdit": edit, "canDelete": edit}}));
                             }
                         }
+                        if a.browse_twins
+                            && matches!(request, BrowseRequest::LibraryPlaylists(page) if page.offset == 0)
+                            && let Some(items) = data.get_mut("data").and_then(Value::as_array_mut)
+                        {
+                            for id in ["p.twin1", "p.twin2"] {
+                                items.push(json!({"id": id, "type": "library-playlists", "attributes": {"name": "Twin", "trackCount": 1}}));
+                            }
+                        }
                         if let Some(total) = a.browse_total {
                             data["meta"] = json!({"total": total});
                         }
