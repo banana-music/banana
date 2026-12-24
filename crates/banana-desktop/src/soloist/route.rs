@@ -1,8 +1,10 @@
 //! Which player gets a Spotify song: the add-on, or Soloist for an account whose songs Spotify refuses.
 //!
-//! The add-on plays. Only a refused key counts as a refusal. The account is marked as refused when a key is refused
-//! and no song has ever played for it, or after [`REFUSED_IN_ROW`] refused songs in a row when songs have played
-//! before. The mark names no account and goes away on sign-out. For a marked account with "Use Soloist" on:
+//! The add-on plays. Only a refused key counts as a refusal. The account is marked as refused after
+//! [`REFUSED_FIRST`] different songs are refused in a row when no song has ever played for it, or [`REFUSED_IN_ROW`]
+//! when songs have played before. A song that plays through the add-on ends the row and clears the mark; a Soloist
+//! song doesn't count. The mark names no account and goes away on sign-out. For a marked account with "Use Soloist"
+//! on:
 //! - Soloist ready: Soloist plays, the refused song included.
 //! - Soloist set up but not running: it starts, and the refused song waits for it a little.
 //! - Not set up: the view says `needsSetup`, for the guide, until "Not now".
@@ -10,6 +12,7 @@
 use super::player::SoloistPlayer;
 use super::runner::{Launcher, Soloist, State, View};
 use crate::addons::{Addons, PLAY_TIMEOUT, SpotifyNews};
+use crate::core_thread::log_line;
 
 /// The add-on side of playback: the supervisor, or a list in tests.
 pub trait AddonPlayer {
@@ -24,25 +27,50 @@ impl AddonPlayer for Addons {
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
 
 /// The source of the Spotify add-on's tracks.
 pub const SPOTIFY_SOURCE: &str = "spotify";
 /// Banana's note that Spotify refuses the signed-in account, in Banana's data folder beside the Soloist folder.
 pub const MARK_FILE: &str = "spotify-refused.json";
-/// Refused songs in a row that mark an account that has played songs before.
-pub const REFUSED_IN_ROW: u32 = 3;
+/// There from an uninstall of the Spotify add-on until Soloist is removed, so a removal that fails or is cut short by
+/// Banana closing is tried again.
+pub const REMOVAL_FILE: &str = "soloist-remove-pending";
+
+/// Notes that the Spotify add-on was uninstalled, so Soloist has to go too.
+pub fn ask_removal(data_dir: &Path) {
+    let _ = fs::write(data_dir.join(REMOVAL_FILE), []);
+}
+
+/// Drops a removal that is still waiting: the Spotify add-on was installed again.
+pub fn cancel_removal(data_dir: &Path) {
+    let _ = fs::remove_file(data_dir.join(REMOVAL_FILE));
+}
+/// Different songs refused in a row that mark an account that has played songs before.
+pub const REFUSED_IN_ROW: usize = 3;
+/// The same for an account no song has ever played for.
+pub const REFUSED_FIRST: usize = 2;
 
 /// What Banana knows about the signed-in Spotify account's refusals. No account name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Mark {
     refused: bool,
     /// A song has played through the add-on.
     played: bool,
-    refused_in_row: u32,
+    /// A code for each of the different songs refused in a row, at most [`REFUSED_IN_ROW`]. See [`song_code`].
+    refused_songs: Vec<String>,
+}
+
+/// Tells two refused songs apart without keeping which songs they were.
+fn song_code(track: &str) -> String {
+    Sha256::digest(track.as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Soloist's view for Settings and the guide, with what the route adds.
@@ -61,6 +89,8 @@ pub struct RouteView {
 pub struct SpotifyRoute {
     soloist: Soloist,
     player: SoloistPlayer,
+    /// [`REMOVAL_FILE`] in Banana's data folder.
+    removal_path: PathBuf,
     mark_path: PathBuf,
     mark: Mark,
     /// "Not now" in the guide, until Banana starts again.
@@ -87,12 +117,14 @@ impl std::fmt::Debug for SpotifyRoute {
 impl SpotifyRoute {
     /// `data_dir` is Banana's data folder. Reads the mark and Soloist's settings; starts nothing.
     pub fn new(data_dir: &Path, launcher: Box<dyn Launcher>) -> Self {
+        let removal_path = data_dir.join(REMOVAL_FILE);
         let mark_path = data_dir.join(MARK_FILE);
         let mark = fs::read(&mark_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Self {
+        let mut route = Self {
+            removal_path,
             soloist: Soloist::new(data_dir.join(super::FOLDER), launcher),
             player: SoloistPlayer::new(100),
             mark_path,
@@ -103,6 +135,29 @@ impl SpotifyRoute {
             waiting: None,
             reports: Vec::new(),
             shown: None,
+        };
+        if route.removal_path.exists() {
+            route.remove_after_uninstall();
+        }
+        route
+    }
+
+    /// Stops Soloist and deletes everything of it but the "Use Soloist" choice: Remove in Settings, and an uninstall of
+    /// the Spotify add-on. When a file stays, the view's `problem` says so.
+    pub fn remove_soloist(&mut self) -> io::Result<()> {
+        if std::mem::take(&mut self.on_soloist) {
+            self.player.fail(&mut self.soloist);
+        }
+        self.waiting = None;
+        self.soloist.remove()?;
+        self.player.soloist_stopped();
+        let _ = fs::remove_file(&self.removal_path);
+        Ok(())
+    }
+
+    fn remove_after_uninstall(&mut self) {
+        if let Err(error) = self.remove_soloist() {
+            log_line(&format!("soloist removal failed kind={:?}", error.kind()));
         }
     }
 
@@ -160,8 +215,17 @@ impl SpotifyRoute {
                     self.waiting = None;
                 }
                 let spotify = is_spotify(window);
+                // A song Soloist already plays stays with it, also when the mark has just been cleared.
+                let kept = self.on_soloist
+                    && self.soloist.is_ready()
+                    && self
+                        .window
+                        .as_ref()
+                        .and_then(|old| old.current.as_ref())
+                        .map(|slot| slot.entry)
+                        == entry;
                 self.window = spotify.then(|| window.clone());
-                if spotify && self.soloist_plays() {
+                if spotify && (self.soloist_plays() || kept) {
                     if !self.on_soloist {
                         addons.player(&PlayerCommand::ResetSession, now);
                         self.on_soloist = true;
@@ -170,6 +234,10 @@ impl SpotifyRoute {
                 } else {
                     if std::mem::take(&mut self.on_soloist) {
                         self.player.stop(&mut self.soloist);
+                        if !self.mark.refused {
+                            self.soloist.stop();
+                            self.player.soloist_stopped();
+                        }
                     }
                     addons.player(command, now);
                 }
@@ -213,19 +281,21 @@ impl SpotifyRoute {
     ) -> Vec<PlayerReport> {
         for news in news {
             match news {
-                SpotifyNews::Played => self.set_mark(Mark {
-                    played: true,
-                    refused_in_row: 0,
-                    ..self.mark
-                }),
-                SpotifyNews::Refused { entry } => {
-                    let mut mark = self.mark;
-                    if mark.played {
-                        mark.refused_in_row = mark.refused_in_row.saturating_add(1);
-                        mark.refused |= mark.refused_in_row >= REFUSED_IN_ROW;
-                    } else {
-                        mark.refused = true;
+                SpotifyNews::Played => self.played(),
+                SpotifyNews::Refused { entry, track } => {
+                    let mut mark = self.mark.clone();
+                    let code = song_code(&track);
+                    if mark.refused_songs.len() < REFUSED_IN_ROW
+                        && !mark.refused_songs.contains(&code)
+                    {
+                        mark.refused_songs.push(code);
                     }
+                    let needed = if mark.played {
+                        REFUSED_IN_ROW
+                    } else {
+                        REFUSED_FIRST
+                    };
+                    mark.refused |= mark.refused_songs.len() >= needed;
                     self.set_mark(mark);
                     if self.hand_over_later(entry, now) {
                         reports.retain(|report| {
@@ -233,6 +303,7 @@ impl SpotifyRoute {
                         });
                     }
                 }
+                SpotifyNews::Uninstalled => self.remove_after_uninstall(),
                 SpotifyNews::SignedOut => {
                     self.set_mark(Mark::default());
                     let _ = fs::remove_file(&self.mark_path);
@@ -246,6 +317,28 @@ impl SpotifyRoute {
             }
         }
         reports
+    }
+
+    /// A song played through the add-on, so the account is not refused after all. A Soloist that now runs for nothing
+    /// is stopped, but not one that is playing a song or pairing.
+    fn played(&mut self) {
+        let was_refused = self.mark.refused;
+        self.set_mark(Mark {
+            played: true,
+            ..Mark::default()
+        });
+        if !was_refused {
+            return;
+        }
+        self.waiting = None;
+        let running = matches!(
+            self.soloist.state(),
+            State::Starting | State::Ready | State::NoWebSocket
+        );
+        if running && !self.on_soloist {
+            self.soloist.stop();
+            self.player.soloist_stopped();
+        }
     }
 
     /// Soloist takes the refused song `entry` when it is ready or getting there. False when the add-on's failure
@@ -284,7 +377,7 @@ impl SpotifyRoute {
         if mark == self.mark {
             return;
         }
-        self.mark = mark;
+        self.mark = mark.clone();
         // "Played" has to last: after a restart, one refused key must not mark an account that has played before.
         if mark == Mark::default() {
             let _ = fs::remove_file(&self.mark_path);

@@ -1,10 +1,10 @@
 //! The Soloist player against recorded commands, and the route against the fake Soloist.
 
-use super::State;
 use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
-use super::route::{AddonPlayer, MARK_FILE, SpotifyRoute};
+use super::route::{AddonPlayer, MARK_FILE, REMOVAL_FILE, SpotifyRoute, ask_removal};
 use super::tests::{Out, fake_soloist, heard, launcher, paired, setup, write_port};
+use super::{Problem, State};
 use crate::addons::{PLAY_TIMEOUT, SpotifyNews};
 use banana_core::ids::{AddonTrackRef, EntryId, TrackIdentity};
 use banana_core::player::{
@@ -477,23 +477,35 @@ fn failed(raw: u64) -> PlayerReport {
     }
 }
 
+/// Spotify refused the song that is queue entry `raw`; each entry is another song.
+fn refusal(raw: u64) -> SpotifyNews {
+    SpotifyNews::Refused {
+        entry: entry(raw),
+        track: format!("made-up-{raw}"),
+    }
+}
+
 #[test]
-fn a_refused_key_before_any_song_played_marks_the_account_and_asks_for_setup() {
+fn two_different_refused_songs_before_any_song_played_mark_the_account_and_ask_for_setup() {
     let setup = setup("route-mark");
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     assert!(!route.view().refused && !route.view().needs_setup);
-    let reports = route.from_addons(
-        vec![failed(1)],
-        vec![SpotifyNews::Refused { entry: entry(1) }],
-        Instant::now(),
-    );
+    route.from_addons(vec![failed(1)], vec![refusal(1)], Instant::now());
+    // The same song tried again counts once, also after a restart.
+    route.from_addons(vec![failed(1)], vec![refusal(1)], Instant::now());
+    assert!(!route.view().refused);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    route.from_addons(vec![failed(1)], vec![refusal(1)], Instant::now());
+    assert!(!route.view().refused);
+    let reports = route.from_addons(vec![failed(2)], vec![refusal(2)], Instant::now());
     // Nothing is set up, so the add-on's failure stands.
-    assert_eq!(reports, [failed(1)]);
+    assert_eq!(reports, [failed(2)]);
     let view = route.view();
     assert!(view.refused && view.needs_setup);
     assert_eq!(view.soloist.state, State::NotSetUp);
     let mark = std::fs::read_to_string(setup.dir.join(MARK_FILE)).unwrap();
-    assert_eq!(mark, r#"{"refused":true,"played":false,"refusedInRow":0}"#);
+    assert!(mark.starts_with(r#"{"refused":true,"played":false,"refusedSongs":["#));
+    assert!(!mark.contains("made-up"), "no song is named");
     // "Not now" holds until the next start.
     route.close_guide();
     assert!(!route.view().needs_setup);
@@ -511,29 +523,32 @@ fn a_refused_key_before_any_song_played_marks_the_account_and_asks_for_setup() {
 }
 
 #[test]
-fn an_account_that_played_before_is_marked_after_three_refused_songs_in_a_row() {
+fn an_account_that_played_before_is_marked_after_three_different_refused_songs_in_a_row() {
     let setup = setup("route-row");
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     let now = Instant::now();
-    let refused = |raw| vec![SpotifyNews::Refused { entry: entry(raw) }];
+    let refused = |raw| vec![refusal(raw)];
     route.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
     route.from_addons(Vec::new(), refused(1), now);
     route.from_addons(Vec::new(), refused(2), now);
     route.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
     route.from_addons(Vec::new(), refused(3), now);
     route.from_addons(Vec::new(), refused(4), now);
+    route.from_addons(Vec::new(), refused(4), now);
     assert!(!route.view().refused);
-    // After a restart, the account still counts as one that played: one more refusal does not mark it.
+    // The count and "has played" last across a restart.
     let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
     route.from_addons(Vec::new(), refused(5), now);
-    assert!(route.view().refused, "the third in a row");
-    let mut fresh = SpotifyRoute::new(&setup.dir, launcher(&setup));
-    fresh.from_addons(Vec::new(), vec![SpotifyNews::SignedOut], now);
+    assert!(route.view().refused, "the third different song in a row");
+    // A song that plays through the add-on clears the mark and the row.
+    route.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    assert!(!route.view().refused && !route.view().needs_setup);
+    route.from_addons(Vec::new(), refused(6), now);
+    route.from_addons(Vec::new(), refused(7), now);
+    assert!(!route.view().refused);
+    route.from_addons(Vec::new(), vec![SpotifyNews::SignedOut], now);
     assert!(!setup.dir.join(MARK_FILE).exists());
-    fresh.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
-    let mut restarted = SpotifyRoute::new(&setup.dir, launcher(&setup));
-    restarted.from_addons(Vec::new(), refused(6), now);
-    assert!(!restarted.view().refused);
 }
 
 #[test]
@@ -586,6 +601,47 @@ fn route_ready(route: &mut SpotifyRoute) {
         route.poll(Instant::now());
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_song_through_the_add_on_stops_a_soloist_that_runs_for_nothing() {
+    let setup = setup("route-unmark");
+    let _ = paired(&setup);
+    std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let fake = fake_soloist(true);
+    route.poll(Instant::now());
+    write_port(&setup, fake.port);
+    route_ready(&mut route);
+    route.from_addons(Vec::new(), vec![SpotifyNews::Played], Instant::now());
+    assert_eq!(route.view().soloist.state, State::Stopped);
+    route.poll(Instant::now());
+    assert_eq!(route.view().soloist.state, State::Stopped);
+}
+
+#[test]
+fn a_song_soloist_plays_is_not_cut_off_when_the_mark_clears() {
+    let setup = setup("route-unmark-playing");
+    let _ = paired(&setup);
+    std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let fake = fake_soloist(true);
+    route.poll(Instant::now());
+    write_port(&setup, fake.port);
+    route_ready(&mut route);
+    let mut addons = AddonSide::default();
+    let now = Instant::now();
+    route.player(&load(window(1, 1, A, true)), &mut addons, now);
+    route.from_addons(Vec::new(), vec![SpotifyNews::Played], now);
+    assert_eq!(route.view().soloist.state, State::Ready);
+    // The queue changes around the same song: it stays where it is.
+    route.player(&load(window(2, 1, A, true)), &mut addons, now);
+    assert_eq!(route.view().soloist.state, State::Ready);
+    // The next song goes to the add-on, and Soloist stops.
+    let next = load(window(3, 2, A, true));
+    route.player(&next, &mut addons, now);
+    assert_eq!(addons.0.last(), Some(&next));
+    assert_eq!(route.view().soloist.state, State::Stopped);
 }
 
 #[test]
@@ -661,7 +717,8 @@ fn a_ready_soloist_takes_over_the_song_spotify_refused() {
     route_ready(&mut route);
     let mut addons = AddonSide::default();
     let now = Instant::now();
-    // Not marked yet: the add-on gets the song, and Spotify refuses its key.
+    // Not marked yet, with one other song refused: the add-on gets the song, and Spotify refuses its key too.
+    route.from_addons(Vec::new(), vec![refusal(9)], now);
     route.player(&load(window(1, 1, A, true)), &mut addons, now);
     assert_eq!(addons.0.len(), 1);
     let reports = route.from_addons(
@@ -672,7 +729,7 @@ fn a_ready_soloist_takes_over_the_song_spotify_refused() {
             },
             failed(1),
         ],
-        vec![SpotifyNews::Refused { entry: entry(1) }],
+        vec![refusal(1)],
         now,
     );
     assert_eq!(
@@ -707,4 +764,56 @@ fn soloist_going_away_under_a_song_fails_it() {
     // It ended by itself, so it is not started again until the listener acts.
     route.poll(Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
+}
+
+#[test]
+fn uninstalling_the_add_on_removes_soloist_and_keeps_the_switch_off() {
+    let setup = setup("route-uninstall");
+    let folder = setup.dir.join(super::FOLDER);
+    let key = folder.join("data").join("made-up-key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "made up").unwrap();
+
+    // Turning it off removes nothing.
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    route.soloist_mut().set_use(false);
+    assert!(key.exists());
+    route.from_addons(Vec::new(), vec![SpotifyNews::Uninstalled], Instant::now());
+    assert!(!key.exists());
+    assert!(!route.view().soloist.use_soloist);
+    assert_eq!(route.view().soloist.problem, None);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_removal_that_fails_says_so_and_is_tried_again_at_the_next_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = setup("route-uninstall-held");
+    let key = setup
+        .dir
+        .join(super::FOLDER)
+        .join("data")
+        .join("made-up-key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "made up").unwrap();
+    // No sharing, so the file can't be deleted while it is open.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&key)
+        .unwrap();
+
+    ask_removal(&setup.dir);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    assert_eq!(route.view().soloist.problem, Some(Problem::RemoveFailed));
+    // A cancelled pairing does not hide it.
+    route.soloist_mut().clear_problem();
+    assert_eq!(route.view().soloist.problem, Some(Problem::RemoveFailed));
+    assert!(setup.dir.join(REMOVAL_FILE).exists());
+    drop(held);
+
+    let again = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    assert_eq!(again.view().soloist.problem, None);
+    assert!(!key.exists());
+    assert!(!setup.dir.join(REMOVAL_FILE).exists());
 }
