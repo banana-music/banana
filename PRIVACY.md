@@ -126,15 +126,15 @@ A Banana account is optional, and Banana works without one. Nothing in this sect
 
 The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana maintainer. Requests to it pass through Cloudflare to Discloud, which hosts the website and its database. Your data may be stored outside Brazil. The website's [own privacy policy](https://bananatunes.com/privacy) says what it keeps, for how long, and how to download or delete it.
 
-**Signing in.** Banana opens the website in your browser and you sign in there, so Banana never sees that sign-in. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key that works only for this PC. Banana keeps the key in Windows Credential Manager. It never shows the key to the page or to add-ons, and never writes it to a log.
+**Signing in.** Banana opens the website in your browser and you sign in there, so Banana never sees that sign-in. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager. It never shows the key to the page or to add-ons, and never writes it to a log.
 
 **What Banana sends.** Sync is on as soon as you sign in. While it's on, Banana sends:
 
-- **Songs you play.** A song counts once you've heard half of it or 4 minutes, whichever comes first, and at least 30 seconds. A song of unknown length counts after 4 minutes. One of 30 seconds or less never counts. For each play Banana sends the title, artist, album and length, the service it played from, when it started, how much you had heard when it counted, and your PC's offset from UTC. For Apple Music and Spotify songs it adds the service's public song ID, and for SoundCloud songs the public link. Songs from other add-ons aren't sent.
+- **Songs you play.** A song counts once you've heard half of it or 4 minutes, whichever comes first, and at least 30 seconds. A song of unknown length counts after 4 minutes. One of 30 seconds or less never counts. For each play Banana sends the title, artist, album and length, the service it played from, when it started, how much you had heard when it counted, and your PC's offset from UTC. For Apple Music catalogue songs and Spotify songs it adds the service's public song ID, and for SoundCloud songs the public link. Songs from other add-ons aren't sent.
 - **Songs you like and unlike in Banana**, with the same song details and the time. After you sign in, Banana asks whether to add the songs you already like. It sends those only if you press **Add them**.
 - **Whether Sync is on**, so the website can show it.
 
-**Songs from your PC are sent too:** their title, artist, album and length, as the file's tags give them. Banana never sends the file, its name or its folder. If a song has no title of its own and Banana shows the file's name instead, that song isn't sent. Banana can't tell when a program wrote a file name or other private text into the tags, and such text is sent like any title.
+**Songs from your PC are sent too:** their title, artist, album and length, as the file's tags give them. Banana never sends the file, its name or its folder. If a song has no title of its own and Banana shows the file's name instead, that song isn't sent. Banana can't tell when a program wrote a file name or other private text into the tags, and such text is sent like any title. Songs you uploaded to your own Apple Music library are sent with the title Apple shows for them, which can be a file name.
 
 The website also sees your IP address and your version of Banana, and it knows this PC as "Windows PC", not by its real name. While Banana is open with Sync on, it asks the website about every 10 minutes for new likes and every 15 minutes for your settings, also when nothing plays. If you're offline, up to 10,000 plays and 5,000 like changes wait on your PC and go later. Plays from before you signed in are never sent. Neither are your playlists, what you type in Search, or your sign-ins, cookies and account IDs for other services.
 
@@ -142,7 +142,7 @@ The website also sees your IP address and your version of Banana, and it knows t
 
 **How to stop it:**
 
-- **Turn off Sync** in Settings > Accounts. Banana tells the website once that Sync is off, deletes the plays that wait, and then sends nothing. Like changes that were already waiting stay on your PC and go if you turn Sync on again.
+- **Turn off Sync** in Settings > Accounts. Banana tells the website once that Sync is off, deletes the plays that wait, and then sends nothing. Likes you make while Sync is off are never sent, unless you later press **Add them**. Like changes that were already waiting stay on your PC and go if you turn Sync on again.
 - **Turn on Pause history** on the website. Banana stops counting plays the next time it asks, which can take 15 minutes, and the website drops any play that started during the pause. Likes are still sent.
 - **Sign out** in Banana. This deletes everything that waits and cancels the key on the website. If the website can't be reached, the key stays in Windows Credential Manager until Banana has cancelled it, and Banana keeps trying, also after a restart. Songs that came from your likes on the website stay in Liked songs.
 
