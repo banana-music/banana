@@ -1,5 +1,7 @@
-// Listen together: the small panel of builds with the `listen-together` feature. Injected next to the bridge, so normal
-// builds carry none of it. It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
+// Listen together: the player bar button and its panel, only in builds with the `listen-together` feature. Injected next to
+// the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
+// It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
 (() => {
     "use strict";
 
@@ -7,31 +9,28 @@
         return;
     }
 
+    // Two people, in the stroke of the bar's other icons (icons.js: 24 box, 1.8 stroke, round ends).
+    const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
+
     const css = `
-.lt-open{position:fixed;right:20px;bottom:calc(var(--bar,88px) + 16px);z-index:60;display:flex;align-items:center;gap:8px;
-  padding:8px 14px;border-radius:999px;border:1px solid var(--chip-line);background:var(--s4);color:var(--text);
-  font:600 13px var(--ui);cursor:pointer;box-shadow:var(--shadow)}
-.lt-open:hover{background:var(--s5)}
-.lt-open:focus-visible,.lt-card button:focus-visible,.lt-card input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
-.lt-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);display:none}
-.lt-open.on .lt-dot{display:block}
-.lt-card{position:fixed;right:20px;bottom:calc(var(--bar,88px) + 64px);z-index:61;width:280px;padding:16px;border-radius:14px;
-  border:1px solid var(--b2);background:var(--s3);color:var(--text);font:13px/1.45 var(--ui);box-shadow:var(--shadow)}
-.lt-card[hidden]{display:none}
-.lt-card h2{margin:0 0 10px;font:700 15px var(--display)}
-.lt-card p{margin:0 0 10px;color:var(--text2)}
-.lt-card .lt-code{font:700 28px var(--display);letter-spacing:.08em;color:var(--accent-text);margin:4px 0 8px;user-select:all}
-.lt-card .lt-song{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lt-card .lt-warn{color:var(--accent-text)}
-.lt-row{display:flex;gap:8px}
-.lt-card input{flex:1;min-width:0;padding:8px 10px;border-radius:8px;border:1px solid var(--field-line);background:var(--field);
-  color:var(--text);font:600 14px var(--ui);text-transform:uppercase;letter-spacing:.06em}
-.lt-card input::placeholder{color:var(--placeholder);text-transform:none;letter-spacing:0}
-.lt-card button{padding:8px 14px;border-radius:8px;border:1px solid var(--chip-line);background:var(--chip-bg);color:var(--text);
-  font:600 13px var(--ui);cursor:pointer}
-.lt-card button.lt-main{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
-.lt-sep{height:1px;background:var(--b2);margin:14px 0}
-@media (prefers-reduced-motion:no-preference){.lt-open,.lt-card button{transition:background var(--t-fast,.14s)}}
+#ltBtn .dot{transform:scale(0)}
+#ltBtn.live .dot{transform:scale(1)}
+.ltpanel{width:296px;padding:14px 16px 16px;cursor:default}
+.ltpanel:focus{outline:none}
+.ltpanel .mh{padding:0 0 8px}
+.ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
+.ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
+.ltpanel .lt-warn{color:var(--accent-text)}
+.ltpanel .uprow{min-height:48px;margin:2px 0 4px;cursor:default}
+.ltpanel .acts{display:flex;gap:8px;margin-top:12px}
+.ltpanel .btn{height:36px;padding:0 16px;font-size:14px}
+.ltpanel .btn.wide{width:100%}
+.ltpanel .lt-or{height:1px;margin:14px 0 12px;background:var(--b2)}
+.ltpanel .lt-join{display:flex;gap:8px}
+.ltpanel .lt-join .plfield{flex:1;min-width:0;margin:0}
+.ltpanel .lt-join .btn{height:auto}
+.ltpanel .lt-join input{text-transform:uppercase;letter-spacing:.08em;font-weight:600}
+.ltpanel .lt-join input::placeholder{text-transform:none;letter-spacing:0;font-weight:400}
 `;
 
     const reasons = {
@@ -44,12 +43,23 @@
         portBusy: "Another session is open on this PC.",
         failed: "Couldn't open a session.",
     };
+    const reasonText = (s) => {
+        const said = reasons[s.reason];
+        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The session ended.";
+    };
 
     let nextId = 0x40000000;
     let status = { state: "off" };
-    let open = false;
-    let button;
-    let card;
+    let before = status;
+    let button = null;
+    let panel = null;
+    let drawn = "";
+    let mods = null;
+
+    // Banana's own modules, for the cover, the toast and the zoom. Loaded once, when first needed.
+    const load = () => mods || (mods = Promise.all([
+        import("/js/state.js"), import("/js/player/cover.js"), import("/js/ui/toast.js"), import("/js/shellZoom.js"), import("/js/ui/art.js"), import("/js/logic/color.js"),
+    ]).then(([state, cover, toast, zoom, art, color]) => ({ state, cover, toast, zoom, art, color })));
 
     function send(payload) {
         const id = nextId;
@@ -59,78 +69,167 @@
 
     function el(tag, className, text) {
         const node = document.createElement(tag);
-        if (className) {
-            node.className = className;
-        }
-        if (text !== undefined) {
-            node.textContent = text;
-        }
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
         return node;
     }
 
-    function action(label, payload, main) {
-        const node = el("button", main ? "lt-main" : "", label);
+    function btn(label, kind, onClick) {
+        const node = el("button", "btn " + kind, label);
         node.type = "button";
-        node.addEventListener("click", () => send(payload));
+        node.addEventListener("click", onClick);
         return node;
     }
 
-    function render() {
-        if (!card) {
-            return;
-        }
-        button.classList.toggle("on", status.state === "waiting" || status.state === "together");
-        button.setAttribute("aria-expanded", String(open));
-        card.hidden = !open;
-        card.replaceChildren(el("h2", "", status.state === "together" ? "Listening together" : "Listen together"));
+    const isOpen = () => !!panel && !panel.hidden;
+    const live = () => status.state === "waiting" || status.state === "together";
+
+    function joinForm() {
+        const form = el("form", "lt-join");
+        const field = el("div", "plfield");
+        const input = el("input");
+        input.type = "text";
+        input.placeholder = "Code";
+        input.maxLength = 7;
+        input.autocomplete = "off";
+        input.spellcheck = false;
+        input.setAttribute("aria-label", "Code");
+        field.append(input);
+        const join = el("button", "btn ghost", "Join");
+        join.type = "submit";
+        form.append(field, join);
+        form.addEventListener("submit", (event) => {
+            event.preventDefault();
+            if (input.value.trim()) send({ do: "join", code: input.value });
+        });
+        return form;
+    }
+
+    function songRow(m) {
+        const row = el("div", "uprow");
+        const cur = m && m.state.curSong();
+        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)").
+        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const a = fold(cur && cur.title), b = fold(status.title);
+        const mine = cur && !status.missing && a && b && (a.startsWith(b) || b.startsWith(a));
+        // The cover comes from Banana's own cover code: this side's copy of the song, with the page's colours from it.
+        // Without a copy here, Banana's own drawn cover for that title stands in, as for any song without artwork.
+        const drawn = m ? m.art.artHtml({ cover: m.color.fallbackCover((status.title || "") + "\u0000" + (status.artist || "")) }) : '<span class="art"></span>';
+        row.insertAdjacentHTML("afterbegin", mine ? m.cover.coverArt(cur) : drawn);
+        const tx = el("span", "tx");
+        tx.append(el("span", "tl db", status.title || ""), el("span", "ar ellipsis db", status.artist || ""));
+        row.append(tx);
+        return row;
+    }
+
+    function content(m) {
         const host = status.role === "host";
+        const parts = [];
         switch (status.state) {
-            case "waiting":
-                card.append(el("div", "lt-code", status.code || ""), el("p", "", "Waiting for someone to join"));
-                if (typeof status.left === "number") {
-                    card.append(el("p", "lt-warn", `Wrong code tried. ${status.left} left.`));
-                }
-                card.append(action("End", { do: "leave" }));
+            case "waiting": {
+                parts.push(el("div", "mh", "Your code"), el("div", "lt-code", status.code || ""));
+                parts.push(el("p", "lt-line", "Waiting for someone to join"));
+                if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
+                const acts = el("div", "acts");
+                const copy = btn("Copy", "ghost", async () => {
+                    try {
+                        await navigator.clipboard.writeText(status.code || "");
+                        copy.textContent = "Copied";
+                        setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+                    } catch { /* the code stays on screen to read out */ }
+                });
+                acts.append(copy, btn("End", "ghost", () => send({ do: "leave" })));
+                parts.push(acts);
                 break;
-            case "joining":
-                card.append(el("p", "", "Joining…"), action("Cancel", { do: "leave" }));
+            }
+            case "joining": {
+                const acts = el("div", "acts");
+                acts.append(btn("Cancel", "ghost", () => send({ do: "leave" })));
+                parts.push(el("div", "mh", "Listen together"), el("p", "lt-line", "Joining…"), acts);
                 break;
-            case "together":
-                if (status.title) {
-                    card.append(el("p", "lt-song", status.artist ? `${status.title} · ${status.artist}` : status.title));
-                }
-                if (status.missing) {
-                    card.append(el("p", "lt-warn", host ? "They don't have this song" : "You don't have this song"));
-                } else if (status.unshared) {
-                    card.append(el("p", "lt-warn", "This song can't be shared yet"));
-                }
-                card.append(action(host ? "End" : "Leave", { do: "leave" }));
-                break;
-            case "ended": {
-                const said = reasons[status.reason];
-                const text = typeof said === "object" ? said[host ? "host" : "guest"] : said;
-                card.append(el("p", "", text || "The session ended."), action("OK", { do: "leave" }));
+            }
+            case "together": {
+                parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
+                if (status.title) parts.push(songRow(m));
+                if (status.missing) parts.push(el("p", "lt-line lt-warn", host ? "They don't have this song" : "You don't have this song"));
+                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
+                const acts = el("div", "acts");
+                acts.append(btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" })));
+                parts.push(acts);
                 break;
             }
             default: {
-                const form = el("form", "lt-row");
-                const input = el("input");
-                input.placeholder = "Code";
-                input.maxLength = 7;
-                input.autocomplete = "off";
-                input.spellcheck = false;
-                input.setAttribute("aria-label", "Code");
-                const join = el("button", "", "Join");
-                join.type = "submit";
-                form.append(input, join);
-                form.addEventListener("submit", (event) => {
-                    event.preventDefault();
-                    if (input.value.trim()) {
-                        send({ do: "join", code: input.value });
-                    }
-                });
-                card.append(action("Start a session", { do: "host" }, true), el("div", "lt-sep"), form);
+                parts.push(el("div", "mh", "Listen together"));
+                if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
+                parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })), el("div", "lt-or"), joinForm());
             }
+        }
+        return parts;
+    }
+
+    // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
+    const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist,
+        status.missing, status.unshared, status.reason, m && m.state.curSong()?.id]);
+
+    function place(m) {
+        if (!isOpen() || !button) return;
+        // Under the page's zoom, rectangles are in visual pixels and left/top in CSS pixels (the same sum as menu.js).
+        const z = (m && m.zoom.zoomFactor(m.state.store.settings.zoom)) || 1;
+        const r = button.getBoundingClientRect();
+        // Above the whole bar, so it never covers the play button in a narrow window.
+        const bar = document.querySelector("#bar")?.getBoundingClientRect() || r;
+        const vw = innerWidth / z;
+        const w = panel.offsetWidth, h = panel.offsetHeight;
+        const x = Math.min(Math.max(8, r.right / z - w), vw - w - 8);
+        const y = Math.max(8, bar.top / z - 8 - h);
+        panel.style.left = x + "px";
+        panel.style.top = y + "px";
+        panel.style.transformOrigin = (r.left / z + r.width / z / 2 - x) + "px 100%";
+    }
+
+    async function draw(force) {
+        const m = await load().catch(() => null);
+        if (button) {
+            button.classList.toggle("on", live());
+            button.classList.toggle("live", live());
+        }
+        if (!panel || panel.hidden) return;
+        const key = drawKey(m);
+        if (!force && key === drawn) return;
+        drawn = key;
+        const focusedInside = panel.contains(document.activeElement);
+        panel.replaceChildren(...content(m));
+        place(m);
+        // Focus goes into the panel: the code field when there is one, else the panel itself (Tab reaches its buttons).
+        if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+    }
+
+    async function open() {
+        if (!panel) return;
+        panel.hidden = false;
+        button.setAttribute("aria-expanded", "true");
+        await draw(true);
+    }
+
+    function close(refocus) {
+        if (!isOpen()) return;
+        const inside = panel.contains(document.activeElement);
+        panel.hidden = true;
+        drawn = "";
+        button.setAttribute("aria-expanded", "false");
+        if (refocus || inside) button.focus();
+    }
+
+    // With the panel closed, the things the listener must not miss come as Banana's normal toast.
+    async function notify() {
+        if (isOpen()) return;
+        const m = await load().catch(() => null);
+        if (!m) return;
+        const host = status.role === "host";
+        if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
+            m.toast.toast(host ? "They don't have this song" : "You don't have this song");
+        } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
+            m.toast.toast(reasonText(status));
         }
     }
 
@@ -139,29 +238,61 @@
         writable: false,
         value(next) {
             if (next && typeof next === "object" && typeof next.state === "string") {
+                before = status;
                 status = next;
-                render();
+                draw(false);
+                notify();
             }
         },
     });
+
+    function seat() {
+        const right = document.querySelector("#bar .right");
+        const mute = right && right.querySelector("#muteBtn");
+        if (!mute || (button && button.isConnected)) return;
+        if (!button) {
+            button = el("button", "ctl tg");
+            button.id = "ltBtn";
+            button.type = "button";
+            button.title = "Listen together";
+            button.setAttribute("aria-label", "Listen together");
+            button.setAttribute("aria-haspopup", "dialog");
+            button.setAttribute("aria-expanded", "false");
+            button.setAttribute("aria-controls", "ltPanel");
+            button.innerHTML = ICON + '<span class="dot"></span>';
+            button.addEventListener("click", () => (isOpen() ? close(true) : open()));
+        }
+        // Between the Now playing (queue) button and the volume, like its neighbours.
+        right.insertBefore(button, mute);
+        draw(false);
+    }
 
     function mount() {
         const sheet = new CSSStyleSheet();
         sheet.replaceSync(css);
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-        button = el("button", "lt-open");
-        button.type = "button";
-        button.setAttribute("aria-haspopup", "dialog");
-        button.append(el("span", "lt-dot"), el("span", "", "Listen together"));
-        button.addEventListener("click", () => {
-            open = !open;
-            render();
-        });
-        card = el("section", "lt-card");
-        card.setAttribute("role", "dialog");
-        card.setAttribute("aria-label", "Listen together");
-        document.body.append(button, card);
-        render();
+        panel = el("div", "menu ltpanel");
+        panel.id = "ltPanel";
+        panel.hidden = true;
+        panel.tabIndex = -1;
+        panel.setAttribute("role", "dialog");
+        panel.setAttribute("aria-label", "Listen together");
+        document.body.append(panel);
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && isOpen()) {
+                event.stopPropagation();
+                close(true);
+            }
+        }, true);
+        document.addEventListener("pointerdown", (event) => {
+            if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
+        }, true);
+        addEventListener("resize", () => load().then(place).catch(() => {}));
+        // The song in the panel follows the player while it is open.
+        setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
+        // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
+        new MutationObserver(seat).observe(document.body, { childList: true, subtree: true });
+        seat();
         send({ do: "status" });
     }
 
