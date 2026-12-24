@@ -12,6 +12,7 @@ import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
+import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -26,7 +27,7 @@ const PROBLEMS = new Set([
  'notPublished', 'unreachable', 'rateLimited', 'refused', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
-const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related']);
+const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related', 'home']);
 /* The most artists and albums or playlists one `providerSearchCatalog` may hold, as the host allows. */
 const MAX_SEARCH_ARTISTS = 10;
 const MAX_SEARCH_COLLECTIONS = 10;
@@ -167,6 +168,7 @@ export function resetAddons() {
  resetProviderBrowse();
  resetScLibrary();
  resetSpotifyLikes();
+ resetScHome();
  resetSpotifyPlaylists();
 }
 
@@ -283,6 +285,7 @@ export function onAddons(payload) {
  }
  syncScLibrary();
  syncSpotifyLikes();
+ const scHomeChanged = syncScHome();
  syncSpotifyPlaylists();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
@@ -328,7 +331,7 @@ export function onAddons(payload) {
  if (soloistChanged) spotifyAddonChanged();
  // Home and Liked songs point to Search while an add-on can play and nothing else is there.
  const emptyChanged = ((streamingWas !== streamingReady() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
- if (route.name === 'search' || emptyChanged || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ if (route.name === 'search' || emptyChanged || (scHomeChanged && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
@@ -698,10 +701,13 @@ function rowModel(addon, label) {
    accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
   }
  }
+ // SoundCloud on Home can be turned on and off signed in or out.
+ if (showsHomeChoice(addon)) libraryItem = {id: 'soundcloudHome', label: scHomeChoice() ? 'Hide SoundCloud from Home' : 'Show SoundCloud on Home'};
  if (update) {
   model.status += ' \u00b7 Update available';
   model.main = mainUpdate;
   const actions = accountItem ? [accountItem] : [];
+  if (libraryItem?.id === 'soundcloudHome') actions.push(libraryItem);
   if (canAct && canForgetSession(addon)) actions.push({id: 'disconnect', label: 'Forget saved sign-in'});
   model.menu = moreItems(addon, actions);
  } else {
@@ -710,6 +716,8 @@ function rowModel(addon, label) {
  }
  return model;
 }
+/* The SoundCloud add-on that has shelves for Home, where this Banana keeps the choice. */
+const showsHomeChoice = addon => addon.source === 'soundcloud' && addon.capabilities.includes('home') && hasOp('setSetting') && typeof H.settings?.soundcloudHome === 'boolean';
 /* The Spotify add-on that can read the account's library, where this Banana keeps the choice. */
 const showsLibraryChoice = addon => addon.source === 'spotify' && addon.capabilities.includes('library') && hasOp('setSetting') && typeof H.settings?.spotifyLibrary === 'boolean';
 
@@ -777,6 +785,7 @@ export function pickAddonMore(id, item, trusted) {
   case 'connect': return addonSignIn(id, trusted === true);
   case 'disconnect': return addonSignOut(id);
   case 'spotifyLibrary': setSpotifyLibrary(!spotifyLibraryChosen()); return true;
+  case 'soundcloudHome': setScHome(!scHomeChoice()); return true;
   case 'uninstall': return requestUninstallAddon(id);
   default: return false;
  }
@@ -1386,7 +1395,10 @@ let feedArtTimer = 0;
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScLibraryArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ // The account's lists and an artist's page also give SoundCloud on Home its pictures.
+ if (payload.source === 'soundcloud') scHomeMoved();
+ if (onScLibraryArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;

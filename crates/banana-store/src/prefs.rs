@@ -62,6 +62,11 @@ pub struct Preferences {
     /// existed, so nobody connected before sees it without pressing Show my Spotify library. Connect turns it on, Disconnect
     /// off.
     pub spotify_library: bool,
+    /// Whether Home shows SoundCloud. Yes or no only. Off in files written before it existed, so nobody who had the add-on
+    /// before is asked about without pressing Show SoundCloud on Home. Installing the add-on turns it on, uninstalling off.
+    pub soundcloud_home: bool,
+    /// Whether the button that offers SoundCloud on Home was put away. Uninstalling the add-on brings it back.
+    pub soundcloud_home_hidden: bool,
     /// The newest version whose notice the user put away.
     #[serde(
         deserialize_with = "or_default",
@@ -107,6 +112,8 @@ impl Default for Preferences {
             online_lyrics: true,
             auto_update: true,
             spotify_library: false,
+            soundcloud_home: false,
+            soundcloud_home_hidden: false,
             dismissed_update: None,
             playlist_genres: Vec::new(),
             apple_sign_out_owed: false,
