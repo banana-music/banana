@@ -751,5 +751,11 @@ test('blocking a waiting Autoplay pick from Up next takes it out and leaves the 
  assert.equal(runQueuePick(target, 'blockArtist'), true);
  const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
  assert.deepEqual(sent, [['remove', { entry: 2 }]]);
+ // The host's notice for the removal stays quiet, and the toast's Undo takes back both the block and the removal.
+ onBridge({ op: 'notice', payload: { kind: { kind: 'removed', title: 'x' }, undo: 41 } });
+ assert.match(toastEl.innerHTML, /pick songs by Artist One/);
+ toastEl._undo();
+ assert.equal(store.blocked.length, 0);
+ assert.deepEqual(env.take().filter(([op]) => op === 'undo'), [['undo', { scope: { kind: 'notice', token: 41 } }]]);
  unblockAll();
 });

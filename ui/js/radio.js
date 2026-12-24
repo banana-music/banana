@@ -119,14 +119,15 @@ export function stationPicks(tracks) {
 /* The zone of a row that came with a station's list, also after a restart of Banana. */
 const STATION_ROW = /^[lt]:[^:]*:station:/;
 
-/* Picks already waiting in Up next leave it when their song or artist is blocked. The listener's own rows stay. */
+/* Picks already waiting in Up next leave it when their song or artist is blocked. The listener's own rows stay. Returns the
+   quiet() group whose Undo brings them back, or null. */
 export function dropBlockedPicks() {
  const keys = S.up.filter(e => (RADIO.marks.has(e.key) || STATION_ROW.test(e.zone)) && blocked(song(e.song))).map(e => e.key);
- if (!keys.length) return 0;
+ if (!keys.length) return null;
  // The caller says what happened; the queue's own "removed" message would cover it.
- if (live) quiet(1, keys.length === 1 ? 'removed' : 'removedMany', '');
+ const group = live ? quiet(1, keys.length === 1 ? 'removed' : 'removedMany', '') : null;
  A.removeMany(keys);
- return keys.length;
+ return group;
 }
 
 function catalogOf(s) {
