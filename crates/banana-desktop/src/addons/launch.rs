@@ -25,12 +25,17 @@ pub fn container_name(id: &str) -> String {
 }
 
 /// The add-on's whole environment: the Windows folder, its own container folder as `LOCALAPPDATA` and
-/// `BANANA_ADDON_DATA`, a temp folder inside it, the protocol version, and the optional fields this Banana reads. Nothing of
-/// Banana's own environment.
+/// `BANANA_ADDON_DATA`, a temp folder inside it, the protocol version, the optional fields this Banana reads, and the proxy
+/// Banana uses itself when an add-on can reach it ([`banana_api::addon_proxy`]). Nothing else of Banana's own environment.
+/// Read when the add-on starts: one that runs keeps it.
 /// Windows refuses to start an AppContainer process whose environment has no `LOCALAPPDATA`, `TEMP` or `TMP`.
-pub fn environment(system_root: OsString, data: &Path) -> Vec<(OsString, OsString)> {
+pub fn environment(
+    system_root: OsString,
+    data: &Path,
+    proxy: Option<banana_api::AddonProxy>,
+) -> Vec<(OsString, OsString)> {
     let temp: PathBuf = data.join("Temp");
-    vec![
+    let mut env = vec![
         ("SystemRoot".into(), system_root),
         ("LOCALAPPDATA".into(), data.as_os_str().to_owned()),
         ("TEMP".into(), temp.clone().into_os_string()),
@@ -38,7 +43,14 @@ pub fn environment(system_root: OsString, data: &Path) -> Vec<(OsString, OsStrin
         ("BANANA_ADDON_DATA".into(), data.as_os_str().to_owned()),
         ("BANANA_ADDON_PROTOCOL".into(), "1".into()),
         (FEATURES_ENV.into(), FEATURES.into()),
-    ]
+    ];
+    if let Some(proxy) = proxy {
+        env.push(("HTTPS_PROXY".into(), proxy.https_proxy.into()));
+        if !proxy.no_proxy.is_empty() {
+            env.push(("NO_PROXY".into(), proxy.no_proxy.into()));
+        }
+    }
+    env
 }
 
 impl Launcher for SandboxLauncher {
@@ -53,7 +65,7 @@ impl Launcher for SandboxLauncher {
         let system_root = std::env::var_os("SystemRoot")
             .filter(|root| Path::new(root).is_absolute())
             .unwrap_or_else(|| r"C:\Windows".into());
-        let env = environment(system_root, &data);
+        let env = environment(system_root, &data, banana_api::addon_proxy());
         let job = KillOnCloseJob::new()?;
         let spawned = spawn_sandboxed_in_job(
             &job,
