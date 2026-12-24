@@ -1547,6 +1547,7 @@ fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
 fn quiet_sound() -> SoundSnapshot {
     SoundSnapshot {
         available: false,
+        fades: false,
         lock: None,
         eq_on: false,
         preset: banana_core::sound::EqPreset::Flat,
@@ -1566,6 +1567,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     use banana_core::sound::{EqPreset, Loudness, LoudnessSource, Normalization};
     let sound = SoundSnapshot {
         available: true,
+        fades: true,
         lock: Some(SoundLock::SoundCloud),
         eq_on: true,
         preset: EqPreset::BassBoost,
@@ -1579,6 +1581,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
         ..quiet_sound()
     };
     let value = serde_json::to_value(&sound).unwrap();
+    assert_eq!(value["fades"], true);
     assert_eq!(value["lock"], "soundCloud");
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
