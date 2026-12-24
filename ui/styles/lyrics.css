@@ -20,6 +20,30 @@
 .lyr-msg{margin:0;padding:8px;color:var(--text2)}
 .lyr-from{margin:0;padding:8px;flex:none;font-size:12px;color:var(--text2)}
 
+/* The lyrics timing (lyricsOffset.js): under the lines and outside the list, so it never covers one. Quiet until it is
+   pointed at or focused. Full screen's one-line mode has its own in the bottom corner, which rests with the top bar. */
+.lyr-timing{display:flex;flex:none;align-self:flex-end;align-items:center;gap:2px;color:var(--faint)}
+.lyr-timing[hidden]{display:none}
+.lyr-timing:hover,.lyr-timing:focus-within{color:var(--text2)}
+.lyr-tbtn{min-width:28px;height:28px;padding:0 6px;border-radius:14px;text-align:center;font:600 13px/1 var(--ui);font-variant-numeric:tabular-nums;transition:color var(--t-fast) var(--ease),background var(--t-fast) var(--ease)}
+.lyr-tval{min-width:58px}
+.lyr-tbtn:hover{color:var(--text);background:var(--s5)}
+.lyr-tbtn[aria-disabled="true"]{opacity:.45;cursor:default}
+.lyr-tbtn[aria-disabled="true"]:hover{color:inherit;background:none}
+.lyr-tbtn:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
+.lyr-timing-np{margin:2px 12px 6px 0}
+.lyr-timing-fs{margin:6px 12px 0 0}
+.lyr-timing-fs,.lyr-timing-fsl{color:rgba(255,255,255,.6)}
+.lyr-timing-fs:hover,.lyr-timing-fs:focus-within,.lyr-timing-fsl:hover,.lyr-timing-fsl:focus-within{color:rgba(255,255,255,.85)}
+.lyr-timing-fs .lyr-tbtn:hover,.lyr-timing-fsl .lyr-tbtn:hover{color:#FFFFFF;background:rgba(255,255,255,.12)}
+.lyr-timing-fs .lyr-tbtn[aria-disabled="true"]:hover,.lyr-timing-fsl .lyr-tbtn[aria-disabled="true"]:hover{color:inherit;background:none}
+.lyr-timing-fs .lyr-tbtn:focus-visible,.lyr-timing-fsl .lyr-tbtn:focus-visible{outline-color:var(--accent)}
+/* Above the view's body, which lies over the line's layer. */
+.lyr-timing-fsl{position:absolute;right:28px;bottom:24px;z-index:2;pointer-events:auto;transition:opacity 400ms ease-out}
+.fs.fsl-idle .lyr-timing-fsl:not(:focus-within){opacity:0;pointer-events:none}
+/* A narrow window draws Up next over the line, and the control would lie over it. */
+@media (max-width:900px){.fs.q-open .lyr-timing-fsl{display:none}}
+
 /* The panel: everything under the header, edge to edge. */
 .np .nplyrics{flex:1;min-height:0;display:flex;flex-direction:column;margin:0 -23px 0 -24px}
 .np.lyrics-on .npwarn{margin:0 0 12px}

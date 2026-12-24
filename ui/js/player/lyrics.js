@@ -2,16 +2,18 @@ import {hasOp, live, send} from '../host.js';
 import {keyOk} from '../logic/availability.js';
 import {cleanWords} from '../logic/lyricWords.js';
 import {motionReduced} from '../motion.js';
-import {S, curSong, position} from '../state.js';
+import {S, curSong} from '../state.js';
 import {esc} from '../ui/dom.js';
 import {createPanelMotion, FOCUS} from './lyricsPanel.js';
+import {createLyricsTiming, lyricsTime, lyricsTimingKey, whenLyricsOffsetChanges} from './lyricsOffset.js';
 
 /* ---------- Lyrics ----------
    One component draws the lyrics of the song playing, in the Now playing panel and in the full-screen view (lyrics.css sizes
    each). The desktop reads them; the page asks only while a view shows them, once per queue entry.
    Each view keeps its element for good: a panel redraw moves it back into place with its scroll, focus and following state,
    and a new line only moves classes, never the list.
-   Synced lyrics follow the clock (position()), so seek, pause and Repeat one need nothing of their own. In the panel the
+   Synced lyrics follow the clock (lyricsTime(), the song's place moved by its lyrics timing, lyricsOffset.js), so seek, pause
+   and Repeat one need nothing of their own. The timing control sits under the lines, outside the list. In the panel the
    lines also slide, fill and wave (lyricsPanel.js). A scroll by hand
    pauses following for a few seconds, or until the current line is scrolled back into reach or a line is clicked. */
 export const LYRIC_LINES = 2000, LYRIC_CHARS = 500, ASKS = 3, RETRY_MS = 1500, PING_MS = 1000, FOLLOW_AFTER_MS = 4000, TICK_MS = 150;
@@ -117,7 +119,7 @@ export function onLyrics(p) {
 
 /* ---------- Views ---------- */
 function createView(variant) {
- let el = null, on = false, drawn = -1, current = -2, following = true, away = false, resume = 0, kept = null;
+ let el = null, timing = null, on = false, drawn = -1, current = -2, following = true, away = false, resume = 0, kept = null;
  const synced = () => !!(song.data && song.data.synced);
  // Only the panel's synced lines move (lyricsPanel.js); full screen keeps its own look.
  const motion = variant === 'np' ? createPanelMotion({element: () => el, visible: () => view.visible()}) : null;
@@ -164,6 +166,7 @@ function createView(variant) {
   else if (away) follow();
  }
  function keys(e) {
+  if (synced() && lyricsTimingKey(e)) return;
   const line = e.target && typeof e.target.closest === 'function' ? e.target.closest('.lyr-line') : null;
   if (line && ['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
    e.preventDefault(); e.stopPropagation();
@@ -183,6 +186,8 @@ function createView(variant) {
   el.addEventListener('pointerdown', e => { if (e.target === el) pause(); });
   el.addEventListener('scroll', scrolled, {passive: true});
   el.addEventListener('keydown', keys);
+  timing = createLyricsTiming('lyr-timing-' + variant);
+  hookTiming();
   // A wider panel, another zoom or a window that shows the panel again wraps the lines differently.
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => { if (on && following) scroll(false); }).observe(el);
  }
@@ -208,8 +213,14 @@ function createView(variant) {
   if (focused && typeof el.focus === 'function') el.focus({preventScroll: true});
  }
  function sync(smooth = true) {
+  if (timing) {
+   const had = timing.focused();
+   timing.update(on && synced());
+   // A song without synced lyrics hides the control: its focus goes to the lyrics.
+   if (had && !timing.shown && typeof el.focus === 'function') el.focus({preventScroll: true});
+  }
   if (!on || !synced()) { if (motion) motion.stop(); return; }
-  const lines = song.data.synced, i = lineAt(lines, position());
+  const lines = song.data.synced, i = lineAt(lines, lyricsTime());
   if (i === current) { if (moves) motion.update(); return; }
   current = i;
   const focused = focusInside(), at = i >= 0 ? lines[i].atMs : -1;
@@ -228,6 +239,7 @@ function createView(variant) {
 
  const view = {
   get element() { return el; },
+  get timing() { return timing; },
   get on() { return on; },
   get following() { return following; },
   /* On screen: open, and not in a hidden panel or window, or behind the full screen view. */
@@ -240,13 +252,14 @@ function createView(variant) {
   /* Before the host's markup is replaced: remember the scroll and focus the move would lose. */
   keep() {
    if (!on || !el) return;
-   kept = {top: el.scrollTop, focus: focusInside() ? document.activeElement : null};
+   kept = {top: el.scrollTop, focus: focusInside() || timing.focused() ? document.activeElement : null};
   },
   /* Shows the view inside `host`, asking for the lyrics if the song is new. */
   mount(host) {
    if (!el) build();
    if (host && typeof host.appendChild === 'function' && el.parentNode !== host) {
     host.appendChild(el);
+    host.appendChild(timing.element);
     if (kept) { el.scrollTop = kept.top; if (kept.focus) kept.focus.focus({preventScroll: true}); }
    }
    kept = null;
@@ -264,6 +277,7 @@ function createView(variant) {
   },
   hide() {
    on = false; kept = null;
+   if (timing) timing.update(false);
    if (motion) motion.stop();
    clearTimeout(resume); resume = 0; following = true;
    tick();
@@ -282,6 +296,14 @@ export const lyricsNow = () => ({status: song.status, data: song.data, version: 
 const watchers = new Set();
 export const whenLyricsChange = f => { watchers.add(f); };
 function redraw() { for (const view of views) view.update(); for (const f of watchers) f(); }
+/* A new timing moves the current line at once, also while paused. Hooked when the first view is built, not while the modules
+   load. */
+let hooked = false;
+function hookTiming() {
+ if (hooked) return;
+ hooked = true;
+ whenLyricsOffsetChanges(() => { for (const view of views) view.sync(); for (const f of watchers) f(); });
+}
 
 let clock = 0;
 /* The clock runs only while a view is open: it moves the highlight to the next line. */

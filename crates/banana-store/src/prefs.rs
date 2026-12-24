@@ -76,6 +76,10 @@ pub struct Preferences {
     /// The user's local playlist genre labels, in oldest-first order.
     #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
     pub playlist_genres: Vec<(String, String)>,
+    /// How much earlier (positive) or later (negative) synced lyrics show for a song, in milliseconds, by the song's
+    /// key from the page, in oldest-first order. Files written before this field existed load with none.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "Vec::is_empty")]
+    pub lyrics_offsets: Vec<(String, i32)>,
     /// An Apple Music sign out that was asked for and not yet answered, so the next start does it. Yes or no only.
     #[serde(
         deserialize_with = "or_default",
@@ -116,6 +120,7 @@ impl Default for Preferences {
             soundcloud_home_hidden: false,
             dismissed_update: None,
             playlist_genres: Vec::new(),
+            lyrics_offsets: Vec::new(),
             apple_sign_out_owed: false,
             apple_signed_in: None,
         }
@@ -123,6 +128,13 @@ impl Default for Preferences {
 }
 
 const MAX_PLAYLIST_GENRES: usize = 512;
+/// The songs with a lyrics timing of their own. A new one drops the oldest.
+pub const MAX_LYRICS_OFFSETS: usize = 512;
+/// The longest key, in bytes, and the largest timing either way, in milliseconds.
+pub const MAX_LYRICS_OFFSET_KEY: usize = 256;
+pub const MAX_LYRICS_OFFSET_MS: i32 = 10_000;
+/// The timing moves in steps of this many milliseconds.
+pub const LYRICS_OFFSET_STEP_MS: i32 = 250;
 
 impl Preferences {
     /// The settings that replace a file which is there but cannot be used: the defaults, with online lyrics off. A
@@ -180,6 +192,47 @@ impl Preferences {
             self.set_playlist_genre(key, Some(genre));
         }
     }
+
+    /// The lyrics timing saved for a song, or 0.
+    pub fn lyrics_offset(&self, key: &str) -> i32 {
+        self.lyrics_offsets
+            .iter()
+            .find(|(id, _)| id == key)
+            .map_or(0, |&(_, ms)| ms)
+    }
+
+    /// Saves a song's lyrics timing, rounded to the nearest step and kept within the limit. 0 removes it. A key must be
+    /// printable ASCII without spaces, quotes or backslashes, so the file never needs escapes and its size stays known.
+    /// Returns false, and changes nothing, for a key that breaks these rules.
+    pub fn set_lyrics_offset(&mut self, key: String, ms: i32) -> bool {
+        let valid_key = !key.is_empty()
+            && key.len() <= MAX_LYRICS_OFFSET_KEY
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
+        if !valid_key {
+            return false;
+        }
+        // Halves round away from 0. The limit is a whole number of steps, so the result stays within it.
+        let clamped = ms.clamp(-MAX_LYRICS_OFFSET_MS, MAX_LYRICS_OFFSET_MS);
+        let half = LYRICS_OFFSET_STEP_MS / 2;
+        let ms = (clamped + if clamped < 0 { -half } else { half }) / LYRICS_OFFSET_STEP_MS
+            * LYRICS_OFFSET_STEP_MS;
+        self.lyrics_offsets.retain(|(id, _)| id != &key);
+        if ms != 0 {
+            if self.lyrics_offsets.len() >= MAX_LYRICS_OFFSETS {
+                self.lyrics_offsets.remove(0);
+            }
+            self.lyrics_offsets.push((key, ms));
+        }
+        true
+    }
+
+    fn normalize_lyrics_offsets(&mut self) {
+        for (key, ms) in std::mem::take(&mut self.lyrics_offsets) {
+            self.set_lyrics_offset(key, ms);
+        }
+    }
 }
 
 /// Reads a field, or its default when the stored value does not fit this build.
@@ -192,8 +245,9 @@ where
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
-/// Hard cap on the stored preference document in bytes.
-pub const MAX_PREFS_BYTES: usize = 368_640;
+/// Hard cap on the stored preference document in bytes: 360 KiB for the settings and the most playlist genres, and 136 KiB
+/// for the most lyrics timings (512 of at most 268 bytes each).
+pub const MAX_PREFS_BYTES: usize = 507_904;
 
 /// Persistence boundary for the preference document.
 pub trait PrefsBackend {
@@ -254,6 +308,7 @@ pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
                     prefs.normalize_playlist_genres();
+                    prefs.normalize_lyrics_offsets();
                     (prefs, None)
                 }
                 Err(_) => reset(&bytes),
@@ -272,6 +327,7 @@ pub fn save_prefs(b: &mut dyn PrefsBackend, p: &Preferences) -> std::io::Result<
         ..p.clone()
     };
     normalized.normalize_playlist_genres();
+    normalized.normalize_lyrics_offsets();
     let bytes = serde_json::to_vec(&normalized).map_err(|_| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,

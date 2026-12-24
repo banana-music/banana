@@ -600,6 +600,11 @@ impl Router {
         Outbound::PlaylistGenre { key, genre }
     }
 
+    fn lyrics_offset_reply(&self, key: String) -> Outbound {
+        let ms = self.prefs.lyrics_offset(&key);
+        Outbound::LyricsOffset { key, ms }
+    }
+
     pub fn preferences(&self) -> &Preferences {
         &self.prefs
     }
@@ -1080,6 +1085,13 @@ impl Router {
                     self.prefs_dirty = true;
                 }
                 return vec![self.playlist_genre_reply(key)];
+            }
+            Inbound::RequestLyricsOffset(key) => return vec![self.lyrics_offset_reply(key)],
+            Inbound::SetLyricsOffset { key, ms } => {
+                if self.prefs.set_lyrics_offset(key.clone(), ms) {
+                    self.prefs_dirty = true;
+                }
+                return vec![self.lyrics_offset_reply(key)];
             }
             Inbound::RequestSettings => {
                 if let Some(engine) = &mut self.local_engine {

@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -788,6 +788,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestSettings,
         OpName::RequestPlaylistGenre,
         OpName::SetPlaylistGenre,
+        OpName::RequestLyricsOffset,
+        OpName::SetLyricsOffset,
         OpName::SetSetting,
         OpName::SaveListenerData,
         OpName::SetSound,
@@ -892,6 +894,70 @@ fn playlist_genre_operations_accept_only_exact_ui_payloads() {
     assert_eq!(
         decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
         IpcError::Bounds
+    );
+}
+
+#[test]
+fn lyrics_offset_operations_accept_only_exact_ui_payloads() {
+    let key = "spotify:0123456789abcdefABCDEF".to_owned();
+    let read = |sender, payload| input(&envelope(sender, "requestLyricsOffset", payload));
+    let write = |payload| input(&envelope("ui", "setLyricsOffset", payload));
+    assert!(matches!(
+        decode(&read("ui", json!({"key": key})), Sender::Ui),
+        Ok((7, Inbound::RequestLyricsOffset(saved_key))) if saved_key == key
+    ));
+    assert!(matches!(
+        decode(&write(json!({"key": key, "ms": -750})), Sender::Ui),
+        Ok((7, Inbound::SetLyricsOffset { key: saved_key, ms: -750 })) if saved_key == key
+    ));
+    // Past the limit is still a whole number: the store limits it.
+    assert!(matches!(
+        decode(&write(json!({"key": key, "ms": 60_000})), Sender::Ui),
+        Ok((7, Inbound::SetLyricsOffset { ms: 60_000, .. }))
+    ));
+    for bad in [
+        json!({"key": key}),
+        json!({"key": key, "ms": 0.5}),
+        json!({"key": key, "ms": 250.0}),
+        json!({"key": key, "ms": "250"}),
+        json!({"key": key, "ms": null}),
+        json!({"key": key, "ms": 3_000_000_000_i64}),
+        json!({"key": key, "ms": 250, "extra": true}),
+        json!({"key": 7, "ms": 250}),
+    ] {
+        assert_eq!(
+            decode(&write(bad.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        decode(&read("ui", json!({})), Sender::Ui).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(
+        decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        decode(
+            &write(json!({"key": "a".repeat(257), "ms": 250})),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        decode(&read("shell", json!({"key": key})), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    let reply = Outbound::LyricsOffset {
+        key: key.clone(),
+        ms: 500,
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&encode(&reply).unwrap()[4..]).unwrap(),
+        json!({"op": "lyricsOffset", "payload": {"key": key, "ms": 500}})
     );
 }
 

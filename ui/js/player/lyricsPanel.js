@@ -1,10 +1,11 @@
 import {motionReduced, whenMotionReduced} from '../motion.js';
 import {wordClock, wordFrames, wordProgress} from '../logic/lyricWords.js';
 import {bezier} from '../shellResize.js';
-import {S, curSong, position} from '../state.js';
+import {S, curSong} from '../state.js';
 import {themeKey} from '../themes.js';
 import {createLetters} from './lyricsLetters.js';
 import {LYRICS_MOTION as M, dotFrames, lineStyle} from './lyricsMotion.js';
+import {lyricsTime} from './lyricsOffset.js';
 
 /* ---------- How synced lyrics move in the Now playing panel ----------
    The numbers and the math are lyricsMotion.js. The lines stay where layout puts them inside the view's own scroll box, so
@@ -192,7 +193,7 @@ export function createPanelMotion({element, visible}) {
     has the furthest to go. */
  function progress() {
   if (first < 0) return {p: 0, t: 0, sung: []};
-  const ms = position(), start = lines[first].atMs, end = lineEnd(lines, last, (curSong() || {}).durationMs);
+  const ms = lyricsTime(), start = lines[first].atMs, end = lineEnd(lines, last, (curSong() || {}).durationMs);
   const p = Math.max(0, Math.min(1, (ms - start) / (end - start || 1)));
   const sung = rows.slice(first, last + 1).map(row => {
    if (!row.words) return {p};
