@@ -52,7 +52,7 @@ export function routeValid(r) {
  if (r.name === 'appleArtist') return typeof r.id === 'string' && APPLE_ID.test(r.id);
  if (r.name === 'scArtist') return !!scUserLink(r.id);
  if (r.name === 'scCollection') return !!scSetLink(r.id);
- if (r.name === 'spotifyArtist' || r.name === 'spotifyAlbum') return isSpotifyId(r.id);
+ if (r.name === 'spotifyArtist' || r.name === 'spotifyAlbum' || r.name === 'spotifyPlaylist') return isSpotifyId(r.id);
  return true;
 }
 export function setRoute(r) { route = r; }

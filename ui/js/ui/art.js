@@ -68,6 +68,9 @@ export function artHtml(src, cls = '', opts = {}) {
  const own = artPath(src && src.art), named = src && src.token ? artPath(tokenArt.get(src.token)) : undefined;
  const art = own && !brokenArt.has(own) ? own : named || own;
  const ok = art && !brokenArt.has(art);
+ // A playlist without a picture of its own shows four of its songs' covers, once four have come (`src.quad`).
+ const quad = !ok && Array.isArray(src?.quad) ? src.quad.map(artPath).filter(path => path && !brokenArt.has(path)) : [];
+ if (quad.length >= 4) return '<span class="art quad ' + cls + '">' + quad.slice(0, 4).map((path, i) => '<img alt="" src="' + esc(path) + '"' + (i === 0 && opts.tint !== false ? ' data-tint-src' : '') + '>').join('') + '</span>';
  // `opts.tint === false`: a picture that takes no part in the page's tint is not sampled (that reads the whole picture).
  const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + '>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The

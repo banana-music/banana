@@ -149,6 +149,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them. Needs an add-on release that reads them.
+- See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle it. Needs an add-on release that reads them.
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist

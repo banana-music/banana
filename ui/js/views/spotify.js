@@ -1,8 +1,10 @@
-import {browseStatus, providerArtistState, providerCollectionState, requestProviderArtist, requestProviderCollection} from '../addons.js';
-import {ARTIST_LINES} from '../logic/appleText.js';
+import {browseStatus, canBrowseTracks, feedCapped, feedHasMore, providerArtistState, providerCollectionState, providerFeedState, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection} from '../addons.js';
+import {ARTIST_LINES, SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {cleanCredits, isSpotifyId, spotifyId, spotifyRef} from '../logic/spotify.js';
 import {fmtTotal, longDate, plural} from '../logic/util.js';
+import {spotifyLibraryAsk} from '../spotifyLikes.js';
+import {noteSpotifyPlaylistCovers, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
 import {Lib, songFromMeta, totalMs} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
@@ -12,7 +14,7 @@ import {TOP_ROWS, followButton, personCover, topRow} from './appleArtist.js';
 import {kindLabel} from './scCollection.js';
 import {ctxs, setTint, shelfCols, trackTable} from './shared.js';
 
-/* ---------- Spotify artist and album pages ----------
+/* ---------- Spotify artist, album and playlist pages ----------
    The same pages as Apple Music's, filled by the Spotify add-on. The artist page has the avatar and its glow, the name,
    Shuffle, Play and Follow, the latest release beside the top songs, and then the releases. The album page is a library
    album's page. Songs play through the add-on, so there are no hearts: Banana keeps no likes for songs only an add-on plays.
@@ -30,6 +32,12 @@ const LINES = {
   title: 'Spotify album', invalid: 'That Spotify album link isn\'t valid.',
   missing: 'Install the Spotify add-on in Settings to open Spotify albums.', off: 'Turn on the Spotify add-on in Settings to open Spotify albums.',
   old: 'Update the Spotify add-on in Settings to open Spotify albums.', notFound: 'Spotify has no page for this album.', failed: 'Couldn\'t load this album from Spotify.'
+ },
+ playlist: {
+  title: 'Spotify playlist', invalid: 'That Spotify playlist link isn\'t valid.',
+  missing: 'Install the Spotify add-on in Settings to open Spotify playlists.', off: 'Turn on the Spotify add-on in Settings to open Spotify playlists.',
+  old: 'Update the Spotify add-on in Settings to open Spotify playlists.', notFound: 'Spotify has no page for this playlist.', failed: 'Couldn\'t load this playlist from Spotify.',
+  library: 'Your Spotify playlists show here once you let Banana show your Spotify library.'
  }
 };
 const SHARED = {
@@ -63,6 +71,8 @@ function load(kind, id) {
  if (entry.state !== 'failed') return {entry};
  const problem = entry.problem;
  if (problem === 'signedOut') return {html: message(kind, problem, settingsButton)};
+ // Banana held a playlist back because the listener has not let it show the Spotify library.
+ if (kind === 'playlist' && problem === 'off' && spotifyLibraryAsk()) return {html: message(kind, 'library', '<button class="btn primary" data-act="showSpotifyLibrary">' + esc(SP.show) + '</button>')};
  const retry = problem === 'notFound' ? '' : '<button class="btn ghost" data-act="spotifyRetry" data-kind="' + kind + '" data-id="' + esc(id) + '">' + esc(ARTIST_LINES.retry) + '</button>';
  return {html: message(kind, problem || 'failed', retry)};
 }
@@ -113,7 +123,8 @@ const coverOf = (entry, id) => ({cover: fallbackCover(id), art: entry.art[0]});
 
 /* The page takes its colour from its picture once that has been read, which is after the page was drawn. */
 export function tintSpotify({name, id}) {
- const artist = name === 'spotifyArtist', entry = isSpotifyId(id) && stateOf(artist ? 'artist' : 'album', id);
+ const artist = name === 'spotifyArtist', kind = artist ? 'artist' : name === 'spotifyPlaylist' ? 'playlist' : 'album';
+ const entry = isSpotifyId(id) && stateOf(kind, id);
  if (!entry || entry.state !== 'done') return;
  if (artist) setTint(coverTint(avatarOf(entry, id)), 'glow');
  else setTint(coverTint(coverOf(entry, id)));
@@ -173,4 +184,71 @@ export function viewSpotifyAlbum(id) {
   '<div class="chips">' + chips + '</div><div class="colacts">' + play + '<span class="spacer"></span>' + more + '</div></div></div>' + table +
   (partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '') +
   (foot ? '<div class="albfoot">' + foot + '</div>' : '');
+}
+
+/* The songs of the pages that came after a click on Show more songs, in order and each once, with their pictures. */
+function feedIds(feed) {
+ const seen = new Set();
+ return feed.pages.flatMap(page => page.tracks.map((track, i) => {
+  if (!track?.identity?.addon) return null;
+  const sid = songFromMeta(track), s = Lib.songs.get(sid);
+  s.artistName = String(track.artist || '');
+  if (page.art[1 + i]) s.art = page.art[1 + i];
+  return seen.has(sid) ? null : (seen.add(sid), sid);
+ })).filter(Boolean);
+}
+/* Four different covers of the first songs, for a playlist without a picture of its own, or null until four have come. */
+function firstCovers(ids) {
+ const paths = [...new Set(ids.map(sid => Lib.songs.get(sid)?.art).filter(Boolean))].slice(0, 4);
+ return paths.length === 4 ? paths : null;
+}
+/* What is said, or offered, under a playlist that holds more songs than its page brought. More are read only when asked for. */
+function playlistFoot(feed, id, shown, total) {
+ const more = '<button class="btn ghost scmore" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(SP.more) + '</button>';
+ const left = total > shown ? '<p class="scmsg">Showing ' + shown + ' of ' + total + ' songs.</p>' : '';
+ if (!feed) return left + more;
+ if (feed.state === 'loading') return '<p class="scmsg" role="status">' + esc(SHARED.loading) + '</p>';
+ if (feed.state === 'failed') return '<p class="scmsg" role="status">Couldn\'t load more songs. <button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button></p>';
+ if (feedHasMore(feed)) return left + more;
+ if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' songs.</p>';
+ if (feed.partial) return '<p class="scmsg" role="status">' + esc(SP.partial) + '</p>';
+ return '';
+}
+
+/* A playlist of the signed-in account, own or followed, opened from the sidebar. It comes with its first 50 songs. A longer one
+   offers Show more songs, which reads the songs a page at a time (`artistTracks`): that list starts at the first song again, so
+   the page after it is asked for at once. The owner is named unless it is the account itself. Songs play through the add-on, so
+   there are no hearts. */
+export function viewSpotifyPlaylist(id) {
+ const {entry, html: instead} = load('playlist', id);
+ if (!entry) return instead;
+ const col = entry.collection, title = String(col.title || ''), owner = String(col.artist || ''), ref = spotifyRef('playlist', id);
+ const held = songsOf(entry);
+ const total = Math.max(held.length, Number.isSafeInteger(col.trackCount) ? col.trackCount : 0);
+ const paged = canBrowseTracks('spotify') && total > held.length;
+ let feed = paged ? providerFeedState('spotify', ref) : null;
+ if (feed && feed.state === 'ready' && feed.pages.length === 1 && feedHasMore(feed) && !feed.chained) {
+  feed.chained = true;
+  feed = requestProviderArtistTracks('spotify', ref) || feed;
+ }
+ const fed = feed ? feedIds(feed) : [];
+ const ids = fed.length > held.length ? fed : held;
+ const quad = entry.art[0] ? null : firstCovers(ids);
+ if (quad) noteSpotifyPlaylistCovers(id, quad);
+ const cover = {...coverOf(entry, id), quad};
+ setTint(coverTint(cover));
+ const ctx = {key: 'spotifyPlaylist:' + id, ids, src: {kind: 'spotifyPlaylist', id, title}};
+ ctxs.set(ctx.key, ctx);
+ const account = spotifyPlaylistsAddon()?.account?.display;
+ const byline = owner && owner !== account ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';
+ const chips = [total ? plural(total, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
+ const play = ids.length
+  ? '<button class="btn primary" data-act="playCtx" data-ctx="' + ctx.key + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctx.key + '">' + icon('shuffle') + 'Shuffle</button>'
+  : '';
+ const table = ids.length ? trackTable(ids, ctx, {covers: true, likes: false, label: title + ' songs', counted: true}) : '<div class="empty"><p role="status">Spotify lists no songs you can play here.</p></div>';
+ const partial = total > ids.length;
+ const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, total) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '';
+ const length = ids.length && !partial ? '<div class="albfoot">' + esc(fmtTotal(totalMs(ids))) + '</div>' : '';
+ return '<div class="colhead"><span class="scart" data-scart="0">' + artHtml(cover, 'cover') + '</span><div class="info"><div class="kind">' + esc(kindLabel('playlist')) + '</div><h1>' + esc(title) + '</h1>' + byline +
+  '<div class="chips">' + chips + '</div><div class="colacts">' + play + '</div></div></div>' + table + foot + length;
 }

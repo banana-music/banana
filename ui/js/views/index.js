@@ -21,7 +21,7 @@ import {appendLibrarySongs, viewLibrary, viewLiked} from './library.js';
 import {viewPlaylist} from './playlist.js';
 import {tintScArtist, viewScArtist} from './scArtist.js';
 import {tintScCollection, viewScCollection} from './scCollection.js';
-import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist} from './spotify.js';
+import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist, viewSpotifyPlaylist} from './spotify.js';
 import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
 import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
 import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
@@ -100,6 +100,7 @@ export function renderView(opts = {}) {
   case 'scCollection': html = viewScCollection(route.id); break;
   case 'spotifyArtist': html = viewSpotifyArtist(route.id); break;
   case 'spotifyAlbum': html = viewSpotifyAlbum(route.id); break;
+  case 'spotifyPlaylist': html = viewSpotifyPlaylist(route.id); break;
   case 'search': if (allowsApple() && !opts.typing && !viewOn('search')) ensureAppleSearch(route.q, !opts.keepFocus);
    if (!opts.keepFocus) {
     $('#q').value = route.q || '';
@@ -168,7 +169,7 @@ function sampled(img) {
  else if (route.name === 'appleList') tintAppleList(route);
  else if (route.name === 'scArtist') tintScArtist(route.id);
  else if (route.name === 'scCollection') tintScCollection(route.id);
- else if (route.name === 'spotifyArtist' || route.name === 'spotifyAlbum') tintSpotify(route);
+ else if (route.name === 'spotifyArtist' || route.name === 'spotifyAlbum' || route.name === 'spotifyPlaylist') tintSpotify(route);
  else if (route.name === 'search') applySearchTopGlow($('#view'));
 }
 export function watchCover(img) {
