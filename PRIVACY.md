@@ -38,7 +38,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, which of them Autoplay or related songs added, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window and Apple Music, with times and fixed event words for the steps of a start, slow responses, window rebuilds, WebView2 failures and failed Apple Music requests, and for failed GitHub requests (the kind of failure or the status number, and whether a proxy is set). For an Apple Music song that did not play it also keeps Apple's short reason code, not the song. Banana does not upload it. |
 | `Soloist\` | Only if you set up [Spotify Soloist](#spotify-soloist): a copy of the program you downloaded, the key and pairing that Soloist saves, its cache, and Banana's few settings for it. |
-| `themes\` | Color themes you put there yourself. Banana reads them and does not change them. |
+| `themes\` | Color themes you put there yourself or install from the [theme gallery](#theme-gallery). Banana changes or removes only a theme that it installed from the gallery and that you have not edited, and only when you ask. |
 | `soloist-remove-pending` | An empty file, there from an uninstall of the Spotify add-on until Soloist is deleted. |
 | `spotify-refused.json` | Written once a Spotify song has played through the add-on, or once Spotify refuses one. It holds whether a song has played, a short code for each of the last refused songs (up to three, to tell them apart; not their names or Spotify IDs), and whether Spotify refuses the account. A song that plays through the add-on clears the refusal. Banana uses it to decide when to offer Soloist. No account name. Disconnecting Spotify deletes it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
@@ -135,7 +135,7 @@ If you choose an output device other than the Windows default, WebView2 only let
 
 ### GitHub
 
-Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog.
+Banana contacts GitHub to see whether a newer Banana is out, and for the optional add-ons listed in its catalog. The [theme gallery](#theme-gallery) will use it too, once it is switched on.
 
 **Newer versions of Banana.** While **Check for updates automatically** in Settings under System is on, which it is by default, Banana asks GitHub for the newest release of `banana-music/banana` once each time it starts, then about once a day while it stays open, and again about an hour after a check that got no answer. **Check now** asks again when you press it, also while the switch is off. The request does not include your version: Banana compares on your PC. It reads only the version number from the answer and does not save the result. If it is newer than yours, a notice offers to open that release page in your browser. Banana does not download or run anything. To stop these automatic checks, turn the switch off. A check that was already sent when you turn it off still finishes.
 
@@ -145,6 +145,10 @@ Banana contacts GitHub to see whether a newer Banana is out, and for the optiona
 - Banana checks each installed add-on folder whose id matches its catalog, such as `soundcloud-web` or `spotify-librespot`. This includes a matching folder even if the add-on is turned off or was copied in by hand. While **Check for updates automatically** in Settings under System is on, it checks once each time it starts, then about once a day while it stays open, and when you open Settings on Accounts or Audio quality if the last check is at least an hour old. A check that got no answer is tried again about an hour later. Turn the switch off to stop these automatic checks. **Check for update** under Settings > Accounts runs the same check when you press it, also while the switch is off. Each check reads the newest release and its signed file list. If the newest version is newer than the installed one, Banana downloads that release's manifest file, then validates and parses it against the list to see whether this Banana can read it. It does not download the add-on files, install anything or start anything from this check.
 
 Banana asks `github.com` release pages, not GitHub's API. Like its other requests, these go through the proxy set in Windows or in `HTTPS_PROXY` when there is one, and that proxy then sees which host Banana contacts. Banana sends these requests with the user agent `Banana`, without a GitHub account token and without information about your library. GitHub receives normal request details such as your IP address, the time and the requested address. With no installed add-on folder matching a catalog id, Banana makes no add-on update request.
+
+### Theme gallery
+
+The theme gallery is not switched on yet. Once it is, pressing **Browse** under Settings, Appearance asks GitHub for the newest release of the `banana-music/banana-themes` repository and downloads its list of themes. Nothing is asked for before you press it, there is no check at startup or on a timer, and a theme changes only when you press **Install**, **Update** or **Remove**. Installing uses the list that was already downloaded. GitHub receives the request like any other download, with your IP address. Banana sends only the word `Banana` about itself, through your PC's proxy when one is set.
 
 ### Add-ons you choose to install
 

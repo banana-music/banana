@@ -32,6 +32,7 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::start_watch::{LATE_MESSAGE, StartLog, StartWatch};
     use banana_desktop::{
+        addons::install::{GitHub, Releases},
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
@@ -54,6 +55,7 @@ mod desktop {
         spotify_signin,
         startup::WindowsStartup,
         taskbar::{self, TaskbarControls},
+        theme_gallery,
         themes::{self, InstalledThemes},
         tray::Tray,
         update_check,
@@ -717,6 +719,22 @@ mod desktop {
     }
 
     /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
+    /// Where the theme gallery's list comes from, or `None` while the gallery is off. A test build can point it at a
+    /// stand-in server on this PC with `BANANA_TEST_THEME_GALLERY=http://127.0.0.1:<port>`.
+    fn gallery_source(diag: &DiagLog) -> Option<Arc<dyn Releases>> {
+        #[cfg(feature = "cdp-test")]
+        if let Some(stand_in) = std::env::var("BANANA_TEST_THEME_GALLERY")
+            .ok()
+            .and_then(|base| theme_gallery::StandIn::new(&base))
+        {
+            return Some(Arc::new(stand_in));
+        }
+        theme_gallery::PUBLIC.then(|| {
+            let github = GitHub::with_timeout(Duration::from_secs(30)).logging_to(diag.clone());
+            Arc::new(github) as Arc<dyn Releases>
+        })
+    }
+
     fn open_soundcloud(
         id: u32,
         target: &EventLoopWindowTarget<UserEvent>,
@@ -985,6 +1003,13 @@ mod desktop {
                 .logging_to(diag.clone()),
         ));
 
+        // The theme gallery, while it is switched on. It asks for nothing until the listener opens it.
+        let gallery = gallery_source(&diag);
+        let gallery_on = gallery.is_some();
+        if let Some(releases) = gallery {
+            let _ = core.enable_theme_gallery(releases);
+        }
+
         // Sent before the page exists, so its first document finds the file ready.
         let (listener, listener_start) = ListenerData::open(&app_dir);
         if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
@@ -1058,7 +1083,7 @@ mod desktop {
             proxy,
             art: Arc::new(art),
             saved,
-            themes: InstalledThemes::new(&themes::read(&app_dir)),
+            themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
             frame: Frame::Dark,
             modes: WindowModes::new(&app_dir),
         };
