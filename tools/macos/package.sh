@@ -70,6 +70,9 @@ if [ -z "$binary" ]; then
   rm -f "$binary"
   unset CARGO_BUILD_TARGET
   export MACOSX_DEPLOYMENT_TARGET="$minimum"
+  # Rust 1.97.1 also strips the parts that run inside the compiler. For a recent macOS its tool writes them misaligned, and macOS 27
+  # refuses to load those (llvm/llvm-project#203680). This leaves only them unstripped, not Banana.
+  export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none
   # Error messages in the program name its source files. These flags keep this Mac's folders out of them. CPPFLAGS is for the
   # C libraries, which all come from Cargo's folder.
   crates=${CARGO_HOME:-$HOME/.cargo}

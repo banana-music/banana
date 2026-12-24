@@ -114,7 +114,7 @@ if (process.platform === 'darwin') {
     fs.mkdirSync(path.dirname(library));
     // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus.
     fs.writeFileSync(path.join(bin, 'cargo'), `#!/bin/sh
-printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" >'${dir}/asked'
+printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >'${dir}/asked'
 mkdir -p '${target}/release'
 cc $CPPFLAGS -o '${target}/release/banana' '${library}'
 `, { mode: 0o755 });
@@ -126,10 +126,12 @@ cc $CPPFLAGS -o '${target}/release/banana' '${library}'
     const built = build('__FILE__');
     assert.equal(built.status, 0, built.stderr);
     assert.ok(fs.readFileSync(path.join(out, 'Banana.app/Contents/MacOS/Banana')).includes('/cargo/library.c'));
-    const [command, flags] = fs.readFileSync(path.join(dir, 'asked'), 'utf8').split('\n');
+    const [command, flags, strip] = fs.readFileSync(path.join(dir, 'asked'), 'utf8').split('\n');
     assert.equal(command, `build -p banana-desktop --release --locked --bin banana --target-dir ${target}`);
     assert.deepEqual(flags.split('\x1f'), [[path.dirname(library), '/cargo'], [fs.realpathSync(root), '/banana'], [target, '/banana/target']]
       .map(([from, to]) => `--remap-path-prefix=${from}=${to}`));
+    // Without this, macOS 27 refuses to load parts of the compiler, and the real build stops.
+    assert.equal(strip, 'none');
 
     fs.rmSync(out, { recursive: true });
     const leaking = build(`"${dir}/main.rs"`);
