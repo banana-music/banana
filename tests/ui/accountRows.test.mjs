@@ -543,7 +543,7 @@ test('the manual update check shows only when the host offers it', () => {
  assert.match(html, /<button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update<\/button>/);
  assert.equal(checkAddonUpdates(), true);
  assert.deepEqual(sentOps(), [['checkAddonUpdates', undefined]]);
- assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" disabled>Checking\.\.\.<\/button>/);
+ assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" aria-disabled="true">Checking\.\.\.<\/button>/);
  // The flag goes away with the next list that does not carry it.
  assert.doesNotMatch(show(addons), /Check for update/);
 });
@@ -650,6 +650,68 @@ test('focus follows the row: installing holds it on the row, then it returns to 
   assert.deepEqual(focused, ['row', 'more', 'keep', 'more']);
  } finally {
   globalThis.document.querySelector = prevQs;
+  resetAddons();
+ }
+});
+
+test('the check button and a waiting row keep the keyboard where it was', () => {
+ resetAddons();
+ const prevQs = globalThis.document.querySelector;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open, prevHtml = dlg.innerHTML, prevDlgQs = dlg.querySelector;
+ const prevActive = Object.getOwnPropertyDescriptor(globalThis.document, 'activeElement');
+ const setActive = el => Object.defineProperty(globalThis.document, 'activeElement', {value: el, configurable: true});
+ const focused = [];
+ let shown = [];
+ const body = {};
+ const focusable = dataset => ({dataset, closest: sel => (sel === '#settings .sbody' ? body : null)});
+ try {
+  openSettingsAt('accounts');
+  dlg.open = true;
+  dlg.querySelector = () => ({scrollTop: 0});
+  globalThis.document.querySelector = sel => {
+   if (sel === '#setPanel') return {focus: () => focused.push('panel')};
+   if (sel === '#settings .sbody [data-act="checkAddonUpdates"]') return {disabled: /checkAddonUpdates"[^>]* disabled/.test(dlg.innerHTML), focus: () => focused.push('check')};
+   if (sel === '#settings .sbody [data-addon-row="soundcloud-web"]') return {focus: () => focused.push('row')};
+   const act = /data-act="(\w+)"\]\[data-addon="soundcloud-web"/.exec(sel)?.[1];
+   if (act) return shown.includes(act) ? {disabled: false, focus: () => focused.push(act)} : null;
+   return prevQs.call(globalThis.document, sel);
+  };
+  onAddons({addons: [soundcloud()], can_check_updates: true});
+  // A check: the pressed button waits, keeps the focus and does not start a second check.
+  setActive(focusable({act: 'checkAddonUpdates'}));
+  focused.length = 0;
+  env.take();
+  onAddons({addons: [soundcloud()], can_check_updates: true, checking_updates: true});
+  assert.equal(checkAddonUpdates(), false);
+  assert.deepEqual(sentOps(), []);
+  onAddons({addons: [soundcloud({notice: 'upToDate'})], can_check_updates: true});
+  assert.deepEqual(focused, ['check', 'check']);
+
+  // Settings drawn again for another reason leaves the focus on the row.
+  setActive(focusable({addonRow: SC}));
+  focused.length = 0;
+  onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, folders: []}});
+  assert.ok(!focused.includes('panel'), focused.join());
+
+  // Turn on: the row holds the focus while the add-on starts, then Connect gets it, not More.
+  onAddons({addons: [soundcloud({state: 'off', capabilities: ['search', 'account', 'play']})]});
+  setActive(focusable({act: 'turnOnAddon', addon: SC}));
+  shown = ['addonMore'];
+  focused.length = 0;
+  onAddons({addons: [soundcloud({state: 'starting', capabilities: ['search', 'account', 'play']})]});
+  assert.equal(focused.at(-1), 'row');
+  setActive(focusable({addonRow: SC}));
+  shown = ['addonSignIn', 'addonMore'];
+  onAddons({addons: [soundcloud({capabilities: ['search', 'account', 'play'], account: {state: 'signedOut'}})]});
+  assert.equal(focused.at(-1), 'addonSignIn');
+ } finally {
+  if (prevActive) Object.defineProperty(globalThis.document, 'activeElement', prevActive);
+  else delete globalThis.document.activeElement;
+  globalThis.document.querySelector = prevQs;
+  dlg.querySelector = prevDlgQs;
+  dlg.open = wasOpen;
+  dlg.innerHTML = prevHtml;
   resetAddons();
  }
 });
