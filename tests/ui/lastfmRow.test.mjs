@@ -37,7 +37,7 @@ test('the row is a tile, the name, one line and a switch, like Discord\'s, with 
  resetAddons();
  show(lastfm({state: 'available'}));
  assert.match(row(), /^<div class="igservice" data-addon-row="lastfm" tabindex="-1"><span class="igtile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="igname"><span class="igtitle">Last\.fm<\/span><span class="igsub" role="status">/);
- assert.match(line(), /^Sends the (Apple Music and )?Spotify songs you play, and shows the one playing now\.$/);
+ assert.match(line(), /^Sends your (Apple Music and )?Spotify songs, and the one playing now\.$/);
  assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm">$/);
  assert.doesNotMatch(page(), /acctrow|Not installed|>Install</, 'no add-on row of its own');
  assert.match(page(), /<p class="ighelp igcredit"><a href="https:\/\/www\.last\.fm\/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last\.fm<\/a><\/p>/);
@@ -167,7 +167,7 @@ test('a slow Last.fm keeps the row opening until an answer, and the page still o
  sent();
  t.mock.timers.tick(31000);
  assert.match(sw(), /aria-checked="false"/);
- assert.match(line(), /^Sends the (Apple Music and )?Spotify songs you play, and shows the one playing now\.$/);
+ assert.match(line(), /^Sends your (Apple Music and )?Spotify songs, and the one playing now\.$/);
 });
 
 test('a sign-in that did not work says only that, never the update check\'s answer beside it', () => {

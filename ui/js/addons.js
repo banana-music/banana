@@ -778,7 +778,7 @@ const LASTFM_PENDING_MS = 120000;
 const LASTFM_ASK_MS = 30000;
 let lastfmPending = null;
 // While it is on, the song playing now shows on Last.fm too.
-const lastfmSends = () => 'Sends the ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs you play, and shows the one playing now.';
+const lastfmSends = () => 'Sends your ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs, and the one playing now.';
 
 // What the row shows now: the switch (on, disabled, busy), its one line, whether it offers the page again, and the menu.
 export function lastfmView() {

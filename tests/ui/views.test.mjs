@@ -224,7 +224,7 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
  press('discordCover');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
  // Last.fm keeps Discord's row shape; without its add-on it says what it sends.
- assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends the [^<]*Spotify songs you play, and shows the one playing now\./);
+ assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends your [^<]*Spotify songs, and the one playing now\./);
  assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
 });
 
