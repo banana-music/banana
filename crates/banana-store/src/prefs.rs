@@ -204,27 +204,38 @@ pub enum PrefsWarning {
     ResetToDefaults,
 }
 
+/// The defaults, except that a switch the file still says is off stays off: these two send something to another service,
+/// so one value that does not read must not turn them back on.
+fn reset(bytes: &[u8]) -> (Preferences, Option<PrefsWarning>) {
+    let mut prefs = Preferences::default();
+    if let Ok(saved) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        prefs.online_lyrics = saved["onlineLyrics"] != false;
+        prefs.auto_update = saved["autoUpdate"] != false;
+    }
+    (prefs, Some(PrefsWarning::ResetToDefaults))
+}
+
 /// Unknown fields are ignored on load and dropped on save. Oversize or invalid
-/// files load defaults and return the warning. Values are clamped.
+/// files load defaults (see [`reset`]) and return the warning. Values are clamped.
 pub fn load_prefs(b: &dyn PrefsBackend) -> (Preferences, Option<PrefsWarning>) {
     let defaults = Preferences::default();
     match b.read() {
         Ok(None) => (defaults, None),
         Ok(Some(bytes)) => {
             if bytes.len() > MAX_PREFS_BYTES {
-                return (defaults, Some(PrefsWarning::ResetToDefaults));
+                return reset(&bytes);
             }
             match serde_json::from_slice::<Preferences>(&bytes) {
                 Ok(mut prefs) => {
                     if prefs.schema != defaults.schema {
-                        return (defaults, Some(PrefsWarning::ResetToDefaults));
+                        return reset(&bytes);
                     }
                     prefs.volume = prefs.volume.min(100);
                     prefs.sound = prefs.sound.sanitized();
                     prefs.normalize_playlist_genres();
                     (prefs, None)
                 }
-                Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),
+                Err(_) => reset(&bytes),
             }
         }
         Err(_) => (defaults, Some(PrefsWarning::ResetToDefaults)),

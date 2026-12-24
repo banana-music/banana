@@ -121,6 +121,26 @@ fn online_lyrics_are_on_unless_the_file_says_off() {
 }
 
 #[test]
+fn a_reset_keeps_online_lyrics_and_the_update_check_off() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend)
+    };
+    // A value this build does not know, and a file from a later schema.
+    for bytes in [
+        br#"{"schema":1,"librarySync":"later","onlineLyrics":false,"autoUpdate":false}"#.as_slice(),
+        br#"{"schema":2,"onlineLyrics":false,"autoUpdate":false}"#,
+    ] {
+        let (prefs, warning) = load(bytes);
+        assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+        assert!(!prefs.online_lyrics && !prefs.auto_update);
+    }
+    let (prefs, _) = load(b"not json");
+    assert!(prefs.online_lyrics && prefs.auto_update);
+}
+
+#[test]
 fn an_older_file_keeps_its_discord_switch_and_gets_the_cards_defaults() {
     let load = |bytes: &[u8]| {
         let mut backend = MemoryPrefsBackend::default();
