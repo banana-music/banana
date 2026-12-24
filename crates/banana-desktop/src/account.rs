@@ -6,6 +6,7 @@
 //! [`AccountMsg::Net`]. The device key lives only in Windows Credential Manager and in the request header to the site:
 //! never in the page, a log, a file or an add-on's environment.
 
+mod friends;
 mod net;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
 use banana_audio::PathResolver as _;
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_host::{ListenEvent, ListenId, ListenSong, Router, Sources};
+use friends::{Friends, Note, Op};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -59,6 +61,12 @@ const INCOMING_PER_STATUS: usize = 100;
 const PAGES_IN_A_ROW: u8 = 5;
 /// The most site songs whose Banana key is remembered.
 const MAX_SITE_KEYS: usize = 20_000;
+/// The current song goes to the site once this much of it was heard, so a quick skip sends nothing.
+const NOW_AFTER_MS: u64 = 10_000;
+/// It is renewed this often while it plays. The site forgets it 3 minutes after the last time.
+const NOW_EVERY: Duration = Duration::from_secs(60);
+/// Requests hidden with "Not now" that are remembered.
+const MAX_HIDDEN: usize = 200;
 
 /// The Banana website. A build may name another with `BANANA_ACCOUNT_SITE` (https only), and this is the only place
 /// the address is written.
@@ -145,6 +153,15 @@ pub enum PageRequest {
     Applied(Vec<String>),
     /// The PC's offset from UTC in minutes, from the page's clock.
     Tz(i16),
+    /// The Friends view shows (and the window is visible), or not.
+    Friends(bool),
+    /// A friend request to what the listener typed. The host checks it.
+    FriendAdd(String),
+    FriendRemove(String),
+    /// "Not now" on a request: hidden in the app, still on the site.
+    FriendHide(String),
+    /// The site in the browser: a person's page, or the friends page without one.
+    Open(Option<String>),
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -204,6 +221,10 @@ struct Payload {
     ids: Option<Vec<String>>,
     #[serde(default)]
     minutes: Option<i16>,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
 }
 
 /// The page's account frame in `body`, if it is one.
@@ -221,8 +242,35 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         changes,
         ids,
         minutes,
+        handle,
+        id,
     } = envelope.payload;
     let changes = changes.filter(|c| c.len() <= MAX_PAGE_CHANGES);
+    // Friends' requests carry only a handle or a request id, and nothing else.
+    if changes.is_none() && ids.is_none() && minutes.is_none() {
+        let request = match (what.as_str(), on, handle, id) {
+            ("friends", Some(on), None, None) => Some(PageRequest::Friends(on)),
+            ("friendAdd", None, Some(text), None) if text.len() <= 64 => {
+                Some(PageRequest::FriendAdd(text))
+            }
+            ("friendRemove", None, Some(handle), None) if friends::exact_handle(&handle) => {
+                Some(PageRequest::FriendRemove(handle))
+            }
+            ("friendHide", None, None, Some(id)) if friends::request_id(&id) => {
+                Some(PageRequest::FriendHide(id))
+            }
+            ("open", None, handle, None) if handle.as_deref().is_none_or(friends::exact_handle) => {
+                Some(PageRequest::Open(handle))
+            }
+            (_, _, None, None) => None,
+            _ => return None,
+        };
+        if request.is_some() {
+            return request;
+        }
+    } else if handle.is_some() || id.is_some() {
+        return None;
+    }
     match (what.as_str(), on, changes, ids, minutes) {
         ("status", None, None, None, None) => Some(PageRequest::Status),
         ("signIn", None, None, None, None) => Some(PageRequest::SignIn),
@@ -285,6 +333,8 @@ struct Saved {
     /// Banana's own name for each song the site named back.
     site_keys: BTreeMap<String, String>,
     incoming: Vec<Incoming>,
+    /// Friend requests hidden with "Not now", by the site's id.
+    hidden_requests: Vec<String>,
 }
 
 /// The kinds of call, so an answer finds its way.
@@ -298,6 +348,15 @@ pub enum Kind {
     Plays,
     LikesUp,
     LikesDown,
+    /// `PUT /me/now`: the song playing now.
+    NowPut,
+    /// `DELETE /me/now`.
+    NowClear,
+    FriendsNow,
+    FriendsAll,
+    FriendRequests,
+    FriendAdd,
+    FriendRemove,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -338,9 +397,17 @@ struct Status<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     connect_url: Option<&'a str>,
     likes_in: &'a [Incoming],
+    /// Only while signed in with Sync on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    friends: Option<friends::Status<'a>>,
     /// Test builds only: the play followed now and how much of it was heard, for the running-copy checks.
     #[serde(skip_serializing_if = "Option::is_none")]
     test_heard: Option<(bool, bool, u64)>,
+    /// Test builds only: whether the site has the song playing now, and the last site page asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_now: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    test_opened: Option<&'a str>,
 }
 
 /// One time through the current song, while it is followed.
@@ -349,6 +416,10 @@ struct Following {
     listen_play: u32,
     play: Play,
     heard: u64,
+    /// What the site may hear of it as the song playing now, and when it started.
+    song: Song,
+    started_ms: u64,
+    playing: bool,
 }
 
 pub struct Account {
@@ -386,6 +457,16 @@ pub struct Account {
     dirty: bool,
     last_save: Option<Instant>,
     shown: Option<String>,
+    friends: Friends,
+    /// The site's "Show what you are listening to now" isn't "No one". Unknown until the state says so.
+    share_now: bool,
+    /// The play whose song the site has as playing now.
+    now_shared: Option<u32>,
+    next_now: Option<Instant>,
+    /// The site refused the current song (409): none is sent until the next state answer.
+    now_refused: bool,
+    /// Test builds against a server on this PC open no browser: the address the page asked for.
+    opened: Option<String>,
 }
 
 impl std::fmt::Debug for Account {
@@ -482,6 +563,7 @@ impl Account {
             account.next_likes_down = Some(now);
             account.next_plays = Some(now);
             account.next_likes_up = Some(now);
+            account.friends.next_requests = Some(now);
         }
         account
     }
@@ -524,6 +606,12 @@ impl Account {
             dirty: false,
             last_save: None,
             shown: None,
+            friends: Friends::default(),
+            share_now: false,
+            now_shared: None,
+            next_now: None,
+            now_refused: false,
+            opened: None,
         }
     }
 
@@ -582,6 +670,18 @@ impl Account {
     /// Plays are counted and sent only while signed in, with Sync on and history not paused on the site.
     fn counting(&self) -> bool {
         self.signed_in() && self.saved.sync && !self.history_paused
+    }
+
+    /// The song the site may show friends as playing now: while counting, when the site's setting allows it, playing,
+    /// and heard for 10 seconds.
+    fn now_song(&self) -> Option<&Following> {
+        let following = self.following.as_ref()?;
+        (self.counting()
+            && self.share_now
+            && !self.now_refused
+            && following.playing
+            && following.heard >= NOW_AFTER_MS)
+            .then_some(following)
     }
 
     pub fn handle(&mut self, message: AccountMsg, router: &mut Router) {
@@ -644,6 +744,50 @@ impl Account {
                 self.saved.incoming.retain(|i| !ids.contains(&i.song_id));
                 self.dirty = true;
             }
+            PageRequest::Friends(on) => self.friends.set_open(on, now),
+            PageRequest::FriendAdd(text) if self.signed_in() && self.saved.sync => {
+                match friends::handle(&text) {
+                    None => self.friends.tell(Note::NoOne, None),
+                    Some(_) if self.friends.ops.len() >= friends::MAX_OPS => {
+                        self.friends.tell(Note::SlowDown, None);
+                    }
+                    Some(handle) => self.friends.ops.push_back(Op::Add(handle)),
+                }
+            }
+            PageRequest::FriendRemove(handle) if self.signed_in() && self.saved.sync => {
+                if self.friends.ops.len() < friends::MAX_OPS {
+                    self.friends.ops.push_back(Op::Remove(handle));
+                } else {
+                    self.friends.tell(Note::SlowDown, None);
+                }
+            }
+            PageRequest::FriendAdd(_) | PageRequest::FriendRemove(_) => {}
+            PageRequest::FriendHide(id) if self.signed_in() => {
+                let hidden = &mut self.saved.hidden_requests;
+                if !hidden.contains(&id) {
+                    if hidden.len() >= MAX_HIDDEN {
+                        hidden.remove(0);
+                    }
+                    hidden.push(id);
+                    self.dirty = true;
+                }
+            }
+            PageRequest::FriendHide(_) => {}
+            PageRequest::Open(handle) if self.signed_in() => {
+                let Some(site) = &self.site else {
+                    return;
+                };
+                let url = match handle {
+                    Some(handle) => format!("{}/u/{handle}", site.base),
+                    None => format!("{}/friends", site.base),
+                };
+                if site.local {
+                    self.opened = Some(url);
+                } else {
+                    let _ = banana_win32::open_https_url(&url);
+                }
+            }
+            PageRequest::Open(_) => {}
         }
     }
 
@@ -709,6 +853,12 @@ impl Account {
         self.next_likes_up = None;
         self.next_likes_down = None;
         self.next_state = None;
+        // Revoking the key clears the song playing now on the site.
+        self.friends = Friends::default();
+        self.share_now = false;
+        self.now_shared = None;
+        self.next_now = None;
+        self.now_refused = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
         self.history_paused = false;
@@ -801,6 +951,7 @@ impl Account {
                 self.sync_told = false;
                 self.next_state = Some(now);
                 self.next_likes_down = Some(now);
+                self.friends.next_requests = Some(now);
                 self.dirty = true;
             }
             Done::SignInFailed { attempt } => {
@@ -811,9 +962,14 @@ impl Account {
                     self.problem = Some(Problem::SignInFailed);
                 }
             }
-            Done::Answer { kind, status, body } => {
+            Done::Answer {
+                kind,
+                status,
+                body,
+                etag,
+            } => {
                 self.busy = None;
-                self.answer(kind, status, &body, router, now);
+                self.answer(kind, status, &body, etag, router, now);
             }
         }
     }
@@ -825,7 +981,15 @@ impl Account {
         self.problem = Some(Problem::Offline);
     }
 
-    fn answer(&mut self, kind: Kind, status: u16, body: &str, router: &mut Router, now: Instant) {
+    fn answer(
+        &mut self,
+        kind: Kind,
+        status: u16,
+        body: &str,
+        etag: Option<String>,
+        router: &mut Router,
+        now: Instant,
+    ) {
         if kind == Kind::Revoke {
             // Done, or the site no longer knows the key: either way it's over.
             if matches!(status, 200..=299 | 401) {
@@ -847,6 +1011,22 @@ impl Account {
         }
         if !self.signed_in() {
             return;
+        }
+        if !matches!(status, 401 | 426)
+            && matches!(
+                kind,
+                Kind::NowPut
+                    | Kind::NowClear
+                    | Kind::FriendsNow
+                    | Kind::FriendsAll
+                    | Kind::FriendRequests
+                    | Kind::FriendAdd
+                    | Kind::FriendRemove
+            )
+        {
+            // These never wait for a retry: a song or a list shown late would be wrong, and a friend change is the
+            // listener's to try again.
+            return self.friend_answer(kind, status, body, etag, now);
         }
         match status {
             200..=299 => {}
@@ -908,11 +1088,27 @@ impl Account {
             self.set_history_paused(paused);
         }
         match kind {
-            Kind::Revoke | Kind::Discard => {}
+            Kind::Revoke
+            | Kind::Discard
+            | Kind::NowPut
+            | Kind::NowClear
+            | Kind::FriendsNow
+            | Kind::FriendsAll
+            | Kind::FriendRequests
+            | Kind::FriendAdd
+            | Kind::FriendRemove => {}
             Kind::State | Kind::SetSync => {
                 if kind == Kind::SetSync {
                     self.sync_told = true;
                 }
+                // Only "everyone" and "friends" let the song playing now go; anything else, or none, keeps it here.
+                self.share_now = matches!(
+                    value
+                        .get("listeningNow")
+                        .and_then(serde_json::Value::as_str),
+                    Some("everyone" | "friends")
+                );
+                self.now_refused = false;
                 if let Some(handle) = value.get("handle").and_then(serde_json::Value::as_str) {
                     self.saved.handle = handle.chars().take(40).collect();
                 }
@@ -983,6 +1179,87 @@ impl Account {
                 self.dirty = true;
             }
             Kind::LikesDown => self.likes_down(&value, now),
+        }
+    }
+
+    /// Answers to the song playing now and to Friends.
+    fn friend_answer(
+        &mut self,
+        kind: Kind,
+        status: u16,
+        body: &str,
+        etag: Option<String>,
+        now: Instant,
+    ) {
+        let ok = (200..=299).contains(&status);
+        let value = || serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+        let friends = &mut self.friends;
+        match kind {
+            Kind::NowPut if status == 409 => {
+                // "Pause history" or "No one" on the site, or Sync off there: it hears no song until the state changes.
+                self.now_refused = true;
+                self.now_shared = None;
+                self.next_now = None;
+            }
+            Kind::FriendsNow => {
+                if status == 200 {
+                    friends.list = friends::parse_now(&value());
+                    friends.etag = etag;
+                    friends.loaded = true;
+                } else if status == 304 {
+                    friends.loaded = true;
+                }
+                let wait = if status == 429 {
+                    2 * friends::LIST_EVERY
+                } else {
+                    friends::LIST_EVERY
+                };
+                friends.next_list = friends.open.then_some(now + wait);
+            }
+            Kind::FriendsAll => {
+                if status == 200 {
+                    friends.take_all(&value());
+                }
+                friends.next_all = friends.open.then_some(now + friends::OPEN_EVERY);
+            }
+            Kind::FriendRequests => {
+                if status == 200 {
+                    friends.incoming = friends::parse_requests(&value());
+                    if friends.incoming.len() < friends::MAX_REQUESTS {
+                        // A hidden request that the site no longer has is forgotten.
+                        let incoming = &friends.incoming;
+                        self.saved
+                            .hidden_requests
+                            .retain(|id| incoming.iter().any(|r| &r.id == id));
+                        self.dirty = true;
+                    }
+                }
+                friends.next_requests = Some(
+                    now + if friends.open {
+                        friends::OPEN_EVERY
+                    } else {
+                        STATE_EVERY
+                    },
+                );
+            }
+            Kind::FriendAdd | Kind::FriendRemove => {
+                let op = friends.ops.pop_front();
+                match (op, ok) {
+                    (Some(Op::Add(_)), true) => friends.tell(Note::Sent, None),
+                    (Some(Op::Remove(handle)), true) => {
+                        friends.list.retain(|f| f.handle != handle);
+                        if let Some(known) = &mut friends.known {
+                            known.remove(&handle);
+                        }
+                        friends.count = friends.count.map(|n| n.saturating_sub(1));
+                        friends.etag = None;
+                        friends.next_all = friends.open.then_some(now);
+                    }
+                    (_, true) => {}
+                    (_, false) => friends.tell(friends::note_for(status, body), None),
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1091,11 +1368,27 @@ impl Account {
         if !self.signed_in() {
             return None;
         }
-        if !self.sync_told {
+        let want = self.now_song().map(|f| f.listen_play);
+        if !self.sync_told || (want.is_none() && self.now_shared.is_some()) {
             return Some(now);
         }
         let mut due = Vec::new();
         if self.saved.sync {
+            if want.is_some() {
+                due.push(if want == self.now_shared {
+                    self.next_now
+                } else {
+                    Some(now)
+                });
+            }
+            if !self.friends.ops.is_empty() {
+                due.push(Some(now));
+            }
+            if self.friends.open {
+                due.push(self.friends.next_list);
+                due.push(self.friends.next_all);
+            }
+            due.push(self.friends.next_requests);
             due.push(self.next_state);
             due.push(
                 self.next_plays
@@ -1150,6 +1443,18 @@ impl Account {
             return;
         };
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        // A song that stopped, or may not be shown any more, is cleared first, also when Sync was just turned off.
+        let want = self.now_song().map(|f| f.listen_play);
+        if want.is_none() && self.now_shared.take().is_some() {
+            self.next_now = None;
+            return self.send(net::Job::call(
+                Kind::NowClear,
+                "DELETE",
+                "/api/v1/me/now",
+                None,
+                token,
+            ));
+        }
         if !self.sync_told {
             let body =
                 serde_json::json!({"sync": if self.saved.sync { "on" } else { "off" }}).to_string();
@@ -1173,6 +1478,79 @@ impl Account {
         }
         if !self.saved.sync {
             return;
+        }
+        if let Some(following) = self.now_song()
+            && (want != self.now_shared || due(self.next_now))
+        {
+            let body =
+                serde_json::json!({"song": following.song, "startedAt": iso(following.started_ms)})
+                    .to_string();
+            self.now_shared = want;
+            self.next_now = Some(now + NOW_EVERY);
+            return self.send(net::Job::call(
+                Kind::NowPut,
+                "PUT",
+                "/api/v1/me/now",
+                Some(body),
+                token,
+            ));
+        }
+        if let Some(op) = self.friends.ops.front() {
+            let job = match op {
+                Op::Add(handle) => net::Job::call(
+                    Kind::FriendAdd,
+                    "POST",
+                    "/api/v1/me/friends/requests",
+                    Some(serde_json::json!({ "handle": handle }).to_string()),
+                    token,
+                ),
+                // A handle is only `a-z 0-9 _ -`, so it goes in the path as it is.
+                Op::Remove(handle) => net::Job::call(
+                    Kind::FriendRemove,
+                    "DELETE",
+                    &format!("/api/v1/me/friends/{handle}"),
+                    None,
+                    token,
+                ),
+            };
+            return self.send(job);
+        }
+        if self.friends.open && due(self.friends.next_list) {
+            self.friends.next_list = None;
+            self.friends.last_list = Some(now);
+            let etag = self.friends.etag.clone();
+            return self.send(
+                net::Job::call(
+                    Kind::FriendsNow,
+                    "GET",
+                    "/api/v1/me/friends/now",
+                    None,
+                    token,
+                )
+                .with_etag(etag),
+            );
+        }
+        if due(self.friends.next_requests) {
+            self.friends.next_requests = None;
+            self.friends.last_requests = Some(now);
+            return self.send(net::Job::call(
+                Kind::FriendRequests,
+                "GET",
+                "/api/v1/me/friends/requests",
+                None,
+                token,
+            ));
+        }
+        if self.friends.open && due(self.friends.next_all) {
+            self.friends.next_all = None;
+            self.friends.last_all = Some(now);
+            return self.send(net::Job::call(
+                Kind::FriendsAll,
+                "GET",
+                "/api/v1/me/friends",
+                None,
+                token,
+            ));
         }
         if due(self.next_plays) && self.saved.outbox.waiting_plays() > 0 && !self.history_paused {
             let plays: Vec<serde_json::Value> = self
@@ -1241,19 +1619,18 @@ impl Account {
                         TrackIdentity::Local(id) => !self.tagged(id, &song.title),
                         _ => false,
                     };
+                    let started_ms = now_ms().saturating_sub(ago_ms);
                     self.following =
                         song_of(&song)
                             .filter(|_| !untagged)
                             .zip(uuid())
                             .map(|(song, play_id)| Following {
                                 listen_play,
-                                play: Play::new(
-                                    play_id,
-                                    song,
-                                    now_ms().saturating_sub(ago_ms),
-                                    self.tz,
-                                ),
+                                play: Play::new(play_id, song.clone(), started_ms, self.tz),
                                 heard: 0,
+                                song,
+                                started_ms,
+                                playing: true,
                             });
                 }
                 ListenEvent::End {
@@ -1268,9 +1645,22 @@ impl Account {
                         self.following = None;
                     }
                 }
-                ListenEvent::Pause { .. }
-                | ListenEvent::Resume { .. }
-                | ListenEvent::Seek { .. } => {}
+                ListenEvent::Pause {
+                    id: listen_play, ..
+                }
+                | ListenEvent::Resume {
+                    id: listen_play, ..
+                } => {
+                    let playing = matches!(event, ListenEvent::Resume { .. });
+                    if let Some(following) = self
+                        .following
+                        .as_mut()
+                        .filter(|f| f.listen_play == listen_play)
+                    {
+                        following.playing = playing;
+                    }
+                }
+                ListenEvent::Seek { .. } => {}
             }
         }
         self.hear(router, id);
@@ -1327,6 +1717,8 @@ impl Account {
             } else {
                 &[]
             },
+            friends: (self.signed_in() && self.saved.sync)
+                .then(|| self.friends.status(&self.saved.hidden_requests)),
             test_heard: cfg!(feature = "cdp-test").then(|| {
                 (
                     self.tracker.is_some(),
@@ -1334,6 +1726,11 @@ impl Account {
                     self.following.as_ref().map_or(0, |f| f.heard),
                 )
             }),
+            test_now: cfg!(feature = "cdp-test").then_some(self.now_shared.is_some()),
+            test_opened: self
+                .opened
+                .as_deref()
+                .filter(|_| cfg!(feature = "cdp-test")),
         };
         let text = serde_json::to_string(&status).ok()?;
         if self.shown.as_deref() == Some(text.as_str()) {
@@ -1343,10 +1740,14 @@ impl Account {
         Some(text)
     }
 
-    /// At quit: the last state goes to disk, and one short try sends what waits.
+    /// At quit: the last state goes to disk, the song playing now is cleared on the site, and one short try sends what
+    /// waits.
     pub fn shut(&mut self, router: &mut Router) {
         self.follow(router);
         self.save(Instant::now(), true);
+        if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
+            net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
+        }
         if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
             let plays: Vec<serde_json::Value> = self
                 .saved
@@ -1358,8 +1759,9 @@ impl Account {
             if !plays.is_empty() && !self.history_paused {
                 net::send_now(
                     self.site.as_ref(),
+                    "POST",
                     "/api/v1/me/plays",
-                    &serde_json::Value::Array(plays).to_string(),
+                    Some(&serde_json::Value::Array(plays).to_string()),
                     &token,
                 );
             }

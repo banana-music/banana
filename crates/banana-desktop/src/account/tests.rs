@@ -580,6 +580,7 @@ fn each_discarded_key_is_the_one_that_was_sent() {
             kind: Kind::Discard,
             status: 200,
             body: String::new(),
+            etag: None,
         },
         &mut router,
     );
@@ -609,6 +610,7 @@ fn account_calls_go_through_the_proxy_they_are_given() {
             "/api/v1/device/state",
             None,
             Some("key"),
+            None,
         )
         .0
     });
