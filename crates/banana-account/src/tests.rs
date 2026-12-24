@@ -299,3 +299,24 @@ fn a_link_names_one_song_and_nothing_else() {
         "banana-music://song/x1"
     );
 }
+
+#[test]
+fn a_like_that_comes_back_without_its_service_id_is_found_by_its_own_key() {
+    let spotify = Song::new(
+        "A",
+        "B",
+        None,
+        Some(200_000),
+        Source::Spotify,
+        Some("4uLU6hMCjMI75M1A2tKUQC"),
+    )
+    .expect("song");
+    let mut book = LikeBook::default();
+    book.local("a".into(), spotify.clone(), false, 500);
+    // The site's echo of an older like, under the key Banana gave the song: no change.
+    assert_eq!(
+        book.remote_keyed(spotify.key(), "s1", true, 400, false),
+        None
+    );
+    assert_eq!(book.mark(&spotify).map(|m| m.liked), Some(false));
+}

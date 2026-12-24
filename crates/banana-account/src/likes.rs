@@ -29,6 +29,11 @@ pub struct LikeMark {
     pub site_id: Option<String>,
 }
 
+struct Remote {
+    liked: bool,
+    at_ms: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LikeBook {
     marks: BTreeMap<String, LikeMark>,
@@ -56,7 +61,26 @@ impl LikeBook {
     /// A change from the site. Returns the change Banana must make to its own likes, if any. During the first merge
     /// (`first`), unlikes from the site are not applied, so nothing Banana likes is lost; they still count as known.
     pub fn remote(&mut self, site_id: &str, change: &LikeChange, first: bool) -> Option<bool> {
-        let key = change.song.key();
+        self.remote_keyed(
+            change.song.key(),
+            site_id,
+            change.liked,
+            change.at_ms,
+            first,
+        )
+    }
+
+    /// [`LikeBook::remote`] for a song Banana already knows under `key`. The site keeps no Spotify or SoundCloud ids, so
+    /// a like Banana sent comes back without one; the site's song id finds Banana's own name for it.
+    pub fn remote_keyed(
+        &mut self,
+        key: String,
+        site_id: &str,
+        liked: bool,
+        at_ms: u64,
+        first: bool,
+    ) -> Option<bool> {
+        let change = Remote { liked, at_ms };
         let newer = self
             .marks
             .get(&key)

@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The most characters kept of a title, artist or album. Longer text is cut, not refused.
-pub const MAX_TEXT_CHARS: usize = 256;
+/// The most characters kept of a title, artist or album, as the site takes them. Longer text is cut, not refused.
+pub const MAX_TEXT_CHARS: usize = 200;
 /// Longer than any song: a length past this is not believed.
 const MAX_LENGTH_MS: u32 = 24 * 60 * 60 * 1000;
 
