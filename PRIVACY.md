@@ -2,7 +2,7 @@
 
 Last updated: December 24, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom.
+This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom. It also does not cover the Banana website, which has [its own privacy policy](https://bananatunes.com/privacy).
 
 ## Coming changes
 
@@ -18,7 +18,7 @@ The Banana maintainer reads and answers privacy emails himself. Since December 2
 
 ## The short version
 
-- Banana runs on your device and has no user accounts. A build can have the address of one small server, which Banana asks only for an Apple Music token, when Apple's own can't be used. The server may have none to give. It uses your IP address to limit how often it can be asked ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
+- Banana runs on your device. Public builds have no user accounts. Banana accounts are being tested in builds made with an `accounts` switch, and reach public builds only in a later release ([details](#banana-account)). A build can have the address of one small server, which Banana asks only for an Apple Music token, when Apple's own can't be used. The server may have none to give. It uses your IP address to limit how often it can be asked ([details](#backup-token-server)). Banana has no analytics, advertising or crash or diagnostic uploads, and it does not upload your music files or your listening history to the Banana project.
 - Banana keeps its files on your PC in `%LOCALAPPDATA%\Banana`. That includes your likes, playlists and play counts, so they are there the next time you open Banana.
 - Banana contacts other services for its features. With the Apple Music helper installed, Banana loads Apple's music page and MusicKit and tests the web player token with Apple when you press Sign in, and at each start while you may be signed in. Google's Widevine component updater can also be contacted then. Other contacts are SoundCloud for public links and artwork, LRCLIB for lyrics unless you turn that off (and Apple, for Apple Music songs LRCLIB doesn't have), GitHub to see whether a newer Banana is out, for optional add-ons and for the theme gallery when you open it, and services you reach through an installed add-on.
 - Discord sharing is off by default. Online lyrics are on by default: Banana sends the title, artist, album and length of songs you play to LRCLIB, and asks Apple about Apple Music songs while you are signed in ([details and how to turn it off](#online-lyrics-lrclib)). Add-ons are optional. Installing a listed add-on from Settings also turns it on.
@@ -32,6 +32,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `prefs.json` | App settings such as volume, mute, keep in tray, media keys, resume, sound and output choices, artwork preference, folder watching, the Discord, online lyrics and update check switches, the newest version whose update notice you put away, whether the first-run tour was dismissed, the genres you set on playlists, whether Banana may show your Spotify library, whether Home shows SoundCloud and whether you put its button away, and a yes or no for whether you may be signed in to Apple Music on this PC. If Banana can't use the file, it resets the settings with **Find lyrics online** off and tries to keep a copy of the file beside it as `prefs.json.damaged`, replaced the next time this happens. |
 | `mini-window.json` | The position and size of the mini player window. |
 | `library.json` | The music folder paths you added, up to 16. |
+| `account.json` | Only in builds with Banana accounts, and only while you are signed in: your name and username on the Banana website, the Sync switch, plays and like changes waiting to be sent, what Banana knows of your likes on the website, and a short code that ties the file to this PC's key. The key itself is not in it. Signing out deletes the file. |
 | `listener.json` and `listener.backup.json` | What you made in Banana: likes, playlists and playlist folders, followed artists, songs and artists you asked Banana not to recommend (their titles, names, genres and IDs, and until when), recently played local songs, play counts, page settings such as theme, accent, zoom and the service songs play from, sort orders and the layout of the window. The second file is an older copy, used if the first is damaged. A damaged file is kept beside them with `.damaged` at the end of its name. |
 | `library-cache.json` | A scan cache: file paths, file sizes and modification times, tags read from your files (title, album, artist, genre, release date, track and disc numbers, duration), cover references and counts of skipped files. |
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 4 GB. When it needs room, Banana deletes covers that no song uses any more. **Clear cache** deletes them all. |
@@ -116,6 +117,30 @@ If you only need to remove one thing, **Clear cache** deletes cached artwork, **
 Banana has no server copy of this information, so deleting it on your PC removes it from Banana. Records held by other services, such as GitHub, SoundCloud, Spotify or Discord, are not deleted by this and need to be handled through those services. Separate credentials or browser data are covered by the leftover checks above.
 
 ## Who Banana contacts
+
+### Banana account
+
+Public builds of Banana have no account. This section describes builds made with the `accounts` switch, which are only for testing now. When a release includes accounts, this section applies to it, and the release notes say so.
+
+The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana maintainer. The website and its database run at Discloud, and the data may be stored outside Brazil. What the website keeps, for how long, and how to download or delete it is in [its own privacy policy](https://bananatunes.com/privacy).
+
+An account is optional, and Banana works fully without one. Nothing below happens until you sign in from Settings > Accounts.
+
+**Signing in.** Banana opens the website's connect page in your own browser, where you sign in to the website. Banana never sees that sign-in. The browser then hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key for this PC only. Banana keeps the key in Windows Credential Manager and never shows it to the page, to add-ons or in a log. **Sign out** in Banana cancels the key on the website. If the website can't be reached then, Banana tries again each time it starts. Signing out also deletes everything still waiting on your PC to be sent. If the website no longer accepts the key, for example because you disconnected this PC at https://bananatunes.com/settings/listening or deleted your account, Banana deletes the key and what was waiting.
+
+**What Banana sends while Sync is on.** Sync is on when you sign in.
+- **Songs you play.** A song counts once you've heard more than 30 seconds of it, and half the song or 4 minutes, whichever comes first. For each play: title, artist, album, length, the service it played from, when it started and your PC's offset from UTC. For Apple Music, Spotify and SoundCloud songs, also that service's public id or link for the song. For songs from your PC, nothing about the file. A song from your PC whose title is only its file name, because the file has no title tag, is never sent. Plays wait on your PC while you are offline, up to 10,000, and are sent later.
+- **Songs you like and unlike in Banana**, with the same song details and the time. When you first sign in, Banana asks whether to also add the songs you already like. They're sent only if you press **Add them**. Plays from before you signed in are never sent.
+- **The state of the Sync switch**, so the website can show whether Banana on this PC syncs.
+
+**What Banana gets back:** your name and username, whether **Pause history** is on, and the likes you made on the website. Banana adds those likes to its own Liked songs, never to Apple Music, Spotify or SoundCloud.
+
+**Never sent:** music files, file or folder names, paths, audio, what you type in Search, your sign-ins, cookies or account ids for other services, and the name of your PC.
+
+**How to stop it:**
+- Turn off **Sync** in Settings > Accounts. Banana tells the website once that Sync is off, drops the plays that wait, and then sends nothing more.
+- Turn on **Pause history** on the website. Banana stops counting plays.
+- **Sign out** stops everything and cancels the key.
 
 ### SoundCloud
 
@@ -246,7 +271,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 ## Sign-ins and accounts
 
-- **Banana:** no Banana account or sign-in exists.
+- **Banana:** public builds have no Banana account. In a build with accounts, sign-in happens on the Banana website in your browser, and Banana keeps only a key for this PC in Windows Credential Manager, as described in [Banana account](#banana-account).
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
 - **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs and playlists if you let Banana show your Spotify library, as described above.
 - **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.
@@ -256,8 +281,8 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 ## What Banana does not do
 
-- No Banana accounts, and no contact with a server of the Banana project except the [backup token server](#backup-token-server). No cloud sync, analytics, tracking pixels, advertising or crash uploads.
-- No upload of your music files, library, playlists or listening history to the Banana project.
+- In public builds, no Banana accounts and no contact with a server of the Banana project except the [backup token server](#backup-token-server). In a build with accounts, also the Banana website, only as [Banana account](#banana-account) describes. No analytics, tracking pixels, advertising or crash uploads.
+- No upload of your music files, library or playlists. Your listening history goes to the Banana website only in a build with accounts, while you are signed in with Sync on.
 - No online lookup for covers of your local files. Banana uses cover art inside your files or image files in your music folders, as shown in Settings.
 - No selling or renting of personal information.
 
@@ -265,7 +290,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 Depending on where you live, you may have rights over personal data about you. These can include asking for access, correction, deletion, a copy, information about who it is shared with, and the ability to withdraw consent or object to certain uses. In Brazil, the LGPD (Law 13.709/2018) gives people rights such as confirmation of processing, access, correction, anonymization, blocking or deletion of unnecessary or excessive data, portability where applicable, deletion of data processed with consent, information about sharing, and the right to petition the ANPD.
 
-This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device and has no user accounts. The only server of the Banana project that it contacts is the [backup token server](#backup-token-server), which uses your IP address to limit requests. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email support@bananatunes.com. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
+This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device. Public builds have no user accounts, and the only server of the Banana project that they contact is the [backup token server](#backup-token-server), which uses your IP address to limit requests. In a build with Banana accounts, the Banana website also holds your plays, likes and profile while you have an account, and you can download or delete them there. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email support@bananatunes.com. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
 
 ## Other services' policies
 

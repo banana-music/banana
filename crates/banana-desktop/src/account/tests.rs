@@ -57,6 +57,10 @@ fn the_page_can_ask_only_what_it_may() {
 #[test]
 fn the_site_is_https_unless_a_test_build_points_at_this_pc() {
     assert_eq!(
+        Site::public(SITE).map(|s| s.base).as_deref(),
+        Some("https://bananatunes.com")
+    );
+    assert_eq!(
         Site::public("https://banana.example/")
             .map(|s| s.base)
             .as_deref(),
