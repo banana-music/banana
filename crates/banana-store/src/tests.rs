@@ -415,6 +415,23 @@ fn a_reset_keeps_the_update_check_off_when_the_file_says_so() {
 }
 
 #[test]
+fn a_reset_keeps_an_owed_apple_sign_out() {
+    let mut backend = MemoryPrefsBackend::default();
+    backend
+        .write_atomic(br#"{"schema":1,"volume":"0","appleSignOutOwed":true,"appleSignedIn":true}"#)
+        .expect("write works");
+    let (prefs, warning) = load_prefs(&backend);
+    assert_eq!(warning, Some(PrefsWarning::ResetToDefaults));
+    assert!(prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, Some(true));
+    // A file that is not JSON says nothing: the player is asked, as at a first start.
+    backend.write_atomic(b"{ not json").expect("write works");
+    let (prefs, _) = load_prefs(&backend);
+    assert!(!prefs.apple_sign_out_owed);
+    assert_eq!(prefs.apple_signed_in, None);
+}
+
+#[test]
 fn read_failure_resets_to_defaults_and_write_failure_propagates() {
     let failing = FailingBackend;
     let (prefs, warning) = load_prefs(&failing);
