@@ -2,6 +2,7 @@ import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOn
 import {unblock} from './dontRecommend.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
+import {bindSoloistDialogs, soloistAction} from './soloist.js';
 import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop, transferRow} from './dragdrop.js';
@@ -107,6 +108,7 @@ document.addEventListener('click', e => {
  const b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
  const act = b.dataset.act, id = b.dataset.id, service = b.dataset.service;
  if (searchAction(act, b)) return;
+ if (soloistAction(act, e.isTrusted)) return;
  if (updateAction(act)) return;
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
@@ -433,7 +435,7 @@ document.addEventListener('keydown', e => {
  }
  if (shortcutsOpen) return;
  if (isSettingsShortcut(e)) { e.preventDefault(); settingsOpen ? closeSettings() : openSettings(); return; }
- if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open || $('#appleEq').open) return;
+ if (settingsOpen || $('#keep').open || $('#songInfo').open || $('#clearQ').open || $('#plEdit').open || $('#applePl').open || $('#appleEq').open || $('#soloist').open || $('#soloistOff').open) return;
  if (batchKeys(e)) return;
  // Fallback for the local playlist Alt+Arrow move. In the page, reorder.js handles and stops these keys first (including
  // moving a multi-selection together); this keeps the direct document-level path working and never blocks provider rows.
@@ -481,6 +483,7 @@ document.addEventListener('mouseup', e => {
  if (e.button === 3) back(); else fwd();
 });
 bindSettingsDialog();
+bindSoloistDialogs();
 bindShortcutSheet();
 initSliders();
 watchDialogs();

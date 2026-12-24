@@ -512,6 +512,11 @@ impl Soloist {
         result
     }
 
+    /// Forgets the last problem, so that a Soloist that ended by itself may be started again.
+    pub fn clear_problem(&mut self) {
+        self.problem = None;
+    }
+
     /// The volume Soloist starts with next time, 0 to 100.
     pub fn set_start_volume(&mut self, percent: u8) {
         self.volume = percent.min(100);

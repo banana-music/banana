@@ -299,6 +299,11 @@ impl Router {
         std::mem::take(&mut self.addons.requests)
     }
 
+    /// What the page asked about Soloist since the last call, in order.
+    pub fn take_soloist_requests(&mut self) -> Vec<banana_ipc::SoloistOp> {
+        std::mem::take(&mut self.addons.soloist)
+    }
+
     /// Switches from Local to Demo. Returns the new snapshot and settings.
     pub fn enter_demo(&mut self) -> Vec<Outbound> {
         self.switch_mode(HostMode::Local, HostMode::Demo)
@@ -1104,6 +1109,10 @@ impl Router {
                 self.addons.requests.push(AddonRequest::CheckUpdates);
                 return Vec::new();
             }
+            Inbound::Soloist(op) if self.addons.enabled => {
+                self.addons.soloist.push(op);
+                return Vec::new();
+            }
             Inbound::CheckForUpdate => return self.check_for_update(),
             Inbound::DismissUpdate => return self.dismiss_update(),
             Inbound::OpenReleasePage => return self.open_release_page(),
@@ -1213,7 +1222,8 @@ impl Router {
             | Inbound::UninstallAddon { .. }
             | Inbound::AddonAccount { .. }
             | Inbound::OpenAddonSignIn { .. }
-            | Inbound::CheckAddonUpdates => {
+            | Inbound::CheckAddonUpdates
+            | Inbound::Soloist(_) => {
                 return vec![Outbound::Error {
                     code: IpcError::NotAllowed,
                 }];

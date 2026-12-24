@@ -1,5 +1,6 @@
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
+import {soloistRowHtml} from './soloist.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
@@ -692,7 +693,7 @@ function checkRowHtml() {
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the test-build button.
 export function addonRowsHtml() {
- const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]));
+ const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]) + (source === 'spotify' ? soloistRowHtml(serviceAddon(source)) : ''));
  for (const addon of ADDONS.list) {
   if (addon.official === false) rows.push(rowHtml(addon, addon.name, true));
  }

@@ -20,6 +20,7 @@ import {askAppleEqualizer} from './appleEqualizer.js';
 import {onDiscordPreview} from './views/integrations.js';
 import {renderDemoNote, renderPlaylists} from './views/sidebar.js';
 import {onAddons, onProviderArtist, onProviderArtistTracks, onProviderBrowseArt, onProviderCollection, onProviderSearchArt, onProviderSearchCatalog, onProviderSearchResults} from './addons.js';
+import {askSoloist, onSoloist} from './soloist.js';
 import {onProviderLibrary} from './scLibrary.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
@@ -225,7 +226,8 @@ export function onBridge(m) {
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
-   case 'addons': onAddons(m.payload); radioAddonsChanged(); break;
+   case 'addons': onAddons(m.payload); radioAddonsChanged(); askSoloist(); break;
+   case 'soloist': onSoloist(m.payload); break;
    case 'updateStatus': onUpdateStatus(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;

@@ -13,12 +13,14 @@
         "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "sleepAt", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "appleMix", "appleStation", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
-        "checkForUpdate", "dismissUpdate", "openReleasePage"
+        "checkForUpdate", "dismissUpdate", "openReleasePage",
+        "soloistState", "soloistPick", "soloistKey", "soloistPair", "soloistCancel", "soloistRemove", "setUseSoloist", "soloistGuideClosed", "openSoloistPage"
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
         "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "appleSignOut", "appleRetry", "checkAddonUpdates",
-        "checkForUpdate", "dismissUpdate", "openReleasePage"
+        "checkForUpdate", "dismissUpdate", "openReleasePage",
+        "soloistState", "soloistPick", "soloistPair", "soloistCancel", "soloistRemove", "soloistGuideClosed"
     ]);
     const listeners = new Set();
     let nextId = 1;

@@ -1,6 +1,6 @@
 # Banana Privacy Policy
 
-Last updated: December 23, 2026
+Last updated: December 24, 2026
 
 This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple or Microsoft. Those services have their own policies, linked at the bottom.
 
@@ -37,6 +37,8 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `art\` | Cached cover images taken from your files or their folders. Banana does not look up local covers online. The cache is capped at about 512 MB. |
 | `playback.json` | Resume state when you leave Resume on: the current local song ID, its position, upcoming local song IDs, which of them Autoplay or related songs added, shuffle and repeat. Turning Resume off asks Banana to delete this file; if removal fails, it can remain until you delete it. |
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window and Apple Music, with times and fixed event words for the steps of a start, slow responses, window rebuilds, WebView2 failures and failed Apple Music requests, and for failed GitHub requests (the kind of failure or the status number, and whether a proxy is set). For an Apple Music song that did not play it also keeps Apple's short reason code, not the song. Banana does not upload it. |
+| `spotify-refused.json` | Whether a song has played through the Spotify add-on, and whether Spotify refuses this account's songs. It names no account. Signing out of the Spotify add-on deletes it. |
+| `Soloist\` | Only if you set up [Spotify Soloist](#spotify-soloist): a copy of the program you downloaded, the key and pairing that Soloist saves, its cache, and Banana's few settings for it. |
 | `themes\` | Color themes you put there yourself. Banana reads them and does not change them. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud sign-in window. The interface and SoundCloud widget run WebView2 in InPrivate mode, except the SoundCloud widget while you have chosen an output device other than the Windows default (see SoundCloud below). |
@@ -93,9 +95,10 @@ If LRCLIB has no lyrics for an Apple Music song and you are signed in to Apple M
 
 1. While Banana is open, turn off **Open Banana when Windows starts** if it is on, so Windows does not open Banana again at your next sign-in.
 2. While Banana is open, use **Uninstall** in Settings for each add-on you want removed. Uninstall stops the add-on and attempts to delete its add-on folder and its AppContainer sandbox data. Either step can fail and leave files behind.
-3. Use **Clear cache** if you want cached artwork removed now, and turn off **Discord** and **Resume** if you want those stopped. Turning off Resume asks Banana to delete `playback.json`.
-4. Quit Banana, then delete `%LOCALAPPDATA%\Banana`. To remove only your likes, playlists, play counts and page settings, delete the files in it whose names start with `listener` instead.
-5. Check for leftovers:
+3. If you set up Spotify Soloist, choose **Remove** under **Use Soloist** in Settings, under Accounts. Uninstalling the Spotify add-on does not remove it.
+4. Use **Clear cache** if you want cached artwork removed now, and turn off **Discord** and **Resume** if you want those stopped. Turning off Resume asks Banana to delete `playback.json`.
+5. Quit Banana, then delete `%LOCALAPPDATA%\Banana`. To remove only your likes, playlists, play counts and page settings, delete the files in it whose names start with `listener` instead.
+6. Check for leftovers:
    - If the startup switch was on and the value `Banana` is still under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, delete it there.
    - Check `%LOCALAPPDATA%\Banana\addons` and `%LOCALAPPDATA%\Packages` for an add-on folder or `Banana.Addon.<id>` package data that Uninstall could not remove.
    - Banana 0.1.0 could leave `%LOCALAPPDATA%\Banana\WebView2\spotify-signin` behind after a Spotify sign-in. Delete it after Banana has quit.
@@ -105,7 +108,7 @@ If LRCLIB has no lyrics for an Apple Music song and you are signed in to Apple M
    - Signing out in Banana clears the Apple helper's cookies and local storage. If a sign-in still remains, delete `%LOCALAPPDATA%\Banana\apple-player` after quitting.
    - Spotify sign-in happens in your default browser, so its cookies and site data are in your browser's profile, which Banana does not control or clean. Clear them through your browser.
 
-If Banana came from its Windows installer, remove the program in Windows Settings under **Installed apps**. Do steps 1 and 2 first, because they need Banana. Removing the program deletes its own folder, `%LOCALAPPDATA%\Programs\Banana`, and the startup value above. It leaves everything else in this list, so installing Banana again brings back your likes, playlists and settings. Steps 4 and 5 delete the rest.
+If Banana came from its Windows installer, remove the program in Windows Settings under **Installed apps**. Do steps 1 to 3 first, because they need Banana. Removing the program deletes its own folder, `%LOCALAPPDATA%\Programs\Banana`, and the startup value above. It leaves everything else in this list, so installing Banana again brings back your likes, playlists and settings. Steps 5 and 6 delete the rest.
 
 If you only need to remove one thing, **Clear cache** deletes cached artwork, **Disconnect** or **Uninstall** handles an add-on, and the **Resume** and **Discord** switches stop those features. If removing `playback.json` fails when you turn Resume off, delete it with the data folder after quitting.
 
@@ -160,6 +163,17 @@ The add-on, not Banana, completes the sign-in and keeps the resulting Spotify si
 
 When the Spotify add-on shows results, Banana itself downloads their pictures from `i.scdn.co`, Spotify's picture server. Spotify sees your IP address and which picture was asked for. The pictures stay in memory. With the add-on turned off, new searches and pages do not go to it, so Banana asks for no pictures for them.
 
+### Spotify Soloist
+
+Spotify refuses to play songs for some accounts through the add-on. For those, Banana can play them through **Spotify Soloist**, Spotify's own player. You download it from Spotify yourself. Banana never ships or downloads it, and uses it only after you have set it up. **Use Soloist** in Settings, under Accounts, is on by default and does nothing until then.
+
+- Banana takes `soloist.exe` from the file you choose, checks that Spotify signed it, and keeps a copy in `Soloist\` in its data folder.
+- You make your own key on Spotify's developer pages, which open in your browser. Banana passes the key to Soloist once, and Soloist saves it in that folder. Banana does not write it to its settings or logs.
+- You pair Soloist from the Spotify app on the same network, under the device name **Banana**. Soloist keeps that session in the folder.
+- While Soloist runs, it talks to Spotify itself. Spotify receives what a Spotify player sends, such as your IP address, your key, your account and the songs you play, under Spotify's own policies.
+- Banana controls it through a connection on your PC only (`127.0.0.1`). Soloist sets no password on that connection. While it runs, another program on your PC, or a web page that finds the port, could control Spotify playback and see what is playing. It cannot read your key or password that way.
+- Banana runs Soloist only for an account Spotify refuses, and while you set it up. Turning **Use Soloist** off stops it. **Remove** deletes the `Soloist\` folder.
+
 ### Discord
 
 The Discord switch is optional and off by default. It works only in a build that includes a Discord application ID; otherwise Settings shows it as unavailable.
@@ -213,6 +227,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 - **Banana:** no Banana account or sign-in exists.
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
 - **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores.
+- **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.
 - **Apple Music:** when the helper is installed and you sign in, Banana starts it and loads Apple's MusicKit. Signing in uses Apple's authorization flow, and the helper keeps that browser session in `%LOCALAPPDATA%\Banana\apple-player`. Signing out clears the helper's cookies and local storage. A developer token stored with `banana-musickit-token` lives in Windows Credential Manager until it is removed with `--remove` or deleted there.
 - **Other add-ons:** an add-on may offer its own Connect button. Banana passes the request and shows the status the add-on reports; the add-on handles the sign-in and keeps any credentials in its own sandbox folder.
 - **GitHub:** no sign-in. Add-on downloads and the update checks for Banana and its add-ons send no GitHub account token.

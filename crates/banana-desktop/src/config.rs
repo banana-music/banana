@@ -120,6 +120,17 @@ pub fn is_new_window_allowed(_uri: &str) -> bool {
 /// The SoundCloud home page, the target of the bare logo link.
 pub const SOUNDCLOUD_HOME: &str = "https://soundcloud.com/";
 
+/// Spotify's page for one step of the Soloist guide: its downloads, or the listener's own key in the developer
+/// dashboard. The page that asks names the step; these addresses are all it can open.
+pub fn soloist_page(page: banana_ipc::SoloistPage) -> &'static str {
+    match page {
+        banana_ipc::SoloistPage::Download => {
+            "https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates"
+        }
+        banana_ipc::SoloistPage::Key => "https://developer.spotify.com/dashboard/soloist",
+    }
+}
+
 /// Banana's terms and privacy policy, linked in Settings.
 const BANANA_DOCUMENTS: [&str; 2] = [
     "https://github.com/banana-music/banana/blob/main/TERMS.md",
