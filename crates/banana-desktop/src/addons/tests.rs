@@ -3516,6 +3516,9 @@ fn only_a_signed_and_connected_add_on_hears_what_plays() {
     let start = |id| ListenEvent::Start {
         id,
         song: ListenSong {
+            identity: TrackIdentity::Catalog(
+                banana_core::ids::CatalogId::new("1440857781").unwrap(),
+            ),
             artist: "Artist".into(),
             title: "Title".into(),
             album: None,
