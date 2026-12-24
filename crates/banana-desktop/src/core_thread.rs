@@ -512,7 +512,7 @@ fn drain_log(router: &mut Router) {
 }
 
 /// One line for the local log (stderr), never for the page.
-fn log_line(line: &str) {
+pub(crate) fn log_line(line: &str) {
     let _ = writeln!(io::stderr().lock(), "core {line}");
 }
 
@@ -894,7 +894,7 @@ fn soloist_requests(
                 route.soloist_mut().clear_problem();
             }
             SoloistOp::Remove => {
-                if let Err(error) = route.soloist_mut().remove() {
+                if let Err(error) = route.remove_soloist() {
                     log_line(&format!("soloist removal failed kind={:?}", error.kind()));
                 }
             }

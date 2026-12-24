@@ -518,9 +518,12 @@ impl Soloist {
         Ok(())
     }
 
-    /// Forgets the last problem, so that a Soloist that ended by itself may be started again.
+    /// Forgets the last problem, so that a Soloist that ended by itself may be started again. A removal that failed
+    /// stays until it works.
     pub fn clear_problem(&mut self) {
-        self.problem = None;
+        if self.problem != Some(Problem::RemoveFailed) {
+            self.problem = None;
+        }
     }
 
     /// The volume Soloist starts with next time, 0 to 100.
