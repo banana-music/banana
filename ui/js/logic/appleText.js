@@ -123,9 +123,9 @@ export const BROWSE_LINES = {
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
+ sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud'},
+ filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
@@ -176,6 +176,18 @@ export const SC_LIBRARY_LINES = {
  noPlaylists: 'You have no playlists on SoundCloud yet.',
  noLikedPlaylists: 'You haven\'t liked a playlist on SoundCloud yet.',
  noArtists: 'You don\'t follow anyone on SoundCloud yet.'
+};
+/* The Spotify account's liked songs on Liked songs (spotifyLikes.js). */
+export const SPOTIFY_LIKES_LINES = {
+ loading: 'Loading from Spotify',
+ none: 'No liked songs on Spotify yet.',
+ more: 'Show more songs',
+ partial: 'Some songs could not be listed.',
+ offline: 'Couldn\'t reach Spotify. Check your connection.',
+ rateLimited: 'Spotify asked Banana to slow down. Try again in a few minutes.',
+ timedOut: 'Spotify didn\'t answer in time.',
+ signedOut: 'Spotify no longer accepts this sign-in. Disconnect it in Settings, then sign in again.',
+ failed: 'Couldn\'t load your Spotify likes.'
 };
 /* Why a list of that account could not be loaded. */
 const SC_LIBRARY_WHY = {

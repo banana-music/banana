@@ -1,0 +1,116 @@
+/* ---------- The Spotify account's liked songs ----------
+   Asked for only when Liked songs shows them, one page at a time, from an add-on that lists `library`. An older add-on never
+   gets the request, and Liked songs keeps its line for it. Like SoundCloud's lists, they stay in the page's memory: nothing
+   of them is saved, and they go when the account changes or the add-on stops. */
+import {ADDONS} from './addons.js';
+import {hasOp, send} from './host.js';
+import {artPath} from './logic/clean.js';
+import {route} from './router.js';
+import {Lib, songFromMeta} from './state.js';
+import {artArrived} from './ui/art.js';
+import {renderView} from './views/index.js';
+
+/* 40 pages of about 30 make 1,200 songs, like SoundCloud's likes. */
+const MAX_PAGES = 40;
+const MAX_ENTRIES = 50;
+/* The host gives up after 15 s and says so; this only covers an answer that never comes. */
+const TIMEOUT_MS = 17000;
+const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
+
+const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0});
+export const SPL = {key: null, ...idle()};
+
+/* The running Spotify add-on that can list the signed-in account's likes, or null. */
+export function spotifyLikesAddon() {
+ if (!hasOp('providerLibrary')) return null;
+ return ADDONS.list.find(a => a.state === 'on' && a.source === 'spotify' && a.capabilities.includes('library') && a.account?.state === 'signedIn') || null;
+}
+export const spotifyLikesOn = () => !!spotifyLikesAddon();
+
+function clear() {
+ if (SPL.busy) clearTimeout(SPL.busy.timer);
+ if (SPL.artTimer) clearTimeout(SPL.artTimer);
+ Object.assign(SPL, idle());
+}
+/* After every `addons` message: another account, or none, starts the list again. */
+export function syncSpotifyLikes() {
+ const addon = spotifyLikesAddon();
+ const key = addon ? addon.id + '\u0000' + addon.account.display : null;
+ if (key === SPL.key) return;
+ clear();
+ SPL.key = key;
+}
+export function resetSpotifyLikes() { clear(); SPL.key = null; }
+
+export const spotifyLikesMore = () => !!SPL.next && SPL.pages.length < MAX_PAGES;
+export const spotifyLikesCapped = () => !!SPL.next && SPL.pages.length >= MAX_PAGES;
+export function ensureSpotifyLikes() { if (SPL.key && SPL.state === 'idle') moreSpotifyLikes(); }
+
+/* Asks for the next page, or the first. One request is out at a time. */
+export function moreSpotifyLikes() {
+ if (!SPL.key || SPL.busy || (SPL.pages.length && !spotifyLikesMore())) return false;
+ const request = send('providerLibrary', SPL.next ? {source: 'spotify', list: 'likes', cursor: SPL.next} : {source: 'spotify', list: 'likes'});
+ if (request === null || request === undefined) { SPL.state = 'failed'; SPL.problem = 'off'; return false; }
+ SPL.state = 'loading'; SPL.problem = null;
+ const busy = SPL.busy = {request, timer: 0};
+ busy.timer = setTimeout(() => { if (SPL.busy === busy) { SPL.busy = null; SPL.state = 'failed'; SPL.problem = 'timedOut'; redraw(); } }, TIMEOUT_MS);
+ busy.timer.unref?.();
+ return true;
+}
+/* Try again after a failure, from the page that failed. */
+export function retrySpotifyLikes() {
+ if (SPL.state !== 'failed') return false;
+ SPL.state = SPL.pages.length ? 'ready' : 'idle';
+ return moreSpotifyLikes();
+}
+
+const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); };
+
+/* A `providerLibrary` answer. True when it was this list's. */
+export function onSpotifyLikes(payload) {
+ const busy = SPL.busy;
+ if (!payload || typeof payload !== 'object' || payload.source !== 'spotify' || payload.list !== 'likes' || !busy || payload.query_id !== busy.request) return false;
+ clearTimeout(busy.timer);
+ SPL.busy = null;
+ if (payload.failed !== false) {
+  SPL.state = 'failed';
+  SPL.problem = PROBLEMS.has(payload.problem) ? payload.problem : null;
+ } else {
+  const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_ENTRIES) : [];
+  const seen = new Set(SPL.ids);
+  // `byIndex` lines the pictures that come later up with their songs: index 1 is the first track of the answer.
+  const byIndex = tracks.map(track => {
+   if (track?.identity?.addon?.source !== 'spotify') return null;
+   const id = songFromMeta(track), s = Lib.songs.get(id);
+   s.artistName = String(track.artist || '');
+   if (!seen.has(id)) { seen.add(id); SPL.ids.push(id); }
+   return id;
+  });
+  SPL.pages.push({answered: payload.query_id, byIndex});
+  SPL.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  if (payload.partial === true) SPL.partial = true;
+  SPL.state = 'ready';
+ }
+ redraw();
+ return true;
+}
+
+/* The pictures of a page of likes. True when the answer was one of them. */
+export function onSpotifyLikesArt(payload) {
+ if (payload.source !== 'spotify') return false;
+ const page = SPL.pages.find(p => p.answered === payload.query_id);
+ if (!page) return false;
+ for (const cover of payload.covers.slice(0, MAX_ENTRIES)) {
+  const path = artPath(cover?.art_url), index = cover?.index;
+  const s = Number.isInteger(index) && index >= 1 ? Lib.songs.get(page.byIndex[index - 1]) : null;
+  if (!path || !s) continue;
+  s.art = path;
+  artArrived(path);
+ }
+ // Covers come one by one: the page is drawn once for those that come together.
+ if (!SPL.artTimer) {
+  SPL.artTimer = setTimeout(() => { SPL.artTimer = 0; redraw(); }, 120);
+  SPL.artTimer.unref?.();
+ }
+ return true;
+}

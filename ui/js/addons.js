@@ -6,6 +6,7 @@ import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
+import {onSpotifyLikesArt, resetSpotifyLikes, spotifyLikesOn, syncSpotifyLikes} from './spotifyLikes.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {Lib} from './state.js';
@@ -163,6 +164,7 @@ export function resetAddons() {
  searchCache.clear();
  resetProviderBrowse();
  resetScLibrary();
+ resetSpotifyLikes();
 }
 
 export function clearUninstallConfirm() {
@@ -242,7 +244,7 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady();
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = spotifyLikesOn();
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
@@ -272,6 +274,7 @@ export function onAddons(payload) {
   }
  }
  syncScLibrary();
+ syncSpotifyLikes();
  // Spotify's pages belong to the account: another sign-in state starts them over.
  const spotifyChanged = browseStatus('spotify') !== spotifyWas;
  if (spotifyChanged) dropPages('spotify');
@@ -315,7 +318,7 @@ export function onAddons(payload) {
  }
  if (soloistChanged) spotifyAddonChanged();
  // Home and Liked songs point to Search while an add-on can play and nothing else is there.
- const emptyChanged = streamingWas !== streamingReady() && (route.name === 'home' || route.name === 'liked');
+ const emptyChanged = (streamingWas !== streamingReady() && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== spotifyLikesOn()) && route.name === 'liked');
  if (route.name === 'search' || emptyChanged || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
@@ -1340,7 +1343,7 @@ function feedArt(entry, page, covers) {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScLibraryArt(payload)) return;
+ if (onScLibraryArt(payload) || onSpotifyLikesArt(payload)) return;
  const page = feedOwners().flatMap(e => (e.feed?.pages || []).map(p => ({e, p}))).find(({e, p}) => e.source === payload.source && p.answered === payload.query_id);
  if (page) return feedArt(page.e, page.p, payload.covers);
  const holds = e => e.source === payload.source && e.state === 'done' && e.answered === payload.query_id;

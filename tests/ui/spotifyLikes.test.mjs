@@ -1,0 +1,119 @@
+// Liked songs with the Spotify account's own likes: asked for only when shown, a page at a time, and kept in memory only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+const env = installEnv();
+const {onBridge} = await import('../../ui/js/host.js');
+const {resetAddons} = await import('../../ui/js/addons.js');
+const {SPL, moreSpotifyLikes, retrySpotifyLikes} = await import('../../ui/js/spotifyLikes.js');
+const {Lib, listenerDocument} = await import('../../ui/js/state.js');
+const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
+const {viewLiked} = await import('../../ui/js/views/library.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {measureCols} = await import('../../ui/js/views/shared.js');
+env.el('#view').clientWidth = 1340;
+measureCols();
+
+const spotify = (extra = {}) => ({
+ id: 'spotify-librespot', name: 'Spotify (unofficial)', version: '0.1.2', kind: 'provider', source: 'spotify', official: true,
+ capabilities: ['search', 'resolve', 'browse', 'account', 'play', 'library'], disclaimer: 'Unofficial.', state: 'on',
+ account: {state: 'signedIn', display: 'nate'}, ...extra
+});
+const addons = list => onBridge({op: 'addons', payload: {addons: list}});
+const asked = () => env.take().filter(([op]) => op === 'providerLibrary').map(([, p]) => p);
+const track = n => ({identity: {addon: {source: 'spotify', id: 'spotify:track:' + String(n).padStart(22, 'C')}}, title: 'Liked ' + n, artist: 'Band ' + n, album: 'Album', durationMs: 180000});
+const answer = (request, tracks, extra = {}) => onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: request, list: 'likes', tracks, failed: false, ...extra}});
+// The fake host answers every request with null; a live host gives it a number. This one gives 1, 2, 3, ...
+let nextRequest = 0;
+const bridge = globalThis.window.banana;
+const liked = (filter = 'all') => { setRoute({name: 'liked', filter}); return viewLiked({name: 'liked', filter}); };
+
+function start(list = [spotify()]) {
+ // Not on Liked songs, or the page would ask while the add-ons arrive.
+ setRoute({name: 'home'});
+ resetAddons();
+ onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
+ bridge.providerLibrary = p => { env.calls.push(['providerLibrary', p]); return ++nextRequest; };
+ addons(list);
+ env.take();
+}
+
+test('an add-on without library keeps the line from before and is never asked', () => {
+ start([spotify({capabilities: ['search', 'resolve', 'browse', 'account', 'play']})]);
+ const html = liked();
+ assert.match(html, /Spotify likes don&#39;t show here yet\./);
+ assert.doesNotMatch(html, /data-filter="spotify"/);
+ assert.deepEqual(asked(), []);
+});
+
+test('Spotify likes load when shown, newest first as the add-on sends them, and more come on request', () => {
+ start();
+ let html = liked();
+ assert.match(html, /data-filter="spotify"/, 'Spotify is a source');
+ assert.doesNotMatch(html, /like-pc/, 'no empty On this PC heading without music on this PC');
+ assert.match(html, /Loading from Spotify/);
+ const [first] = asked();
+ assert.deepEqual(first, {source: 'spotify', list: 'likes'});
+ assert.equal(liked().length > 0, true);
+ assert.deepEqual(asked(), [], 'one request at a time');
+ answer(nextRequest, [1, 2, 3].map(track), {next: '0.30./context-resolve/v1/x'});
+ html = liked('spotify');
+ const order = [...html.matchAll(/data-song="([^"]+)"/g)].map(m => Lib.songs.get(m[1])?.title).filter(Boolean);
+ assert.deepEqual([...new Set(order)], ['Liked 1', 'Liked 2', 'Liked 3']);
+ assert.match(html, /3\+ songs/);
+ assert.match(html, /data-act="spotifyLikesMore"/);
+ assert.match(html, /data-ctx="liked:spotify"/, 'Play all and Shuffle');
+ assert.ok(moreSpotifyLikes());
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes', cursor: '0.30./context-resolve/v1/x'}]);
+ answer(nextRequest, [3, 4].map(track));
+ html = liked('spotify');
+ assert.match(html, /4 songs/, 'a song sent twice is listed once');
+ assert.doesNotMatch(html, /spotifyLikesMore/, 'the last page has no next');
+ // Nothing of them is saved.
+ const saved = JSON.stringify(listenerDocument(id => !madeUpId(id) && !accountId(id)));
+ assert.doesNotMatch(saved, /Liked \d/);
+});
+
+test('an answer to another request, or of another list, is not taken', () => {
+ start();
+ liked('spotify');
+ const request = nextRequest;
+ answer(request + 5, [track(9)]);
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: request, list: 'following', artists: [], failed: false}});
+ assert.equal(SPL.ids.length, 0);
+ assert.equal(SPL.state, 'loading');
+});
+
+test('a failure says why, Try again asks again, and a refused sign-in points to Settings', () => {
+ start();
+ liked('spotify');
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'offline'}});
+ let html = liked('spotify');
+ assert.match(html, /Couldn&#39;t reach Spotify\. Check your connection\./);
+ assert.match(html, /data-act="spotifyLikesRetry"/);
+ env.take();
+ assert.ok(retrySpotifyLikes());
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}]);
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true}});
+ assert.match(liked('spotify'), /Couldn&#39;t load your Spotify likes\./, 'unsupported comes without a problem');
+ retrySpotifyLikes();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'signedOut'}});
+ html = liked('spotify');
+ assert.match(html, /no longer accepts this sign-in/);
+ assert.match(html, /data-act="appleSettings"/);
+});
+
+test('an empty list says so, and another account starts over', () => {
+ start();
+ liked('spotify');
+ answer(nextRequest, []);
+ assert.match(liked('spotify'), /No liked songs on Spotify yet\./);
+ addons([spotify({account: {state: 'signedIn', display: 'someone else'}})]);
+ assert.equal(SPL.state, 'idle');
+ assert.equal(SPL.ids.length, 0);
+ addons([spotify({account: {state: 'signedOut'}})]);
+ assert.doesNotMatch(liked(), /data-filter="spotify"/, 'signed out, the source goes');
+ resetAddons();
+ Lib.data = null;
+});

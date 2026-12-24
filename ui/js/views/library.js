@@ -1,11 +1,12 @@
 import {AP, appleConnected, appleOn} from '../apple.js';
 import {colOf, ensureLiked, likedLibraryOn, viewOn} from '../appleBrowse.js';
 import {SC_LIB_SECTIONS, libRoute, likedState, libState, sectionLabel} from '../logic/appleLibrary.js';
-import {LIBRARY_LINES as L, SC_LIBRARY_LINES} from '../logic/appleText.js';
+import {LIBRARY_LINES as L, SC_LIBRARY_LINES, SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {canProviderSearch, servicePlayable} from '../addons.js';
 import {providerLikedIds} from '../providers.js';
+import {SPL, ensureSpotifyLikes, spotifyLikesCapped, spotifyLikesMore, spotifyLikesOn} from '../spotifyLikes.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
 import {$, esc} from '../ui/dom.js';
@@ -78,9 +79,45 @@ export function appendLibrarySongs(entry, from) {
  return true;
 }
 
+/* ---------- The Spotify account's liked songs (spotifyLikes.js) ---------- */
+const SP_KEY = 'liked:spotify';
+const spCtx = () => ({key: SP_KEY, ids: SPL.ids, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}});
+function spotifyLikesMeta() {
+ const n = SPL.ids.length;
+ return n ? (SPL.next ? n.toLocaleString('en-US') + '+ songs' : plural(n, 'song', 'songs')) : '';
+}
+function spotifyLikesActs(group = false) {
+ if (!SPL.ids.length) return '';
+ const fk = (what) => ' data-fk="liked:' + (group ? 'g' : 'top') + ':sp:' + what + '"';
+ return group
+  ? '<button class="linkbtn" data-act="playCtx" data-ctx="' + SP_KEY + '"' + fk('play') + '>Play all</button><button class="linkbtn" data-act="shuffleCtx" data-ctx="' + SP_KEY + '"' + fk('shuffle') + '>Shuffle</button>'
+  : '<button class="btn primary" data-act="playCtx" data-ctx="' + SP_KEY + '"' + fk('play') + '>' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + SP_KEY + '"' + fk('shuffle') + '>' + icon('shuffle') + 'Shuffle</button>';
+}
+function spotifyLikesFoot() {
+ if (SPL.state === 'loading') return SPL.ids.length ? '<p class="scmsg" role="status">' + esc(SC_LIBRARY_LINES.loadingMore) + '</p>' : '';
+ if (SPL.state === 'failed') {
+  const why = Object.hasOwn(SP, SPL.problem || '') ? SP[SPL.problem] : SP.failed;
+  const button = SPL.problem === 'signedOut'
+   ? '<button class="linkbtn" data-act="appleSettings">' + esc(L.openSettings) + '</button>'
+   : '<button class="linkbtn" data-act="spotifyLikesRetry" data-fk="sp:likes:retry">Try again</button>';
+  return '<p class="scmsg" role="status">' + esc(why) + ' ' + button + '</p>';
+ }
+ if (spotifyLikesMore()) return '<button class="btn ghost scmore" data-act="spotifyLikesMore" data-fk="sp:likes:more">' + esc(SP.more) + '</button>';
+ if (spotifyLikesCapped()) return '<p class="scmsg" role="status">Showing the first ' + SPL.ids.length.toLocaleString('en-US') + ' songs.</p>';
+ if (SPL.partial) return '<p class="scmsg" role="status">' + esc(SP.partial) + '</p>';
+ return '';
+}
+function spotifyLikesBody(counted = false) {
+ ensureSpotifyLikes();
+ if (!SPL.ids.length && ['idle', 'loading'].includes(SPL.state)) return '<div aria-busy="true"><p class="scmsg" role="status">' + esc(SP.loading) + '</p></div>';
+ const foot = spotifyLikesFoot();
+ if (!SPL.ids.length) return foot || '<p class="scmsg">' + esc(SP.none) + '</p>';
+ return trackTable(SPL.ids, spCtx(), {label: 'Spotify liked songs', counted}) + foot;
+}
+
 /* Liked songs. Gated off it is the one local list as before. With another source it gains the source filter All /
-   On this PC / Apple Music / SoundCloud. In All each source has a heading, the local likes first, then Apple Music Favorites, then
-   the signed-in SoundCloud account's own likes;
+   On this PC / Apple Music / SoundCloud / Spotify. In All each source has a heading, the local likes first, then Apple Music
+   Favorites, then the signed-in SoundCloud and Spotify accounts' own likes;
    host Apple rows are read-only (no local heart, no local menu) and Favorites is never invented or collapsed by title.
    Apple Music also has a switch from Favorites to Library, which is the Songs list of the Library page. The two are never mixed.
    In All, a favorite with the same catalog id as a Banana like is listed once, with the likes.
@@ -90,7 +127,7 @@ export function viewLiked(r) {
  const local = localLikedIds();
  const liked = new Set(local.map(id => song(id)).filter(s => s && s.apple && s.identity).map(s => s.identity.catalog));
  const likedHere = it => { const s = it.sid ? song(it.sid) : null; return !!(s && s.identity && liked.has(s.identity.catalog)); };
- const st = likedState(r), sources = sourcesFor(st.filter);
+ const st = likedState(r), sources = [...sourcesFor(st.filter), ...(spotifyLikesOn() ? ['spotify'] : [])];
  if (sources.length === 1) {
   // A Spotify song can't be liked in Banana, so with only Spotify the tip about the heart would point nowhere.
   const spotify = !local.length && !Lib.data?.songs?.length && canProviderSearch('spotify') && servicePlayable('spotify');
@@ -98,7 +135,7 @@ export function viewLiked(r) {
  }
  setTint(null);
  const filter = st.filter === 'all' || sources.includes(st.filter) ? st.filter : 'all';
- const withApple = sources.includes('apple'), withSc = sources.includes('soundcloud');
+ const withApple = sources.includes('apple'), withSc = sources.includes('soundcloud'), withSp = sources.includes('spotify');
  const inLibrary = filter === 'apple' && likedLibraryOn(r);
  if (withApple && !inLibrary) ensureLiked(filter);
  const metaFor = n => plural(n, 'song', 'songs') + (n ? ' · ' + fmtTotal(totalMs(local)) : '');
@@ -114,6 +151,10 @@ export function viewLiked(r) {
   meta = likedLibraryMeta();
   body = appleLibraryBody(LIBRARY_SONGS);
   acts = appleListActionButtons(colOf('librarySongs'), false, L.librarySongs);
+ } else if (filter === 'spotify') {
+  body = spotifyLikesBody(true);
+  meta = spotifyLikesMeta();
+  acts = spotifyLikesActs();
  } else if (filter === 'soundcloud') {
   body = scLikesBody(true);
   meta = scLikesMeta();
@@ -129,9 +170,13 @@ export function viewLiked(r) {
   const pcActs = local.length ? localActs(true) : '';
   const favActs = withApple ? appleListActionButtons(favoritesInfo().entry, true) : '';
   const scBody = withSc ? scLikesBody() : '', scActs = withSc ? scLikesActs(true) : '';
-  body = '<section class="likesrc" aria-labelledby="like-pc"><div class="sechead"><h2 id="like-pc">' + esc(L.sources.pc) + '</h2>' + (pcActs ? '<span class="groupacts">' + pcActs + '</span>' : '') + '</div>' + (local.length ? ctxTable : '<p class="scmsg">' + esc(L.localEmpty) + '</p>') + '</section>' +
+  const spBody = withSp ? spotifyLikesBody() : '', spActs = withSp ? spotifyLikesActs(true) : '';
+  // With no music on this PC its empty heading would only push the other sources down.
+  const pcShown = local.length || Lib.data?.songs?.length;
+  body = (pcShown ? '<section class="likesrc" aria-labelledby="like-pc"><div class="sechead"><h2 id="like-pc">' + esc(L.sources.pc) + '</h2>' + (pcActs ? '<span class="groupacts">' + pcActs + '</span>' : '') + '</div>' + (local.length ? ctxTable : '<p class="scmsg">' + esc(L.localEmpty) + '</p>') + '</section>' : '') +
    (withApple ? '<section class="likesrc" aria-labelledby="like-apple"><div class="sechead"><h2 id="like-apple">' + esc(L.sources.apple) + '<span class="srcsub">' + esc(L.favoritesNote) + '</span></h2>' + (favActs ? '<span class="groupacts">' + favActs + '</span>' : '') + '</div>' + appleFavoritesBody(likedHere) + '</section>' : '') +
-   (withSc ? '<section class="likesrc" aria-labelledby="like-sc"><div class="sechead"><h2 id="like-sc">' + esc(L.sources.soundcloud) + '</h2>' + (scActs ? '<span class="groupacts">' + scActs + '</span>' : '') + '</div>' + scBody + '</section>' : '');
+   (withSc ? '<section class="likesrc" aria-labelledby="like-sc"><div class="sechead"><h2 id="like-sc">' + esc(L.sources.soundcloud) + '</h2>' + (scActs ? '<span class="groupacts">' + scActs + '</span>' : '') + '</div>' + scBody + '</section>' : '') +
+   (withSp ? '<section class="likesrc" aria-labelledby="like-sp"><div class="sechead"><h2 id="like-sp">' + esc(L.sources.spotify) + '</h2>' + (spActs ? '<span class="groupacts">' + spActs + '</span>' : '') + '</div>' + spBody + '</section>' : '');
  }
  if (filter === 'apple' && viewOn('librarySongs')) lists = likedListHtml(inLibrary ? 'library' : 'favorites');
  return '<div class="pagehead"><div><div class="titleline"><h1>Liked songs</h1>' + likedFilterHtml(filter, sources) + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>' + lists + body;
