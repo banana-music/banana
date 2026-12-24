@@ -50,6 +50,16 @@
 .mini .iconbtn:focus-visible,.mini .ctl:focus-visible,.mini [role="slider"]:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .fs-body{position:relative;z-index:1;flex:1;min-height:0;display:flex}
 .fs-main{flex:1;min-width:0;overflow-y:auto;container:fsmain/inline-size;padding:0 40px 60px}
+/* In a short window, most of all with Up next open beside it, the player column scrolls. Its bar is Banana's thin one, as in
+   Up next, not the gray Windows bar with arrows: it shows while the pointer or focus is in the column, or while it is
+   dragged (.scroll-on, scrollbars.js). Full screen is always dark, so the colors are fixed. */
+.fs-main::-webkit-scrollbar{width:4px}
+.fs-main::-webkit-scrollbar-track{background:transparent}
+.fs-main::-webkit-scrollbar-button{display:none}
+.fs-main::-webkit-scrollbar-thumb{background:transparent;border-radius:4px}
+.fs-main:hover::-webkit-scrollbar-thumb,.fs-main:focus-within::-webkit-scrollbar-thumb,.fs-main.scroll-on::-webkit-scrollbar-thumb{background:rgb(255 255 255/.22)}
+.fs-main::-webkit-scrollbar-thumb:hover,.fs-main::-webkit-scrollbar-thumb:active{background:rgb(255 255 255/.45)}
+@supports not selector(::-webkit-scrollbar){.fs-main{scrollbar-width:thin;scrollbar-color:transparent transparent}.fs-main:hover,.fs-main:focus-within,.fs-main.scroll-on{scrollbar-color:rgb(255 255 255/.22) transparent}}
 .fs-grid{min-height:100%;max-width:1336px;margin:0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:40px}
 .fs-art{flex:none;width:min(100%,var(--fs-cover),420px);min-height:0;aspect-ratio:1;position:relative}
 .fs-art .art,.fs-art .fsart{position:relative;width:100%;height:100%;border-radius:22px;box-shadow:0 40px 100px rgba(0,0,0,.55)}

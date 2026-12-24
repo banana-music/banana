@@ -1,6 +1,7 @@
 import {send} from './host.js';
 import {hslToRgb, lum, parseColor, rgbToHsl, rgba} from './logic/color.js';
 import {applyMotion} from './motion.js';
+import {setPanelShown} from './panelMotion.js';
 import {renderBar} from './player/bar.js';
 import {settleSongPlace} from './player/songTransition.js';
 import {syncNPShown} from './player/nowplaying.js';
@@ -30,7 +31,7 @@ export function applySettings() {
  }
  applyMotion();
  applyZoom();
- $('#app').classList.toggle('no-np', !st.showNowPlaying);
+ setPanelShown(!!st.showNowPlaying);
  if (!st.showNowPlaying) settleSongPlace('np');
  // Now playing shown again: its cover is drawn again and asks for its large form only now.
  syncNPShown();

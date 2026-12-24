@@ -14,7 +14,7 @@ The controller for Banana is insxnsive, the Banana maintainer. For privacy reque
 
 ### Privacy emails
 
-The Banana maintainer reads and answers privacy emails himself. Since December 24, 2026, the address for them is support@bananatunes.com. Cloudflare forwards mail sent to that address to the maintainer's own mailbox at Proton. Cloudflare passes the mail on and does not keep it in a mailbox, but it logs each forwarded email and whether it was delivered. The earlier addresses, nate@insxnsive.works and insxnsive@proton.me, still reach the same mailbox, so a request sent to them is not lost. Emails are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to the same address. Cloudflare's and Proton's own privacy policies apply to how they forward and store mail.
+The Banana maintainer reads and answers privacy emails himself. Since December 24, 2026, the address for them is support@bananatunes.com. Mail sent to it goes to the maintainer's own mailbox at Proton. The earlier addresses, nate@insxnsive.works and insxnsive@proton.me, still reach the same mailbox, so a request sent to them is not lost. Emails are used only to answer and follow up on that request. They are kept in his email account for as long as needed for that, with no fixed retention period, until he deletes them. You can ask for your emails to be deleted by writing to the same address. Proton's own privacy policy applies to how it stores mail.
 
 ## The short version
 
