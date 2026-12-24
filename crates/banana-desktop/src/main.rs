@@ -46,6 +46,7 @@ mod desktop {
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
+        responses::{clip_response, ui_response},
         roots::validate_new_root,
         shell::{
             EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
@@ -71,7 +72,6 @@ mod desktop {
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use banana_win32::window_chrome::{self, Frame};
     use std::{
-        borrow::Cow,
         cell::{Cell, OnceCell},
         collections::HashSet,
         ffi::c_void,
@@ -348,35 +348,6 @@ mod desktop {
         frame: Frame,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
-    }
-
-    fn ui_response(
-        (status, headers, body): (u16, config::UiHeaders, Cow<'static, [u8]>),
-    ) -> wry::http::Response<Cow<'static, [u8]>> {
-        let mut response = wry::http::Response::builder().status(status);
-        for &(name, value) in headers {
-            response = response.header(name, value);
-        }
-        response.body(body).expect("static UI response is valid")
-    }
-
-    /// A motion clip, or a part of it. One that is not held gets the ordinary 404.
-    fn clip_response(clip: Option<art::ClipBody>) -> wry::http::Response<Cow<'static, [u8]>> {
-        let Some(clip) = clip else {
-            return ui_response(art::response_parts("GET", art::MEDIA_PREFIX, None));
-        };
-        let mut response = wry::http::Response::builder()
-            .status(clip.status)
-            .header("Content-Type", "video/mp4")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .header("Accept-Ranges", "bytes");
-        if let Some(range) = &clip.range {
-            response = response.header("Content-Range", range);
-        }
-        response
-            .body(Cow::Owned(clip.bytes))
-            .expect("clip response is valid")
     }
 
     impl DesktopView {

@@ -33,6 +33,8 @@ mod lyrics_worker;
 #[cfg(windows)]
 pub mod media;
 mod online_lyrics;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod responses;
 pub mod roots;
 pub mod shell;
 #[cfg(windows)]
