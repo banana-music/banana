@@ -8,7 +8,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {Lib} from './state.js';
+import {Lib, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
@@ -243,7 +243,10 @@ export function onAddons(payload) {
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady();
+ const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall.
+ const recentGone = playedWas.filter(source => !servicePlayable(source)).some(forgetRecentOf);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
  postUninstallFocusId = null;
@@ -315,7 +318,7 @@ export function onAddons(payload) {
  }
  if (soloistChanged) spotifyAddonChanged();
  // Home and Liked songs point to Search while an add-on can play and nothing else is there.
- const emptyChanged = streamingWas !== streamingReady() && (route.name === 'home' || route.name === 'liked');
+ const emptyChanged = (streamingWas !== streamingReady() && (route.name === 'home' || route.name === 'liked')) || (recentGone && route.name === 'home');
  if (route.name === 'search' || emptyChanged || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
@@ -386,6 +389,14 @@ export function activeSearchProviderSources() {
   }
  }
  return out;
+}
+
+/* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
+function forgetRecentOf(source) {
+ const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
+ const gone = kept.length !== store.recent.length;
+ store.recent = kept;
+ return gone;
 }
 
 /* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
