@@ -43,6 +43,8 @@ const PING_FIRST: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(2);
 /// The guest's own copy may end a little earlier: it does not start the song again in its last seconds.
 const END_SLACK_MS: i64 = 2_000;
+/// The guest looks a song up at most this often, and tells the host whether it has it once the song held this long.
+const MATCH_EVERY: Duration = Duration::from_secs(1);
 /// The file the measurements go to, when `BANANA_LISTEN_MEASURE` is set.
 const MEASURE_FILE: &str = "listen-measure.csv";
 
@@ -180,6 +182,10 @@ struct Following {
     last_off_sent: Option<Instant>,
     /// The host's song number for which the guest's own song was paused, because the host plays nothing it shares.
     hushed: Option<u32>,
+    /// The song number `matched` was looked up for, when the newest song arrived, and the last lookup.
+    matched_n: Option<u32>,
+    song_at: Instant,
+    last_match: Option<Instant>,
 }
 
 enum Role {
@@ -365,6 +371,9 @@ impl Listen {
                         off_ms: None,
                         last_off_sent: None,
                         hushed: None,
+                        matched_n: None,
+                        song_at: Instant::now(),
+                        last_match: None,
                     })),
                     Err(end) => Role::Ended("guest", end),
                 };
@@ -417,22 +426,10 @@ impl Listen {
                 }
             }
             Event::Message(ToGuest::Song { n, song }) => {
-                let matched = best_match(
-                    &song,
-                    router.local_songs().map(|track| {
-                        (
-                            track,
-                            Candidate {
-                                title: track.title.as_str(),
-                                artist: track.artist.as_str(),
-                                album: track.album.as_ref().map(|album| album.as_str()),
-                                duration_ms: track.duration_ms,
-                            },
-                        )
-                    }),
-                )
-                .cloned();
-                following.matched = matched;
+                // Looked up in `follow`, at most once a second.
+                following.matched = None;
+                following.matched_n = None;
+                following.song_at = Instant::now();
                 following.song = Some((n, song));
                 following.state = None;
                 following.off_ms = None;
@@ -609,7 +606,38 @@ impl Listen {
             return Vec::new();
         };
         let n = *n;
-        if following.told != Some(n) {
+        // A paired host could send song after song to read the guest's library one answer at a time, and make the core
+        // thread search it each time: one lookup a second, and an answer only for a song that stayed a second.
+        if following.matched_n != Some(n) {
+            if following
+                .last_match
+                .is_some_and(|at| now.saturating_duration_since(at) < MATCH_EVERY)
+            {
+                return Vec::new();
+            }
+            following.last_match = Some(now);
+            following.matched_n = Some(n);
+            following.matched = following.song.as_ref().and_then(|(_, song)| {
+                best_match(
+                    song,
+                    router.local_songs().map(|track| {
+                        (
+                            track,
+                            Candidate {
+                                title: track.title.as_str(),
+                                artist: track.artist.as_str(),
+                                album: track.album.as_ref().map(|album| album.as_str()),
+                                duration_ms: track.duration_ms,
+                            },
+                        )
+                    }),
+                )
+                .cloned()
+            });
+        }
+        if following.told != Some(n)
+            && now.saturating_duration_since(following.song_at) >= MATCH_EVERY
+        {
             following.told = Some(n);
             following.guest.link.send(&ToHost::Have {
                 n,

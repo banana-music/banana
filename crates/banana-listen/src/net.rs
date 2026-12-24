@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::code::Code;
-use crate::crypt::{Keys, Opener, Pairing, Role, Sealer};
+use crate::crypt::{Keys, Opener, PAIRING_LEN, Pairing, Role, Sealer, TAG_LEN};
 use crate::wire::{self, ToGuest, ToHost};
 
 /// The UDP port a host answers on while its code waits.
@@ -34,6 +34,12 @@ pub const PAIRING_DEADLINE: Duration = Duration::from_secs(5);
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(6);
 /// The host waits this long after a wrong code before it takes the next try.
 pub const WRONG_TRY_PAUSE: Duration = Duration::from_secs(1);
+/// The sealed hello and welcome are a few bytes of JSON.
+const HELLO_LIMIT: usize = 64 + TAG_LEN;
+/// Hosts a guest tries, at most: an answer is easy to fake on a network, so a flood of them must not keep it busy.
+const MAX_HOSTS: usize = 4;
+/// A join gives up after this long, however many hosts answered.
+const JOIN_LIMIT: Duration = Duration::from_secs(15);
 const QUERY: &[u8; 5] = b"BLT1?";
 const ANSWER: &[u8; 5] = b"BLT1!";
 const NONCE_LEN: usize = 8;
@@ -157,12 +163,14 @@ struct Frames {
 }
 
 impl Frames {
-    /// The next whole frame, `None` when the read timed out first. EOF and oversized frames are errors.
-    fn next(&mut self, stream: &mut TcpStream) -> io::Result<Option<Vec<u8>>> {
+    /// The next whole frame, `None` when the read timed out first or brought only part of one (so callers keep their
+    /// deadlines even against a sender that drips one byte at a time). EOF and frames over `limit` bytes are errors.
+    fn next(&mut self, stream: &mut TcpStream, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let mut read_once = false;
         loop {
             if self.buf.len() >= 2 {
                 let len = usize::from(u16::from_be_bytes([self.buf[0], self.buf[1]]));
-                if len > wire::MAX_FRAME {
+                if len > limit.min(wire::MAX_FRAME) {
                     return Err(ErrorKind::InvalidData.into());
                 }
                 if self.buf.len() >= 2 + len {
@@ -171,6 +179,10 @@ impl Frames {
                     return Ok(Some(frame));
                 }
             }
+            if read_once {
+                return Ok(None);
+            }
+            read_once = true;
             let mut chunk = [0u8; 4096];
             match stream.read(&mut chunk) {
                 Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
@@ -184,10 +196,15 @@ impl Frames {
         }
     }
 
-    /// The next frame within `deadline`.
-    fn within(&mut self, stream: &mut TcpStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    /// The next frame within `deadline`, of at most `limit` bytes.
+    fn within(
+        &mut self,
+        stream: &mut TcpStream,
+        deadline: Instant,
+        limit: usize,
+    ) -> io::Result<Vec<u8>> {
         loop {
-            if let Some(frame) = self.next(stream)? {
+            if let Some(frame) = self.next(stream, limit)? {
                 return Ok(frame);
             }
             if Instant::now() >= deadline {
@@ -294,7 +311,7 @@ fn read_sealed<In>(
         if stop.load(Ordering::Acquire) {
             return End::Closed;
         }
-        match frames.next(stream) {
+        match frames.next(stream, wire::MAX_FRAME) {
             Ok(Some(sealed)) => {
                 heard = Instant::now();
                 let Ok(plain) = opener.open(&sealed) else {
@@ -488,7 +505,8 @@ fn pair_as_host(mut stream: TcpStream, code: &Code) -> Paired {
         return Paired::Dropped;
     }
     let mut frames = Frames::default();
-    let Ok(theirs) = frames.within(&mut stream, deadline) else {
+    // The pairing message has one size; anything else is refused at once.
+    let Ok(theirs) = frames.within(&mut stream, deadline, PAIRING_LEN) else {
         return Paired::Dropped;
     };
     let (pairing, ours) = Pairing::start(Role::Host, code);
@@ -498,7 +516,7 @@ fn pair_as_host(mut stream: TcpStream, code: &Code) -> Paired {
     let Ok(mut keys) = pairing.finish(&theirs) else {
         return Paired::Dropped;
     };
-    let Ok(hello) = frames.within(&mut stream, deadline) else {
+    let Ok(hello) = frames.within(&mut stream, deadline, HELLO_LIMIT) else {
         return Paired::Dropped;
     };
     // The guest's first sealed frame opens only with the same code.
@@ -569,7 +587,11 @@ pub fn join_on(
                 return;
             }
             let mut end = End::NotFound;
+            let started = Instant::now();
             for host in hosts {
+                if started.elapsed() > JOIN_LIMIT {
+                    break;
+                }
                 if stop.load(Ordering::Acquire) {
                     sink(Event::Ended(End::Closed));
                     return;
@@ -639,7 +661,11 @@ fn discover(ask: &[SocketAddrV4]) -> Result<Vec<SocketAddr>, End> {
         }
         let port = u16::from_be_bytes([answer[expected - 2], answer[expected - 1]]);
         let host = SocketAddr::new(from.ip(), port);
-        if port != 0 && !found.contains(&host) {
+        // One port per address, and only the first few addresses.
+        if port != 0
+            && found.len() < MAX_HOSTS
+            && !found.iter().any(|known| known.ip() == host.ip())
+        {
             found.push(host);
         }
     }
@@ -660,14 +686,14 @@ fn pair_as_guest(host: SocketAddr, code: &Code) -> Result<(TcpStream, Frames, Ke
     write_frame(&mut stream, &ours).map_err(|_| End::Lost)?;
     let mut frames = Frames::default();
     let theirs = frames
-        .within(&mut stream, deadline)
+        .within(&mut stream, deadline, PAIRING_LEN)
         .map_err(|_| End::Lost)?;
     let mut keys = pairing.finish(&theirs).map_err(|_| End::Refused)?;
     let hello = wire::encode(&ToHost::Hello { v: wire::VERSION }).map_err(|_| End::Failed)?;
     let sealed = keys.send.seal(&hello).map_err(|_| End::Failed)?;
     write_frame(&mut stream, &sealed).map_err(|_| End::Lost)?;
     // A host that did not take the code closes without a word.
-    let Ok(welcome) = frames.within(&mut stream, deadline) else {
+    let Ok(welcome) = frames.within(&mut stream, deadline, HELLO_LIMIT) else {
         return Err(End::WrongCode);
     };
     let plain = keys.recv.open(&welcome).map_err(|_| End::Refused)?;

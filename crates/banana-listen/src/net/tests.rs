@@ -159,3 +159,64 @@ fn garbage_on_the_tcp_port_is_not_a_guess() {
     assert!(matches!(next(&host_rx), Event::Joined));
     assert!(matches!(next(&guest_rx), Event::Joined));
 }
+
+#[test]
+fn a_sender_that_drips_bytes_does_not_hold_the_pairing() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    let hosts = discover(&[SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)]).expect("discovery");
+    let mut drip = TcpStream::connect(hosts[0]).expect("connects");
+    let started = Instant::now();
+    // The length of a real pairing message, then one byte every 90 ms: the host gives up at its deadline.
+    let _ = drip.write_all(&(PAIRING_LEN as u16).to_be_bytes());
+    while drip.write_all(&[1]).is_ok() && started.elapsed() < PAIRING_DEADLINE * 3 {
+        thread::sleep(Duration::from_millis(90));
+    }
+    let held = started.elapsed();
+    assert!(
+        held < PAIRING_DEADLINE + Duration::from_secs(2),
+        "held for {held:?}"
+    );
+    let (_guest, guest_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&host_rx), Event::Joined));
+    assert!(matches!(next(&guest_rx), Event::Joined));
+}
+
+#[test]
+fn a_pairing_frame_of_the_wrong_size_is_refused_at_once() {
+    let port = free_udp_port();
+    let (sink, _host_rx) = events();
+    let _host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    let hosts = discover(&[SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)]).expect("discovery");
+    let mut wrong = TcpStream::connect(hosts[0]).expect("connects");
+    wrong.write_all(&[0, 200]).expect("writes");
+    wrong
+        .set_read_timeout(Some(Duration::from_secs(4)))
+        .expect("timeout");
+    let started = Instant::now();
+    let mut byte = [0u8; 1];
+    // The host closes the connection instead of waiting for 200 bytes.
+    assert!(matches!(wrong.read(&mut byte), Ok(0) | Err(_)));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_flood_of_discovery_answers_gives_a_few_hosts_one_per_address() {
+    let fake = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    let port = fake.local_addr().expect("address").port();
+    let answering = thread::spawn(move || {
+        let mut query = [0u8; 64];
+        if let Ok((len, from)) = fake.recv_from(&mut query) {
+            for tcp in 1..200u16 {
+                let mut answer = ANSWER.to_vec();
+                answer.extend_from_slice(&query[QUERY.len()..len]);
+                answer.extend_from_slice(&tcp.to_be_bytes());
+                let _ = fake.send_to(&answer, from);
+            }
+        }
+    });
+    let hosts = discover(&[SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)]).expect("discovery");
+    answering.join().expect("the fake ends");
+    assert_eq!(hosts.len(), 1);
+}
