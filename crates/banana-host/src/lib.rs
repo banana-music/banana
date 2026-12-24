@@ -29,6 +29,7 @@ const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
 mod addons;
 mod apple;
 mod demo_library;
+mod listen;
 mod listener;
 mod local;
 mod lyrics;
@@ -48,6 +49,7 @@ pub enum GalleryAsk {
     Remove(String),
 }
 pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
 pub use lyrics::{LyricsRequest, OnlineRequest};
@@ -154,6 +156,8 @@ pub struct Router {
     lyrics_search: Option<(u32, String)>,
     lookups: lyrics::Lookups,
     updates: update::Updates,
+    /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
+    listens: Vec<Option<listen::Listen>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -272,6 +276,7 @@ impl Router {
             lyrics_search: None,
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
+            listens: Vec::new(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -1334,6 +1339,7 @@ impl Router {
             }
         }
         outbound.extend(self.apply(Input::Tick { now_ms }).0);
+        self.tick_listen(now_ms);
         outbound.extend(self.soundcloud_covers());
         self.tick_online_lyrics();
         let audio_output = self.audio_output();
@@ -1817,6 +1823,9 @@ impl Router {
         self.soundcloud.note_input(&input);
         if let Input::Player(report) = &input {
             let current = matches!(report, PlayerReport::Ended { entry } if self.session.is_visible_current(*entry));
+            if current {
+                self.listen_song_ended();
+            }
             self.stream_fade
                 .report(report, current, self.session.continues());
         }
