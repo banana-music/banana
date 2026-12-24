@@ -124,6 +124,29 @@ test('a failure shows a card with Retry, and a lost place starts the list again 
  assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'playlists', cursor: 'h2'}]);
 });
 
+test('a place lost again after the one restart ends the list as failed with Retry, and reads nothing more on its own', () => {
+ start();
+ const notFound = () => onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'playlists', failed: true, problem: 'notFound'}});
+ list(nextRequest, [playlist(1)], {next: 'h1'});
+ list(nextRequest, [playlist(2)], {next: 'h2'});
+ env.take();
+ notFound();
+ assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'playlists'}], 'the one restart');
+ list(nextRequest, [playlist(1)], {next: 'h1'});
+ list(nextRequest, [playlist(2)], {next: 'h2'});
+ env.take();
+ notFound();
+ assert.deepEqual(ops('providerLibrary'), [], 'not a second time, whatever pages came between');
+ assert.equal(SIDEBAR.spotify.state, 'failed');
+ renderPlaylists();
+ assert.match(env.el('#pllist').innerHTML, /data-act="spSidebarRetry"/);
+ // The four covers of a playlist that was opened stay through Retry.
+ SPP.quads.set(id22(1), ['/art/' + '1'.repeat(32) + '.jpg', '/art/' + '2'.repeat(32) + '.jpg', '/art/' + '3'.repeat(32) + '.jpg', '/art/' + '4'.repeat(32) + '.jpg']);
+ assert.ok(retrySpotifyPlaylists());
+ assert.equal(SPP.quads.get(id22(1)).length, 4);
+ assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'playlists'}], 'Retry starts the list again');
+});
+
 test('a playlist page comes with its first songs; more are read only after Show more songs', () => {
  start();
  list(nextRequest, [playlist(1, {trackCount: 120})]);
