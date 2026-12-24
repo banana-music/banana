@@ -177,6 +177,8 @@ struct Current {
     accepted: bool,
     /// `Started` was reported: playback actually reached Playing for this occurrence.
     started: bool,
+    /// After it started, MusicKit waits for sound (loading, waiting, stalled or seeking) and `Held` was reported.
+    held: bool,
     ended: bool,
     /// Started again after its end, and not reported Playing since: an end reported now is still the old one.
     replaying: bool,
@@ -1094,6 +1096,7 @@ impl AppleEngine {
             rev: window.rev,
             accepted: false,
             started: false,
+            held: false,
             ended: false,
             replaying: false,
             needs_load: false,
@@ -1210,6 +1213,7 @@ impl AppleEngine {
             rev: window.rev,
             accepted: false,
             started: false,
+            held: false,
             ended: false,
             replaying: false,
             needs_load: false,
@@ -1736,6 +1740,8 @@ impl AppleEngine {
                 return;
             }
             current.started = true;
+            // A new start clears the core's hold, so a wait after it is reported again.
+            current.held = false;
             current.entry
         };
         self.pending_since = None;
@@ -1771,7 +1777,31 @@ impl AppleEngine {
             return;
         };
         match playback {
-            Playback::Playing => self.mark_started(out),
+            Playback::Playing => {
+                if let Some(current) = self.current.as_mut()
+                    && std::mem::take(&mut current.held)
+                {
+                    out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Held {
+                        entry,
+                        held: false,
+                    })));
+                }
+                self.mark_started(out);
+            }
+            // Started, and now MusicKit waits for sound: the page's clock waits with it. Playback stays started, so the
+            // Play button, the start deadline and W14 see nothing.
+            Playback::Loading | Playback::Waiting | Playback::Stalled | Playback::Seeking
+                if started && !ended && self.want_playing =>
+            {
+                if let Some(current) = self.current.as_mut()
+                    && !std::mem::replace(&mut current.held, true)
+                {
+                    out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Held {
+                        entry,
+                        held: true,
+                    })));
+                }
+            }
             Playback::Paused if before != Some(Playback::Paused) => {
                 let settled = self
                     .last_transport
