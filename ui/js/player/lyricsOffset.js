@@ -73,33 +73,64 @@ const listeners = new Set();
 export const whenLyricsOffsetChanges = f => { listeners.add(f); };
 const changed = said => { for (const f of listeners) f(said); for (const c of controls) c.refresh(said); };
 
+/* Each operation gets one answer, in order. Per key, how many are still on their way: only the answer to the last one says
+   what is saved now, so an older one never undoes a newer press. */
+const inFlight = new Map();
+function ask(key, op, payload) {
+ inFlight.set(key, (inFlight.get(key) || 0) + 1);
+ send(op, payload);
+}
+/* Presses made before the saved value of their song came: a value to start from (a reset or a set), or none, and the steps
+   after it. They are put on the saved value when it comes, so a press never overwrites a timing it has not seen. */
+const held = new Map();
+
 /* Called while synced lyrics of the song playing are on screen. */
 export function wantLyricsOffset() {
  const key = currentLyricsKey();
- if (!key || known.has(key) || asked === key || !lasting(key)) return;
+ if (!key || known.has(key) || asked === key || inFlight.has(key) || !lasting(key)) return;
  asked = key;
- send('requestLyricsOffset', {key});
+ ask(key, 'requestLyricsOffset', {key});
 }
 /* The desktop's answer to either operation: the saved value. */
 export function onLyricsOffset(p) {
  if (!p || typeof p !== 'object' || typeof p.key !== 'string' || !SAVEABLE.test(p.key) || !Number.isInteger(p.ms)) return;
+ const left = Math.max(0, (inFlight.get(p.key) || 0) - 1);
+ if (left) { inFlight.set(p.key, left); return; }
+ inFlight.delete(p.key);
  if (asked === p.key) asked = '';
- const mine = p.key === currentLyricsKey(), before = mine ? lyricsOffset() : 0, ms = cleanOffset(p.ms);
+ const mine = p.key === currentLyricsKey(), before = mine ? lyricsOffset() : 0, saved = cleanOffset(p.ms);
+ const presses = held.get(p.key);
+ held.delete(p.key);
+ const ms = presses ? cleanOffset((presses.from ?? saved) + presses.steps) : saved;
  remember(p.key, ms);
- if (mine && ms !== before) changed(false);
+ if (ms !== saved) ask(p.key, 'setLyricsOffset', {key: p.key, ms});
+ if (mine && ms !== before) changed(!!presses);
 }
 
-/* Sets the timing of the song playing. Returns whether it changed. */
+/* Whether the saved value of `key` is still on its way, so a press has to wait for it. */
+const waiting = key => !known.has(key) && inFlight.has(key) && lasting(key);
+// Nothing moves until the saved value comes; the control then shows and says the result.
+function hold(key, from, steps) {
+ const was = held.get(key) || {from: null, steps: 0};
+ held.set(key, from === null ? {from: was.from, steps: was.steps + steps} : {from, steps: 0});
+ return true;
+}
+/* Sets the timing of the song playing. Returns whether it changed, or waits for the saved value. */
 export function setLyricsOffset(ms, said = true) {
  const key = currentLyricsKey(), next = cleanOffset(ms);
+ if (key && waiting(key)) return hold(key, next, 0);
  if (!key || next === lyricsOffset()) return false;
  remember(key, next);
- if (lasting(key)) send('setLyricsOffset', {key, ms: next});
+ if (lasting(key)) ask(key, 'setLyricsOffset', {key, ms: next});
  changed(said);
  return true;
 }
 /* 'earlier' or 'later' by one step. */
-export const nudgeLyrics = (way, said = true) => setLyricsOffset(lyricsOffset() + (way === 'earlier' ? STEP_MS : -STEP_MS), said);
+export function nudgeLyrics(way, said = true) {
+ const step = way === 'earlier' ? STEP_MS : -STEP_MS, key = currentLyricsKey();
+ if (key && waiting(key)) return hold(key, null, step);
+ return setLyricsOffset(lyricsOffset() + step, said);
+}
 export const resetLyricsOffset = (said = true) => setLyricsOffset(0, said);
 
 /* [ shows the lyrics earlier and ] later, while focus is in a view that shows synced lyrics. Returns whether it used the key. */

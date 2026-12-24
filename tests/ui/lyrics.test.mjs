@@ -306,6 +306,71 @@ test('synced lyrics ask the desktop for the saved timing once, and its answer mo
   env.take();
 });
 
+test('fast presses all count: an answer to an older press, while newer ones are on their way, changes nothing', () => {
+  playSong(37, 7, 0);
+  env.take();
+  const key = 'local:' + localId(7);
+  const answer = ms => onBridge({ op: 'lyricsOffset', payload: { key, ms } });
+  // Eight presses of "earlier", or a held [ key, each answered one press behind.
+  for (let i = 1; i <= 8; i++) {
+    timing.nudgeLyrics('earlier');
+    if (i > 1) answer((i - 1) * 250);
+    assert.equal(timing.lyricsOffset(), i * 250, 'press ' + i + ' counts from the one before, and nothing jumps back');
+  }
+  answer(2000);
+  assert.equal(timing.lyricsOffset(), 2000);
+  const sets = offsetCalls().map(([, p]) => p.ms);
+  assert.deepEqual(sets, [250, 500, 750, 1000, 1250, 1500, 1750, 2000], 'what is saved is the last press');
+  // Two on their way: the older answer waits for the newer one, which says what is saved.
+  timing.nudgeLyrics('later');
+  timing.nudgeLyrics('later');
+  answer(1750);
+  assert.equal(timing.lyricsOffset(), 1500);
+  answer(1500);
+  assert.equal(timing.lyricsOffset(), 1500);
+  timing.resetLyricsOffset();
+  answer(0);
+  env.take();
+});
+
+test('a press before the saved timing came is put on it, never over it', () => {
+  toggleNPLyrics(false);
+  playSong(38, 8, 0);
+  env.take();
+  toggleNPLyrics(true);
+  onBridge({ op: 'lyrics', payload: { entry: 38, lyrics: synced } });
+  const key = 'local:' + localId(8);
+  assert.deepEqual(offsetCalls(), [['requestLyricsOffset', { key }]]);
+  // Saved: 3 s. One early press of "earlier" before the answer.
+  assert.equal(timing.nudgeLyrics('earlier'), true);
+  assert.equal(timing.lyricsOffset(), 0, 'nothing moves before the saved value is known');
+  assert.deepEqual(offsetCalls(), [], 'and nothing is saved over it');
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 3000 } });
+  assert.equal(timing.lyricsOffset(), 3250, 'the press counts from the saved 3 s');
+  assert.deepEqual(offsetCalls(), [['setLyricsOffset', { key, ms: 3250 }]]);
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 3250 } });
+  assert.equal(timing.lyricsOffset(), 3250);
+  // A reset pressed before the answer wins over the saved value, and the steps after it count from 0.
+  playSong(39, 9, 0);
+  env.take();
+  onBridge({ op: 'lyrics', payload: { entry: 39, lyrics: synced } });
+  const other = 'local:' + localId(9);
+  assert.deepEqual(offsetCalls(), [['requestLyricsOffset', { key: other }]]);
+  timing.resetLyricsOffset();
+  timing.nudgeLyrics('later');
+  onBridge({ op: 'lyricsOffset', payload: { key: other, ms: 4000 } });
+  assert.equal(timing.lyricsOffset(), -250);
+  assert.deepEqual(offsetCalls(), [['setLyricsOffset', { key: other, ms: -250 }]]);
+  onBridge({ op: 'lyricsOffset', payload: { key: other, ms: -250 } });
+  timing.resetLyricsOffset();
+  onBridge({ op: 'lyricsOffset', payload: { key: other, ms: 0 } });
+  playSong(40, 8, 0);
+  timing.resetLyricsOffset();
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 0 } });
+  toggleNPLyrics(false);
+  env.take();
+});
+
 test('a clicked line moves the song to its start less the timing, so that line is the one shown', () => {
   playSong(35, 2, 0);
   timing.setLyricsOffset(1500);

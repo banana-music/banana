@@ -267,7 +267,9 @@ test('the mode has its own lyrics timing control, and [ and ] move the line at o
   assert.ok(control, 'in the line\'s layer, outside the line\'s stage');
   assert.deepEqual([control.hidden, control.getAttribute('role'), control.getAttribute('aria-label')], [false, 'group', 'Lyrics timing']);
   assert.deepEqual(shown(), ['Paper boats on a roof']);
+  // The desktop says what is saved for the song (it was asked when its lyrics first showed); presses before that wait for it.
   env.take();
+  onBridge({ op: 'lyricsOffset', payload: { key: 'local:' + localId(1), ms: 0 } });
   const press = (k, target = root) => { const e = { key: k, target, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } }; for (const f of handlers.get('keydown')) f(e); return e; };
   assert.equal(press('[').defaultPrevented, true);
   for (let i = 0; i < 7; i++) press('[');
