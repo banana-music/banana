@@ -321,6 +321,12 @@ export function searchAddonFor(source) {
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
 
+/* The add-on of `source` that has stopped and can be restarted, as in Settings > Accounts. */
+export function stoppedSearchAddon(source) {
+ if (!hasOp('setAddonEnabled') || searchAddonFor(source)) return null;
+ return ADDONS.list.find(a => a.state === 'failed' && a.source === source && !OFFICIAL_SOURCES.has(a.source)) || null;
+}
+
 /* Whether `source` can also be asked for artists, albums and playlists. */
 export const canCatalogSearch = source => hasOp('providerSearchCatalog') && canProviderSearch(source)
  && searchAddonFor(source).capabilities.includes('catalogSearch');
