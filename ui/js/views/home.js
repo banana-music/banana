@@ -59,6 +59,6 @@ export function viewHome() {
  const html = localHomeHtml('h2', connect);
  if (html) return html;
  // With Spotify or SoundCloud ready, the way in is Search. What plays then shows under Jump back in.
- if (streamingReady()) return '<div class="empty"><h2>Nothing played yet</h2><p>' + SEARCH_BUTTON + ' <button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button></p></div>' + connect;
+ if (streamingReady()) return '<div class="empty"><h2>Nothing played yet</h2><div class="acts">' + SEARCH_BUTTON + '<button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button></div></div>' + connect;
  return '<div class="empty"><h2>Your library is empty</h2><p>Add a music folder in Settings to get started.</p></div>' + connect;
 }
