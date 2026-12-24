@@ -828,3 +828,17 @@ fn the_shipped_files_follow_the_csp_rules() {
         problems.join("\n")
     );
 }
+
+/// Banana accounts are a build switch: a normal build serves none of it and its bridge knows nothing of it.
+#[cfg(not(feature = "accounts"))]
+#[test]
+fn accounts_leave_no_trace_in_a_normal_build() {
+    for (url, _, body) in UI_ASSETS {
+        let text = String::from_utf8_lossy(body);
+        assert!(
+            !text.contains("__bananaAccount") && !text.contains("acct-banana"),
+            "{url}"
+        );
+    }
+    assert!(!banana_ipc::BRIDGE_INIT_SCRIPT.contains("__bananaAccount"));
+}

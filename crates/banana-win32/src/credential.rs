@@ -161,6 +161,21 @@ pub fn playlist_genre_key(id: &str) -> Option<String> {
     Some(encoded)
 }
 
+/// `N` bytes from the system's random source, for one-time secrets and ids. `None` if Windows refuses.
+#[allow(unsafe_code)]
+pub fn random_bytes<const N: usize>() -> Option<Zeroizing<[u8; N]>> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+
+    let mut bytes = Zeroizing::new([0; N]);
+    // SAFETY: the system RNG takes no algorithm handle and writes only into the supplied slice.
+    unsafe { BCryptGenRandom(None, &mut bytes[..], BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .ok()
+        .ok()?;
+    Some(bytes)
+}
+
 #[allow(unsafe_code)]
 fn genre_secret() -> Option<Zeroizing<[u8; 32]>> {
     use windows::Win32::Security::Cryptography::{

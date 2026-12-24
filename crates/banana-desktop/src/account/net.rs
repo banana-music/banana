@@ -1,0 +1,329 @@
+//! The account's calls to the Banana website, one at a time on a thread of their own, and the browser sign-in: PKCE
+//! (S256) with the answer coming to `127.0.0.1` on a random port, one answer, then closed (RFC 8252). Banana never sees
+//! the listener's Google, Discord or email sign-in.
+
+use super::{AccountMsg, Kind, Site};
+use crate::core_thread::CoreMsg;
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
+
+/// How long the browser has to come back.
+const SIGN_IN_FOR: Duration = Duration::from_secs(600);
+/// The browser's whole request to `127.0.0.1` must fit in this.
+const MAX_REQUEST: usize = 4096;
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_ANSWER: u64 = 1024 * 1024;
+
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// Stops a sign-in that waits for the browser.
+pub fn cancel_sign_in() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+#[derive(Debug)]
+pub enum Job {
+    SignIn,
+    Call {
+        kind: Kind,
+        method: &'static str,
+        path: String,
+        body: Option<String>,
+        token: Zeroizing<String>,
+    },
+}
+
+impl Job {
+    pub fn call(
+        kind: Kind,
+        method: &'static str,
+        path: &str,
+        body: Option<String>,
+        token: Zeroizing<String>,
+    ) -> Self {
+        Self::Call {
+            kind,
+            method,
+            path: path.to_owned(),
+            body,
+            token,
+        }
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Self::SignIn => None,
+            Self::Call { kind, .. } => Some(*kind),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Done {
+    /// The address the browser opens. Shown to the page only in test builds against a server on this PC.
+    Connect(String),
+    SignedIn {
+        token: Zeroizing<String>,
+        handle: String,
+        name: String,
+    },
+    SignInFailed,
+    /// The answer to a call. A failure to reach the site is status 0.
+    Answer {
+        kind: Kind,
+        status: u16,
+        body: String,
+    },
+}
+
+fn agent(site: &Site, longest: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .https_only(!site.local)
+        .tls_config(banana_api::windows_roots())
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .max_response_header_size(32 * 1024)
+        .timeout_global(Some(longest))
+        .user_agent("Banana")
+        .build()
+        .new_agent()
+}
+
+fn client() -> String {
+    format!("banana-desktop/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// One call. Returns the status (0 when the site couldn't be reached) and the body.
+fn call(
+    agent: &ureq::Agent,
+    site: &Site,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    token: Option<&str>,
+) -> (u16, String) {
+    let url = format!("{}{path}", site.base);
+    let bearer = token.map(|t| Zeroizing::new(format!("Bearer {t}")));
+    let result = match (method, body) {
+        ("GET", None) => {
+            let mut request = agent.get(&url).header("Banana-Client", client());
+            if let Some(bearer) = &bearer {
+                request = request.header("Authorization", bearer.as_str());
+            }
+            request.call()
+        }
+        (method, body) => {
+            let mut request = match method {
+                "PUT" => agent.put(&url),
+                _ => agent.post(&url),
+            }
+            .header("Banana-Client", client())
+            .header("Content-Type", "application/json");
+            if let Some(bearer) = &bearer {
+                request = request.header("Authorization", bearer.as_str());
+            }
+            request.send(body.unwrap_or("{}"))
+        }
+    };
+    match result {
+        Ok(mut response) => {
+            let status = response.status().as_u16();
+            let text = response
+                .body_mut()
+                .with_config()
+                .limit(MAX_ANSWER)
+                .read_to_string()
+                .unwrap_or_default();
+            (status, text)
+        }
+        Err(_) => (0, String::new()),
+    }
+}
+
+/// Starts the worker. `None` when the thread can't start: then the account part stays away.
+pub fn start(site: Site, back: mpsc::Sender<CoreMsg>) -> Option<mpsc::Sender<Job>> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::Builder::new()
+        .name("banana-account".into())
+        .spawn(move || {
+            let agent = agent(&site, CALL_TIMEOUT);
+            for job in rx {
+                let done = match job {
+                    Job::SignIn => sign_in(&agent, &site, &back),
+                    Job::Call {
+                        kind,
+                        method,
+                        path,
+                        body,
+                        token,
+                    } => {
+                        let (status, body) =
+                            call(&agent, &site, method, &path, body.as_deref(), Some(&token));
+                        Done::Answer { kind, status, body }
+                    }
+                };
+                if back.send(CoreMsg::Account(AccountMsg::Net(done))).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+/// One last call at quit, waiting at most 2 seconds.
+pub fn send_now(site: Option<&Site>, path: &str, body: &str, token: &str) {
+    if let Some(site) = site {
+        let _ = call(
+            &agent(site, Duration::from_secs(2)),
+            site,
+            "POST",
+            path,
+            Some(body),
+            Some(token),
+        );
+    }
+}
+
+fn url_safe(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn sign_in(agent: &ureq::Agent, site: &Site, back: &mpsc::Sender<CoreMsg>) -> Done {
+    CANCEL.store(false, Ordering::SeqCst);
+    let (Some(secret), Some(state)) = (
+        banana_win32::random_bytes::<32>(),
+        banana_win32::random_bytes::<16>(),
+    ) else {
+        return Done::SignInFailed;
+    };
+    let verifier = Zeroizing::new(url_safe(&secret[..]));
+    let challenge = url_safe(&Sha256::digest(verifier.as_bytes()));
+    let state = url_safe(&state[..]);
+    let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else {
+        return Done::SignInFailed;
+    };
+    let Ok(port) = listener.local_addr().map(|a| a.port()) else {
+        return Done::SignInFailed;
+    };
+    if listener.set_nonblocking(true).is_err() {
+        return Done::SignInFailed;
+    }
+    let url = format!(
+        "{}/connect?client=banana-desktop&challenge={challenge}&state={state}&port={port}&device=Windows%20PC",
+        site.base
+    );
+    let _ = back.send(CoreMsg::Account(AccountMsg::Net(Done::Connect(
+        url.clone(),
+    ))));
+    if !site.local && banana_win32::open_https_url(&url).is_err() {
+        return Done::SignInFailed;
+    }
+    let Some(code) = wait_for_browser(&listener, &state) else {
+        return Done::SignInFailed;
+    };
+    drop(listener);
+    let body =
+        serde_json::json!({"code": code.as_str(), "verifier": verifier.as_str()}).to_string();
+    let (status, text) = call(
+        agent,
+        site,
+        "POST",
+        "/api/v1/device/token",
+        Some(&body),
+        None,
+    );
+    if status != 200 {
+        return Done::SignInFailed;
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let get = |k: &str| value.get(k).and_then(serde_json::Value::as_str);
+    match get("token")
+        .filter(|t| (1..=512).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        Some(token) => Done::SignedIn {
+            token: Zeroizing::new(token.to_owned()),
+            handle: get("handle").unwrap_or("").chars().take(40).collect(),
+            name: get("name").unwrap_or("").chars().take(80).collect(),
+        },
+        None => Done::SignInFailed,
+    }
+}
+
+/// Waits for the one request to `/done` with the right `state`, and answers the browser. Anything else on the port is
+/// told no and ignored. Ends after ten minutes or a cancel.
+fn wait_for_browser(listener: &TcpListener, state: &str) -> Option<Zeroizing<String>> {
+    let until = Instant::now() + SIGN_IN_FOR;
+    while Instant::now() < until && !CANCEL.load(Ordering::SeqCst) {
+        let Ok((stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if let Some(code) = answer_browser(stream, state) {
+            return Some(code);
+        }
+    }
+    None
+}
+
+fn answer_browser(mut stream: TcpStream, state: &str) -> Option<Zeroizing<String>> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut request = Vec::new();
+    let mut chunk = [0; 1024];
+    while request.len() < MAX_REQUEST && !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        request.extend_from_slice(&chunk[..n]);
+    }
+    let code = std::str::from_utf8(&request)
+        .ok()
+        .and_then(|text| code_from(text, state));
+    let page = if code.is_some() {
+        "Banana is connected. You can close this tab."
+    } else {
+        "This page is only for Banana."
+    };
+    let reply = format!(
+        "HTTP/1.1 {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{page}",
+        if code.is_some() {
+            "200 OK"
+        } else {
+            "400 Bad Request"
+        },
+        page.len()
+    );
+    let _ = stream.write_all(reply.as_bytes());
+    code
+}
+
+/// The code in `GET /done?code=..&state=.. HTTP/1.1`, when `state` is the one Banana made.
+pub(super) fn code_from(request: &str, state: &str) -> Option<Zeroizing<String>> {
+    let line = request.lines().next()?;
+    let target = line.strip_prefix("GET ")?.strip_suffix(" HTTP/1.1")?;
+    let query = target.strip_prefix("/done?")?;
+    let mut code = None;
+    let mut seen_state = None;
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("code", value)) if code.is_none() => code = Some(value),
+            Some(("state", value)) if seen_state.is_none() => seen_state = Some(value),
+            _ => return None,
+        }
+    }
+    let code = code?;
+    let plain = |v: &str| {
+        (1..=512).contains(&v.len())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+    };
+    (seen_state? == state && plain(code)).then(|| Zeroizing::new(code.to_owned()))
+}

@@ -105,6 +105,9 @@ mod desktop {
 
     enum UserEvent {
         Deliver(Vec<Outbound>),
+        /// The Banana account's status for its page script.
+        #[cfg(all(feature = "accounts", windows))]
+        Account(String),
         SoundCloud(Vec<PlayerCommand>),
         SoundCloudFade(Vec<banana_host::SoundCloudFade>),
         SoundCloudOutput(banana_playback::WebOutput),
@@ -389,7 +392,7 @@ mod desktop {
             let link_proxy = self.proxy.clone();
             let background = window_chrome::for_theme(self.frame).background;
             let window = self.modes.active_window(&self.window);
-            let webview = WebViewBuilder::new_with_web_context(&mut self.context)
+            let builder = WebViewBuilder::new_with_web_context(&mut self.context)
                 .with_background_color(background)
                 .with_incognito(true)
                 .with_devtools(false)
@@ -465,7 +468,11 @@ mod desktop {
                         );
                     }
                 })
-                .with_initialization_script(BRIDGE_INIT_SCRIPT)
+                .with_initialization_script(BRIDGE_INIT_SCRIPT);
+            // The Banana account's page script, only in builds with the feature.
+            #[cfg(all(feature = "accounts", windows))]
+            let builder = builder.with_initialization_script(banana_desktop::account::PAGE_SCRIPT);
+            let webview = builder
                 .with_on_page_load_handler(move |event, url| {
                     if is_ui_page(&url) {
                         let _ = proxy.send_event(UserEvent::PageLoad {
@@ -980,6 +987,8 @@ mod desktop {
                             UserEvent::SoundCloudSignIn(command)
                         }
                         CoreEvent::SignInWindow(window) => UserEvent::SignInWindow(window),
+                        #[cfg(all(feature = "accounts", windows))]
+                        CoreEvent::Account(status) => UserEvent::Account(status),
                         CoreEvent::Quit => UserEvent::Quit,
                     })
                     .is_ok()
@@ -1207,6 +1216,14 @@ mod desktop {
                             }
                             view.probe(generation);
                         }
+                    }
+                }
+                #[cfg(all(feature = "accounts", windows))]
+                Event::UserEvent(UserEvent::Account(status)) => {
+                    if ready && let Some(webview) = &view.webview {
+                        let script =
+                            format!("window.__bananaAccount && window.__bananaAccount({status})");
+                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
                 Event::UserEvent(UserEvent::Deliver(messages)) => {
