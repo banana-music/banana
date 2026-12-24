@@ -21,11 +21,12 @@ export function applySettings() {
  const wasLight = root.classList.contains('light');
  root.classList.toggle('light', light);
  const repainted = paintTheme(root);
- const frame = pack?.black ? 'black' : light ? 'light' : 'dark';
+ const frame = pack?.black ? 'black' : pack?.christmas ? 'christmas' : light ? 'light' : 'dark';
  if (lastFrame !== frame) {
   lastFrame = frame;
   // The window frame follows the app's theme. Older hosts simply do not expose this local op.
-  send('windowTheme', frame === 'black' ? {light, black: true} : {light});
+  // Christmas also puts its logo on the title bar, the taskbar button and the tray.
+  send('windowTheme', frame === 'black' ? {light, black: true} : frame === 'christmas' ? {light, christmas: true} : {light});
  }
  applyMotion();
  applyZoom();

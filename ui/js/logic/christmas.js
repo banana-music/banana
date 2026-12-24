@@ -1,0 +1,57 @@
+/* Christmas, the other color theme that comes with Banana: night blue, ice and snow, with the Christmas logo
+   (assets/brand/seasonal/christmas-ice). Only the person turns it on or off; the date never does.
+   What follows `=` is a theme file as in docs/themes.md, and a Rust test puts it through the same checks (themes_tests.rs). */
+export const CHRISTMAS_FILE = {
+  "id": "christmas",
+  "name": "Christmas",
+  "author": "Banana",
+  "version": "1.0.0",
+  "base": "dark",
+  "colors": {
+    "--bg": "#0b1524",
+    "--s1": "#0e1b2c",
+    "--s2": "#101f32",
+    "--s3": "#122337",
+    "--s4": "#16293f",
+    "--s5": "#1b3049",
+    "--b1": "#182b42",
+    "--b2": "#1f3551",
+    "--b3": "#30496b",
+    "--text": "#f4f8fc",
+    "--text2": "#a7b9cf",
+    "--faint": "#8ea3bd",
+    "--text-soft": "#d0dceb",
+    "--accent": "#6ec1f5",
+    "--on-accent": "#0b1524",
+    "--accent-text": "#8fd0f8",
+    "--accent-soft": "#6ec1f524",
+    "--hover": "#e6f2ff0d",
+    "--hover2": "#e6f2ff17",
+    "--scrim": "#070e19e0",
+    "--track-off": "#263c58",
+    "--knob-off": "#d6e2ef",
+    "--knob-on": "#0b1524",
+    "--side-bg": "#0a1321",
+    "--np-bg": "#0d192a",
+    "--bar-bg": "#0d192a",
+    "--nav-on": "#18304b",
+    "--row-hover": "#132840",
+    "--ghost-bg": "#e6f2ff0a",
+    "--ghost-line": "#e6f2ff40",
+    "--chip-bg": "#e6f2ff14",
+    "--chip-line": "#e6f2ff29",
+    "--circle": "#13233a",
+    "--circle-off": "#526b8a",
+    "--field": "#0e1b2c",
+    "--field-line": "#223a58",
+    "--src-dot": "#22385a",
+    "--src-ring": "#0e1b2c",
+    "--q-div": "#2c4466",
+    "--src-pill": "#ffffff0d",
+    "--src-pill-on": "#ffffff1a",
+    "--ctl-line": "#223a58",
+    "--ctl-sel": "#1b3049"
+  }
+};
+/* As the page uses it. `christmas` turns on the Christmas logo, the window icons and the snow (christmas.css, christmas.js). */
+export const CHRISTMAS = {id: 'banana:christmas', name: CHRISTMAS_FILE.name, author: CHRISTMAS_FILE.author, light: false, black: false, christmas: true, colors: Object.entries(CHRISTMAS_FILE.colors)};

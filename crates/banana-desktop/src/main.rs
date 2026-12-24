@@ -517,6 +517,16 @@ mod desktop {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_background_color(background);
             }
+            // The Christmas theme brings its own icon for the title bar, the taskbar button and the tray.
+            app_icon::apply(&self.window, self.window.scale_factor(), frame);
+            if let Some(mini) = self.modes.mini() {
+                app_icon::apply(mini, mini.scale_factor(), frame);
+            }
+            if let Some(tray) = self.tray.as_mut()
+                && let Err(error) = tray.set_christmas(frame == Frame::Christmas)
+            {
+                log(&format!("tray icon failed: {error}"));
+            }
         }
 
         fn active_window(&self) -> &Window {
@@ -936,7 +946,7 @@ mod desktop {
         // Match the native caption, border and rounded outer corners to the app's surface before the hidden window
         // is ever shown; the page sends its saved theme once loaded.
         window_chrome::apply(&window, Frame::Dark);
-        app_icon::apply(&window, window.scale_factor());
+        app_icon::apply(&window, window.scale_factor(), Frame::Dark);
 
         let taskbar = attach_taskbar(&window, &proxy, false);
 
@@ -1016,6 +1026,18 @@ mod desktop {
             log(&format!("listener data start={listener_start:?}"));
         }
         let saved = listener.page();
+        // Christmas saved as the theme: its frame and icons from the start, so the yellow icon never shows first. The
+        // window is still hidden here.
+        let start_frame = if listener.starts_in_christmas() {
+            Frame::Christmas
+        } else {
+            Frame::Dark
+        };
+        if start_frame == Frame::Christmas {
+            window_chrome::apply(&window, start_frame);
+            window.set_background_color(Some(window_chrome::for_theme(start_frame).background));
+            app_icon::apply(&window, window.scale_factor(), start_frame);
+        }
         let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
         start.step("media controls");
@@ -1048,9 +1070,12 @@ mod desktop {
         start.step("tray");
         // Built once, on this thread: the tray handler slot accepts one registration.
         let tray_proxy = proxy.clone();
-        let tray = match Tray::new(move |action| {
-            let _ = tray_proxy.send_event(UserEvent::Tray(action));
-        }) {
+        let tray = match Tray::new(
+            move |action| {
+                let _ = tray_proxy.send_event(UserEvent::Tray(action));
+            },
+            start_frame == Frame::Christmas,
+        ) {
             Ok(tray) => Some(tray),
             Err(_) => {
                 log("tray unavailable");
@@ -1084,7 +1109,7 @@ mod desktop {
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
-            frame: Frame::Dark,
+            frame: start_frame,
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1539,7 +1564,7 @@ mod desktop {
                         },
                     ..
                 } if window_id == view.active_window().id() => {
-                    app_icon::apply(view.active_window(), scale_factor);
+                    app_icon::apply(view.active_window(), scale_factor, view.frame);
                     view.resize(*new_inner_size);
                 }
                 Event::WindowEvent {
