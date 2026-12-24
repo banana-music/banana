@@ -98,5 +98,15 @@ test('after a Spotify sign-out, Turn off or Uninstall its songs leave Jump back 
   assert.deepEqual(store.recent.filter(id => ids.includes(id)), [], 'gone after ' + (gone ? gone.state || gone.account?.state : 'uninstall'));
   assert.doesNotMatch(viewHome(), /Jump back in/);
  }
+ // An update, a restart or an account check only pauses Spotify: its songs stay.
+ for (const pause of [{...spotify(), state: 'starting', account: undefined}, spotify({state: 'checking'}), {...spotify(), state: 'installing', account: undefined}]) {
+  addons([spotify()]);
+  const id = track(103);
+  played(id);
+  addons([pause]);
+  assert.ok(store.recent.includes(id), 'kept while ' + pause.state + ' ' + (pause.account?.state || ''));
+  addons([spotify()]);
+  assert.ok(store.recent.includes(id));
+ }
  resetAddons();
 });

@@ -245,8 +245,9 @@ export function onAddons(payload) {
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
- // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall.
- const recentGone = playedWas.filter(source => !servicePlayable(source)).some(forgetRecentOf);
+ // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
+ // update, a restart or an account check only pauses the add-on, so they stay.
+ const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
  ADDONS.canCheck = payload.can_check_updates === true;
  pendingUninstall = null;
  postUninstallFocusId = null;
@@ -391,6 +392,11 @@ export function activeSearchProviderSources() {
  return out;
 }
 
+/* Whether `source` was left for good: no add-on of it is installed, or each one is off or signed out. */
+function stopped(source) {
+ const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available');
+ return own.every(a => a.state === 'off' || (a.state === 'on' && a.account?.state === 'signedOut'));
+}
 /* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
 function forgetRecentOf(source) {
  const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
