@@ -237,6 +237,8 @@ pub enum CoreMsg {
     RootAdded(String),
     /// The picked folder was not added, and why.
     RootRefused(crate::roots::RootError),
+    /// The settings file could not be used at this start. Sent once the page has loaded, and told to it at once.
+    SettingsReset,
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -1453,6 +1455,11 @@ fn run(
                 }
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
+            Ok(CoreMsg::SettingsReset) => {
+                if !deliver(&mut sink, vec![Outbound::SettingsReset]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Listener(data)) => listener = Some(data),
             Ok(CoreMsg::RootRefused(error)) => {
                 let message = Outbound::FolderRefused {

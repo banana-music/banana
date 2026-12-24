@@ -868,6 +868,10 @@ mod desktop {
         let (prefs, prefs_warning) = load_prefs(&prefs_store);
         if prefs_warning.is_some() {
             log("settings reset to defaults");
+            // A copy stays for anyone who wants to look, before the next change saves the defaults over it.
+            if prefs_store.keep_damaged_copy().is_err() {
+                log("settings copy not kept");
+            }
         }
         // The saved music folders and the scan cache load now too; the core
         // thread installs the cached library and starts a background rescan.
@@ -986,6 +990,8 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
+        // Told once the page has loaded: replies before that are dropped.
+        let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
@@ -1326,6 +1332,9 @@ mod desktop {
                     ready = finished;
                     if ready {
                         drop(start_watch.take());
+                        if std::mem::take(&mut settings_reset) {
+                            let _ = view.core.send(CoreMsg::SettingsReset);
+                        }
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(
                                 &diag,

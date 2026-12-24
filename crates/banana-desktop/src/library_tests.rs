@@ -1696,6 +1696,20 @@ mod folder_watch_tests {
         stays_quiet(&mut watch, "writing and deleting it");
         fs::write(album.join("one.lrc"), b"").unwrap();
         wait_ready(&mut watch, "a lyrics file");
+        fs::write(album.join("~$lock.docx"), b"").unwrap();
+        fs::remove_file(album.join("~$lock.docx")).unwrap();
+        stays_quiet(&mut watch, "a lock file coming and going");
+
+        // A folder whose name ends like a file's, moved away and then deleted.
+        let artist = root.join("Dr.Dre");
+        fs::create_dir(&artist).unwrap();
+        wait_ready(&mut watch, "a new folder");
+        fs::rename(&artist, scratch.0.join("Dr.Dre")).unwrap();
+        wait_ready(&mut watch, "moving the folder away");
+        fs::rename(scratch.0.join("Dr.Dre"), &artist).unwrap();
+        wait_ready(&mut watch, "moving it back");
+        fs::remove_dir(&artist).unwrap();
+        wait_ready(&mut watch, "deleting the folder");
 
         // The drive goes away and comes back: no crash, and a scan when it is back.
         let away = scratch.0.join("unplugged");

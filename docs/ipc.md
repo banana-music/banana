@@ -77,6 +77,10 @@ A shelf can carry `artist`, a catalog artist card with its `catalogId`, when App
 
 The settings snapshot may list `missing`: the entries of `folders` the last scan could not reach, such as a folder on an unplugged drive. Their songs stay as that folder was last seen. Removing the folder removes them. The field is omitted when every folder is there.
 
+## A settings file that can't be used
+
+When `prefs.json` is there but can't be read or parsed, the host starts with the defaults, with online lyrics off and the update check off if the file still says so. It copies the file to `prefs.json.damaged` before the next change saves over it, and sends `settingsReset` (no payload) once, when the page has loaded. The page owns the wording.
+
 ## Output device
 
 `setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the Windows default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.

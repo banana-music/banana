@@ -2751,6 +2751,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                                 "liveLyrics": false},
                 "onlineLyrics": true,
                 "autoUpdate": false,
+                "spotifyLibrary": false,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -3327,7 +3328,13 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
             error_code(&plain.handle(Sender::Ui, frame)),
             Some(IpcError::NotAllowed)
         );
-        assert!(router.handle(Sender::Ui, frame).is_empty());
+        let reply = router.handle(Sender::Ui, frame);
+        // Connecting and disconnecting Spotify also switch whether Banana may show its library, and say so.
+        if frame == &sign_in || frame == &sign_out {
+            assert_eq!(settings_of(&reply)["spotifyLibrary"], frame == &sign_in);
+        } else {
+            assert!(reply.is_empty());
+        }
     }
     assert!(plain.take_addon_requests().is_empty());
     assert_eq!(
@@ -3631,4 +3638,54 @@ fn soloist_requests_are_queued_only_where_the_desktop_runs_add_ons() {
         [banana_ipc::SoloistOp::Use(false)]
     ));
     assert!(router.take_addon_requests().is_empty());
+}
+
+#[test]
+fn the_spotify_library_is_held_back_until_the_listener_lets_banana_show_it() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let ask = |id| {
+        wire(
+            "ui",
+            id,
+            "providerLibrary",
+            r#"{"source":"spotify","list":"likes"}"#,
+        )
+    };
+    let reply = router.handle(Sender::Ui, &ask(80));
+    let [
+        Outbound::ProviderLibrary {
+            failed: true,
+            query_id: 80,
+            ..
+        },
+    ] = reply.as_slice()
+    else {
+        panic!("expected a held-back answer, got {reply:?}");
+    };
+    assert!(
+        router.take_addon_requests().is_empty(),
+        "nothing reaches the add-on"
+    );
+    // SoundCloud's library is not part of this choice.
+    let soundcloud = wire(
+        "ui",
+        81,
+        "providerLibrary",
+        r#"{"source":"soundcloud","list":"likes"}"#,
+    );
+    assert!(router.handle(Sender::Ui, &soundcloud).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
+    let on = wire(
+        "ui",
+        82,
+        "setSetting",
+        r#"{"key":"spotifyLibrary","value":true}"#,
+    );
+    assert_eq!(
+        settings_of(&router.handle(Sender::Ui, &on))["spotifyLibrary"],
+        true
+    );
+    assert!(router.handle(Sender::Ui, &ask(83)).is_empty());
+    assert_eq!(router.take_addon_requests().len(), 1);
 }

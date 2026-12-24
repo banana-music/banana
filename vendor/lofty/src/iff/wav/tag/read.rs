@@ -8,6 +8,9 @@ use std::io::{Read, Seek};
 
 use byteorder::LittleEndian;
 
+/// The items kept from the INFO lists of one file. Those after them are not read.
+const MAX_ITEMS: usize = 2_000;
+
 pub(in crate::iff::wav) fn parse_riff_info<R>(
 	chunks: &mut Chunks<&mut R, LittleEndian>,
 	tag: &mut RiffInfoList,
@@ -16,7 +19,10 @@ pub(in crate::iff::wav) fn parse_riff_info<R>(
 where
 	R: Read + Seek,
 {
-	while let Some(mut chunk) = chunks.next(parse_mode)? {
+	while tag.items.len() < MAX_ITEMS {
+		let Some(mut chunk) = chunks.next(parse_mode)? else {
+			break;
+		};
 		let key_str = utf8_decode_str(&chunk.fourcc)?;
 
 		if !valid_fourcc(chunk.fourcc) {
