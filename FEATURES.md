@@ -107,6 +107,7 @@
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
+- Keep seeing which row plays when Apple Music republishes a song you play from Library or a playlist, with the same heart there as in the player bar.
 - Like an Apple Music song to add it to your Apple Music favorites too.
 - Open a song's album from its name in Liked songs, playlists, the Now playing sidebar and full screen.
 - Open an artist from the picture and name above a More from shelf on Apple Music Home.

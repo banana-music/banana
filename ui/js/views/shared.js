@@ -2,7 +2,7 @@ import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {drawnCount, holdRows} from '../logic/rowWindow.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
-import {S, addonSong, albumTitle, artistName, isLocal, likeSlot, song, store, totalMs} from '../state.js';
+import {S, addonSong, albumTitle, artistName, isCurrentSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
@@ -47,7 +47,7 @@ export function trackTable(ids, ctx, opts = {}) {
  if (edit) ids.forEach((id, k) => { if (!editSlots.has(id)) editSlots.set(id, []); editSlots.get(id).push(k); });
  const rowHtml = (id, i) => {
   const s = song(id); if (!s) return '';
-  const playingRow = S.cur && S.cur.song === id;
+  const playingRow = isCurrentSong(id);
   const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
   const service = serviceName(rawService) ? rawService : null;
   const note = unplayableNote(s);

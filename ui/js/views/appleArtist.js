@@ -7,7 +7,7 @@ import {ensureCol, reg} from '../appleBrowse.js';
 import {ARTIST_LINES, BROWSE_LINES} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, longDate, plural} from '../logic/util.js';
-import {S, Lib, store} from '../state.js';
+import {S, Lib, isCurrentSong, store} from '../state.js';
 import {artBroken, artHtml, coverTint, goneArt} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -48,7 +48,7 @@ export function topRow(sid, ctx, years) {
  if (!s) return '';
  const year = years.get(s.identity && s.identity.catalog);
  const sub = [s.albumName ? albumLinkHtml(s) : '', esc(year || '')].filter(Boolean).join(' · ') || esc(s.artistName || '');
- const playing = S.cur && S.cur.song === sid;
+ const playing = isCurrentSong(sid);
  const heart = likeableSong(s) ? heartBtn(sid, 'topheart') : '';
  // The More button carries the song id itself: it sits beside the row button, so it can open the same song menu.
  const more = overflowBtn(s.title, 'topmore', ' data-song="' + esc(sid) + '"');
