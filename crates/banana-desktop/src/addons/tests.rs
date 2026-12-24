@@ -2963,6 +2963,67 @@ fn hello_browse_tracks(message: &Value) -> Vec<Value> {
     }
 }
 
+/// A Spotify add-on that answers a songs request only for the one playlist it knows, so an answer proves which ref it got.
+fn hello_spotify_playlist(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["search", "browse", "browseTracks"]})],
+        Some("artistTracks") if message["ref"] == "spotify:playlist:MadeUpPlaylist00000001" => {
+            vec![json!({"type": "artistTracks", "id": message["id"], "tracks": []})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_spotify_playlists_songs_are_asked_for_with_its_ref_and_other_kinds_are_refused() {
+    let mut harness = Harness::new(
+        "playlist-tracks",
+        &[("sp-tracks", "spotify", hello_spotify_playlist)],
+    );
+    harness.addons.start(harness.now);
+    harness.switch("sp-tracks", true);
+    harness.until(has_state("sp-tracks", AddonState::On));
+
+    assert!(
+        harness
+            .request(AddonRequest::ArtistTracks {
+                query_id: 60,
+                source: "spotify".into(),
+                target: "spotify:playlist:MadeUpPlaylist00000001".into(),
+                cursor: None,
+            })
+            .is_empty(),
+        "a playlist goes to the add-on"
+    );
+    let out = harness.until(|out| artist_tracks_of(out, 60).is_some());
+    assert!(matches!(
+        artist_tracks_of(&out, 60),
+        Some(Outbound::ProviderArtistTracks { failed: false, .. })
+    ));
+
+    // A ref of a kind Spotify has no page for here is answered at once, without asking the add-on.
+    for bad in [
+        "spotify:show:MadeUpPlaylist00000001",
+        "spotify:playlist:short",
+        "https://open.spotify.com/playlist/MadeUpPlaylist00000001",
+    ] {
+        let out = harness.request(AddonRequest::ArtistTracks {
+            query_id: 61,
+            source: "spotify".into(),
+            target: bad.into(),
+            cursor: None,
+        });
+        assert!(
+            matches!(
+                artist_tracks_of(&out, 61),
+                Some(Outbound::ProviderArtistTracks { failed: true, .. })
+            ),
+            "{bad}"
+        );
+    }
+}
+
 fn artist_tracks_of(out: &[Outbound], query: u32) -> Option<&Outbound> {
     out.iter().find(
         |m| matches!(m, Outbound::ProviderArtistTracks { query_id, .. } if *query_id == query),
