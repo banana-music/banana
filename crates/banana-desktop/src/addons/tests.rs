@@ -1315,7 +1315,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -2283,6 +2283,50 @@ fn cannot_play(message: &Value) -> Vec<Value> {
         ],
         _ => Vec::new(),
     })
+}
+
+/// Spotify refuses the key, and says so.
+fn key_refused(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![
+            json!({"type": "playback", "id": message["id"], "state": "failed",
+            "positionMs": 0, "reason": "keyRefused"}),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+#[test]
+fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
+    let (mut harness, window) = loaded("play-news", player, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+    assert_eq!(harness.addons.take_spotify_news(), [SpotifyNews::Played]);
+
+    let (mut harness, window) = loaded("play-refused", key_refused, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::AddonUnavailable,
+        })
+    });
+    assert_eq!(
+        harness.addons.take_spotify_news(),
+        [SpotifyNews::Refused { entry: ENTRY() }]
+    );
+
+    // A failure without the reason, as from an older add-on, is no refusal.
+    let (mut harness, window) = loaded("play-plain-fail", cannot_play, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    });
+    assert_eq!(harness.addons.take_spotify_news(), []);
 }
 
 fn flood(message: &Value) -> Vec<Value> {

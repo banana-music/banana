@@ -1,0 +1,360 @@
+//! Which player gets a Spotify song: the add-on, or Soloist for an account whose songs Spotify refuses.
+//!
+//! The add-on plays. Only a refused key counts as a refusal. The account is marked as refused when a key is refused
+//! and no song has ever played for it, or after [`REFUSED_IN_ROW`] refused songs in a row when songs have played
+//! before. The mark names no account and goes away on sign-out. For a marked account with "Use Soloist" on:
+//! - Soloist ready: Soloist plays, the refused song included.
+//! - Soloist set up but not running: it starts, and the refused song waits for it a little.
+//! - Not set up: the view says `needsSetup`, for the guide, until "Not now".
+
+use super::player::SoloistPlayer;
+use super::runner::{Launcher, Soloist, State, View};
+use crate::addons::{Addons, PLAY_TIMEOUT, SpotifyNews};
+
+/// The add-on side of playback: the supervisor, or a list in tests.
+pub trait AddonPlayer {
+    fn player(&mut self, command: &PlayerCommand, now: Instant);
+}
+
+impl AddonPlayer for Addons {
+    fn player(&mut self, command: &PlayerCommand, now: Instant) {
+        Self::player(self, command, now);
+    }
+}
+use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::player::{PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// The source of the Spotify add-on's tracks.
+pub const SPOTIFY_SOURCE: &str = "spotify";
+/// Banana's note that Spotify refuses the signed-in account, in Banana's data folder beside the Soloist folder.
+pub const MARK_FILE: &str = "spotify-refused.json";
+/// Refused songs in a row that mark an account that has played songs before.
+pub const REFUSED_IN_ROW: u32 = 3;
+
+/// What Banana knows about the signed-in Spotify account's refusals. No account name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Mark {
+    refused: bool,
+    /// A song has played through the add-on.
+    played: bool,
+    refused_in_row: u32,
+}
+
+/// Soloist's view for Settings and the guide, with what the route adds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteView {
+    #[serde(flatten)]
+    pub soloist: View,
+    /// Spotify refuses this account's songs through the add-on.
+    pub refused: bool,
+    /// Refused, "Use Soloist" on and Soloist not set up: show the guide, unless it was closed since Banana started.
+    pub needs_setup: bool,
+}
+
+/// Sends Spotify songs to the add-on or to Soloist, and keeps the refusal mark.
+pub struct SpotifyRoute {
+    soloist: Soloist,
+    player: SoloistPlayer,
+    mark_path: PathBuf,
+    mark: Mark,
+    /// "Not now" in the guide, until Banana starts again.
+    guide_closed: bool,
+    /// The last window with a Spotify song now, as the router sent it, kept up with play, pause and seek.
+    window: Option<PlayerWindow>,
+    /// Soloist has the current song.
+    on_soloist: bool,
+    /// A refused song that waits for Soloist to get ready, until then.
+    waiting: Option<(EntryId, Instant)>,
+    reports: Vec<PlayerReport>,
+    shown: Option<RouteView>,
+}
+
+impl std::fmt::Debug for SpotifyRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpotifyRoute")
+            .field("soloist", &self.soloist)
+            .field("on_soloist", &self.on_soloist)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SpotifyRoute {
+    /// `data_dir` is Banana's data folder. Reads the mark and Soloist's settings; starts nothing.
+    pub fn new(data_dir: &Path, launcher: Box<dyn Launcher>) -> Self {
+        let mark_path = data_dir.join(MARK_FILE);
+        let mark = fs::read(&mark_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            soloist: Soloist::new(data_dir.join(super::FOLDER), launcher),
+            player: SoloistPlayer::new(100),
+            mark_path,
+            mark,
+            guide_closed: false,
+            window: None,
+            on_soloist: false,
+            waiting: None,
+            reports: Vec::new(),
+            shown: None,
+        }
+    }
+
+    /// The listener's Soloist, for the setup steps in Settings and the guide.
+    pub fn soloist_mut(&mut self) -> &mut Soloist {
+        &mut self.soloist
+    }
+
+    /// "Not now" in the guide.
+    pub fn close_guide(&mut self) {
+        self.guide_closed = true;
+    }
+
+    pub fn view(&self) -> RouteView {
+        let refused = self.mark.refused;
+        RouteView {
+            soloist: self.soloist.view(),
+            refused,
+            needs_setup: refused
+                && self.soloist.wanted()
+                && !self.soloist.is_set_up()
+                && !self.guide_closed,
+        }
+    }
+
+    /// The view, when it changed since the last call.
+    pub fn take_view(&mut self) -> Option<RouteView> {
+        let view = self.view();
+        (self.shown.as_ref() != Some(&view)).then(|| {
+            self.shown = Some(view.clone());
+            view
+        })
+    }
+
+    /// Whether Soloist plays the Spotify songs now.
+    fn soloist_plays(&self) -> bool {
+        self.mark.refused && self.soloist.wanted() && self.soloist.is_ready()
+    }
+
+    /// One of the router's add-on player commands, for the add-on or for Soloist.
+    pub fn player(&mut self, command: &PlayerCommand, addons: &mut dyn AddonPlayer, now: Instant) {
+        let now_ms = unix_ms();
+        match command {
+            PlayerCommand::LoadWindow(window) => {
+                let entry = window.current.as_ref().map(|slot| slot.entry);
+                if self
+                    .waiting
+                    .is_some_and(|(waiting, _)| Some(waiting) != entry)
+                {
+                    self.waiting = None;
+                }
+                let spotify = is_spotify(window);
+                self.window = spotify.then(|| window.clone());
+                if spotify && self.soloist_plays() {
+                    if !self.on_soloist {
+                        addons.player(&PlayerCommand::ResetSession, now);
+                        self.on_soloist = true;
+                    }
+                    self.player.player(command, &mut self.soloist, now, now_ms);
+                } else {
+                    if std::mem::take(&mut self.on_soloist) {
+                        self.player.stop(&mut self.soloist);
+                    }
+                    addons.player(command, now);
+                }
+            }
+            PlayerCommand::SetVolume { .. } => {
+                addons.player(command, now);
+                self.player.player(command, &mut self.soloist, now, now_ms);
+                self.soloist.set_start_volume(self.player.volume());
+            }
+            PlayerCommand::ResetSession => {
+                addons.player(command, now);
+                self.player.player(command, &mut self.soloist, now, now_ms);
+                self.on_soloist = false;
+                self.waiting = None;
+                self.window = None;
+            }
+            _ => {
+                if let Some(window) = &mut self.window {
+                    match *command {
+                        PlayerCommand::Play => window.playing = true,
+                        PlayerCommand::Pause => window.playing = false,
+                        PlayerCommand::Seek { position_ms } => window.position_ms = position_ms,
+                        _ => {}
+                    }
+                }
+                if self.on_soloist {
+                    self.player.player(command, &mut self.soloist, now, now_ms);
+                } else {
+                    addons.player(command, now);
+                }
+            }
+        }
+    }
+
+    /// The add-on's reports, less the failure of a song Soloist takes over, and what the add-on said about the account.
+    pub fn from_addons(
+        &mut self,
+        mut reports: Vec<PlayerReport>,
+        news: Vec<SpotifyNews>,
+        now: Instant,
+    ) -> Vec<PlayerReport> {
+        for news in news {
+            match news {
+                SpotifyNews::Played => self.set_mark(Mark {
+                    played: true,
+                    refused_in_row: 0,
+                    ..self.mark
+                }),
+                SpotifyNews::Refused { entry } => {
+                    let mut mark = self.mark;
+                    if mark.played {
+                        mark.refused_in_row = mark.refused_in_row.saturating_add(1);
+                        mark.refused |= mark.refused_in_row >= REFUSED_IN_ROW;
+                    } else {
+                        mark.refused = true;
+                    }
+                    self.set_mark(mark);
+                    if self.hand_over_later(entry, now) {
+                        reports.retain(|report| {
+                            !matches!(report, PlayerReport::Failed { entry: failed, .. } if *failed == entry)
+                        });
+                    }
+                }
+                SpotifyNews::SignedOut => {
+                    self.set_mark(Mark::default());
+                    let _ = fs::remove_file(&self.mark_path);
+                    if std::mem::take(&mut self.on_soloist) {
+                        self.player.fail(&mut self.soloist);
+                    }
+                    self.waiting = None;
+                    self.soloist.stop();
+                    self.player.soloist_stopped();
+                }
+            }
+        }
+        reports
+    }
+
+    /// Soloist takes the refused song `entry` when it is ready or getting there. False when the add-on's failure
+    /// stands.
+    fn hand_over_later(&mut self, entry: EntryId, now: Instant) -> bool {
+        let current = self
+            .window
+            .as_ref()
+            .and_then(|window| window.current.as_ref())
+            .is_some_and(|slot| slot.entry == entry);
+        if !current || !self.mark.refused || !self.soloist.wanted() || !self.soloist.is_set_up() {
+            return false;
+        }
+        if self.soloist.is_ready() {
+            self.hand_over(now);
+            return true;
+        }
+        if self.soloist.state() == State::Stopped {
+            let _ = self.soloist.start(now);
+        }
+        if self.soloist.state() == State::Starting {
+            self.waiting = Some((entry, now + PLAY_TIMEOUT));
+            return true;
+        }
+        false
+    }
+
+    fn hand_over(&mut self, now: Instant) {
+        if let Some(window) = &self.window {
+            self.on_soloist = true;
+            self.player.take_over(window, &mut self.soloist, now);
+        }
+    }
+
+    fn set_mark(&mut self, mark: Mark) {
+        if mark == self.mark {
+            return;
+        }
+        self.mark = mark;
+        if let Ok(bytes) = serde_json::to_vec(&mark) {
+            let temp = self.mark_path.with_extension("json.tmp");
+            if fs::write(&temp, bytes).is_ok() {
+                let _ = fs::rename(&temp, &self.mark_path);
+            }
+        }
+    }
+
+    /// Moves Soloist and its song on. Call it often: every pass of the core loop.
+    pub fn poll(&mut self, now: Instant) {
+        self.soloist.poll(now);
+        let now_ms = unix_ms();
+        let events = self.soloist.take_events();
+        let ready = self.soloist.is_ready();
+        if !ready {
+            self.player.soloist_stopped();
+        }
+        if self.on_soloist {
+            if ready {
+                self.player.heard(events, &mut self.soloist, now, now_ms);
+                self.player.tick(&mut self.soloist, now, now_ms);
+            } else {
+                // Soloist went away under the song.
+                self.on_soloist = false;
+                self.player.fail(&mut self.soloist);
+            }
+        }
+        if let Some((entry, until)) = self.waiting {
+            if ready {
+                self.waiting = None;
+                self.hand_over(now);
+            } else if now >= until || self.soloist.state() != State::Starting {
+                self.waiting = None;
+                self.reports.push(PlayerReport::Failed {
+                    entry,
+                    reason: UnavailableReason::AddonUnavailable,
+                });
+            }
+        }
+        // A marked account gets Soloist running, also right after Banana starts. One that ended by itself is left
+        // alone until the listener does something about it.
+        if self.mark.refused
+            && self.soloist.wanted()
+            && self.soloist.state() == State::Stopped
+            && self.soloist.view().problem.is_none()
+        {
+            let _ = self.soloist.start(now);
+        }
+    }
+
+    /// Soloist's reports and the failure of a song that waited in vain.
+    pub fn take_reports(&mut self) -> Vec<PlayerReport> {
+        let mut reports = std::mem::take(&mut self.reports);
+        reports.extend(self.player.take_reports());
+        reports
+    }
+
+    /// Stops Soloist, for when Banana ends.
+    pub fn shutdown(&mut self) {
+        self.player.stop(&mut self.soloist);
+        self.soloist.stop();
+    }
+}
+
+/// Whether the window's current song is one of the Spotify add-on's.
+fn is_spotify(window: &PlayerWindow) -> bool {
+    window.current.as_ref().is_some_and(|slot| {
+        matches!(&slot.track.identity, TrackIdentity::Addon(track) if track.source() == SPOTIFY_SOURCE)
+    })
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .unwrap_or(0)
+}

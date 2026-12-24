@@ -44,6 +44,7 @@ use crate::{
     lyrics_index::LyricsIndex,
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
+    soloist::SpotifyRoute,
     update_check,
 };
 
@@ -858,19 +859,30 @@ fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
 }
 
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
-/// both are quiet. False when the sink is gone.
+/// both are quiet. Spotify songs go through `route`, which picks the add-on or Soloist. False when the sink is gone.
 fn pump_addons(
     router: &mut Router,
     supervisor: &mut Addons,
+    mut route: Option<&mut SpotifyRoute>,
     sink: &mut impl FnMut(CoreEvent) -> bool,
     now: Instant,
 ) -> bool {
+    if let Some(route) = route.as_deref_mut() {
+        route.poll(now);
+    }
     for _ in 0..ADDON_PUMP_ROUNDS {
         let commands = router.take_addon_commands();
         for command in &commands {
-            supervisor.player(command, now);
+            match route.as_deref_mut() {
+                Some(route) => route.player(command, supervisor, now),
+                None => supervisor.player(command, now),
+            }
         }
-        let reports = supervisor.take_reports();
+        let mut reports = supervisor.take_reports();
+        if let Some(route) = route.as_deref_mut() {
+            reports = route.from_addons(reports, supervisor.take_spotify_news(), now);
+            reports.extend(route.take_reports());
+        }
         if commands.is_empty() && reports.is_empty() {
             break;
         }
@@ -1143,6 +1155,8 @@ fn run(
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
+    // Soloist and the choice between it and the Spotify add-on. Soloist is stopped when this thread ends.
+    let mut spotify_route: Option<Box<SpotifyRoute>> = None;
     // What the main thread was last told about the Spotify sign-in window.
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
@@ -1340,6 +1354,7 @@ fn run(
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
                 let messages = supervisor.start(Instant::now());
+                spotify_route = supervisor.take_spotify_route();
                 addons = Some(supervisor);
                 if !deliver(&mut sink, messages) {
                     break;
@@ -1808,7 +1823,13 @@ fn run(
             break;
         }
         if let Some(supervisor) = addons.as_mut()
-            && !pump_addons(&mut router, supervisor, &mut sink, now)
+            && !pump_addons(
+                &mut router,
+                supervisor,
+                spotify_route.as_deref_mut(),
+                &mut sink,
+                now,
+            )
         {
             break;
         }
