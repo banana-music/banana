@@ -4,6 +4,12 @@ A color theme changes Banana's colors. It is a folder with one text file in it, 
 
 One color theme comes with Banana: Blackout, in true black. It also turns off the light that covers throw on the page and the moving background in full screen. A theme of your own can't do that, because it can only change colors.
 
+## Get themes from the gallery
+
+Open Settings > Appearance and press **Browse** under **Theme gallery**. **Install** a theme, then choose it under **Color theme**. When the gallery has a newer version of it, **Update** appears; nothing changes until you press it. **Remove** deletes it. Banana updates and removes only a theme it installed that you have not edited.
+
+The gallery's themes are in [banana-themes](https://github.com/banana-music/banana-themes). To add yours, follow the steps there.
+
 ## Try the sample
 
 1. Press Win+R, enter `%LOCALAPPDATA%\Banana` and make a folder there called `themes`.
