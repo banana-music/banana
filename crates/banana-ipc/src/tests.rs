@@ -1698,6 +1698,7 @@ fn settings_serialize_to_the_agreed_json() {
         discord_card: banana_core::discord::DiscordCard::default(),
         online_lyrics: false,
         auto_update: false,
+        spotify_library: false,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1714,7 +1715,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -1757,6 +1758,10 @@ fn settings_serialize_to_the_agreed_json() {
     assert_eq!(
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),
         json!({"op": "settingsSaveFailed"})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::SettingsReset).unwrap(),
+        json!({"op": "settingsReset"})
     );
     assert_eq!(
         serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
@@ -4319,6 +4324,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: false,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": []}})
@@ -4327,6 +4333,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(Outbound::Addons {
             addons: Vec::new(),
             can_check_updates: true,
+            checking_updates: false,
         })
         .unwrap(),
         json!({"op": "addons", "payload": {"addons": [], "can_check_updates": true}})

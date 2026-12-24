@@ -31,6 +31,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+use crate::addons::{CHECK_EVERY, CHECK_SPREAD, RETRY_AFTER, RETRY_SPREAD};
 use crate::{
     addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
     art::{ArtKind, MemoryArt},
@@ -47,7 +48,7 @@ use crate::{
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
     theme_gallery::{self, Gallery},
-    update_check,
+    update_check::{self, spread_out},
 };
 
 // The main UI displays the uploader, the linked SoundCloud logo, and the
@@ -236,6 +237,8 @@ pub enum CoreMsg {
     RootAdded(String),
     /// The picked folder was not added, and why.
     RootRefused(crate::roots::RootError),
+    /// The settings file could not be used at this start. Sent once the page has loaded, and told to it at once.
+    SettingsReset,
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -1288,6 +1291,8 @@ fn run(
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
     let mut gallery: Option<(Gallery, GallerySource)> = None;
+    // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
+    let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
 
     loop {
@@ -1450,6 +1455,11 @@ fn run(
                 }
             }
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
+            Ok(CoreMsg::SettingsReset) => {
+                if !deliver(&mut sink, vec![Outbound::SettingsReset]) {
+                    break;
+                }
+            }
             Ok(CoreMsg::Listener(data)) => listener = Some(data),
             Ok(CoreMsg::RootRefused(error)) => {
                 let message = Outbound::FolderRefused {
@@ -1490,6 +1500,7 @@ fn run(
             }
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
+                supervisor.allow_auto_checks(router.preferences().auto_update);
                 let messages = supervisor.start(Instant::now());
                 spotify_route = supervisor.take_spotify_route();
                 addons = Some(supervisor);
@@ -1632,6 +1643,10 @@ fn run(
                 }
             }
             Ok(CoreMsg::UpdateChecked(outcome)) => {
+                if outcome == UpdateOutcome::Failed {
+                    let retry = Instant::now() + spread_out(RETRY_AFTER, RETRY_SPREAD);
+                    next_app_check = next_app_check.map(|next| next.min(retry));
+                }
                 if !deliver(&mut sink, router.finish_update_check(outcome)) {
                     break;
                 }
@@ -1647,6 +1662,10 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Before anything below asks the add-ons to do something: the switch counts at once.
+        if let Some(supervisor) = addons.as_mut() {
+            supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
         let now = Instant::now();
@@ -1927,6 +1946,10 @@ fn run(
                     }
                 }
             }
+        }
+        if updates.is_some() && next_app_check.is_none_or(|at| now >= at) {
+            router.queue_quiet_update_check();
+            next_app_check = Some(now + spread_out(CHECK_EVERY, CHECK_SPREAD));
         }
         // Asked on a thread of its own, so a slow answer holds nothing up.
         if let Some(checker) = &updates

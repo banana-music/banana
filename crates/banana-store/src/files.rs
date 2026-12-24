@@ -42,6 +42,18 @@ impl FileBackend {
         }
     }
 
+    /// Copies a file that could not be used to `<name>.damaged`, replacing an older copy, before the defaults are saved
+    /// over it. The file itself stays, so the next start still finds it and does not take it for a first start. One
+    /// over 16 times the size limit is not copied.
+    pub fn keep_damaged_copy(&self) -> io::Result<()> {
+        if fs::metadata(&self.path)?.len() > (self.max_bytes as u64).saturating_mul(16) {
+            return Err(io::Error::other("too large to keep"));
+        }
+        let mut name = self.path.file_name().unwrap_or_default().to_owned();
+        name.push(".damaged");
+        fs::copy(&self.path, self.path.with_file_name(name)).map(|_| ())
+    }
+
     fn temp_path(&self) -> PathBuf {
         let mut name = self.path.file_name().unwrap_or_default().to_owned();
         name.push(".tmp");

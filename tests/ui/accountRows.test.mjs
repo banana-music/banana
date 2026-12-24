@@ -531,7 +531,7 @@ test('without the add-on ops the rows keep their old Connect', () => {
  }
 });
 
-test('the manual update check shows only when the host says it is a debug build', () => {
+test('the manual update check shows only when the host offers it', () => {
  const addons = [soundcloud(), spotify({state: 'available'})];
  assert.doesNotMatch(show(addons), /Check for update|checkAddonUpdates/);
  assert.equal(checkAddonUpdates(), false);
@@ -543,6 +543,7 @@ test('the manual update check shows only when the host says it is a debug build'
  assert.match(html, /<button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update<\/button>/);
  assert.equal(checkAddonUpdates(), true);
  assert.deepEqual(sentOps(), [['checkAddonUpdates', undefined]]);
+ assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" disabled>Checking\.\.\.<\/button>/);
  // The flag goes away with the next list that does not carry it.
  assert.doesNotMatch(show(addons), /Check for update/);
 });

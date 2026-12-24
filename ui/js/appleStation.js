@@ -37,7 +37,7 @@ function start(card, starts) {
 }
 /* Play on a station card. */
 export function playStation(card) {
- const starts = songStarts.n, asked = STATION.asked;
+ const starts = songStarts.chosen, asked = STATION.asked;
  if (!asked) { start(card, starts); return; }
  // The same card again before its songs are here is the same wish.
  if (asked.card && asked.card.ref.id === card.ref.id) { STATION.wish = null; asked.starts = starts; return; }
@@ -60,7 +60,7 @@ export function cancelStation() { STATION.run = null; STATION.wish = null; }
 /* Whether the songs of this question would still be queued. */
 function stillWanted(asked) {
  const run = asked.run;
- return run ? STATION.run === run && songStarts.chosen === run.chosen && S.repeat === 'off' : songStarts.n === asked.starts;
+ return run ? STATION.run === run && songStarts.chosen === run.chosen && S.repeat === 'off' : songStarts.chosen === asked.starts;
 }
 
 /* The answer to the question with this id: its songs, or the code of what went wrong. */
@@ -84,11 +84,11 @@ function settle(id, tracks, code) {
   if (!wish) stationPump();
  }
  // Something else was started meanwhile, or another station was clicked: the late songs never take over.
- else if (current && !wish && songStarts.n === asked.starts) {
+ else if (current && !wish && songStarts.chosen === asked.starts) {
   if (picks?.length) begin(asked.card, picks);
   else toast(code === 'empty' ? BROWSE_LINES.stationEmpty : BROWSE_LINES.stationFailed);
  }
- if (wish && wish.gen === AB.gen && songStarts.n === wish.starts) start(wish.card, wish.starts);
+ if (wish && wish.gen === AB.gen && songStarts.chosen === wish.starts) start(wish.card, wish.starts);
 }
 export function onAppleStation(payload) {
  const answer = cleanMix(payload);
