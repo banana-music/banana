@@ -110,8 +110,8 @@ impl Addons {
         addon: &str,
         request: u32,
         state: PlaybackState,
-        position_ms: u32,
-        duration_ms: Option<u32>,
+        (position_ms, duration_ms): (u32, Option<u32>),
+        reason: Option<FailReason>,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.get_mut(addon).and_then(|s| s.running.as_mut()) else {
@@ -147,6 +147,9 @@ impl Addons {
                     play.position_ms = position_ms;
                     if !std::mem::replace(&mut play.started, true) {
                         self.reports.push(PlayerReport::Started { entry });
+                        if addon == SPOTIFY_ADDON {
+                            self.spotify_news.push(SpotifyNews::Played);
+                        }
                     }
                     self.reports
                         .push(PlayerReport::Position { entry, position_ms });
@@ -169,9 +172,19 @@ impl Addons {
                     self.reports.push(PlayerReport::Ended { entry });
                 }
             }
-            PlaybackState::Failed => self.fail_play(),
+            PlaybackState::Failed => {
+                if addon == SPOTIFY_ADDON && reason == Some(FailReason::KeyRefused) {
+                    self.spotify_news.push(SpotifyNews::Refused { entry });
+                }
+                self.fail_play();
+            }
         }
         Vec::new()
+    }
+
+    /// What the Spotify add-on said since the last call, for the Spotify route.
+    pub fn take_spotify_news(&mut self) -> Vec<SpotifyNews> {
+        std::mem::take(&mut self.spotify_news)
     }
 
     fn load(&mut self, window: &PlayerWindow, now: Instant) {

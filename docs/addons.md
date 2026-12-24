@@ -169,7 +169,7 @@ The add-on to Banana:
 | `artist` | `id`, `artist`, `tracks` (at most 50), `collections` (at most 50, see below) |
 | `collection` | `id`, `collection`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode`, or `signInWindow: true` |
-| `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs` |
+| `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs`; optional `reason` with `failed`, only when `playbackReason` is in `BANANA_ADDON_FEATURES` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported`, `failed`, or `signedOut` (only in answer to `library`, or to `collection` and `artistTracks` for a playlist that `library` listed); optional `retryAfterMs` |
 
 #### Optional fields
@@ -182,6 +182,7 @@ Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` 
 | `releaseDate` | `releaseDate` on each entry of `collections` and on `collection`: `YYYY-MM-DD`, `YYYY-MM` or `YYYY`. |
 | `trackDates` | `releaseDate` and `uploadDate` on a track, in the same form (see [The day of a track](#the-day-of-a-track)). |
 | `appearsOn` | `appearsOn: true` on an entry of `collections` in an `artist` answer: a release of someone else that this artist is on. |
+| `playbackReason` | `reason` on a `playback` event with `state: "failed"`. `keyRefused`: the service refused the song's key, so it refuses this account and not just this song. Banana reads a reason it doesn't know as no reason. |
 
 `artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
 

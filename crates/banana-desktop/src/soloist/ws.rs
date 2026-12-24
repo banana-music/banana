@@ -177,16 +177,24 @@ fn seed() -> u32 {
 /// Reads the server's answer to the handshake: a `101` that upgrades to `websocket`.
 fn read_handshake(reader: &mut impl BufRead) -> io::Result<()> {
     let refused = || io::Error::new(io::ErrorKind::InvalidData, "not a WebSocket answer");
+    // Each line is read with a cap, so an endless line can't grow without bound before the size check.
+    let mut capped_line = |total: usize, line: &mut String| {
+        let room = MAX_HANDSHAKE.saturating_sub(total) + 1;
+        reader
+            .by_ref()
+            .take(u64::try_from(room).unwrap_or(u64::MAX))
+            .read_line(line)
+    };
     let mut total = 0;
     let mut status = String::new();
-    total += reader.read_line(&mut status)?;
+    total += capped_line(total, &mut status)?;
     if !status.starts_with("HTTP/1.1 101") {
         return Err(refused());
     }
     let mut upgrade = false;
     loop {
         let mut line = String::new();
-        let read = reader.read_line(&mut line)?;
+        let read = capped_line(total, &mut line)?;
         total += read;
         if read == 0 || total > MAX_HANDSHAKE {
             return Err(refused());
@@ -376,6 +384,15 @@ mod tests {
             assert!(Instant::now() < until, "nothing arrived");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn an_endless_handshake_line_is_refused_without_reading_it_all() {
+        let mut answer = b"HTTP/1.1 101 Switching Protocols\r\nX: ".to_vec();
+        answer.resize(10 * MAX_HANDSHAKE, b'a');
+        let mut reader = io::Cursor::new(answer);
+        assert!(read_handshake(&mut reader).is_err());
+        assert!(reader.position() <= (MAX_HANDSHAKE + 1) as u64 * 2);
     }
 
     #[test]
