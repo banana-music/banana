@@ -39,6 +39,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `logs\webview.log` and `logs\webview.old.log` | A small log about the app window and Apple Music, with times and fixed event words for the steps of a start, slow responses, window rebuilds, WebView2 failures and failed Apple Music requests, and for failed GitHub requests (the kind of failure or the status number, and whether a proxy is set). For an Apple Music song that did not play it also keeps Apple's short reason code, not the song. Banana does not upload it. |
 | `Soloist\` | Only if you set up [Spotify Soloist](#spotify-soloist): a copy of the program you downloaded, the key and pairing that Soloist saves, its cache, and Banana's few settings for it. |
 | `themes\` | Color themes you put there yourself. Banana reads them and does not change them. |
+| `soloist-remove-pending` | An empty file, there from an uninstall of the Spotify add-on until Soloist is deleted. |
 | `spotify-refused.json` | Written once a Spotify song has played through the add-on, or once Spotify refuses one. It holds whether a song has played, how many songs in a row Spotify refused, and whether Spotify refuses the account. Banana uses it to decide when to offer Soloist. No account name. Disconnecting Spotify deletes it. |
 | `addons\` and `addons.json` | Optional add-on files, which add-ons are on, file hashes used to check them, and records of signed catalog releases. |
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud sign-in window. The interface and SoundCloud widget run WebView2 in InPrivate mode, except the SoundCloud widget while you have chosen an output device other than the Windows default (see SoundCloud below). |
@@ -94,7 +95,7 @@ If LRCLIB has no lyrics for an Apple Music song and you are signed in to Apple M
 ## How to delete this information
 
 1. While Banana is open, turn off **Open Banana when Windows starts** if it is on, so Windows does not open Banana again at your next sign-in.
-2. If you set up Spotify Soloist, choose **Remove** under **Use Soloist** in Settings, under Accounts, before you uninstall the Spotify add-on. Uninstalling the add-on does not remove Soloist.
+2. If you set up Spotify Soloist and want to keep the Spotify add-on, choose **Remove** under **Use Soloist** in Settings, under Accounts. Uninstalling the Spotify add-on removes Soloist too.
 3. While Banana is open, use **Uninstall** in Settings for each add-on you want removed. Uninstall stops the add-on and attempts to delete its add-on folder and its AppContainer sandbox data. Either step can fail and leave files behind.
 4. Use **Clear cache** if you want cached artwork removed now, and turn off **Discord** and **Resume** if you want those stopped. Turning off Resume asks Banana to delete `playback.json`.
 5. Quit Banana, then delete `%LOCALAPPDATA%\Banana`. To remove only your likes, playlists, play counts and page settings, delete the files in it whose names start with `listener` instead.
@@ -174,7 +175,7 @@ Spotify refuses to play songs for some accounts through the add-on. For those, B
 - Banana controls it through a connection on your PC only (`127.0.0.1`). Soloist sets no password on that connection. While it runs, another program on your PC, or a web page that finds the port, could control Spotify playback and see what is playing. It cannot read your key or password that way.
 - Banana runs Soloist only for an account Spotify refuses, and while you set it up. Turning **Use Soloist** off stops it.
 - To remove it all, choose **Remove** under **Use Soloist** in Settings, under Accounts. That stops Soloist and deletes the `Soloist\` folder: the program, your key, the pairing, the cache and Banana's settings for it. If Banana says it couldn't, choose **Remove** again.
-- **Use Soloist** is shown only while the Spotify add-on is installed. Uninstalling the add-on leaves Soloist on your PC. To remove it then, install the add-on again and choose **Remove**, or quit Banana and delete `%LOCALAPPDATA%\Banana\Soloist`.
+- **Use Soloist** is shown only while the Spotify add-on is installed. Uninstalling the add-on also stops Soloist and deletes that folder, as **Remove** does. Updating or reinstalling the add-on, or turning it off, does not. If a file can't be deleted, Banana says so in Settings, keeps a **Remove** button and tries again when it next starts. Your **Use Soloist** choice is kept.
 - Removing it from your PC does not cancel your key at Spotify. The zip you downloaded stays where you saved it until you delete it.
 
 ### Discord

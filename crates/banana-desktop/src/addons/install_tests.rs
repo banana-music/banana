@@ -1571,3 +1571,20 @@ fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
     assert!(!harness.addons.is_verified(ID));
 }
+
+#[test]
+fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
+    let mut harness = Harness::new("spotify-gone", &[("mine", "spotify", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.addons.take_spotify_news();
+    harness.uninstall("mine");
+    assert_eq!(
+        harness.addons.take_spotify_news(),
+        [SpotifyNews::Uninstalled]
+    );
+    // Another source's add-on leaves Soloist alone.
+    let mut harness = Harness::new("other-gone", &[("mine", "soundcloud", hello_only)]);
+    harness.addons.start(harness.now);
+    harness.uninstall("mine");
+    assert_eq!(harness.addons.take_spotify_news(), []);
+}

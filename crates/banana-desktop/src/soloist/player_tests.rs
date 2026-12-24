@@ -1,10 +1,10 @@
 //! The Soloist player against recorded commands, and the route against the fake Soloist.
 
-use super::State;
 use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
-use super::route::{AddonPlayer, MARK_FILE, SpotifyRoute};
+use super::route::{AddonPlayer, MARK_FILE, REMOVAL_FILE, SpotifyRoute, ask_removal};
 use super::tests::{Out, fake_soloist, heard, launcher, paired, setup, write_port};
+use super::{Problem, State};
 use crate::addons::{PLAY_TIMEOUT, SpotifyNews};
 use banana_core::ids::{AddonTrackRef, EntryId, TrackIdentity};
 use banana_core::player::{
@@ -707,4 +707,56 @@ fn soloist_going_away_under_a_song_fails_it() {
     // It ended by itself, so it is not started again until the listener acts.
     route.poll(Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
+}
+
+#[test]
+fn uninstalling_the_add_on_removes_soloist_and_keeps_the_switch_off() {
+    let setup = setup("route-uninstall");
+    let folder = setup.dir.join(super::FOLDER);
+    let key = folder.join("data").join("made-up-key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "made up").unwrap();
+
+    // Turning it off removes nothing.
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    route.soloist_mut().set_use(false);
+    assert!(key.exists());
+    route.from_addons(Vec::new(), vec![SpotifyNews::Uninstalled], Instant::now());
+    assert!(!key.exists());
+    assert!(!route.view().soloist.use_soloist);
+    assert_eq!(route.view().soloist.problem, None);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_removal_that_fails_says_so_and_is_tried_again_at_the_next_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = setup("route-uninstall-held");
+    let key = setup
+        .dir
+        .join(super::FOLDER)
+        .join("data")
+        .join("made-up-key");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, "made up").unwrap();
+    // No sharing, so the file can't be deleted while it is open.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&key)
+        .unwrap();
+
+    ask_removal(&setup.dir);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    assert_eq!(route.view().soloist.problem, Some(Problem::RemoveFailed));
+    // A cancelled pairing does not hide it.
+    route.soloist_mut().clear_problem();
+    assert_eq!(route.view().soloist.problem, Some(Problem::RemoveFailed));
+    assert!(setup.dir.join(REMOVAL_FILE).exists());
+    drop(held);
+
+    let again = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    assert_eq!(again.view().soloist.problem, None);
+    assert!(!key.exists());
+    assert!(!setup.dir.join(REMOVAL_FILE).exists());
 }
