@@ -1136,7 +1136,7 @@ fn spotify_views_need_an_id_and_the_public_page_of_that_id() {
     }
 }
 
-const PLAYLIST: &str = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M";
+const PLAYLIST: &str = "spotify:playlist:MadeUpPlaylist00000001";
 
 #[test]
 fn a_spotify_playlist_is_a_collection_with_a_playlist_page() {
@@ -1154,7 +1154,7 @@ fn a_spotify_playlist_is_a_collection_with_a_playlist_page() {
         ),
         None
     );
-    let page = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M";
+    let page = "https://open.spotify.com/playlist/MadeUpPlaylist00000001";
     let summary = |changes: serde_json::Value| {
         let mut raw = json!({"id": PLAYLIST, "title": "Late drives", "kind": "playlist", "artist": "Nate",
             "permalink": page, "trackCount": 24});
@@ -1171,7 +1171,7 @@ fn a_spotify_playlist_is_a_collection_with_a_playlist_page() {
     // The kind has to fit the id, and the page has to be that playlist's.
     assert_eq!(summary(json!({"kind": "album"})), None);
     assert_eq!(
-        summary(json!({"permalink": "https://open.spotify.com/album/37i9dQZF1DXcBWIGoYBM5M"})),
+        summary(json!({"permalink": "https://open.spotify.com/album/MadeUpPlaylist00000001"})),
         None
     );
     assert_eq!(
