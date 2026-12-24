@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Banana.app for macOS. It publishes nothing. See docs/macos-app.md.
 #   sh tools/macos/package.sh [--binary <file>] [--out <folder>]
-# Needs Apple's Command Line Tools and, without --binary, Rust and CMake.
+# Needs Apple's Command Line Tools and, without --binary, Rust, CMake and Node.js 22.
 set -eu
 umask 022
 
@@ -65,6 +65,7 @@ fi
 built=
 if [ -z "$binary" ]; then
   command -v cargo >/dev/null || fail 'cargo is not on the PATH. Install Rust, or pass a finished program with --binary.'
+  command -v node >/dev/null || fail 'node is not on the PATH. Install Node.js 22, or pass a finished program with --binary.'
   target=$(absolute "${CARGO_TARGET_DIR:-target}")
   binary=$target/release/banana
   rm -f "$binary"
@@ -102,6 +103,12 @@ contents=$work/Banana.app/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Banana.iconset"
 cp -X "$binary" "$contents/MacOS/Banana"
 cp -X LICENSE THIRD-PARTY-NOTICES.md PRIVACY.md TERMS.md "$contents/Resources/"
+if [ -n "$built" ]; then
+  cargo metadata --format-version 1 --locked --filter-platform host-tuple >"$work/metadata.json"
+  node tools/macos/licenses.mjs "$work/metadata.json" "$contents/Resources/THIRD-PARTY-LICENSES.txt"
+else
+  echo "Warning: the app has no THIRD-PARTY-LICENSES.txt, because package.sh didn't build the program. Don't share this app." >&2
+fi
 
 # Each size has its own drawing. macOS wants a margin of 100 in 1024 around the tile, and puts a grey frame behind an icon without it.
 icon() {

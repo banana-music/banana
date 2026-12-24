@@ -10,11 +10,35 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
+const legal = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-LICENSES.txt'];
+
+/** What `cargo metadata` says about a Banana that links the crate `a`, which comes with its own licence text. */
+function metadata(dir) {
+  fs.mkdirSync(path.join(dir, 'a'));
+  fs.writeFileSync(path.join(dir, 'a/LICENSE'), 'Text of a');
+  const app = { id: 'app', name: 'banana-desktop', source: null, manifest_path: path.join(dir, 'Cargo.toml') };
+  const a = { id: 'a', name: 'a', version: '1.0.0', license: 'MIT', source: 'registry', manifest_path: path.join(dir, 'a/Cargo.toml') };
+  return JSON.stringify({ packages: [app, a], resolve: { nodes: [{ id: 'app', deps: [{ pkg: 'a', dep_kinds: [{ kind: null }] }] }, { id: 'a', deps: [] }] } });
+}
 
 test('the Mac app carries the same legal files as the Windows installer', () => {
-  const windows = /Copy-Item (LICENSE, .*) \$stage/.exec(read('tools/windows/package.ps1'))[1].split(', ');
-  const mac = /cp -X (LICENSE .*) "\$contents\/Resources\/"/.exec(read('tools/macos/package.sh'))[1].split(' ');
-  assert.deepEqual(mac, windows);
+  const [windows, mac] = [read('tools/windows/package.ps1'), read('tools/macos/package.sh')];
+  const collected = (script) => /node tools\/\w+\/licenses\.mjs .*?([A-Z-]+\.txt)/.exec(script)[1];
+  const expected = [.../Copy-Item (LICENSE, .*) \$stage/.exec(windows)[1].split(', '), collected(windows)];
+  assert.deepEqual([.../cp -X (LICENSE .*) "\$contents\/Resources\/"/.exec(mac)[1].split(' '), collected(mac)], expected);
+  assert.deepEqual(expected, legal);
+});
+
+test('the licence texts of the Mac app cover its crates and fonts, and nothing that only Windows has', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'banana-licences-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const [json, output] = ['metadata.json', 'licences.txt'].map((name) => path.join(dir, name));
+  fs.writeFileSync(json, metadata(dir));
+  const made = spawnSync(process.execPath, [path.join(root, 'tools/macos/licenses.mjs'), json, output], { encoding: 'utf8' });
+  assert.equal(made.status, 0, made.stderr);
+  const text = fs.readFileSync(output, 'utf8');
+  for (const expected of ['Third-party software in Banana.app\n', '\na 1.0.0\n', 'Text of a', 'Mads Marquart', 'Steven Sheldon', 'SIL OPEN FONT LICENSE']) assert.ok(text.includes(expected), expected);
+  assert.doesNotMatch(text, /BananaMusic|WebView2|apple-player/);
 });
 
 test('the Mac app asks only for places that hold music, and macOS does not end it without a word', () => {
@@ -60,6 +84,7 @@ if (process.platform === 'darwin') {
     const app = path.join(out, 'Banana.app');
     const first = pack(['--binary', program, '--out', out]);
     assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stderr, /^Warning: the app has no THIRD-PARTY-LICENSES\.txt/m);
     const files = contents(app);
     assert.equal(pack(['--binary', program, '--out', out]).status, 0);
     assert.deepEqual(contents(app), files);
@@ -112,9 +137,11 @@ if (process.platform === 'darwin') {
     const [bin, target, library] = ['bin', 'target', '.cargo/library.c'].map((name) => path.join(dir, name));
     fs.mkdirSync(bin);
     fs.mkdirSync(path.dirname(library));
+    fs.writeFileSync(path.join(dir, 'metadata.json'), metadata(dir));
     // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus.
     fs.writeFileSync(path.join(bin, 'cargo'), `#!/bin/sh
-printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >'${dir}/asked'
+printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"${dir}/asked-$1"
+[ "$1" != metadata ] || exec cat '${dir}/metadata.json'
 mkdir -p '${target}/release'
 cc $CPPFLAGS -o '${target}/release/banana' '${library}'
 `, { mode: 0o755 });
@@ -126,12 +153,24 @@ cc $CPPFLAGS -o '${target}/release/banana' '${library}'
     const built = build('__FILE__');
     assert.equal(built.status, 0, built.stderr);
     assert.ok(fs.readFileSync(path.join(out, 'Banana.app/Contents/MacOS/Banana')).includes('/cargo/library.c'));
-    const [command, flags, strip] = fs.readFileSync(path.join(dir, 'asked'), 'utf8').split('\n');
+    const [command, flags, strip] = fs.readFileSync(path.join(dir, 'asked-build'), 'utf8').split('\n');
     assert.equal(command, `build -p banana-desktop --release --locked --bin banana --target-dir ${target}`);
     assert.deepEqual(flags.split('\x1f'), [[path.dirname(library), '/cargo'], [fs.realpathSync(root), '/banana'], [target, '/banana/target']]
       .map(([from, to]) => `--remap-path-prefix=${from}=${to}`));
     // Without this, macOS 27 refuses to load parts of the compiler, and the real build stops.
     assert.equal(strip, 'none');
+    assert.match(fs.readFileSync(path.join(dir, 'asked-metadata'), 'utf8'), /^metadata --format-version 1 --locked --filter-platform host-tuple\n/);
+    const resources = path.join(out, 'Banana.app/Contents/Resources');
+    assert.deepEqual(fs.readdirSync(resources).sort(), ['Banana.icns', ...legal].sort());
+    assert.match(fs.readFileSync(path.join(resources, 'THIRD-PARTY-LICENSES.txt'), 'utf8'), /^Third-party software in Banana\.app\n[^]*Text of a/);
+    assert.doesNotMatch(built.stderr, /Warning/);
+
+    fs.rmSync(path.join(dir, 'a/LICENSE'));
+    const files = contents(path.join(out, 'Banana.app'));
+    const unlicensed = build('__FILE__');
+    assert.equal(unlicensed.status, 1);
+    assert.match(unlicensed.stderr, /a 1\.0\.0 \(MIT\) ships no licence text/);
+    assert.deepEqual(contents(path.join(out, 'Banana.app')), files);
 
     fs.rmSync(out, { recursive: true });
     const leaking = build(`"${dir}/main.rs"`);

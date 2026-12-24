@@ -9,7 +9,7 @@ sh tools/macos/package.sh
 sh tools/macos/package.sh --binary <program> --out <folder>
 ```
 
-You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Building Banana also needs Rust and CMake.
+You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Building Banana also needs Rust, CMake and Node.js 22.
 
 - `--binary <program>` packs a finished program instead of building Banana.
 - `--out <folder>` puts `Banana.app` there instead of in `target/macos`.
@@ -18,6 +18,7 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 ## What goes into the app
 
 - The version comes from `[workspace.package]` in `Cargo.toml`.
+- The legal files are the same five as in the Windows installer. One of them has the [licence texts](#licence-texts) of every crate.
 - The app opens on macOS 15 and later, on the kind of Mac that built it: Apple silicon or Intel.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
 - macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them. Don't add one for something Banana doesn't use.
@@ -32,6 +33,12 @@ Without a certificate, the script signs the app with no name behind the signatur
 
 To avoid that block, the app needs a Developer ID certificate and [Apple's check](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), called notarization. With `BANANA_SIGN_IDENTITY="Developer ID Application: <name> (<team>)"` the script adds the two things the check asks of a signature, the hardened runtime and a signed time. It doesn't send the app to Apple. Nobody has tried this with a real certificate yet.
 
+## Licence texts
+
+`package.sh` collects the licence texts of every crate linked into Banana in `THIRD-PARTY-LICENSES.txt`. If a new crate ships without one, the script stops and names it. Add the text to `tools/macos/licenses/` and to `EXTRA` in `tools/macos/licenses.mjs`.
+
+The script can't tell which crates are in a program that comes with `--binary`. It warns and makes the app without this file. Don't share that app.
+
 ## Removing the app
 
 1. Quit Banana.
@@ -42,6 +49,5 @@ What Banana has saved for the listener is not in the app, so it stays. Its folde
 
 ## Missing before a release
 
-- `THIRD-PARTY-LICENSES.txt`, the licence texts of every crate in the program. `tools/windows/licenses.mjs` makes it for Windows only.
 - The Apple Music helper. The script doesn't pack it.
 - One app for both kinds of Mac, or a build on each.
