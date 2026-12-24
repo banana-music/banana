@@ -1,6 +1,6 @@
 // Spotify More from shelves on Home: up to three artists of the Spotify songs played in this run, read from their artist
 // pages one at a time, and none more once Spotify refuses the sign-in or asks Banana to wait.
-import test from 'node:test';
+import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
@@ -186,4 +186,24 @@ test('a refusal of an artist page the listener opened stops the shelves too, als
  assert.equal(spotifyHomeDraw(), null, 'no placeholder and no shelf');
  assert.deepEqual(asked(), [], 'Home does not ask for its own pages after that');
  assert.equal(SPH.stopped, true);
+});
+
+test('an artist page that times out takes its placeholder away and lets the next artist be asked for', () => {
+ mock.timers.enable({apis: ['setTimeout']});
+ try {
+  start();
+  played(1); played(2);
+  const rendered = () => env.take().length;
+  spotifyHomeDraw();
+  assert.deepEqual(asked(), ['spotify:artist:' + ART(2)]);
+  env.el('#view').innerHTML = '';
+  mock.timers.tick(16000);
+  assert.notEqual(env.el('#view').innerHTML, '', 'Home is drawn again when the page gives up');
+  const draw = spotifyHomeDraw();
+  assert.deepEqual(asked(), ['spotify:artist:' + ART(1)], 'the next artist is asked for');
+  assert.equal(draw.busy, true);
+  void rendered;
+ } finally {
+  mock.timers.reset();
+ }
 });

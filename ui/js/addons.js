@@ -1151,6 +1151,8 @@ const MAX_SPOTIFY_PAGES = 12;
    `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
    page asked and whether or not Home was open. */
 export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+/* Whether Home is open with its Spotify shelves, which are made of artist pages. */
+const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
 /* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
 export function spotifyBrowseRound() {
  const addon = browseAddonFor('spotify');
@@ -1217,7 +1219,8 @@ export function requestProviderArtist(source, rawRef, force = false) {
    entry.request = null;
    entry.state = 'failed';
    entry.problem = 'timedOut';
-   if (onScreen(entry, true)) renderView({keepFocus: true});
+   // As for an answer: Home's Spotify shelves wait for this page, and go on to the next artist without it.
+   if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -1351,7 +1354,7 @@ export function onProviderArtist(payload) {
   entry.state = 'done';
  }
  // Home's Spotify shelves are made of artist pages too.
- if (onScreen(entry, true) || (entry.source === 'spotify' && route.name === 'home')) renderView({keepFocus: true});
+ if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
