@@ -55,7 +55,8 @@ fn preferences_defaults_match_contract() {
     assert!(!p.tour_dismissed);
     assert!(p.close_to_tray);
     assert!(p.resume);
-    assert_eq!(MAX_PREFS_BYTES, 368_640);
+    assert!(p.lyrics_offsets.is_empty());
+    assert_eq!(MAX_PREFS_BYTES, 507_904);
 }
 
 #[test]
@@ -115,6 +116,7 @@ fn save_then_load_round_trips() {
         soundcloud_home_hidden: false,
         dismissed_update: Some("9.0.0".into()),
         playlist_genres: Vec::new(),
+        lyrics_offsets: vec![("local:l.0123".into(), 500), ("apple:1440".into(), -1250)],
         apple_sign_out_owed: false,
         apple_signed_in: None,
     };
@@ -593,6 +595,114 @@ fn file_backend_reopens_playlist_genres_and_keeps_the_newest_512() {
         Some(genre.as_str())
     );
     assert_eq!(reopened.playlist_genre(&apple_key), Some("Indie Rock"));
+}
+
+#[test]
+fn lyrics_offsets_round_to_quarter_seconds_stay_within_ten_seconds_and_zero_removes_them() {
+    let mut prefs = Preferences::default();
+    let key = "local:l.00ff".to_owned();
+    assert_eq!(prefs.lyrics_offset(&key), 0);
+    for (asked, saved) in [
+        (250, 250),
+        (-250, -250),
+        (124, 0),
+        (125, 250),
+        (-125, -250),
+        (374, 250),
+        (9_999, 10_000),
+        (10_001, 10_000),
+        (i32::MAX, 10_000),
+        (i32::MIN, -10_000),
+    ] {
+        assert!(prefs.set_lyrics_offset(key.clone(), asked), "{asked}");
+        assert_eq!(prefs.lyrics_offset(&key), saved, "{asked}");
+    }
+    assert!(prefs.set_lyrics_offset(key.clone(), 0));
+    assert_eq!(prefs.lyrics_offset(&key), 0);
+    assert!(prefs.lyrics_offsets.is_empty(), "0 keeps no entry");
+
+    for bad in [
+        String::new(),
+        "x".repeat(257),
+        "local:with space".into(),
+        "local:\u{7}".into(),
+        "local:\"quoted\"".into(),
+        "local:back\\slash".into(),
+        "local:caf\u{e9}".into(),
+    ] {
+        assert!(!prefs.set_lyrics_offset(bad.clone(), 500), "{bad:?}");
+        assert_eq!(prefs.lyrics_offset(&bad), 0);
+    }
+    assert!(prefs.set_lyrics_offset("x".repeat(256), 500));
+    assert!(prefs.set_lyrics_offset(
+        "soundcloud:https://soundcloud.com/someone/a-made-up-song".into(),
+        750
+    ));
+}
+
+#[test]
+fn lyrics_offsets_reopen_keep_the_newest_512_and_fit_beside_the_most_playlist_genres() {
+    let scratch = Scratch::new("lyrics-offsets");
+    let path = scratch.file("prefs.json");
+    let mut prefs = Preferences::default();
+    // The largest file there can be: every genre and every timing at its longest.
+    let genre = "\u{1f3b5}".repeat(96);
+    for index in 0..512 {
+        assert!(prefs.set_playlist_genre(format!("local:{index:0250}"), Some(genre.clone())));
+    }
+    for index in 0..513 {
+        assert!(prefs.set_lyrics_offset(format!("{index:0256}"), -10_000));
+    }
+    // Setting one again makes it the newest.
+    assert!(prefs.set_lyrics_offset(format!("{:0256}", 1), 2_500));
+    assert!(prefs.set_lyrics_offset(format!("{:0256}", 3), -10_000));
+    save_prefs(&mut FileBackend::new(&path), &prefs).expect("the largest file still fits");
+
+    let (reopened, warning) = load_prefs(&FileBackend::new(&path));
+    assert_eq!(warning, None);
+    assert_eq!(reopened.lyrics_offsets.len(), 512);
+    assert_eq!(reopened.playlist_genres.len(), 512);
+    assert_eq!(
+        reopened.lyrics_offset(&format!("{:0256}", 0)),
+        0,
+        "the oldest went"
+    );
+    assert_eq!(reopened.lyrics_offset(&format!("{:0256}", 1)), 2_500);
+    assert_eq!(reopened.lyrics_offset(&format!("{:0256}", 2)), -10_000);
+    assert_eq!(
+        reopened.lyrics_offsets.last().unwrap().0,
+        format!("{:0256}", 3)
+    );
+}
+
+#[test]
+fn lyrics_offsets_load_from_older_files_and_drop_bad_entries() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend)
+    };
+    let (older, warning) = load(br#"{"schema":1,"volume":33}"#);
+    assert_eq!(warning, None);
+    assert!(older.lyrics_offsets.is_empty());
+
+    let (loaded, warning) = load(
+        br#"{"schema":1,"lyricsOffsets":[["local:a",260],["bad key",500],["local:b",0],["local:a",-99999],["spotify:c",1000]]}"#,
+    );
+    assert_eq!(warning, None);
+    assert_eq!(
+        loaded.lyrics_offsets,
+        vec![
+            ("local:a".to_owned(), -10_000),
+            ("spotify:c".to_owned(), 1_000)
+        ]
+    );
+
+    // A value this build cannot read drops the timings only, not the other settings.
+    let (odd, warning) = load(br#"{"schema":1,"volume":33,"lyricsOffsets":[["local:a","soon"]]}"#);
+    assert_eq!(warning, None);
+    assert_eq!(odd.volume, 33);
+    assert!(odd.lyrics_offsets.is_empty());
 }
 
 #[test]
