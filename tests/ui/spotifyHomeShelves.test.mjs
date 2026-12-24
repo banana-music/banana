@@ -207,3 +207,19 @@ test('an artist page that times out takes its placeholder away and lets the next
   mock.timers.reset();
  }
 });
+
+test('a kept sign-in that turns out dead after a check, and a sign-in again, brings the shelves back too', () => {
+ start();
+ played(1);
+ spotifyHomeDraw();
+ refused('signedOut');
+ assert.equal(spotifyHomeDraw(), null);
+ // The add-on restarts, checks the kept sign-in and finds it dead; then the listener signs in again.
+ for (const state of ['checking', 'signedOut']) onBridge({op: 'addons', payload: {addons: [spotify({account: {state}})]}});
+ env.take();
+ onBridge({op: 'addons', payload: {addons: [spotify()]}});
+ played(1);
+ spotifyHomeDraw();
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(1)], 'Home, drawn again on the sign-in, asks again');
+ assert.equal(SPH.stopped, false);
+});

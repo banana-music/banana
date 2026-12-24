@@ -253,12 +253,14 @@ export function onAddons(payload) {
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
+ const spotifyStoppedWas = stopped('spotify');
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
- // The same end of a Spotify sign-in starts a new round for Home's Spotify shelves (views/spotifyHome.js).
- if (playedWas.includes('spotify') && stopped('spotify')) SPOTIFY_BROWSE.signin++;
+ // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
+ // round for Home's Spotify shelves (views/spotifyHome.js).
+ if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
  pendingUninstall = null;
