@@ -73,6 +73,7 @@ pub(super) fn write_message(
         | Outbound::Settings(_)
         | Outbound::PlaylistGenre { .. }
         | Outbound::Themes(_)
+        | Outbound::ThemeGallery(_)
         | Outbound::SettingsSaveFailed
         | Outbound::FolderRefused { .. }
         | Outbound::ListenerSaved { .. }

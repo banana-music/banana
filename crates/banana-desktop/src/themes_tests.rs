@@ -389,12 +389,13 @@ fn the_module_is_one_string_and_only_for_its_address() {
         }],
         ..ThemeList::default()
     };
-    let page = InstalledThemes::new(&list);
+    let page = InstalledThemes::new(&list, false);
     let (status, _, body) = page.serve("GET", INSTALLED_URL).unwrap();
     assert_eq!(status, 200);
     assert_eq!(
         std::str::from_utf8(&body).unwrap(),
         r#"export const THEMES = JSON.parse("{\"themes\":[],\"refused\":[{\"folder\":\"a\\\"b\",\"problem\":\"badId\"}],\"more\":false}");
+export const GALLERY = false;
 "#
     );
     assert!(page.serve("POST", INSTALLED_URL).is_none());

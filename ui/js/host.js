@@ -14,6 +14,7 @@ import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
 import {lookForThemes, onThemes} from './themes.js';
+import {onThemeGallery} from './themeGallery.js';
 import {renderView} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {askAppleEqualizer} from './appleEqualizer.js';
@@ -222,6 +223,7 @@ export function onBridge(m) {
    case 'settings': onSettings(m.payload); break;
    case 'playlistGenre': onPlaylistGenre(m.payload); break;
    case 'themes': onThemes(m.payload); break;
+   case 'themeGallery': onThemeGallery(m.payload); break;
    case 'discordPreview': onDiscordPreview(m.payload); break;
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;

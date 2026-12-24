@@ -145,6 +145,16 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 
 The page asks when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
 
+## Theme gallery
+
+`requestThemeGallery` takes no payload. The page sends it when the listener opens the gallery or asks to try again. `installTheme {id}` installs or updates a theme of the downloaded list, and `removeTheme {id}` removes an installed one. The answer to each is `themeGallery {status, themes, answered?}`:
+
+- `status` is `loading`, `ready`, `unreachable`, `failed` or `newer`.
+- `themes` holds `{id, name, author, state, preview?}`. `state` is `available`, `installed`, `update`, `own` (the themes folder has one of the listener's own with this id), `broken` or `newer`. `preview` holds the colors of the small picture: `bg`, `side`, `bar`, `card`, `text`, `text2` and `accent`.
+- `answered` comes with the answer to an install or remove: `{id, problem?}`, where `problem` is `full` or `notWritten`. A `themes` message is sent before it.
+
+The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:
