@@ -41,6 +41,8 @@ banana-host.workspace = true
 banana-store.workspace = true
 banana-ipc.workspace = true
 banana-auth.workspace = true
+# Builds on every system. Outside Windows its stand-ins report that a call is not supported.
+banana-win32.workspace = true
 banana-listen = { workspace = true, optional = true }
 zeroize.workspace = true
 # Unpacks the Soloist zip the listener downloaded. The release already in the lock file.
@@ -52,8 +54,7 @@ ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 [dev-dependencies]
 base64.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-banana-win32.workspace = true
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tao.workspace = true
 wry.workspace = true
 tray-icon.workspace = true
