@@ -172,6 +172,8 @@ The add-on, not Banana, completes the sign-in and keeps the resulting Spotify si
 
 When the Spotify add-on shows results, Banana itself downloads their pictures from `i.scdn.co`, Spotify's picture server. Spotify sees your IP address and which picture was asked for. The pictures stay in memory. With the add-on turned off, new searches and pages do not go to it, so Banana asks for no pictures for them.
 
+Home can show **More from** shelves for Spotify. When you open Home while the Spotify add-on is on and signed in, the add-on asks Spotify for the artist pages of up to three artists of the Spotify songs you played since Banana started, one page at a time, the artist you played last first. These requests go with your Spotify sign-in, like any artist page you open. Banana stops asking for that sign-in once Spotify refuses it or asks Banana to wait. The pages stay in memory and are not saved, and Banana does not save which Spotify songs you played.
+
 Banana can show your Spotify library. This is on when you connect Spotify in a version that has it. If you connected before that, it stays off until you press **Show my Spotify library**. You can turn it off again in the menu on the Spotify row in Settings, under Accounts. Banana remembers the choice as a yes or no in `prefs.json`.
 
 While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:

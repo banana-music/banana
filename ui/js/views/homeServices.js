@@ -1,6 +1,6 @@
 import {PLAY_FROM, store} from '../state.js';
 import {esc} from '../ui/dom.js';
-import {APPLE_FRUIT, SERVICE_PATHS} from '../ui/icons.js';
+import {APPLE_FRUIT, SERVICE_PATHS, icon} from '../ui/icons.js';
 
 /* ---------- Service sections on Home ----------
    Each music service that has something for Home gets one section: its logo heading, then its shelves. A service adds
@@ -33,6 +33,27 @@ export function serviceSectionHtml(id, body, {busy = false, tag = 'src'} = {}) {
 /* A one-line state inside a section (failed, Connect again): the line and one button. */
 export function serviceLineHtml(text, act, label, fk = act) {
  return '<div class="amsg"><p>' + esc(text) + '</p>' + (act ? '<button class="btn ghost" data-act="' + esc(act) + '" data-fk="' + esc(fk) + '">' + esc(label) + '</button>' : '') + '</div>';
+}
+
+/* ---------- One shelf of a service section ----------
+   The same shelf for every service (Apple Music's look): a heading, then one row of cards that scrolls sideways, with arrows
+   only when there is more than one row of cards. `key` stays the same across redraws, so focus and the scroll place survive a
+   late answer; `extra` goes before the arrows (Apple's See all). */
+export function serviceShelfHtml({id, key, title, head, cards, cols, extra = ''}) {
+ let end = extra;
+ // The arrows stay focusable at an end and say so.
+ if (cards.length > cols) {
+  end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:' + esc(key) + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:' + esc(key) + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
+ }
+ const heading = '<h3 id="' + id + '">' + (head || esc(title)) + '</h3>' + (end ? '<span class="shelfend">' + end + '</span>' : '');
+ return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + heading + '</div><div class="shelf hs" data-cols="' + cols + '" data-sk="' + esc(key) + '">' + cards.join('') + '</div></section>';
+}
+/* A shelf heading that names an artist: one button that opens the artist, with the round picture (`face`), the name and the rest
+   of the title ("More from") in a smaller line above it. */
+export function artistShelfHead({route, id, key, by, name, face}) {
+ return '<button class="artisthead" data-act="go" data-route="' + esc(route) + '" data-id="' + esc(id) + '" data-fk="who:' + esc(key) + '" data-hv>' +
+  '<span class="face">' + face + '</span>' +
+  '<span class="words">' + (by ? '<span class="by">' + esc(by) + '</span> ' : '') + '<span class="who"><span class="ellipsis">' + esc(name) + '</span>' + icon('right', 2) + '</span></span></button>';
 }
 
 const draws = new Map();

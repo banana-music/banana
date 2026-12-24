@@ -7,10 +7,13 @@ import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
 import {appleConnectHtml} from './appleBrowse.js';
-import {homeServiceSections} from './homeServices.js';
+import {addHomeService, homeServiceSections} from './homeServices.js';
+import {spotifyHomeDraw} from './spotifyHome.js';
 import {localGenreRowHtml} from './genreTiles.js';
 import {SEARCH_BUTTON, albumCard, artistCircle, circleCols, overflowBtn, setTint, shelfCols, songCard, yearOf} from './shared.js';
 import {sortedPlaylists} from './sidebar.js';
+
+addHomeService('spotify', spotifyHomeDraw);
 
 /* The local Home sections. `h` is the shelf heading level: h2 on a Home with only local music, h3 under "On this PC" when the
    Apple Music section sits above it. The featured playlist title follows the same rule. `after` goes right after the first

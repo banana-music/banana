@@ -1337,7 +1337,8 @@ export function onProviderArtist(payload) {
   entry.art = [];
   entry.state = 'done';
  }
- if (onScreen(entry, true)) renderView({keepFocus: true});
+ // Home's Spotify shelves are made of artist pages too.
+ if (onScreen(entry, true) || (entry.source === 'spotify' && route.name === 'home')) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
@@ -1391,6 +1392,12 @@ function feedArt(entry, page, covers) {
 }
 let feedArtTimer = 0;
 
+let homeArtTimer = 0;
+function homeArt() {
+ if (homeArtTimer) return;
+ homeArtTimer = setTimeout(() => { homeArtTimer = 0; if (route.name === 'home') renderView({keepFocus: true}); }, 120);
+ homeArtTimer.unref?.();
+}
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
@@ -1406,6 +1413,8 @@ export function onProviderBrowseArt(payload) {
  const entry = artist || [...providerCollections.values()].find(holds);
  if (!entry) return;
  const shown = onScreen(entry, !!artist);
+ // The covers of an artist's releases are on Home's Spotify shelves as well: Home is drawn again with them.
+ if (artist && entry.source === 'spotify' && route.name === 'home') homeArt();
  for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;
