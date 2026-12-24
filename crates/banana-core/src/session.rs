@@ -884,6 +884,20 @@ impl Session {
         self.build_snapshot(true)
     }
 
+    /// The current song as it is really heard: its entry, whether its player says it plays, and where it is. A drag of
+    /// the seek bar is left out.
+    pub fn heard(&self) -> Option<(&Entry, bool, u32)> {
+        if self.account != AccountState::Active {
+            return None;
+        }
+        let playing = self.playing
+            && !self.ended
+            && (!self.current_is_external() || self.external_started)
+            && (!self.current_is_apple() || self.apple_started);
+        let current = self.queue.current.as_ref()?;
+        Some((current, playing, self.position_ms))
+    }
+
     /// [`Session::snapshot`] with the lists of Up next left empty, for a reader of the current song only.
     pub fn snapshot_of_current(&self) -> QueueSnapshot {
         self.build_snapshot(false)
