@@ -500,6 +500,24 @@ impl Router {
         snapshot
     }
 
+    /// The current song and nothing after it, without covers. Cheap enough for every turn of the core loop.
+    pub fn current_only(&self) -> QueueSnapshot {
+        self.session.snapshot_of_current()
+    }
+
+    /// Where the local engine's song is as last heard, in Local mode. Other players give none.
+    pub fn playhead(&self) -> Option<banana_playback::Playhead> {
+        match self.mode {
+            HostMode::Local => self.local_engine.as_deref()?.playhead(),
+            _ => None,
+        }
+    }
+
+    /// The local library's songs, for listen together to look one up by its tags.
+    pub fn local_songs(&self) -> impl Iterator<Item = &TrackMeta> {
+        self.local.songs()
+    }
+
     /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
     /// already had. Nothing is asked for it.
     pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {

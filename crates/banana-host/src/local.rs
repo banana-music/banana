@@ -105,6 +105,10 @@ impl Local {
         self.album_wire_lengths.clear();
     }
 
+    pub(crate) fn songs(&self) -> impl Iterator<Item = &TrackMeta> {
+        self.tracks.values()
+    }
+
     pub(crate) fn track(&self, id: &LocalId) -> Option<&TrackMeta> {
         self.tracks.get(id.as_str())
     }

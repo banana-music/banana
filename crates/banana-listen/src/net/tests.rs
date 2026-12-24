@@ -1,0 +1,161 @@
+use super::*;
+use std::sync::mpsc::RecvTimeoutError;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn free_udp_port() -> u16 {
+    UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .and_then(|socket| socket.local_addr())
+        .map(|address| address.port())
+        .expect("a free port")
+}
+
+fn events<M: Send + 'static>() -> (
+    impl Fn(Event<M>) + Send + Sync + 'static,
+    Receiver<Event<M>>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    (
+        move |event| {
+            let _ = tx
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .send(event);
+        },
+        rx,
+    )
+}
+
+fn next<M: std::fmt::Debug>(rx: &Receiver<Event<M>>) -> Event<M> {
+    match rx.recv_timeout(WAIT) {
+        Ok(event) => event,
+        Err(RecvTimeoutError::Timeout) => panic!("no event within {WAIT:?}"),
+        Err(RecvTimeoutError::Disconnected) => panic!("the sink is gone"),
+    }
+}
+
+fn guest_of(port: u16, code: &str) -> (Guest, Receiver<Event<ToGuest>>) {
+    let (sink, rx) = events();
+    let guest = join_on(
+        Code::parse(code).expect("a code"),
+        vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)],
+        sink,
+    )
+    .expect("joining starts");
+    (guest, rx)
+}
+
+#[test]
+fn a_guest_with_the_code_joins_and_both_sides_talk() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    let (guest, guest_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&host_rx), Event::Joined));
+    assert!(matches!(next(&guest_rx), Event::Joined));
+
+    assert!(host.link.send(&ToGuest::State {
+        n: 1,
+        playing: true,
+        pos: 500,
+        at: 7
+    }));
+    match next(&guest_rx) {
+        Event::Message(ToGuest::State { pos, .. }) => assert_eq!(pos, 500),
+        other => panic!("{other:?}"),
+    }
+    assert!(guest.link.send(&ToHost::Ping { id: 4 }));
+    assert!(matches!(
+        next(&host_rx),
+        Event::Message(ToHost::Ping { id: 4 })
+    ));
+
+    // Once the guest is in, the discovery port and the TCP port are closed.
+    thread::sleep(Duration::from_millis(300));
+    assert!(UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_ok());
+    let (second, second_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&second_rx), Event::Ended(End::NotFound)));
+    drop(second);
+
+    guest.link.close(Some(&ToHost::Bye));
+    assert!(matches!(next(&host_rx), Event::Ended(End::Left)));
+    assert!(matches!(next(&guest_rx), Event::Ended(End::Closed)));
+}
+
+#[test]
+fn wrong_codes_are_counted_and_end_the_session_at_the_limit() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    let wrong = if host.code == "ZZZ-ZZZ" {
+        "YYY-YYY"
+    } else {
+        "ZZZ-ZZZ"
+    };
+    for left in (1..MAX_WRONG_TRIES).rev() {
+        let (_guest, guest_rx) = guest_of(port, wrong);
+        assert!(matches!(next(&guest_rx), Event::Ended(End::WrongCode)));
+        match next(&host_rx) {
+            Event::WrongTry { left: now } => assert_eq!(now, left),
+            other => panic!("{other:?}"),
+        }
+    }
+    let (_guest, guest_rx) = guest_of(port, wrong);
+    assert!(matches!(next(&guest_rx), Event::Ended(End::WrongCode)));
+    assert!(matches!(next(&host_rx), Event::Ended(End::TooManyTries)));
+    // Not even the right code gets in now.
+    thread::sleep(Duration::from_millis(300));
+    let (_guest, guest_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&guest_rx), Event::Ended(End::NotFound)));
+}
+
+#[test]
+fn a_guest_that_goes_away_without_a_word_ends_the_host_session() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    let (guest, guest_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&host_rx), Event::Joined));
+    assert!(matches!(next(&guest_rx), Event::Joined));
+    drop(guest);
+    assert!(matches!(next(&host_rx), Event::Ended(End::Lost)));
+}
+
+#[test]
+fn closing_a_waiting_session_closes_its_ports() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    // Two sessions on one PC cannot both wait.
+    let (other, _) = events::<ToHost>();
+    assert_eq!(
+        host_on(port, Ipv4Addr::LOCALHOST, other).unwrap_err(),
+        End::PortBusy
+    );
+    host.link.close(None);
+    assert!(matches!(next(&host_rx), Event::Ended(End::Closed)));
+    thread::sleep(Duration::from_millis(300));
+    assert!(UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).is_ok());
+}
+
+#[test]
+fn nobody_answering_ends_the_join() {
+    let (_guest, guest_rx) = guest_of(free_udp_port(), "ABC-DEF");
+    assert!(matches!(next(&guest_rx), Event::Ended(End::NotFound)));
+}
+
+#[test]
+fn garbage_on_the_tcp_port_is_not_a_guess() {
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let host = host_on(port, Ipv4Addr::LOCALHOST, sink).expect("a session");
+    // Find the TCP port the way a guest does, then send it noise.
+    let hosts = discover(&[SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)]).expect("discovery");
+    let mut noise = TcpStream::connect(hosts[0]).expect("connects");
+    noise.write_all(&[0xff, 0xff, 1, 2, 3]).expect("writes");
+    drop(noise);
+    let (_guest, guest_rx) = guest_of(port, &host.code);
+    assert!(matches!(next(&host_rx), Event::Joined));
+    assert!(matches!(next(&guest_rx), Event::Joined));
+}

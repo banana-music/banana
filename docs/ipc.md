@@ -145,6 +145,10 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 
 The page asks when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
 
+## Listen together (test builds only)
+
+Only builds with the `listen-together` feature of `banana-desktop` have this; normal builds carry none of it. Its panel is a second injected script (`crates/banana-desktop/assets/listen/panel.js`), not a file in `ui/`, and it does not use `window.banana`. It posts its own frame, `{v: 1, id, sender: "ui", op: "listenTogether", payload: {do}}`, with `do` one of `host`, `join` (with `code`), `leave` or `status`. `bridge.rs` takes it before the router does. The answer is the panel's status, passed to `window.__bananaListen(status)`: `state` (`off`, `waiting`, `joining`, `together` or `ended`), `role`, `code`, `left`, `title`, `artist`, `missing`, `unshared`, `offMs` and `reason`. The network messages between two Bananas are in `crates/banana-listen/src/wire.rs`.
+
 ## Adding a command
 
 A command from the page touches these places, in this order:
