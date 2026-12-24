@@ -321,3 +321,56 @@ fn recovery_waits_for_a_fresh_playing_report_to_confirm_again() {
         "NowPlaying after the fresh Playing does not confirm twice"
     );
 }
+
+/// After the start MusicKit can wait for sound again: loading the rest, a slow network, a seek. Only the clock waits; the
+/// song stays started, so nothing else sees a pause or a new start.
+#[test]
+fn a_wait_for_sound_after_the_start_holds_the_clock_once_and_lets_it_go() {
+    let (mut engine, mut helper) = playing(0);
+    let held = |held| PlayerReport::Held {
+        entry: entry(1),
+        held,
+    };
+    let out = engine.notice(ms(1_000), state(Playback::Waiting), &mut helper);
+    assert_eq!(reports(&out), [held(true)]);
+    for wait in [Playback::Stalled, Playback::Loading, Playback::Seeking] {
+        let out = engine.notice(ms(1_100), state(wait), &mut helper);
+        assert!(reports(&out).is_empty(), "{wait:?}: {out:?}");
+    }
+    let out = engine.notice(ms(1_500), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [held(false)], "no second Started");
+    assert!(helper.take().is_empty(), "no command to the helper");
+    let out = engine.notice(ms(2_000), state(Playback::Seeking), &mut helper);
+    assert_eq!(reports(&out), [held(true)]);
+    let out = engine.notice(ms(2_100), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [held(false)]);
+    // Paused, waiting is no wait for sound.
+    engine.player(ms(5_000), PlayerCommand::Pause, &mut helper);
+    engine.notice(ms(5_100), state(Playback::Paused), &mut helper);
+    let out = engine.notice(ms(5_200), state(Playback::Waiting), &mut helper);
+    assert!(
+        !reports(&out)
+            .iter()
+            .any(|r| matches!(r, PlayerReport::Held { .. })),
+        "{out:?}"
+    );
+}
+
+/// Before the start, Loading and Waiting are part of starting: the pending start already holds the clock.
+#[test]
+fn a_wait_before_the_start_is_no_hold() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.player(
+        ms(0),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    engine.notice(ms(10), now_playing("a1"), &mut helper);
+    for wait in [Playback::Loading, Playback::Waiting, Playback::Stalled] {
+        let out = engine.notice(ms(20), state(wait), &mut helper);
+        assert!(reports(&out).is_empty(), "{wait:?}: {out:?}");
+    }
+    let out = engine.notice(ms(30), state(Playback::Playing), &mut helper);
+    assert_eq!(reports(&out), [PlayerReport::Started { entry: entry(1) }]);
+}

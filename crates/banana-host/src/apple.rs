@@ -631,6 +631,7 @@ impl Router {
             | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Position { entry, .. }
+            | PlayerReport::Held { entry, .. }
             | PlayerReport::Ended { entry }
             | PlayerReport::Failed { entry, .. } => self.apple.active == Some(*entry),
             // Only when the supervisor gave up or a restore was dropped; nothing to restart while no Apple item plays.
