@@ -336,12 +336,13 @@ document.addEventListener('dblclick', e => {
  if (browseRowPlay(tr)) return;
  A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
+/* The browser's native menu stays where text is typed, for copy and paste. Anywhere else, sliders and lists too, it offers
+   Reload on a Mac. */
+const TEXTLESS_FIELDS = ['range', 'color', 'select-one'];
 document.addEventListener('contextmenu', e => {
- // Song and playlist rows open a working options menu at the pointer. Text fields, search inputs and contenteditable
- // titles keep the browser's native menu; an empty area keeps it too and just closes any custom menu.
- const at = {x: e.clientX, y: e.clientY};
- if (openContextMenuFor(e.target, at)) { e.preventDefault(); return; }
- closeMenu();
+ if (!isNativeContextTarget(e.target) || TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault();
+ // Song and playlist rows open a working options menu at the pointer; an empty area just closes any custom menu.
+ if (!openContextMenuFor(e.target, {x: e.clientX, y: e.clientY})) closeMenu();
 });
 document.addEventListener('input', e => {
  const t = e.target;

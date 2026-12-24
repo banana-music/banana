@@ -227,12 +227,21 @@ test('context menu opens at the pointer with roles and viewport clamping; text f
  res = fire('contextmenu', { target: title, clientX: 10, clientY: 10 });
  assert.equal(res.prevented, false);
  assert.equal(menu.hidden, true);
- // An empty area closes any custom menu and keeps the native one.
+ // An empty area closes any custom menu and opens none: the native one offers Reload on a Mac.
  fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
+ assert.equal(menu.hidden, false);
  const blank = { closest: () => null };
  res = fire('contextmenu', { target: blank, clientX: 10, clientY: 10 });
- assert.equal(res.prevented, false);
+ assert.equal(res.prevented, true);
  assert.equal(menu.hidden, true);
+ // So do a slider, a color and a list: nobody types text there.
+ for (const type of ['range', 'color', 'select-one']) {
+  fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
+  assert.equal(menu.hidden, false);
+  res = fire('contextmenu', { target: { ...input, type }, clientX: 50, clientY: 60 });
+  assert.equal(res.prevented, true, type);
+  assert.equal(menu.hidden, true, type);
+ }
 });
 
 test('context menu keyboard navigation selects with Enter, closes with Esc, and Shift+F10 opens at the row', () => {
