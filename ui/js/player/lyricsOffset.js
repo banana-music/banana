@@ -84,12 +84,26 @@ function ask(key, op, payload) {
    after it. They are put on the saved value when it comes, so a press never overwrites a timing it has not seen. */
 const held = new Map();
 
+/* A question with no answer after ASK_MS is taken as lost (the desktop drops messages past its limit), so the song is asked
+   again the next time its lyrics show, and its held presses wait for that answer. */
+const ASK_MS = 5000;
+const asking = new Map();
+let asks = 0;
+
 /* Called while synced lyrics of the song playing are on screen. */
 export function wantLyricsOffset() {
  const key = currentLyricsKey();
  if (!key || known.has(key) || asked === key || inFlight.has(key) || !lasting(key)) return;
  asked = key;
+ const n = ++asks;
+ asking.set(key, n);
  ask(key, 'requestLyricsOffset', {key});
+ setTimeout(() => {
+  if (asking.get(key) !== n || known.has(key)) return;
+  asking.delete(key);
+  inFlight.delete(key);
+  if (asked === key) asked = '';
+ }, ASK_MS);
 }
 /* The desktop's answer to either operation: the saved value. */
 export function onLyricsOffset(p) {
@@ -97,6 +111,7 @@ export function onLyricsOffset(p) {
  const left = Math.max(0, (inFlight.get(p.key) || 0) - 1);
  if (left) { inFlight.set(p.key, left); return; }
  inFlight.delete(p.key);
+ asking.delete(p.key);
  if (asked === p.key) asked = '';
  const mine = p.key === currentLyricsKey(), before = mine ? lyricsOffset() : 0, saved = cleanOffset(p.ms);
  const presses = held.get(p.key);

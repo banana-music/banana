@@ -371,6 +371,32 @@ test('a press before the saved timing came is put on it, never over it', () => {
   env.take();
 });
 
+test('a question the desktop never answered is asked again, and the presses held for it still count', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  toggleNPLyrics(false);
+  playSong(41, 10, 0);
+  env.take();
+  toggleNPLyrics(true);
+  onBridge({ op: 'lyrics', payload: { entry: 41, lyrics: synced } });
+  const key = 'local:' + localId(10);
+  assert.deepEqual(offsetCalls(), [['requestLyricsOffset', { key }]]);
+  timing.nudgeLyrics('earlier');
+  lyrics.panelLyrics.sync();
+  assert.deepEqual(offsetCalls(), [], 'not asked twice while the first question may still be answered');
+  // Dropped on the way: five seconds later it counts as lost, and the lyrics on screen ask again.
+  t.mock.timers.tick(5000);
+  lyrics.panelLyrics.sync();
+  assert.deepEqual(offsetCalls(), [['requestLyricsOffset', { key }]]);
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 1000 } });
+  assert.equal(timing.lyricsOffset(), 1250, 'the held press counts from the saved second');
+  assert.deepEqual(offsetCalls(), [['setLyricsOffset', { key, ms: 1250 }]]);
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 1250 } });
+  timing.resetLyricsOffset();
+  onBridge({ op: 'lyricsOffset', payload: { key, ms: 0 } });
+  toggleNPLyrics(false);
+  env.take();
+});
+
 test('a clicked line moves the song to its start less the timing, so that line is the one shown', () => {
   playSong(35, 2, 0);
   timing.setLyricsOffset(1500);
