@@ -160,7 +160,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release. Banana looks at start, about once a day while it stays open and when you open Settings on Accounts, or press Check for update.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.

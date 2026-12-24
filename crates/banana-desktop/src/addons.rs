@@ -284,6 +284,8 @@ pub struct Addons {
     /// does nothing, and after sleep one check is due, not one for each day missed.
     checked_at: Option<Instant>,
     next_check: Option<Instant>,
+    /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
+    auto_checks: bool,
     /// A check of this run of checks got no answer, so it is tried again sooner.
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
@@ -920,6 +922,7 @@ impl Addons {
             manual_queued: false,
             checked_at: None,
             next_check: None,
+            auto_checks: true,
             check_failed: false,
             check_problems: BTreeMap::new(),
             manual_check: false,
@@ -951,11 +954,21 @@ impl Addons {
         let mut out = self.refresh();
         self.start_ready(now);
         // On a thread of its own: nothing here waits for the network. `tick` asks again later.
-        self.check_updates(false, now);
+        if self.auto_checks {
+            self.check_updates(false, now);
+        } else {
+            // None was made, so one is due once the switch goes on.
+            self.next_check = Some(now);
+        }
         if !self.found.is_empty() {
             out.extend(self.views());
         }
         out
+    }
+
+    /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
+    pub fn allow_auto_checks(&mut self, allowed: bool) {
+        self.auto_checks = allowed;
     }
 
     /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
@@ -1132,7 +1145,7 @@ impl Addons {
             AddonRequest::Refresh => {
                 let mut out = self.refresh();
                 let stale = |at| now.saturating_duration_since(at) >= SETTINGS_CHECKS_AFTER;
-                if self.checked_at.is_none_or(stale) {
+                if self.auto_checks && self.checked_at.is_none_or(stale) {
                     self.check_updates(false, now);
                 }
                 out.extend(self.views());
@@ -1586,7 +1599,7 @@ impl Addons {
     /// Fails requests and handshakes that ran out of time, and notices processes that ended.
     pub fn tick(&mut self, now: Instant) -> Vec<Outbound> {
         self.tick_play(now);
-        if self.next_check.is_some_and(|at| now >= at) {
+        if self.auto_checks && self.next_check.is_some_and(|at| now >= at) {
             self.check_updates(false, now);
         }
         let mut out = Vec::new();

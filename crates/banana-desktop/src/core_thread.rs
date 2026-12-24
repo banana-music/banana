@@ -1411,6 +1411,7 @@ fn run(
             }
             Ok(CoreMsg::Addons(mut supervisor)) => {
                 router.enable_addons();
+                supervisor.allow_auto_checks(router.preferences().auto_update);
                 let messages = supervisor.start(Instant::now());
                 spotify_route = supervisor.take_spotify_route();
                 addons = Some(supervisor);
@@ -1561,6 +1562,10 @@ fn run(
             }
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Before anything below asks the add-ons to do something: the switch counts at once.
+        if let Some(supervisor) = addons.as_mut() {
+            supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
         let now = Instant::now();

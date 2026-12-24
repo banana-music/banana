@@ -1509,6 +1509,40 @@ fn a_check_with_no_answer_is_tried_again_after_an_hour_or_so() {
 }
 
 #[test]
+fn with_automatic_checks_off_only_the_button_asks() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-switch", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    set(&github, LATEST, Answer::Offline);
+    harness.check(false);
+    let before = looked_up(&github);
+
+    // Off: not at start, not daily, not for Settings, and no retry of the one that failed.
+    harness.addons.allow_auto_checks(false);
+    harness.addons.start(harness.now);
+    harness.now += CHECK_EVERY + CHECK_SPREAD;
+    harness.addons.tick(harness.now);
+    harness.request(AddonRequest::Refresh);
+    assert!(!harness.addons.checking);
+    assert_eq!(looked_up(&github), before);
+
+    harness.request(AddonRequest::CheckUpdates);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 1);
+    harness.now += RETRY_AFTER + RETRY_SPREAD;
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+
+    // On again: the one that is due goes out.
+    harness.addons.allow_auto_checks(true);
+    harness.addons.tick(harness.now);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 2);
+}
+
+#[test]
 fn the_button_pressed_during_another_check_still_answers() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);
