@@ -30,10 +30,12 @@ import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
+import {onProviderLookup} from './keptSongs.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
+import {lookSettingChanged, onArtistLook} from './artistLook.js';
 import {onAppleMix, onAppleMixFailed, onProviderRelated, onRadioConnection, radioAddonsChanged} from './radio.js';
 import {onAppleStation, onAppleStationFailed} from './appleStation.js';
 import {onAppleFavorite, onAppleUnlike} from './appleFavorites.js';
@@ -183,6 +185,7 @@ export function onSettings(p) {
  const prev = H.settings; H.settings = s; SET.got = true;
  if (prev && prev.onlineLyrics !== s.onlineLyrics) lyricsSettingChanged();
  if (!prev || prev.spotifyLibrary !== s.spotifyLibrary) { spotifyLibrarySettingChanged(); syncSpotifyPlaylists(); }
+ if (!prev || prev.appleArtistLook !== s.appleArtistLook) lookSettingChanged();
  if (!prev || prev.soundcloudHome !== s.soundcloudHome || prev.soundcloudHomeHidden !== s.soundcloudHomeHidden) scHomeSettingChanged();
  // Settings replies can arrive after a newer slider or mute action.
  if (!S.volumeEdited) { S.volume = s.volume; S.muted = s.muted; }
@@ -240,6 +243,7 @@ export function onBridge(m) {
    case 'soloist': onSoloist(m.payload); break;
    case 'updateStatus': onUpdateStatus(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
+   case 'providerLookup': onProviderLookup(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); scHomeMoved(); break;
@@ -287,6 +291,8 @@ export function onBridge(m) {
    case WIRE.out.artistPage: onAppleArtistPage(m.payload); break;
    case WIRE.out.artistFailed: onAppleArtistFailed(m.payload); break;
    case WIRE.out.artistPlay: onArtistPlay(m.payload); break;
+   case 'artistLook': if (onArtistLook(m.payload)) renderView({keepFocus: true}); break;
+   case 'artistLookMotion':
    case WIRE.out.artistMotion: if (onArtistMotion(m.payload)) renderView({keepFocus: true}); break;
    case WIRE.out.mix: onAppleMix(m.payload); break;
    case WIRE.out.mixFailed: onAppleMixFailed(m.payload); break;

@@ -963,6 +963,11 @@ mod desktop {
             move |window| seen_close.set(Some(window)),
         );
         let mut event_loop = builder.build();
+        // A close that reaches tao's hidden window while Windows runs a loop of its own (a drag, an open menu) must not
+        // end that window either: without it Banana can't end.
+        if !banana_win32::guard_loop_window() {
+            log("loop window guard not installed");
+        }
         let proxy = event_loop.create_proxy();
         let _ = slot.set(proxy.clone());
 

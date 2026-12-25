@@ -44,6 +44,7 @@ mod evidence_refresh;
 mod fake_catalog;
 mod favorites;
 mod hires;
+mod listen;
 mod mix;
 mod moved;
 mod page_art;

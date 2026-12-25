@@ -48,7 +48,12 @@ export const sameSongKey = s => s.sc ? 'sc:' + (scTrackLink(s) || s.id) : s.iden
 export function songFromMeta(tr) {
  tr = tr || {};
  const k = identKey(tr.identity);
- if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
+ if (Lib.byIdent.has(k)) {
+  // An answer from the host names it, so a song kept from an earlier run may play now without a lookup (keptSongs.js).
+  const known = Lib.byIdent.get(k), s = Lib.songs.get(known);
+  if (s) delete s.kept;
+  return known;
+ }
  const ident = tr.identity;
  // A local song's identity is its library id, so a song that plays before the library arrives is liked and counted under
  // the id it keeps. Any other made-up id is good for this run only and is never saved.
@@ -232,10 +237,16 @@ function restoreRecent(list) {
  if (!list) return null;
  return list.map(e => {
   if (typeof e === 'string') return e;
-  if (e.apple) return keptAppleSong(e.apple, e);
+  if (e.apple) {
+   // As a Spotify song below: pressing it asks Apple first (keptSongs.js).
+   const id = keptAppleSong(e.apple, e);
+   Lib.songs.get(id).kept = true;
+   return id;
+  }
   if (e.soundcloud) return keptScSong(e.soundcloud, e);
   const id = songFromMeta({identity: {addon: {source: 'spotify', id: e.spotify}}, title: e.title, artist: e.artist, album: e.album, durationMs: e.durationMs});
-  Lib.songs.get(id).playedBefore = true;
+  // No add-on has named it since Banana started, so pressing it asks its add-on first (keptSongs.js).
+  Object.assign(Lib.songs.get(id), {playedBefore: true, kept: true});
   return id;
  });
 }
@@ -459,6 +470,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics', 'autoUpdate'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics', 'autoUpdate', 'appleArtistLook'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

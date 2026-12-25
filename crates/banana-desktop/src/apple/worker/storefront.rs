@@ -20,6 +20,8 @@ pub(super) enum AfterStorefront {
     },
     Lookup(u32, WindowRev, Vec<(EntryId, String)>),
     Browse(u32, AppleBrowseRequest),
+    /// A Listen together lookup: its number and the song's catalog id.
+    ListenLookup(u32, CatalogId),
 }
 
 impl<P: HelperPort> Worker<P> {
@@ -150,6 +152,9 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Browse(id, request) => {
                 self.browse_start(id, request, out);
             }
+            AfterStorefront::ListenLookup(lookup, song) => {
+                self.listen_lookup(storefront, lookup, song, ListenRead::Song, out);
+            }
         }
     }
 
@@ -162,7 +167,9 @@ impl<P: HelperPort> Worker<P> {
             | AfterStorefront::Recheck
             | AfterStorefront::Search(_, _)
             | AfterStorefront::Artist(..)
-            | AfterStorefront::Mix { .. } => {}
+            | AfterStorefront::Mix { .. }
+            // The router answered it when the account went.
+            | AfterStorefront::ListenLookup(..) => {}
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
             AfterStorefront::Browse(id, request) => {
                 let code = if self.browse.connected {
@@ -205,6 +212,7 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Artist(request, ..) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Mix { .. } => self.fail_mix(error, out),
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
+            AfterStorefront::ListenLookup(lookup, _) => Self::listen_failed(lookup, error, out),
             AfterStorefront::Browse(id, request) => {
                 let code = map_browse_error(error);
                 out.push(self.browse_failed(id, request.view, request.detail, code));

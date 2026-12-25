@@ -1,6 +1,7 @@
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {setSpotifyInstalled, soloistRowHtml, soloistSaved, spotifyAddonChanged} from './soloist.js';
+import {bannerIndex} from './artistLook.js';
 import {sources} from './logic/searchSources.js';
 import {route} from './router.js';
 import {artPath, identKey, scLink} from './logic/clean.js';
@@ -1249,14 +1250,16 @@ export function providerCollectionState(source, ref) {
  return providerCollections.get(browseKey(source, ref)) || null;
 }
 
-export function requestProviderArtist(source, rawRef, force = false) {
+/* `shelf`: Home asks for the page by itself, for a shelf. Such a page waits out a service's slow-down in the host; one the
+   listener opens, or a Try again, goes to the add-on. */
+export function requestProviderArtist(source, rawRef, force = false, shelf = false) {
  const ref = String(rawRef || '').trim();
  if (!canProviderBrowse(source) || !ref || new TextEncoder().encode(ref).length > MAX_REF_BYTES) return null;
  const key = browseKey(source, ref);
  const existing = providerArtists.get(key);
  if (!force && existing && (existing.state === 'loading' || existing.state === 'done')) return existing;
  clearProviderEntry(existing);
- const request = send('providerArtist', {source, ref});
+ const request = send('providerArtist', shelf ? {source, ref, shelf: true} : {source, ref});
  const entry = {
   source,
   ref,
@@ -1524,7 +1527,7 @@ function homeArt() {
  homeArtTimer.unref?.();
 }
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
-   then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
+   then the tracks, then an artist's releases, then the artist's banner. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
  if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload) || onSpotifyCoverArt(payload)) return;
@@ -1540,11 +1543,12 @@ export function onProviderBrowseArt(payload) {
  const shown = onScreen(entry, !!artist);
  // The covers of an artist's releases are on Home's Spotify shelves as well: Home is drawn again with them.
  if (artist && entry.source === 'spotify' && route.name === 'home') homeArt();
- for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
+ for (const cover of payload.covers.slice(0, 2 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;
   entry.art[index] = path;
   artArrived(path);
+  if (artist && index === bannerIndex(entry)) { if (shown) renderView({keepFocus: true}); continue; }
   const playlist = index === 0 && !artist && entry.source === 'spotify' && spotifyId(entry.ref, 'playlist');
   if (playlist) noteSpotifyPlaylistCover(playlist, path);
   const song = pageSong(entry.source, entry.tracks[index - 1]);

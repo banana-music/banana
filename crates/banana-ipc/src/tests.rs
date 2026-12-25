@@ -65,6 +65,7 @@ fn wave5_types_round_trip_with_exact_json() {
             UnavailableReason::OutputUnavailable,
             r#""outputUnavailable""#,
         ),
+        (UnavailableReason::OutputBusy, r#""outputBusy""#),
     ] {
         round_trip(reason, wire);
     }
@@ -813,6 +814,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtist,
         OpName::AppleArtistPlay,
         OpName::AppleArtistMotion,
+        OpName::ArtistLook,
+        OpName::ArtistLookMotion,
         OpName::AppleMix,
         OpName::AppleStation,
         OpName::AppleFavorite,
@@ -823,6 +826,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -1338,6 +1342,43 @@ fn a_discord_card_change_names_only_known_choices() {
 }
 
 #[test]
+fn an_artist_page_home_asks_for_by_itself_says_so_and_nothing_else_rides_along() {
+    let decoded = |payload: serde_json::Value| {
+        decode(
+            &input(&envelope("ui", "providerArtist", payload)),
+            Sender::Ui,
+        )
+        .map(|(_, inbound)| inbound)
+    };
+    let artist = "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb";
+    for (payload, shelf) in [
+        (json!({"source": "spotify", "ref": artist}), false),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": true}),
+            true,
+        ),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": false}),
+            false,
+        ),
+    ] {
+        assert!(
+            matches!(
+                decoded(payload.clone()),
+                Ok(Inbound::ProviderArtist { shelf: got, .. }) if got == shelf
+            ),
+            "{payload}"
+        );
+    }
+    for refused in [
+        json!({"source": "spotify", "ref": artist, "shelf": "yes"}),
+        json!({"source": "spotify", "ref": artist, "home": true}),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
@@ -1771,6 +1812,7 @@ fn settings_serialize_to_the_agreed_json() {
         spotify_library: false,
         soundcloud_home: false,
         soundcloud_home_hidden: false,
+        apple_artist_look: None,
         volume: 70,
         muted: false,
         locked: LOCKED_SETTINGS.to_vec(),
@@ -1783,6 +1825,18 @@ fn settings_serialize_to_the_agreed_json() {
         library_rev: 0,
         sound: quiet_sound(),
     };
+    // Apple's artist look: left out without the feature, `null` until the listener answers.
+    for (look, text) in [
+        (Some(None), r#""appleArtistLook":null"#),
+        (Some(Some(true)), r#""appleArtistLook":true"#),
+    ] {
+        let asked = SettingsSnapshot {
+            apple_artist_look: look,
+            ..snapshot.clone()
+        };
+        let frame = encode(&Outbound::Settings(asked)).unwrap();
+        assert!(std::str::from_utf8(&frame[4..]).unwrap().contains(text));
+    }
     let frame = encode(&Outbound::Settings(snapshot.clone())).unwrap();
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
@@ -1967,6 +2021,126 @@ fn apple_messages_decode_only_from_the_ui_with_bounded_payloads() {
             "{bad}"
         );
     }
+
+    // The look of a Spotify or SoundCloud artist page names the service's artist within bounds.
+    let look = |payload: Value| decode(&request("ui", "artistLook", payload), Sender::Ui);
+    let spotify = json!({"source": "spotify", "artist": "spotify:artist:00FQb4jTyendYWaN8pK0wa",
+        "name": "Lana Del Rey", "songs": [{"title": "Summertime Sadness", "durationMs": 265000}, {"title": "Video Games"}]});
+    let Ok((7, Inbound::ArtistLook(ask))) = look(spotify.clone()) else {
+        panic!("a Spotify look");
+    };
+    assert_eq!(
+        (ask.source, ask.songs.len(), ask.verified),
+        (LookSource::Spotify, 2, false)
+    );
+    assert_eq!(ask.songs[0].duration_ms, Some(265_000));
+    // Names stay out of logs.
+    assert!(!format!("{:?}", Inbound::ArtistLook(ask)).contains("Lana"));
+    let soundcloud = json!({"source": "soundcloud", "artist": "https://soundcloud.com/lana-del-rey",
+        "name": "Lana Del Rey", "verified": true});
+    assert!(matches!(look(soundcloud), Ok((7, Inbound::ArtistLook(ask))) if ask.verified));
+
+    let with = |key: &str, value: Value| {
+        let mut payload = spotify.clone();
+        payload[key] = value;
+        payload
+    };
+    let many: Vec<Value> = (0..=MAX_LOOK_SONGS)
+        .map(|n| json!({"title": format!("Song {n}")}))
+        .collect();
+    for bad in [
+        with("source", json!("apple")),
+        with("artist", json!("spotify:artist:short")),
+        with("artist", json!("https://soundcloud.com/lana-del-rey")),
+        with("artist", json!("spotify:artist:00FQb4jTyendYWaN8pK0w/")),
+        with("name", json!(" ")),
+        with("name", json!("x".repeat(MAX_LOOK_TEXT + 1))),
+        with("name", json!("Lana\nDel Rey")),
+        with("songs", Value::Array(many)),
+        with("songs", json!([{"title": ""}])),
+        with("songs", json!([{"title": "A", "durationMs": 0}])),
+        with("url", json!("https://amp-api.music.apple.com/")),
+        json!({"source": "soundcloud", "artist": "https://soundcloud.com/a/sets/b", "name": "A"}),
+        json!({"source": "soundcloud", "artist": "https://soundcloud.com.example.test/a", "name": "A"}),
+    ] {
+        assert!(look(bad.clone()).is_err(), "{bad}");
+    }
+
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "artistLookMotion",
+                json!({"request": 5, "wide": true})
+            ),
+            Sender::Ui
+        ),
+        Ok((
+            7,
+            Inbound::ArtistLookMotion {
+                look: Some(5),
+                wide: true,
+                still: false
+            }
+        ))
+    ));
+    assert!(matches!(
+        decode(&request("ui", "artistLookMotion", json!({})), Sender::Ui),
+        Ok((7, Inbound::ArtistLookMotion { look: None, .. }))
+    ));
+    assert!(
+        decode(
+            &request("ui", "artistLookMotion", json!({"artist": "x"})),
+            Sender::Ui
+        )
+        .is_err()
+    );
+
+    let body =
+        |message: &Outbound| String::from_utf8(encode(message).unwrap()[4..].to_vec()).unwrap();
+    assert_eq!(
+        body(&Outbound::ArtistLook {
+            request: 7,
+            banner: None,
+            logo: None,
+            motion: false
+        }),
+        r#"{"op":"artistLook","payload":{"request":7}}"#
+    );
+    assert_eq!(
+        body(&Outbound::ArtistLook {
+            request: 7,
+            banner: None,
+            logo: Some("/art/a/1".into()),
+            motion: true
+        }),
+        r#"{"op":"artistLook","payload":{"request":7,"logo":"/art/a/1","motion":true}}"#
+    );
+    assert_eq!(
+        body(&Outbound::ArtistLookMotion {
+            request: 8,
+            still: Some("/art/b/1".into()),
+            video: None
+        }),
+        r#"{"op":"artistLookMotion","payload":{"request":8,"still":"/art/b/1"}}"#
+    );
+    assert!(matches!(
+        decode(
+            &request(
+                "ui",
+                "setSetting",
+                json!({"key": "appleArtistLook", "value": true})
+            ),
+            Sender::Ui
+        ),
+        Ok((
+            7,
+            Inbound::SetSetting {
+                key: SettingKey::AppleArtistLook,
+                value: true
+            }
+        ))
+    ));
     assert!(matches!(
         decode(
             &request(
@@ -4144,6 +4318,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     for op in [
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -4176,6 +4351,40 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    // The answer to the lookup of a kept song: the song, or null with why.
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderLookup {
+            source: "spotify".into(),
+            query_id: 9,
+            track: None,
+            problem: Some(BrowseProblem::RateLimited),
+        })
+        .unwrap(),
+        json!({"op": "providerLookup",
+            "payload": {"source": "spotify", "query_id": 9, "track": null, "problem": "rateLimited"}})
+    );
+    let lookup = |payload: Value| {
+        decode(
+            &input(&envelope("ui", "providerLookup", payload)),
+            Sender::Ui,
+        )
+    };
+    assert!(matches!(
+        lookup(json!({"source": "spotify", "ref": " spotify:track:4cOdK2wGLETKBW3PvgPWqT "})).unwrap(),
+        (_, Inbound::ProviderLookup { source, target })
+            if source == "spotify" && target == "spotify:track:4cOdK2wGLETKBW3PvgPWqT"
+    ));
+    for bad in [
+        json!({"source": "Spotify", "ref": "spotify:track:4cOdK2wGLETKBW3PvgPWqT"}),
+        json!({"source": "spotify", "ref": ""}),
+        json!({"source": "spotify", "ref": "<a>"}),
+    ] {
+        assert_eq!(lookup(bad).unwrap_err(), IpcError::Bounds);
+    }
+    assert_eq!(
+        lookup(json!({"source": "spotify", "ref": "x", "title": "y"})).unwrap_err(),
+        IpcError::Schema
     );
     // The days of the tracks, in their order. A release date and the day of an upload are told apart.
     let day = |day: &str, uploaded| {

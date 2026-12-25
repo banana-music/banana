@@ -15,6 +15,7 @@ import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
 import {tintAppleList, viewAppleList} from './appleBrowse.js';
 import {viewArtist} from './artist.js';
+import {fadeHeader, shownHeader} from './artistHeader.js';
 import {afterGenreRender, viewGenreGrid} from './genreTiles.js';
 import {viewHome} from './home.js';
 import {appendLibrarySongs, viewLibrary, viewLiked} from './library.js';
@@ -129,6 +130,7 @@ function paint(v, opts, page) {
  saveShelves(v);
  const name = opts.keepFocus ? typedName(v) : null;
  keepingName = !!name;
+ const header = opts.keepFocus ? shownHeader(v) : null;
  if (typeof page === 'string') v.innerHTML = page; else v.replaceChildren(...page);
  keepingName = false;
  if (name) restoreName(name);
@@ -141,6 +143,7 @@ function paint(v, opts, page) {
  afterPlaylistGenreRender(v);
  restoreShelves(v);
  syncArtistMotion(v);
+ fadeHeader(v, header);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }
  $$('img[data-tint-src]', v).forEach(watchCover);
  $('#back').disabled = !backStack.length; $('#fwd').disabled = !fwdStack.length;

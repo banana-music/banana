@@ -41,6 +41,9 @@ struct OutputSettings {
     quality: OutputQuality,
     #[cfg(test)]
     test_output: Option<TestOutput>,
+    /// In tests: whether the system default output counts as held by another app.
+    #[cfg(test)]
+    test_output_busy: bool,
     info: banana_playback::NativeOutput,
 }
 

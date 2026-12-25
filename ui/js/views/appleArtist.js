@@ -2,7 +2,7 @@ import {albumLinkHtml} from '../ui/links.js';
 import {appleBusyLine, appleConnected, appleOn, appleStarting} from '../apple.js';
 import {addingArtistSongs} from '../host.js';
 import {appleArtistOf} from '../appleArtist.js';
-import {AM, showsMotion} from '../appleArtistMotion.js';
+import {showsMotion} from '../appleArtistMotion.js';
 import {ensureCol, reg} from '../appleBrowse.js';
 import {ARTIST_LINES, BROWSE_LINES, artistSearchLabel} from '../logic/appleText.js';
 import {fallbackCover} from '../logic/color.js';
@@ -12,6 +12,7 @@ import {artBroken, artHtml, coverTint, goneArt} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleCard, appleMoreHtml, failureHtml} from './appleBrowse.js';
+import {artistHeader, bannerMedia, motionMedia} from './artistHeader.js';
 import {bigRowHtml, circleCols, ctxs, heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- Apple Music artist page ----------
@@ -120,16 +121,6 @@ function appearsOnHtml(e, entry, single) {
    so it never draws the round picture first; a banner that cannot be had or drawn gives the centred page back. */
 const showsBanner = e => !showsMotion(e) && !!(e.hasBanner || e.banner) && !(e.banner && artBroken(e.banner)) && !goneArt.has(e.bannerToken);
 
-/* The motion artwork: the still frame at once, and over it the place the video element is put (appleArtistMotion.js). */
-function motionMedia(e) {
- const still = AM.artist === e.key && AM.still ? '<img alt="" src="' + esc(AM.still) + '">' : '';
- return '<div class="heromedia" aria-hidden="true">' + still + '<div class="motionslot"></div></div>';
-}
-function bannerMedia(e) {
- const picture = e.banner ? artHtml({art: e.banner, token: e.bannerToken}, 'heroart', {tint: false}) : '';
- return '<div class="heromedia" aria-hidden="true">' + picture + '</div>';
-}
-
 /* The glow takes its colour from the artist's picture once the picture has been read, which is after the page was drawn: this
    paints it then, without drawing the page again. */
 export function tintAppleArtist(id) {
@@ -162,18 +153,13 @@ export function viewAppleArtist(id) {
  ctxs.set(ctx.key, ctx);
  const shuffle = ids.length ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Shuffle ' + esc(e.name) + '">' + icon('shuffle') + '</button>' : '';
  const play = ctx.playIds.length ? '<button class="roundbtn play" data-act="playCtx" data-ctx="' + esc(ctx.key) + '" aria-label="Play ' + esc(e.name) + '">' + icon('play') + '</button>' : '';
- // Apple's wordmark replaces the typed name only inside a heading that still carries the name for assistive technology.
- // One whose local path failed to load gives way to the visible artist name, never a placeholder in place of the name.
- const logoOk = !!e.logo && !artBroken(e.logo);
- const title = logoOk
-  ? '<span class="sr">' + esc(e.name) + '</span><span class="wordmark" aria-hidden="true">' + artHtml({art: e.logo, token: e.logoToken}) + '</span>'
-  : esc(e.name);
- const named = '<h1>' + title + '</h1><div class="artacts">' + shuffle + play + followButton(followKey(id), e.name) + '</div>';
- // In the wide header the buttons sit beside the name; in the centred one they sit under it.
- const top = motion ? motionMedia(e) + '<div class="heroline">' + named + '</div>'
-  : banner ? bannerMedia(e) + '<div class="heroline">' + named + '</div>'
-  : artHtml(src, 'avatar') + named;
- let html = '<div class="arthead' + (hero ? ' wide' : '') + (motion ? ' motion' : '') + '">' + top + (addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : '') + '</div>';
+ let html = artistHeader({
+  name: e.name, motion, media: motion ? motionMedia(e.key) : banner ? bannerMedia({art: e.banner, token: e.bannerToken}) : '',
+  // A wordmark whose local path failed to load gives way to the visible name, never a placeholder in place of the name.
+  logo: e.logo && !artBroken(e.logo) ? {art: e.logo, token: e.logoToken} : null,
+  avatar: artHtml(src, 'avatar'), actions: shuffle + play + followButton(followKey(id), e.name),
+  status: addingArtistSongs(id) ? '<p role="status">Adding more songs</p>' : ''
+ });
  const single = e.singles ? ensureCol('artistSingles', e.singles) : null, singles = singlesHtml(e, single);
  const singlesSettled = !e.singles || !single || single.state === 'done' || single.state === 'failed';
  const appears = e.appearsOn && singlesSettled ? ensureCol('artistAppearsOn', e.appearsOn) : null, appearsOn = appearsOnHtml(e, appears, single);

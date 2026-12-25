@@ -96,6 +96,14 @@ An artist page with a banner or a motion video draws a wide header. For a video,
 
 The helper throws away a reply that contains something shaped like a credential. Picture addresses on `mzstatic.com` can be long enough to look like one, so their paths are left out of the length check. A token anywhere in the reply is still caught.
 
+### Artist art on Spotify and SoundCloud pages
+
+The same header can show on a Spotify or SoundCloud artist page, also without an Apple Music account, once the listener says yes to **Apple Music artist art** (`appleArtistLook`, see [ipc.md](ipc.md#artist-look)). The helper plays no part in it. `crates/banana-desktop/src/apple/artist_look/` runs on one thread of its own:
+
+- **The token.** It reads `https://music.apple.com/us/new` and up to six of its own `/assets/` scripts, and takes the ES256 token issued by `AMPWebPlay` with at least two hours left, as `webtoken.js` does. No cookies are kept and none are sent. The token lives in memory only and is never logged. A 401 or 403 makes it read the page once more. When no token can be had, it leaves Apple's page alone for ten minutes and answers every look with nothing.
+- **The artist.** It searches `amp-api.music.apple.com` in the `us` storefront for the name, with `Origin` and `Referer` of `https://music.apple.com`, and reads up to three artists of the same name with `views=top-songs` (up to 100 songs, `limit[artists:top-songs]`) and `extend=editorialArtwork,editorialVideo`. One counts only when its whole name is the same (case, accents and punctuation aside, so "Taylor Swift (Tribute)" is somebody else) and it shares at least two of the page's songs, the same title at about the same length (a song without a length doesn't count). With two such artists, one must share two more songs than the other. On SoundCloud only an account that SoundCloud marks as verified can match, since anybody can take a name and upload the artist's songs. Anything unclear gives nothing.
+- **What is kept.** The answer for each service and artist reference, also "nothing", for up to 64 artists. Pictures go to the same memory as Apple's other pictures, the video to the same single `/media/` slot as an Apple artist page. A look that takes over eight seconds is answered with nothing and asked again on the next visit. Turning the switch off drops every answer.
+- **Turning it off for good.** `APPLE_ARTIST_LOOK` in `crates/banana-host/src/artist_look.rs` set to false removes the setting from the settings message, so the page never asks, and the desktop starts no thread.
 ## Covers
 
 Apple covers reach the page through the same `/art/` route as local covers, never as Apple URLs. `crates/banana-desktop/src/apple/art_registry.rs` keeps track of which cover belongs to which Apple item:

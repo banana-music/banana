@@ -25,14 +25,18 @@ cdp-test = []
 apple-dev = []
 # Banana accounts: sign-in to the Banana website, plays and likes synced, and Friends. In every public build since 0.2.0
 # (tools/windows/package.ps1); nothing of it is compiled, served or sent without it.
-accounts = ["dep:banana-account", "dep:base64"]
+accounts = ["dep:banana-account"]
 # Listen together, on one network and over the internet. In every public build since 0.2.0 (tools/windows/package.ps1);
 # nothing of it is compiled or shown without it.
-listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier", "dep:base64"]
+listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier"]
+# Listen together with Apple Music songs: the host shares an Apple Music song by its catalogue number, and the guest looks it
+# up with its own sign-in in its own country's catalogue. Off until it was tried with Apple Music on both sides.
+listen-apple = ["listen-together"]
 
 [dependencies]
 banana-account = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
+# Reads the claims of Apple's web player token for the artist look (src/apple/artist_look/token.rs).
+base64.workspace = true
 banana-addon.workspace = true
 banana-apple = { path = "../banana-apple" }
 banana-core.workspace = true
@@ -62,7 +66,6 @@ sha2.workspace = true
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-base64.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tao.workspace = true
