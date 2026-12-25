@@ -49,7 +49,7 @@ import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './pro
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openLocalPlaylistContextMenu, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
-import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
+import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isMacPlatform, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
@@ -113,6 +113,16 @@ document.addEventListener('focusin', e => {
  const p = store.playlists.find(x => x.id === t.dataset.id);
  plRename = {id: t.dataset.id, title: p ? p.title : String(t.textContent || ''), cancelled: false};
 });
+/* Control+click is the right button on a Mac. The press opens the menu, but WebKit still sends a click on the release. That
+   click ends here, before anything else can listen to it, so it does not close the menu or play, select or open what is under
+   it. Two clicks with Control stay: one from the keyboard, which has no `detail`, and one on the menu, a choice made with the
+   key still down. */
+const macRightButton = e => e.ctrlKey && isMacPlatform();
+addEventListener('click', e => {
+ if (!macRightButton(e) || !e.detail || e.target.closest('#menu')) return;
+ e.preventDefault();
+ e.stopImmediatePropagation();
+}, true);
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
@@ -341,6 +351,8 @@ document.addEventListener('dblclick', e => {
 const TEXTLESS_FIELDS = ['range', 'color', 'select-one'];
 document.addEventListener('contextmenu', e => {
  if (!isNativeContextTarget(e.target) || TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault();
+ // A press on the menu with Control still down on a Mac is a choice, so the menu waits for its click.
+ if (macRightButton(e) && e.target.closest('#menu')) return;
  // Song and playlist rows open a working options menu at the pointer; an empty area just closes any custom menu.
  if (!openContextMenuFor(e.target, {x: e.clientX, y: e.clientY})) closeMenu();
 });
