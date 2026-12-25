@@ -517,11 +517,22 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                     if (isOpen()) draw(true); else if (!covered()) open();
                 } else draw(false);
                 notify();
+                // The host's answer to a song this guest added, for the page to say.
+                if (next.added && (!before || !before.added || before.added.n !== next.added.n)) {
+                    window.dispatchEvent(new CustomEvent("banana-mash-added", { detail: next.added }));
+                }
                 // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
                 const following = next.state === "together" && next.role !== "host";
                 import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
             }
         },
+    });
+
+    // The page's Add to queue asks this whether it is a guest in a Mash and may add.
+    Object.defineProperty(window, "__bananaListenStatus", {
+        configurable: false,
+        writable: false,
+        value: () => status,
     });
 
     function seat() {
