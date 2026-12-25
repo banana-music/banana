@@ -361,6 +361,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         slowDown: () => "Too many requests. Try again later.",
         newAccount: () => "New accounts can send requests after 3 days.",
         tooManyFriends: () => "You already have 200 friends, the most there can be.",
+        takenBack: () => "You took your request back. You can ask again tomorrow.",
         failed: () => "Couldn't reach the website. Try again.",
     };
     const fr = { on: false, where: null, back: null, sentOpen: false, note: null, drawn: "", button: null, view: null, action: false };

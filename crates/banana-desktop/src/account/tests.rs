@@ -1034,6 +1034,22 @@ fn a_friend_request_goes_once_and_the_answer_is_told_without_saying_who_exists()
     );
     assert_eq!(account.failures, 0);
 
+    account.page(PageRequest::FriendAdd("cy".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendAdd));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendAdd,
+        409,
+        r#"{"error":"conflict","reason":"takenBack"}"#,
+    );
+    assert_eq!(
+        account.friends.note.as_ref().map(|n| n.1),
+        Some(Note::TakenBack)
+    );
+    assert_eq!(account.failures, 0);
+
     account.friends.list = friends::parse_now(&serde_json::json!({"friends": [
         {"handle": "ana", "name": "Ana", "song": {"title": "T", "artist": "A"}}]}));
     account.page(PageRequest::FriendRemove("ana".into()), &mut router);

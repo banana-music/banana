@@ -62,6 +62,8 @@ pub enum Note {
     SlowDown,
     NewAccount,
     TooManyFriends,
+    /// The listener took their own request to this person back less than a day ago, on the site.
+    TakenBack,
     Failed,
 }
 
@@ -334,6 +336,7 @@ pub fn note_for(status: u16, body: &str) -> Note {
         (429, Some("newAccount")) => Note::NewAccount,
         (429, _) => Note::SlowDown,
         (409, Some("tooManyFriends")) => Note::TooManyFriends,
+        (409, Some("takenBack")) => Note::TakenBack,
         _ => Note::Failed,
     }
 }
