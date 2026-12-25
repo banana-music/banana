@@ -67,10 +67,18 @@
 .mashcard{position:fixed;top:12px;left:50%;z-index:61;display:flex;align-items:center;gap:12px;width:max-content;max-width:min(460px,calc(100vw - 16px));padding:10px 10px 10px 12px;border-radius:14px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);transform:translateX(-50%);animation:ltCardIn var(--t) var(--ease)}
 .mashcard .mc-t{flex:1;min-width:0;font-size:14px;line-height:18px;color:var(--text)}
 .mashcard .btn{flex:none;height:32px;padding:0 14px;font-size:13px}
-html.mini-mode .mashcard{top:4px;gap:6px;padding:4px 4px 4px 8px;border-radius:10px}
+.mashcard .mc-t{display:flex;min-width:0;white-space:nowrap}
+.mashcard .mc-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mashcard .mc-r{flex:none}
+/* The mini player has no free place but the seek bar's row, as for Banana's own notice: the card takes it, and gives it
+   to a notice for the few seconds one shows, so neither hides the other's buttons. */
+html.mini-mode:has(.mashcard:not([hidden])) .mini .prog{visibility:hidden}
+html.mini-mode .mashcard{position-anchor:--mini-prog;position-visibility:always;top:calc(anchor(top) - 4px);left:anchor(left);right:anchor(right);bottom:auto;height:calc(anchor-size(height) + 8px);width:auto;max-width:none;box-sizing:border-box;gap:0;padding:0 0 0 10px;border-radius:8px;transform:none;animation:none}
+html.mini-mode:has(#toast:not([hidden])) .mashcard{visibility:hidden}
 html.mini-mode .mashcard .lt-pic{display:none}
-html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px}
-html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
+html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px;padding-right:6px}
+html.mini-mode .mashcard .btn{align-self:stretch;height:auto;padding:0 9px;font-size:12px;border-radius:0;border-width:0 0 0 1px}
+html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 @keyframes ltCardIn{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translateX(-50%)}}
 :root.reduce-motion .mashcard{animation:none}
 `;
@@ -287,7 +295,10 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
             if (!covered()) open();
         });
         const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
-        card.append(pic, el("span", "mc-t", text), join, later);
+        // The name gives way first in a narrow window; the rest of the line and both buttons stay whole.
+        const line = el("span", "mc-t");
+        line.append(el("span", "mc-n", invite.name), el("span", "mc-r", "\u00a0invites you to a Mash"));
+        card.append(pic, line, join, later);
         const message = document.querySelector("body > #toast");
         if (message) message.before(card); else document.body.append(card);
         said.textContent = "";
