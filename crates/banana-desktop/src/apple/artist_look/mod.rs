@@ -15,7 +15,7 @@ use banana_apple::motion::fetch_clip;
 use banana_apple::protocol::ArtworkUrl;
 use banana_host::ArtistLookRequest;
 use banana_ipc::{ArtistLookAsk, LookSource, Outbound};
-use matching::{Candidate, pick, same_name};
+use matching::{Candidate, MIN_SHARED, pick, same_name};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -514,7 +514,7 @@ impl Worker {
 
     /// The Apple artist who is the page's, `Ok(None)` when no one clearly is, `Err` when Apple could not be asked.
     fn find(&mut self, ask: &ArtistLookAsk, began: Instant) -> Result<Option<AppleArtist>, ()> {
-        if ask.source == LookSource::SoundCloud && !ask.verified || ask.songs.is_empty() {
+        if ask.source == LookSource::SoundCloud && !ask.verified || ask.songs.len() < MIN_SHARED {
             return Ok(None);
         }
         let search = format!(
