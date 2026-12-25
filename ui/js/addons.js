@@ -1249,14 +1249,16 @@ export function providerCollectionState(source, ref) {
  return providerCollections.get(browseKey(source, ref)) || null;
 }
 
-export function requestProviderArtist(source, rawRef, force = false) {
+/* `shelf`: Home asks for the page by itself, for a shelf. Such a page waits out a service's slow-down in the host; one the
+   listener opens, or a Try again, goes to the add-on. */
+export function requestProviderArtist(source, rawRef, force = false, shelf = false) {
  const ref = String(rawRef || '').trim();
  if (!canProviderBrowse(source) || !ref || new TextEncoder().encode(ref).length > MAX_REF_BYTES) return null;
  const key = browseKey(source, ref);
  const existing = providerArtists.get(key);
  if (!force && existing && (existing.state === 'loading' || existing.state === 'done')) return existing;
  clearProviderEntry(existing);
- const request = send('providerArtist', {source, ref});
+ const request = send('providerArtist', shelf ? {source, ref, shelf: true} : {source, ref});
  const entry = {
   source,
   ref,

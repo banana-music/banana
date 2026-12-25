@@ -401,7 +401,13 @@ struct Running {
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
     events: (Instant, u32),
+    /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
+    /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
+    limited_until: Option<Instant>,
 }
+
+/// How long Banana's own reads of a service wait after it asked to slow down: as long as Home waits.
+const LIMIT_REST: Duration = Duration::from_secs(5 * 60);
 
 struct Pending {
     request: Request,
@@ -592,7 +598,8 @@ impl Running {
         self.hello_by.is_none()
     }
 
-    /// A request for a catalog is left out: it has a place of its own, so it never takes one from a search or a page.
+    /// A request for a catalog and a Listen together lookup are left out: each has a place of its own, so it never takes one
+    /// from a search or a page, nor waits for them.
     fn searches_out(&self) -> usize {
         self.pending
             .values()
@@ -604,10 +611,19 @@ impl Running {
                         | Request::Collection { .. }
                         | Request::ArtistTracks(_)
                         | Request::Related(_)
-                        | Request::Lookup(_)
                 )
             })
             .count()
+    }
+
+    /// The service asked to slow down at `now`. A later time is kept, never an earlier one.
+    fn limited(&mut self, now: Instant) {
+        let until = now + LIMIT_REST;
+        self.limited_until = Some(self.limited_until.map_or(until, |was| was.max(until)));
+    }
+
+    fn is_limited(&self, now: Instant) -> bool {
+        self.limited_until.is_some_and(|until| now < until)
     }
 
     /// Whether a new search may go out now. Only one search is out at a time: add-ons answer in turn, so a search the
@@ -1163,7 +1179,8 @@ impl Addons {
                 query_id,
                 source,
                 target,
-            } => self.artist(query_id, &source, target, now),
+                shelf,
+            } => self.artist(query_id, &source, target, shelf, now),
             AddonRequest::Collection {
                 query_id,
                 source,
@@ -1253,11 +1270,16 @@ impl Addons {
             self.looked.push((lookup, Looked::NoService));
             return;
         };
-        let busy = running.searches_out() >= MAX_IN_FLIGHT
-            || running
-                .pending
-                .values()
-                .any(|pending| matches!(pending.request, Request::Lookup(_)));
+        // After a slow-down nothing is asked until it is over, whichever read got it.
+        if running.is_limited(now) {
+            self.looked.push((lookup, Looked::Limited));
+            return;
+        }
+        // A lookup has a place of its own: searches and Home's pages never hold it up. One is out at a time.
+        let busy = running
+            .pending
+            .values()
+            .any(|pending| matches!(pending.request, Request::Lookup(_)));
         let message = |id| HostMessage::Resolve { id, url: target };
         if busy || !running.send(Request::Lookup(lookup), message, now) {
             self.looked.push((lookup, Looked::Failed));
@@ -2545,6 +2567,7 @@ impl Addons {
             sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
+            limited_until: None,
         })
     }
 
@@ -2756,6 +2779,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        shelf: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2774,6 +2798,12 @@ impl Addons {
                 Some(BrowseProblem::NotFound),
             )];
         };
+        // The service asked to slow down: a page Home asked for by itself is answered as the add-on would, without asking
+        // it. One the listener opens, or Home's Try again, still goes: the add-on keeps the time the service gave.
+        if shelf && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_artist(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_artist(source, query_id, None)];
         }
@@ -2810,6 +2840,11 @@ impl Addons {
             let why = Some(BrowseProblem::NotFound);
             return vec![failed_collection(source, query_id, why)];
         };
+        // A cover read waits out a slow-down, as the add-on would answer it; an album or playlist opened still asks.
+        if cover_only && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_collection(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_collection(source, query_id, None)];
         }
@@ -3031,6 +3066,9 @@ impl Addons {
             }
             (_, reply) => reply,
         };
+        if matches!(reply, Reply::Error(ErrorCode::RateLimited)) {
+            running.limited(now);
+        }
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);

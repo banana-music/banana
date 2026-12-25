@@ -221,7 +221,7 @@
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
         if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
-        if (name && status.why === "slowDown") return name + " asked Banana to slow down. Leave and join again later";
+        if (name && status.why === "slowDown") return name + " asked Banana to slow down. Banana tries again later";
         if (name && status.why === "failed") return "Couldn't load this song";
         return "You don't have this song";
     }

@@ -8,14 +8,17 @@ const GONE: &str = "spotify:track:0000000000000000000000";
 const BLOCKED: &str = "spotify:track:1111111111111111111111";
 const SLOW: &str = "spotify:track:2222222222222222222222";
 const BUSY: &str = "spotify:track:3333333333333333333333";
+/// An artist page the stand-in never answers, and one it answers `rateLimited`.
+const HELD: &str = "spotify:artist:4444444444444444444444";
+const LIMITED: &str = "spotify:artist:5555555555555555555555";
 
 /// Signed in. Gives one song for `SONG`, none for `GONE`, `notFound` for `BLOCKED`, `rateLimited` for `BUSY` and `offline`
-/// for `SLOW`.
+/// for `SLOW`. Of artist pages it answers `LIMITED` with `rateLimited` and keeps the others waiting.
 fn looking(message: &Value) -> Vec<Value> {
     let id = &message["id"];
     match message["type"].as_str() {
         Some("hello") => vec![json!({"type": "hello", "protocol": 1,
-            "capabilities": ["search", "resolve", "account", "play"]})],
+            "capabilities": ["search", "resolve", "browse", "account", "play"]})],
         Some("account") => {
             vec![json!({"type": "account", "id": id, "signedIn": true, "display": "Nate"})]
         }
@@ -27,6 +30,9 @@ fn looking(message: &Value) -> Vec<Value> {
             Some(BUSY) => vec![json!({"type": "error", "id": id, "code": "rateLimited"})],
             _ => vec![json!({"type": "error", "id": id, "code": "offline"})],
         },
+        Some("artist") if message["ref"].as_str() == Some(LIMITED) => {
+            vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
+        }
         _ => Vec::new(),
     }
 }
@@ -38,7 +44,7 @@ fn ready() -> Harness {
         "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
         "provider": {"source": "spotify", "executable": "bin/addon.exe",
-            "capabilities": ["search", "resolve", "account", "play"]}
+            "capabilities": ["search", "resolve", "browse", "account", "play"]}
     });
     std::fs::write(
         harness.folder(ID).join(MANIFEST_FILE),
@@ -178,4 +184,86 @@ fn a_soundcloud_song_is_looked_up_with_nobody_signed_in_and_plays_in_bananas_own
         track.identity,
         TrackIdentity::SoundCloud(banana_core::soundcloud::Permalink::parse(SC_SONG).unwrap())
     );
+}
+
+/// An artist page, asked by Home for a shelf (`shelf`) or opened by the listener.
+fn artist(harness: &mut Harness, query_id: u32, target: &str, shelf: bool) -> Vec<Outbound> {
+    harness.request(AddonRequest::Artist {
+        query_id,
+        source: "spotify".into(),
+        target: target.into(),
+        shelf,
+    })
+}
+
+fn rate_limited(out: &[Outbound], query: u32) -> bool {
+    out.iter().any(|message| {
+        matches!(message, Outbound::ProviderArtist { query_id, failed: true, problem: Some(BrowseProblem::RateLimited), .. }
+            if *query_id == query)
+    })
+}
+
+#[test]
+fn a_lookup_has_a_place_of_its_own_so_home_s_pages_never_hold_it_up() {
+    let mut harness = ready();
+    // Four artist pages out, the most a page may have at once.
+    for query_id in 1..=4 {
+        assert!(
+            artist(&mut harness, query_id, HELD, true).is_empty(),
+            "page {query_id} is asked"
+        );
+    }
+    assert!(
+        !artist(&mut harness, 5, HELD, false).is_empty(),
+        "a fifth page has no place"
+    );
+    harness
+        .addons
+        .look_up(1, "spotify", SONG.into(), harness.now);
+    assert!(matches!(answer_to(&mut harness, 1), Looked::Found(_)));
+}
+
+#[test]
+fn a_slow_down_any_read_gets_holds_lookups_home_s_pages_and_covers_for_a_while() {
+    let mut harness = ready();
+    assert!(artist(&mut harness, 1, LIMITED, true).is_empty());
+    let out = harness.until(|out| rate_limited(out, 1));
+    assert!(rate_limited(&out, 1));
+    // Nothing more is asked of the add-on: each answer is the slow-down, at once.
+    harness
+        .addons
+        .look_up(2, "spotify", SONG.into(), harness.now);
+    assert_eq!(harness.addons.take_looked(), [(2, Looked::Limited)]);
+    assert!(rate_limited(&artist(&mut harness, 3, HELD, true), 3));
+    // An artist page the listener opens still goes to the add-on, which keeps the time the service gave.
+    assert!(artist(&mut harness, 8, HELD, false).is_empty(), "sent");
+    let cover = harness.request(AddonRequest::Collection {
+        query_id: 4,
+        source: "spotify".into(),
+        target: "spotify:album:6666666666666666666666".into(),
+        cover_only: true,
+    });
+    assert!(cover.iter().any(|message| matches!(
+        message,
+        Outbound::ProviderCollection {
+            query_id: 4,
+            failed: true,
+            problem: Some(BrowseProblem::RateLimited),
+            ..
+        }
+    )));
+    // Once the rest is over the add-on is asked again.
+    harness.now += LIMIT_REST;
+    harness
+        .addons
+        .look_up(5, "spotify", SONG.into(), harness.now);
+    assert!(matches!(answer_to(&mut harness, 5), Looked::Found(_)));
+
+    // A lookup's own slow-down holds Home's pages too.
+    let mut harness = ready();
+    harness
+        .addons
+        .look_up(6, "spotify", BUSY.into(), harness.now);
+    assert_eq!(answer_to(&mut harness, 6), Looked::Limited);
+    assert!(rate_limited(&artist(&mut harness, 7, HELD, true), 7));
 }
