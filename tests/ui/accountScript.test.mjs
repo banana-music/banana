@@ -211,3 +211,78 @@ test('Friends ended by the window puts back what it opened, as its button does',
   assert.match(watch, /if \(gone\) closeFriends\(true\);/);
   assert.doesNotMatch(watch, /closeFriends\(false\)/);
 });
+
+test('Friends says why there is no list: signed out, waiting for the browser, or Sync off', () => {
+  const problems = /const PROBLEMS = .*;/.exec(source)[0];
+  const ask = source.slice(source.indexOf('const friendsAsk ='), source.indexOf('const visibleRequests ='));
+  const asks = status => vm.runInNewContext(`${problems} const friendsData = () => (status.state === 'signedIn' && status.sync ? {} : null); ${ask} friendsAsk()`, { status });
+  const plain = status => { const a = asks(status); return a && [...a]; };
+  assert.deepEqual(plain({ state: 'signedOut' }), ["You're not signed in to a Banana account", '', 'signIn', 'Sign in']);
+  assert.equal(plain({ state: 'signedOut', problem: 'signInFailed' })[1], "Couldn't sign in. Try again.");
+  assert.deepEqual(plain({ state: 'waiting' }), ['Finish in your browser', '', 'cancel', 'Cancel']);
+  assert.deepEqual(plain({ state: 'signedIn', sync: false }), ['Friends needs Sync', '', 'syncOn', 'Turn on Sync']);
+  assert.equal(plain({ state: 'signedIn', sync: true }), null, 'only while something is missing');
+});
+
+test('Block asks once before it is sent', () => {
+  const menu = source.slice(source.indexOf('async function onViewMenu'), source.indexOf('// Switching the panel or the drawer'));
+  assert.match(menu, /label: "Open profile", icon: icon\("external"\) \},\s+\{ id: "remove", label: "Remove friend", icon: icon\("minus"\) \},\s+\{ id: "block", label: "Block", icon: icon\("noPick"\) \}/);
+  assert.match(menu, /else if \(id === "block"\) \{\s+setTimeout\(\(\) => m\.menu\.openMenu/, 'the first press opens a question');
+  assert.equal(menu.match(/friendBlock/g).length, 1);
+  assert.match(menu, /if \(pick === "block"\) send\(\{ do: "friendBlock", handle: f\.handle \}\)/);
+});
+
+test('a person reads "Mash", never the older name or "session"', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const code = panel.split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n');
+  const said = [...code.matchAll(/"([^"\n]*)"|`([^`]*)`/g)].map(m => m[1] ?? m[2]);
+  assert.ok(said.includes('Start a Mash') && said.includes('Listen to the same songs with a friend'));
+  for (const text of said) assert.doesNotMatch(text, /listen together|\bsession\b/i, text);
+});
+
+test('the Friends button is at the top of the panel, and in the player bar where that panel is not there', () => {
+  const list = () => { const l = { kids: [], get firstChild() { return l.kids[0] ?? null; }, prepend: x => put(l, x, 0) }; return l; };
+  const put = (l, x, i) => { x.remove(); l.kids.splice(i, 0, x); x.parentNode = l; };
+  const node = id => {
+    const n = { id, className: '', parentNode: null, attrs: {}, classList: { toggle() {} }, addEventListener() {},
+      get isConnected() { return !!n.parentNode; }, get nextSibling() { const k = n.parentNode.kids; return k[k.indexOf(n) + 1] ?? null; },
+      after: x => { x.remove(); put(n.parentNode, x, n.parentNode.kids.indexOf(n) + 1); },
+      remove: () => { if (n.parentNode) { n.parentNode.kids.splice(n.parentNode.kids.indexOf(n), 1); n.parentNode = null; } },
+      setAttribute: (k, v) => { n.attrs[k] = v; }, getAttribute: k => n.attrs[k] ?? null, focus() {} };
+    return n;
+  };
+  const head = list(), right = list();
+  right.insertBefore = (x, before) => { x.remove(); put(right, x, right.kids.indexOf(before)); };
+  right.querySelector = sel => right.kids.find(k => '#' + k.id === sel) ?? null;
+  for (const id of ['fsBtn', 'ltBtn', 'muteBtn']) put(right, node(id), right.kids.length);
+  put(head, node('miniBtn'), 0);
+  const world = { narrow: false, hidden: false };
+  const code = source.slice(source.indexOf('function seatButton()'), source.indexOf('// Where the view sits now'));
+  const context = { world, status: { available: true }, fr: { on: false, button: null }, FRIEND_ICON: '', visibleRequests: () => [], toggleFriends() {}, narrow: () => world.narrow, el: () => node(''),
+    document: { activeElement: null, querySelector: sel => ({ '#np .nphead .nphbtns': head, '#bar .right': right, '.app.no-np': world.hidden ? {} : null })[sel] ?? null } };
+  const seat = () => { vm.runInNewContext(code + '; seatButton()', context); return [head.kids.map(k => k.id).join(' '), right.kids.map(k => k.id).join(' '), context.fr.button?.className]; };
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn']);
+  world.narrow = true;
+  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'a small window has no right panel');
+  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'and it stays where it is');
+  world.narrow = false; world.hidden = true;
+  assert.equal(seat()[1], 'fsBtn ltBtn frBtn muteBtn', 'nor has a window whose panel the listener hid');
+  world.hidden = false;
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn'], 'back at the top of the panel, and only there');
+  right.querySelector('#ltBtn').remove(); world.narrow = true;
+  assert.equal(seat()[1], 'fsBtn frBtn muteBtn', 'without Mash it is before the volume');
+  context.status.available = false;
+  assert.equal(seat()[1], 'fsBtn muteBtn');
+});
+
+test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));
+  assert.doesNotMatch(key, /mash\.(online|invited|loaded)/, 'the whole panel is not drawn again for friends');
+  const onMash = panel.slice(panel.indexOf('addEventListener("banana-mash"'), panel.indexOf('addEventListener("banana-mash-show"'));
+  assert.match(onMash, /drawFriends\(\)/);
+  const redraw = panel.slice(panel.indexOf('function drawFriends'), panel.indexOf('function friendsBox'));
+  assert.match(redraw, /\.lt-fslot/);
+  assert.match(redraw, /scrollTop = top/);
+  assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
+});

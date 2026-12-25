@@ -9,8 +9,8 @@ use banana_core::{
 };
 use banana_host::{
     AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
-    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration,
-    UpdateOutcome, resolve_link, resolve_playlist,
+    ListenId, Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources,
+    StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -1317,6 +1317,8 @@ fn run(
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
+    // The song tracker for listening add-ons, asked for once the add-ons run; nothing is collected before.
+    let mut addon_listen: Option<ListenId> = None;
     // Soloist and the choice between it and the Spotify add-on. Soloist is stopped when this thread ends.
     let mut spotify_route: Option<Box<SpotifyRoute>> = None;
     // A Soloist file dialog is open.
@@ -1741,6 +1743,18 @@ fn run(
             supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
+        // Mash: an invite starts a session or joins one, and the session's state goes back to the invites.
+        #[cfg(all(feature = "accounts", windows, feature = "listen-together"))]
+        {
+            account.set_mash_able(listen.internet_able());
+            if account.take_host_wish() {
+                listen.mash_host();
+            }
+            if let Some(code) = account.take_mash_join() {
+                listen.mash_join(&code);
+            }
+            account.mash_phase(listen.mash_phase());
+        }
         // The account follows the song and makes its calls after every message too, not only on the player's tick.
         #[cfg(all(feature = "accounts", windows))]
         {
@@ -1765,8 +1779,20 @@ fn run(
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
+            if addons.is_some() && addon_listen.is_none() {
+                let id = router.listen_to_songs(Sources::AddOns);
+                // A listening add-on also shows the song playing now, as other scrobblers do. Its own switch stops both.
+                router.set_listen_now_playing(id, true);
+                addon_listen = Some(id);
+            }
             let mut messages = router.tick(now_ms);
+            let heard = addon_listen
+                .map(|id| router.take_listen_events(id))
+                .unwrap_or_default();
             if let Some(supervisor) = addons.as_mut() {
+                for event in &heard {
+                    supervisor.listen(event);
+                }
                 messages.extend(supervisor.tick(now));
                 // A window sign-in that timed out closes its window.
                 if !sync_soundcloud_sign_in(supervisor, &mut sink) {
@@ -1911,23 +1937,48 @@ fn run(
             // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, its Apple Music songs through its
             // own Apple Music, and the answers go back to it.
             let mut looked = Vec::new();
-            for (lookup, source, target) in listen.take_asks() {
-                if source == banana_listen::wire::Service::Apple.source() {
-                    if let Some(answer) = crate::listen::ask_apple(&mut router, lookup, &target) {
-                        looked.extend(listen.looked(lookup, answer, &mut router));
+            for ask in listen.take_asks() {
+                use crate::listen::Ask;
+                let apple = banana_listen::wire::Service::Apple.source();
+                let (lookup, now_known) = match ask {
+                    Ask::Song { lookup, source, id } if source == apple => {
+                        (lookup, crate::listen::ask_apple(&mut router, lookup, &id))
                     }
-                    continue;
-                }
-                match addons.as_mut() {
-                    Some(supervisor) => supervisor.look_up(lookup, source, target, now),
-                    None => looked.extend(listen.looked(
+                    Ask::Find {
                         lookup,
-                        crate::addons::Looked::NoService,
-                        &mut router,
-                    )),
+                        source,
+                        isrc,
+                        term,
+                    } if source == apple => (
+                        lookup,
+                        crate::listen::ask_apple_find(&mut router, lookup, isrc, term),
+                    ),
+                    Ask::Song { lookup, source, id } => match addons.as_mut() {
+                        Some(supervisor) => {
+                            supervisor.look_up(lookup, source, id, now);
+                            (lookup, None)
+                        }
+                        None => (lookup, Some(crate::addons::Looked::NoService)),
+                    },
+                    Ask::Find {
+                        lookup,
+                        source,
+                        term,
+                        ..
+                    } => match addons.as_mut() {
+                        Some(supervisor) => {
+                            supervisor.find(lookup, source, term, now);
+                            (lookup, None)
+                        }
+                        None => (lookup, Some(crate::addons::Looked::NoService)),
+                    },
+                };
+                if let Some(answer) = now_known {
+                    looked.extend(listen.looked(lookup, answer, &mut router));
                 }
             }
             if let Some(supervisor) = addons.as_mut() {
+                router.note_isrcs(supervisor.take_isrcs());
                 for (lookup, answer) in supervisor.take_looked() {
                     looked.extend(listen.looked(lookup, answer, &mut router));
                 }

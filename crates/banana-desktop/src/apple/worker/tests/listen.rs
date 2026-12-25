@@ -84,3 +84,49 @@ fn a_slow_down_from_apple_says_so_and_a_refused_sign_in_reads_as_signed_out() {
         assert_eq!(answer_to(&mut rig, 6, "7"), expected, "{status}");
     }
 }
+
+fn find(lookup: u32, isrc: Option<&str>, term: &str) -> WorkerMsg {
+    WorkerMsg::Requests(vec![AppleRequest::ListenFind {
+        lookup,
+        isrc: isrc.map(Into::into),
+        term: term.into(),
+    }])
+}
+
+fn candidates(rig: &mut Rig, ask: WorkerMsg) -> Vec<(String, Option<String>)> {
+    rig.send(ask);
+    let out = rig.until(|seen| looked(seen).is_some());
+    let Some((_, AppleListenFound::Candidates(songs))) = looked(&out) else {
+        panic!("the songs found");
+    };
+    songs
+        .into_iter()
+        .map(|(track, isrc)| match track.identity {
+            TrackIdentity::Catalog(id) => (id.as_str().to_owned(), isrc),
+            other => panic!("only catalog songs, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_find_reads_the_isrc_first_and_searches_only_when_apple_has_nothing_under_it() {
+    let mut rig = new_rig(&[]);
+    let mut song = offered("9");
+    song["attributes"]["isrc"] = json!("USRC11700001");
+    rig.link.0.lock().unwrap().isrc_songs = vec![song];
+    let found = candidates(&mut rig, find(1, Some("USRC11700001"), "A Song"));
+    assert_eq!(found, [("9".to_owned(), Some("USRC11700001".to_owned()))]);
+    assert_eq!(rig.link.0.lock().unwrap().isrc_sent, ["USRC11700001"]);
+
+    // Nothing under the code here: the search for the artist and title brings the songs it finds.
+    let mut rig = new_rig(&[]);
+    let found = candidates(&mut rig, find(2, Some("USRC11700001"), "A Song"));
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(rig.link.0.lock().unwrap().isrc_sent, ["USRC11700001"]);
+
+    // Without a code it searches at once.
+    let mut rig = new_rig(&[]);
+    let found = candidates(&mut rig, find(3, None, "A Song"));
+    assert_eq!(found.len(), 2);
+    assert!(rig.link.0.lock().unwrap().isrc_sent.is_empty());
+}

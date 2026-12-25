@@ -37,8 +37,9 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `playbackReason`: `reason` on a `failed` `playback` event.
 /// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
 /// - `outputReason`: the reasons `outputBusy` and `noOutput` on a `failed` `playback` event, with `playbackReason`.
+/// - `isrc`: `isrc` on a track.
 pub const FEATURES: &str =
-    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason";
+    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -246,6 +247,39 @@ pub enum HostMessage {
         id: u32,
         percent: u8,
     },
+    /// Only to an add-on with `listen`: a song is heard from `positionMs`. `id` names this play, and the four messages
+    /// below carry it. `startedAt` is in seconds since 1970. `nowPlaying` asks the add-on to show it as what plays now
+    /// too; Banana always sends true. None of these has an answer.
+    ListenStart {
+        id: u32,
+        title: String,
+        artist: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        album: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u32>,
+        position_ms: u32,
+        started_at: u64,
+        now_playing: bool,
+    },
+    ListenPause {
+        id: u32,
+        position_ms: u32,
+    },
+    ListenResume {
+        id: u32,
+        position_ms: u32,
+    },
+    /// The position moved from `fromMs` to `positionMs` without the part between being heard.
+    ListenSeek {
+        id: u32,
+        from_ms: u32,
+        position_ms: u32,
+    },
+    ListenEnd {
+        id: u32,
+        position_ms: u32,
+    },
     Shutdown,
 }
 
@@ -406,6 +440,9 @@ pub enum AddonMessage {
         #[serde(default)]
         reason: Option<FailReason>,
     },
+    /// Only from an add-on with `listen`, and not an answer: the service no longer takes the sign-in, so the listener
+    /// has to connect again.
+    SignedOut {},
     Error {
         id: u32,
         code: ErrorCode,
@@ -561,7 +598,7 @@ impl AddonMessage {
                 *position_ms <= MAX_DURATION_MS
                     && duration_ms.is_none_or(|duration| duration <= MAX_DURATION_MS)
             }
-            Self::Error { .. } => true,
+            Self::SignedOut {} | Self::Error { .. } => true,
         };
         if bounded {
             Ok(message)
@@ -573,7 +610,7 @@ impl AddonMessage {
     /// The request this message answers, if any.
     pub fn answers(&self) -> Option<u32> {
         match self {
-            Self::Hello { .. } | Self::Playback { .. } => None,
+            Self::Hello { .. } | Self::Playback { .. } | Self::SignedOut {} => None,
             Self::Results { id, .. }
             | Self::Catalog { id, .. }
             | Self::Artist { id, .. }
@@ -808,5 +845,19 @@ mod tests {
             hello(false),
             serde_json::json!({"type": "hello", "protocol": 1, "banana": "0.0.0"})
         );
+    }
+
+    #[test]
+    fn last_fms_sign_in_page_passes_with_the_dashes_and_underscores_of_its_tokens() {
+        // Last.fm's tokens are 32 letters, digits, `-` and `_`; the key here is made up.
+        let page = "https://www.last.fm/api/auth?api_key=0123456789abcdef0123456789abcdef&token=Ab3-dE6_gH9-jK2_mN5-pQ8_sT1-vW4_";
+        assert!(is_sign_in_url(page));
+        for bad in [
+            "https://www.last.fm/api/auth?api_key=k&token=a b",
+            "https://www.last.fm/api/auth?api_key=k&token=a\"b",
+            "https://user@www.last.fm/api/auth?token=a",
+        ] {
+            assert!(!is_sign_in_url(bad), "{bad}");
+        }
     }
 }

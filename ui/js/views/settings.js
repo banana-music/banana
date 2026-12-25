@@ -34,7 +34,7 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // Banana does not do this yet, so it shows what it really does and cannot be changed.
-export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}, lastfm: {value: false, note: 'Not available yet.'}};
+export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -242,7 +242,7 @@ function recentHtml() {
  if (!RECENT_SONGS.on) return '';
  const none = !store.recent.length;
  return group('Recently played', [
-  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in. Kept on this PC only.'),
+  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in.'),
   row('clearRecent', 'Clear recently played', '', '<button class="btn ghost" data-act="clearRecent" aria-labelledby="lbl-clearRecent"' + (none ? ' disabled' : '') + '>Clear</button>')
  ]);
 }
@@ -316,7 +316,7 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', ''),
    sw('keepInTray', 'Keep playing in the tray when closed', '')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day; downloads nothing.'),
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day.'),
    versionRow(),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
    row('legal', 'Terms and privacy', '', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
@@ -572,6 +572,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts' || t === 'integrations') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }

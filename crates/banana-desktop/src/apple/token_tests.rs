@@ -405,7 +405,20 @@ fn no_rust_crate_reads_a_p8_key_or_parses_pem() {
         let text = std::fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("read {} for the key scan: {e}", file.display()));
         checked += 1;
-        let lower = text.to_lowercase();
+        let mut lower = text.to_lowercase();
+        // The Mash invite seal uses aws-lc-rs's X25519 agreement types, whose names hold "privatekey"; it reads no key
+        // file. Only these exact uses in that one file are let through, and every needle still applies to the rest of it.
+        if file.ends_with(Path::new("banana-listen/src/invite.rs")) {
+            for allowed in [
+                "agreement::{self, ephemeralprivatekey, privatekey,",
+                "private: privatekey,",
+                "ephemeralprivatekey::generate(&x25519,",
+                "privatekey::generate(&x25519)",
+            ] {
+                assert!(lower.contains(allowed), "invite.rs no longer has {allowed}");
+                lower = lower.replace(allowed, "");
+            }
+        }
         for needle in text_needles {
             assert!(
                 !lower.contains(needle),

@@ -1,5 +1,5 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
-import {onUpdateStatus, renderUpdateNotice} from './updates.js';
+import {UPDATE, onUpdateStatus, renderUpdateNotice} from './updates.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
@@ -141,8 +141,9 @@ export const requestLibrary = () => pull(LIB);
 export const requestSettings = () => pull(SET);
 export function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
 export function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
-/* The host also sends settings on its own, for example during a scan. Those carry no Apple status, and a status that was sent
-   while the page still loaded is lost. So when the first settings came without one, they are asked for once more. */
+/* The host also sends settings on its own, for example during a scan. Those carry no Apple status and nothing about a newer
+   Banana, and what was sent while the page still loaded is lost. So when either is missing after the first settings, they
+   are asked for once more. */
 /* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
 export const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
 
@@ -318,7 +319,7 @@ export function onBridge(m) {
  // Any host message means delivery works now: ask again for what has not come yet.
  if (!['library', 'libraryBegin', 'libraryPage'].includes(m.op) && !LIB.got) requestLibrary();
  if (m.op !== 'settings' && !SET.got) requestSettings();
- if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn()) send('requestSettings'); }, PULL_GAP_MS); }
+ if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn() || UPDATE.state === 'idle') send('requestSettings'); }, PULL_GAP_MS); }
 }
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';

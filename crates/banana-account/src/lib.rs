@@ -2,8 +2,8 @@
 //! own. When a play counts, what a song may tell the website, the plays and like changes waiting to be sent, how likes
 //! from both sides come together, and the one kind of "Listen on Banana" link the app accepts.
 //!
-//! Nothing here sends anything. A later change wires it into `banana-desktop`, behind a build switch that is off in
-//! public builds, for a signed-in listener with sync on.
+//! Nothing here sends anything. `banana-desktop` wires it in behind its `accounts` feature (in every public build since
+//! 0.2.0), for a signed-in listener with sync on.
 
 mod likes;
 mod link;

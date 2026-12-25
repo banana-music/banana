@@ -3541,7 +3541,8 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
                 sign_in: false
             },
             AddonRequest::OpenSignIn {
-                id: "spotify-librespot".into()
+                id: "spotify-librespot".into(),
+                auto: false
             },
             AddonRequest::CheckUpdates,
         ]

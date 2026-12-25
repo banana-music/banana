@@ -100,6 +100,12 @@
 - Turn on the ten-band equalizer under Audio quality and pick a preset or adjust each band. It's off by default.
 - Use Volume normalization under Playback to even out loudness by track or album. It's off by default.
 
+## Banana account
+- Add the songs you already like in Banana to your account when you sign in. Banana asks first.
+- Keep your likes the same in Banana and on the Banana website.
+- Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
+- Turn Sync off in Settings under Accounts to stop sending plays and likes.
+
 ## Apple Music
 - Add albums, playlists and artists to your Apple Music favorites, from an album or playlist menu or with Follow on an artist page.
 - Add Apple songs to your Apple Music playlists, make new ones, and save songs and albums to your Apple Music library.
@@ -177,7 +183,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
-- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray. It stays off until you pick it.
+- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray.
 - Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
@@ -196,7 +202,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
@@ -207,6 +213,15 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Quit Banana, reopen the window, pause or skip songs from the tray menu.
 - Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
+
+## Last.fm
+
+### Last.fm add-on
+Turn on Last.fm in Settings under Integrations. Banana tells it only about songs from Apple Music and Spotify.
+
+- Connect your Last.fm account with the switch. Turn it off to stop sending, or use Disconnect in its menu to remove the sign-in and the scrobbles still waiting.
+- Scrobble songs you play for half their length or 4 minutes. Songs of 30 seconds or less don't count. Scrobbles are sent in groups, so they can reach your profile late.
+- See the song playing now on your Last.fm profile while it plays, once you've heard 30 seconds of it.
 
 ## Discord
 - Choose the cover, small image, time display, line order and name in the member list.

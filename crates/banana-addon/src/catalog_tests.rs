@@ -339,7 +339,7 @@ fn the_catalog_sets_a_lowest_allowed_version_for_each_add_on() {
 }
 
 #[test]
-fn the_catalog_lists_the_two_official_repositories() {
+fn the_catalog_lists_the_official_repositories() {
     assert_eq!(
         CATALOG
             .iter()
@@ -356,6 +356,7 @@ fn the_catalog_lists_the_two_official_repositories() {
                 "banana-music/banana-spotify",
                 "spotify"
             ),
+            ("lastfm", "banana-music/banana-lastfm", "lastfm"),
         ]
     );
     assert!(

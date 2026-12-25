@@ -5,15 +5,15 @@
    asked of SoundCloud by its public link once its card is on screen, as for a liked SoundCloud song (scLikeCovers.js).
    No page state lives here.
 
-   Off until it is switched on (RECENT_SONGS). While off, the page saves and reads no `recentSongs`, and Jump back in is what it was. */
+   On since 0.2.0 (RECENT_SONGS). While off, the page saves and reads no `recentSongs`, and Jump back in is what it was. */
 import {scLink} from './clean.js';
 
-/* The switch. Only a test, or a test copy built to try it, turns it on, before the page starts. */
-export const RECENT_SONGS = {on: false};
+/* The switch, on in every build since 0.2.0. A test may turn it off before the page starts, to see the old Jump back in. */
+export const RECENT_SONGS = {on: true};
 /* Local songs and service songs each keep this many, so a long Spotify evening does not push the songs on this PC out. */
 export const RECENT_KEEP = 50;
 /* The question for someone who used an earlier version (state.js), in Jump back in on Home once it holds a service song. */
-export const RECENT_ASK = 'Remember songs from Apple Music, SoundCloud and Spotify here too? The list stays on this PC.';
+export const RECENT_ASK = 'Remember songs from Apple Music, SoundCloud and Spotify here too?';
 const SPOTIFY_TRACK = /^spotify:track:[A-Za-z0-9]{22}$/;
 // Apple's own song ids are all digits; the demo's are words, and a song of the listener's Apple library has its own kind.
 const APPLE_SONG = /^\d{1,32}$/;

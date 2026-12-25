@@ -734,3 +734,27 @@ fn a_soundcloud_player_is_loaded_ahead_behind_a_song_of_another_player_once() {
     assert_eq!(prepare_ahead_ms(LENGTH), 15_000);
     assert_eq!(prepare_ahead_ms(12_000), 20_000);
 }
+
+#[test]
+fn during_listen_together_songs_of_two_services_never_sound_together() {
+    for (first, second) in PAIRS {
+        if first == second {
+            continue;
+        }
+        let mut t = Test::new();
+        t.fade.set_one_service(true);
+        t.load(1, Some(first), 0);
+        t.started(1);
+        let last = DURATION - END_MARGIN_MS - LENGTH - second.start_ms();
+        t.play(1, first, last - 2_000, last);
+        assert_eq!(t.begin(2, second), None, "{first:?} into {second:?}");
+    }
+    // Two SoundCloud songs still blend: one service.
+    let mut t = Test::new();
+    t.fade.set_one_service(true);
+    t.load(1, Some(Service::SoundCloud), 0);
+    t.started(1);
+    let last = DURATION - END_MARGIN_MS - LENGTH - Service::SoundCloud.start_ms();
+    t.play(1, Service::SoundCloud, last - 2_000, last);
+    assert!(t.begin(2, Service::SoundCloud).is_some());
+}

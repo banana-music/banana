@@ -183,6 +183,14 @@ pub enum AppleRequest {
         lookup: u32,
         song: CatalogId,
     },
+    /// Listen together: a song another listener plays from another service, found in this listener's own storefront by
+    /// its ISRC when there is one, or else by a song search for `term` ("artist title"). The answer is one `ListenLooked`
+    /// with the songs found, for Listen to pick the same recording from.
+    ListenFind {
+        lookup: u32,
+        isrc: Option<String>,
+        term: String,
+    },
 }
 
 /// What a Listen together lookup found in the listener's own storefront.
@@ -200,6 +208,9 @@ pub enum AppleListenFound {
     Failed,
     /// Apple asked Banana to slow down: nothing more is asked in this session.
     Limited,
+    /// The songs a find read, each with its ISRC when Apple gave one: catalog songs only. Listen picks the recording among
+    /// them, and only the one it picks may play.
+    Candidates(Vec<(TrackMeta, Option<String>)>),
 }
 
 /// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is
@@ -351,6 +362,8 @@ pub enum AppleEvent {
     SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
+    /// The ISRCs of catalog songs the worker read, for Listen together.
+    Isrcs(Vec<(CatalogId, String)>),
     /// Apple's catalog dropped the id `from` and has the same song as `track`.
     SongMoved {
         from: CatalogId,

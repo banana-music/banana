@@ -240,13 +240,15 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
     const plays = (n) => n + (n === 1 ? " play" : " plays");
     function syncLine() {
-        if (!status.sync) return "Sync is paused";
+        if (!status.sync) return "";
         if (status.historyPaused) return "History is paused on the website";
-        let line = status.problem === "offline" ? "Couldn't reach the website. Trying again soon"
-            : status.waitingPlays > 0 ? "Waiting to send " + plays(status.waitingPlays) : "Sync is on";
-        if (status.droppedPlays > 0) line += ". " + plays(status.droppedPlays) + " couldn't be kept";
-        return line;
+        const lines = [];
+        if (status.problem === "offline") lines.push("Couldn't reach the website. Trying again soon");
+        else if (status.waitingPlays > 0) lines.push("Waiting to send " + plays(status.waitingPlays));
+        if (status.droppedPlays > 0) lines.push(plays(status.droppedPlays) + " couldn't be kept");
+        return lines.join(". ");
     }
+    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." };
     function groupRows() {
         const rows = [];
         if (status.state === "waiting") {
@@ -263,15 +265,15 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             s.setAttribute("role", "switch");
             s.setAttribute("aria-checked", String(!!status.sync));
             s.setAttribute("aria-labelledby", "lbl-acct-sync");
-            s.setAttribute("aria-describedby", "dsc-acct-sync");
+            const line = syncLine();
+            if (line) s.setAttribute("aria-describedby", "dsc-acct-sync");
             s.dataset.acct = "sync";
-            rows.push(row("Sync", syncLine(), [s], "sync"));
+            rows.push(row("Sync", line, [s], "sync"));
             if (status.askOld) {
-                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
+                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
             }
         } else {
-            const problem = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." }[status.problem];
-            rows.push(row("Banana account", problem || "See your plays and likes on the Banana website. Banana sends the songs you play and like, never your files, folders, searches or other sign-ins.", [btn("Sign in", "signIn", true)], "main"));
+            rows.push(row("Banana account", PROBLEMS[status.problem] || "See your plays and likes on the Banana website. Banana sends the songs you play and like.", [btn("Sign in", "signIn", true)], "main"));
         }
         return rows;
     }
@@ -308,22 +310,27 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
 
     // ---------- Friends ----------
-    // The bar button and the Friends view, while signed in with Sync on. The view takes the right panel under its header,
-    // or the Full screen drawer in small windows. Names and songs come from the website and are drawn as text only; no
-    // address from the website is opened or loaded, and pictures are initials.
+    // The Friends button and its view. Signed out it offers the sign-in, and with Sync off it offers to turn Sync on.
+    // The view takes the right panel under its header, or the Full screen drawer in small windows. Names and songs come from
+    // the website and are drawn as text only; no address from the website is opened or loaded, and pictures are initials.
     const FRIENDS_CSS = `
 #frBtn{position:relative}
-#frBtn .mk{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bar-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
+.nphead:has(#frBtn) h2{font-size:13px}
+.nphead .nphbtns:has(#frBtn){gap:0}
+#frBtn .mk{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--np-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
 #frBtn.req .mk{transform:scale(1)}
-@media (max-width:1100px){#bar .right:has(#frBtn) .vol{display:none}}
+#frBtn.ctl .mk{top:6px;right:6px;box-shadow:0 0 0 2px var(--bar-bg)}
+@media (max-width:1440px){#bar .right:has(#frBtn){gap:4px}}
+@media (max-width:960px){#bar .right:has(#frBtn) .vol{width:72px}}
 .frv>:not(.nphead):not(.fs-qhead):not(.frview){display:none!important}
 .frview{flex:1;min-height:0;display:flex;flex-direction:column}
 .fs-queue .frview{padding:0 4px 16px}
 .frview .frtop{flex:none;display:flex;gap:8px;padding:0 0 16px;margin:0}
+.frview .frtop[hidden]{display:none}
 .frview .frtop input{flex:1;min-width:0;height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--b3);background:transparent;color:var(--text);font:400 14px/1 var(--ui)}
 .frview .frtop input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .frview .frbody{flex:1;min-height:0;display:flex;flex-direction:column}
-.frview .frscroll{flex:1;min-height:0;overflow-y:auto;margin-right:-12px;padding-right:8px;display:flex;flex-direction:column;gap:4px}
+.frview .frscroll{flex:1;min-height:0;overflow-y:auto;margin:0 -12px 0 -10px;padding-right:8px;display:flex;flex-direction:column;gap:4px}
 .frview .frscroll::-webkit-scrollbar{width:4px}
 .frview .frscroll::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .frview .frrow{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;width:100%}
@@ -339,12 +346,20 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .sgt{display:flex;align-items:center;gap:6px;max-width:100%;font:500 13px/18px var(--ui);color:var(--text)}
 .frview .ar{max-width:100%;font:400 12px/16px var(--ui);color:var(--text2)}
 .frview .eq{flex:none;display:inline-flex;align-items:flex-end;gap:2px;height:10px}
-.frview .eq i{width:2px;border-radius:1px;background:var(--accent-text)}
-.frview .eq i:nth-child(1){height:6px}.frview .eq i:nth-child(2){height:10px}.frview .eq i:nth-child(3){height:4px}
+.frview .eq i{width:2px;height:10px;border-radius:1px;background:var(--accent-text);transform-origin:bottom}
+.frview .eq i:nth-child(1){transform:scaleY(.6);animation:frEq1 1.1s ease-in-out infinite}
+.frview .eq i:nth-child(2){transform:scaleY(1);animation:frEq2 .9s ease-in-out infinite}
+.frview .eq i:nth-child(3){transform:scaleY(.4);animation:frEq3 1.3s ease-in-out infinite}
+@keyframes frEq1{0%,100%{transform:scaleY(.6)}35%{transform:scaleY(1)}70%{transform:scaleY(.3)}}
+@keyframes frEq2{0%,100%{transform:scaleY(1)}30%{transform:scaleY(.4)}65%{transform:scaleY(.8)}}
+@keyframes frEq3{0%,100%{transform:scaleY(.4)}40%{transform:scaleY(.9)}60%{transform:scaleY(.5)}80%{transform:scaleY(1)}}
+:root.reduce-motion .frview .eq i{animation:none}
 .frview .cv{flex:none;width:44px;height:44px;border-radius:7px;overflow:hidden}
 .frview .cv .art,.frview .cv img{width:44px;height:44px;border-radius:7px}
 .frview .frnote{margin:auto 0;padding:0 12px 40px;text-align:center;color:var(--text2);font-size:14px;line-height:20px}
 .frview .frnote b{display:block;margin-bottom:6px;font:600 16px/22px var(--ui);color:var(--text)}
+.frview .frask{margin:auto 0;padding:0 12px 40px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.frview .frask .frnote{margin:0;padding:0;text-wrap:balance}
 .frview .frreq{flex:none;display:flex;flex-direction:column;gap:12px;padding:14px;margin-bottom:12px;border-radius:14px;background:var(--hover2)}
 .frview .frreq .who{display:flex;align-items:center;gap:12px}
 .frview .frreq .acts{display:flex;flex-direction:column;gap:8px}
@@ -352,51 +367,89 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .frreq .frbtn{width:100%}
 .frview .frbtn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
 .frview .frtop .frbtn{height:36px}
+.frview .pic{position:relative}
+.frview .pic.on::after{content:"";position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border-radius:50%;background:#4CC38A;box-shadow:0 0 0 2px var(--s2)}
+.frview .frrow.off .pic{opacity:.55}
 `;
-    const FRIEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.3 0 2.5.3 3.5 1"/><path d="M18 20.5V13l4-1"/><circle cx="16.3" cy="20.5" r="1.7"/></svg>';
+    const FRIEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
     const NOTES = {
         sent: () => "Request sent",
         noOne: () => "No one with that username",
         newFriend: (name) => name + " is now your friend",
+        blocked: (name) => name + " blocked. You can undo it in Settings on the website.",
+        notBlocked: (name) => "Couldn't block " + name + ". Try again.",
         slowDown: () => "Too many requests. Try again later.",
         newAccount: () => "New accounts can send requests after 3 days.",
         tooManyFriends: () => "You already have 200 friends, the most there can be.",
         failed: () => "Couldn't reach the website. Try again.",
     };
-    const fr = { on: false, where: null, back: null, sentOpen: false, note: null, drawn: "", button: null, view: null, action: false };
+    const fr = { on: false, where: null, back: null, sentOpen: false, note: null, drawn: "", rows: [], button: null, focused: false, view: null, action: false };
     let frMods = null;
     const frLoad = () => frMods || (frMods = Promise.all([
         import("/js/state.js"), import("/js/ui/toast.js"), import("/js/views/settings.js"), import("/js/player/nowplaying.js"),
         import("/js/player/fullscreen.js"), import("/js/ui/menu.js"), import("/js/host/commands.js"), import("/js/player/cover.js"),
-    ]).then(([state, toast, settings, np, fs, menu, commands, cover]) => ({ state, toast, settings, np, fs, menu, commands, cover })));
+        import("/js/ui/icons.js"),
+    ]).then(([state, toast, settings, np, fs, menu, commands, cover, icons]) => ({ state, toast, settings, np, fs, menu, commands, cover, icons })));
     const friendsData = () => (status.state === "signedIn" && status.sync && status.friends && typeof status.friends === "object" ? status.friends : null);
+    // Signed out, waiting for the browser, or Sync off: the view says so and has the one button that helps.
+    const friendsAsk = () => (friendsData() ? null : status.state === "waiting" ? ["Finish in your browser", "", "cancel", "Cancel"]
+        : status.state === "signedIn" ? ["Friends needs Sync", "", "syncOn", "Turn on Sync"]
+            : ["You're not signed in to a Banana account", PROBLEMS[status.problem] || "", "signIn", "Sign in"]);
+    // Mash: who is online, and the invites that came. Only in builds that have Mash, while signed in with Sync on.
+    const mashData = () => (friendsData() && status.mash && typeof status.mash === "object" ? status.mash : null);
+    const onlineSet = () => new Set((Array.isArray(mashData()?.online) ? mashData().online : []).filter((h) => typeof h === "string"));
+    // For the Mash pop-up: friends online with their names, by name; who is invited; the invites that came.
+    function mashDetail() {
+        const mash = mashData();
+        if (!mash) return null;
+        const data = friendsData();
+        const names = new Map([...(Array.isArray(data.all) ? data.all : []), ...(Array.isArray(data.list) ? data.list : [])]
+            .filter((f) => f && typeof f.handle === "string" && typeof f.name === "string").map((f) => [f.handle, f.name]));
+        const online = [...onlineSet()].map((handle) => ({ handle, name: names.get(handle) || handle }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        const invited = (Array.isArray(mash.invited) ? mash.invited : []).filter((h) => typeof h === "string");
+        const invites = (Array.isArray(mash.invites) ? mash.invites : [])
+            .filter((i) => i && typeof i.id === "string" && typeof i.handle === "string" && typeof i.name === "string");
+        return { online, invited, invites, loaded: !!data.loaded };
+    }
     const visibleRequests = () => (Array.isArray(friendsData()?.incoming) ? friendsData().incoming : []);
-    const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width:1180px)").matches;
+    const NARROW = "(max-width:1180px)";
+    const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matches;
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
     function sendOpen() {
-        const want = fr.on && document.visibilityState !== "hidden";
+        // Without a list there is nothing to read. A sign-out ends it in the host too, so it is told again after a sign-in.
+        const want = fr.on && !!friendsData() && document.visibilityState !== "hidden";
         if (want !== fr.sentOpen) { fr.sentOpen = want; send({ do: "friends", on: want }); }
     }
 
     function seatButton() {
-        const data = friendsData();
-        const right = document.querySelector("#bar .right");
-        if (!data || !right) { fr.button?.remove(); return; }
+        const head = document.querySelector("#np .nphead .nphbtns"), right = document.querySelector("#bar .right");
+        if (!status.available) { fr.button?.remove(); return; }
+        // Without the right panel (a small window, or hidden by the listener) the button is in the player bar.
+        const bar = !!right && (narrow() || !!document.querySelector(".app.no-np"));
+        if (!bar && !head) return;
         if (!fr.button) {
-            const b = el("button", "ctl frbar");
+            const b = el("button");
             b.id = "frBtn";
             b.type = "button";
             b.title = "Friends";
             b.innerHTML = FRIEND_ICON + '<span class="mk"></span>';
             b.addEventListener("click", () => toggleFriends());
+            // The header is drawn again on every change, which drops the focus: remember it was here.
+            b.addEventListener("focus", () => { fr.focused = true; });
+            b.addEventListener("blur", () => queueMicrotask(() => { if (b.isConnected && document.activeElement !== b) fr.focused = false; }));
             fr.button = b;
         }
-        // Right after Listen together, before the volume.
-        const lt = right.querySelector("#ltBtn"), mute = right.querySelector("#muteBtn");
-        if (lt && lt.nextSibling !== fr.button) lt.after(fr.button);
-        else if (!lt && mute && fr.button.nextSibling !== mute) right.insertBefore(fr.button, mute);
+        // First in the header's row, before Mini player. In the bar right after Mash, or before the volume without it.
+        const lt = bar && right.querySelector("#ltBtn"), mute = bar && right.querySelector("#muteBtn");
+        const there = bar ? (lt ? lt.nextSibling === fr.button : fr.button.parentNode === right && fr.button.nextSibling === mute) : head.firstChild === fr.button;
+        if (!there) {
+            fr.button.className = bar ? "ctl" : "iconbtn";
+            if (lt) lt.after(fr.button); else if (bar) right.insertBefore(fr.button, mute); else head.prepend(fr.button);
+            if (fr.focused && (!document.activeElement || document.activeElement === document.body)) fr.button.focus({ preventScroll: true });
+        }
         const n = visibleRequests().length;
         fr.button.classList.toggle("req", n > 0);
         fr.button.setAttribute("aria-pressed", String(fr.on));
@@ -442,7 +495,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 
     async function openFriends() {
         const m = await frLoad().catch(() => null);
-        if (!m || !friendsData() || fr.on) return;
+        if (!m || !status.available || fr.on) return;
         if (m.fs.fsOpen() || narrow()) {
             fr.where = "fs";
             fr.back = { fs: m.fs.fsOpen(), q: m.fs.fsQueueOpen() };
@@ -524,17 +577,25 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const song = f.song || {};
         const row = el("div", "frrow");
         row.setAttribute("role", "listitem");
-        const line = f.name + ", listening to " + song.title + " by " + song.artist;
+        const line = f.song ? f.name + ", listening to " + song.title + " by " + song.artist : f.name;
         row.title = line;
         row.dataset.i = String(i);
         row.dataset.handle = f.handle;
-        const pic = el("button", "pic " + colour(f.handle), initial(f.name));
+        if (mashData()) row.classList.toggle("off", !f.online);
+        const pic = el("button", "pic " + colour(f.handle) + (f.online ? " on" : ""), initial(f.name));
         pic.type = "button"; pic.tabIndex = -1; pic.dataset.fr = "profile";
         pic.setAttribute("aria-hidden", "true");
         const tx = el("div", "tx");
         const name = el("button", "nm ellipsis", f.name);
         name.type = "button"; name.dataset.fr = "profile";
         name.setAttribute("aria-label", "Open " + f.name + "'s profile");
+        const state = mashData() ? el("span", "sr", f.online ? "Online" : "Offline") : null;
+        if (!f.song) {
+            tx.append(name, el("span", "ar ellipsis", "@" + f.handle));
+            if (state) tx.append(state);
+            row.append(pic, tx);
+            return row;
+        }
         const play = el("button", "sg");
         play.type = "button"; play.dataset.fr = "play";
         play.setAttribute("aria-label", line);
@@ -543,6 +604,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         top.append(eq, el("span", "ellipsis", song.title));
         play.append(top, el("span", "ar ellipsis", song.artist));
         tx.append(name, play);
+        if (state) tx.append(state);
         row.append(pic, tx);
         const here = m && onThisPc(m.state, song);
         if (here) {
@@ -556,23 +618,39 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         return row;
     }
 
-    function note(strong, line) {
+    function note(strong, line = "") {
         const p = el("p", "frnote");
         p.append(el("b", "", strong), document.createTextNode(line));
         return p;
     }
 
     async function drawView() {
-        const data = friendsData();
-        if (!fr.on || !fr.view || !data) return;
+        if (!fr.on || !fr.view) return;
         const m = await frLoad().catch(() => null);
+        if (!fr.on || !fr.view) return;
+        const ask = friendsAsk(), data = friendsData() || {};
         const list = Array.isArray(data.list) ? data.list : [];
         const req = visibleRequests()[0];
-        const key = JSON.stringify([data.loaded, data.offline, data.count, list, req, m && m.state.Lib.songs.size]);
+        const listening = new Set(list.map((f) => f.handle));
+        const online = onlineSet();
+        // Those listening first, then the others online, then those offline at the bottom, each by name.
+        const others = (Array.isArray(data.all) ? data.all : []).filter((f) => !listening.has(f.handle))
+            .map((f) => ({ ...f, online: online.has(f.handle) }))
+            .sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+        const rows = [...list.map((f) => ({ ...f, online: true })), ...others];
+        const key = JSON.stringify([ask, data.loaded, data.offline, data.count, rows, req, m && m.state.Lib.songs.size]);
         if (key === fr.drawn) return;
         fr.drawn = key;
         const body = fr.view.querySelector(".frbody");
         const parts = [];
+        if (ask) {
+            const [strong, line, what, label] = ask;
+            const box = el("div", "frask");
+            const b = el("button", "frbtn" + (what === "cancel" ? "" : " primary"), label);
+            b.type = "button"; b.dataset.fr = what;
+            box.append(note(strong, line), b);
+            parts.push(box);
+        }
         if (req) {
             const box = el("div", "frreq");
             const who = el("div", "who");
@@ -588,37 +666,39 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             box.append(who, acts);
             parts.push(box);
         }
-        if (list.length) {
+        fr.rows = rows;
+        if (ask) {
+            // Nothing else to show.
+        } else if (rows.length) {
             const scroll = el("div", "frscroll");
             scroll.setAttribute("role", "list");
-            scroll.setAttribute("aria-label", "Friends listening now");
-            list.forEach((f, i) => scroll.append(friendRow(f, i, m)));
+            scroll.setAttribute("aria-label", "Friends");
+            rows.forEach((f, i) => scroll.append(friendRow(f, i, m)));
             parts.push(scroll);
         } else if (data.offline) {
-            parts.push(note("Couldn't reach the website", "Friends show up again once Banana reaches it."));
+            parts.push(note("Couldn't reach the website"));
         } else if (data.loaded && data.count === 0) {
             parts.push(note("No friends yet", "Add someone by their Banana username to see what they're listening to."));
-        } else if (data.loaded) {
-            parts.push(note("No one is listening right now", "Friends show up here while they play something."));
         }
         const keep = body.querySelector(".frscroll")?.scrollTop || 0;
         // A keyboard user keeps their place: the same button of the same friend gets the focus back, else the field.
         const active = document.activeElement;
         const had = active && body.contains(active) ? { fr: active.dataset.fr, handle: active.closest(".frrow")?.dataset.handle } : null;
+        const form = fr.view.querySelector(".frtop");
+        form.hidden = !!ask;
         body.replaceChildren(...parts);
         const scroll = body.querySelector(".frscroll");
         if (scroll) scroll.scrollTop = keep;
         if (had) {
             const again = [...body.querySelectorAll("[data-fr]")].find((b) => b.dataset.fr === had.fr && b.tabIndex !== -1
                 && (b.closest(".frrow")?.dataset.handle) === had.handle);
-            (again || fr.view.querySelector(".frtop input"))?.focus({ preventScroll: true });
+            (again || (ask ? body.querySelector(".frbtn") : form.querySelector("input")))?.focus({ preventScroll: true });
         }
     }
 
     function friendAt(target) {
         const row = target.closest && target.closest(".frrow");
-        const list = friendsData()?.list;
-        return row && Array.isArray(list) ? list[Number(row.dataset.i)] || null : null;
+        return row ? fr.rows[Number(row.dataset.i)] || null : null;
     }
 
     // A song is played from this PC when it is here, and otherwise looked up with Banana's own search by its title and
@@ -639,6 +719,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!b) return;
         const what = b.dataset.fr;
         if (what === "accept") send({ do: "open" });
+        else if (what === "signIn" || what === "cancel") send({ do: what });
+        else if (what === "syncOn") send({ do: "sync", on: true });
         else if (what === "hide") send({ do: "friendHide", id: b.dataset.id });
         else {
             const f = friendAt(b);
@@ -657,14 +739,32 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!m) return;
         const rect = event.target.getBoundingClientRect();
         const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
-        m.menu.openMenu(null, [{ id: "profile", label: "Open profile" }, { id: "remove", label: "Remove friend" }], {
+        const icon = m.icons.icon;
+        const items = [
+            { id: "profile", label: "Open profile", icon: icon("external") },
+            { id: "remove", label: "Remove friend", icon: icon("minus") },
+            { id: "block", label: "Block", icon: icon("noPick") },
+        ];
+        // Only someone online can join; for the others it stays in the menu, greyed out.
+        if (mashData()) items.unshift({ id: "mash", label: "Start a Mash", icon: icon("mash"), disabled: !onlineSet().has(f.handle) });
+        m.menu.openMenu(null, items, {
             at,
             onPick(id) {
-                if (id === "profile") send({ do: "open", handle: f.handle });
+                if (id === "mash") {
+                    send({ do: "mashInvite", handle: f.handle });
+                    // The Mash pop-up shows the code and that the friend is invited.
+                    if (typeof CustomEvent === "function") document.dispatchEvent(new CustomEvent("banana-mash-show"));
+                }
+                else if (id === "profile") send({ do: "open", handle: f.handle });
                 else if (id === "remove") {
                     setTimeout(() => m.menu.openMenu(null, [{ id: "remove", label: "Remove" }, { id: "keep", label: "Keep" }], {
                         at, title: "Remove " + f.name + " as a friend?",
                         onPick(pick) { if (pick === "remove") send({ do: "friendRemove", handle: f.handle }); },
+                    }), 0);
+                } else if (id === "block") {
+                    setTimeout(() => m.menu.openMenu(null, [{ id: "block", label: "Block" }, { id: "keep", label: "Cancel" }], {
+                        at, title: "Block " + f.name + "? This also removes them as a friend.",
+                        onPick(pick) { if (pick === "block") send({ do: "friendBlock", handle: f.handle }); },
                     }), 0);
                 }
             },
@@ -708,8 +808,10 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     async function drawFriends() {
         const data = friendsData();
         seatButton();
-        seatFullscreenAction(!!data);
-        if (!data) { if (fr.on) closeFriends(false); return; }
+        seatFullscreenAction(!!status.available);
+        if (!status.available) { if (fr.on) closeFriends(false); return; }
+        sendOpen();
+        if (!data) { drawView(); return; }
         const n = data.note;
         if (n && typeof n.n === "number") {
             // A note from before the page loaded was already shown.
@@ -734,7 +836,10 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                 const node = document.querySelector(sel);
                 if (node) watch.observe(node, { childList: true, subtree: sel !== "#np" });
             }
+            const app = document.querySelector(".app");
+            if (app) watch.observe(app, { attributes: true, attributeFilter: ["class"] });
         }
+        if (typeof matchMedia === "function") matchMedia(NARROW).addEventListener?.("change", seatButton);
         setInterval(watchFriends, 500);
     }
 
@@ -751,6 +856,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             drawGroup();
             drawLeaving();
             drawFriends();
+            // Listen together's pop-up and invite card draw from this.
+            if (typeof CustomEvent === "function") document.dispatchEvent(new CustomEvent("banana-mash", { detail: mashDetail() }));
             if (Array.isArray(next.likesIn)) applyIncoming(next.likesIn);
         },
     });

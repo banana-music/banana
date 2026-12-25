@@ -382,6 +382,9 @@
     var now = deps.now || Date.now;
     // A player command that never settles (MusicKit stuck mid-seek) must not hold back the ones behind it for ever.
     var commandTimeoutMs = typeof deps.commandTimeoutMs === 'number' ? deps.commandTimeoutMs : 15000;
+    // A seek lands in about half a second. One that hangs (25 Dec: in the first seconds of a song, or a small step back) holds
+    // the rest for only this long; the next seek or Play gets MusicKit going again.
+    var seekTimeoutMs = Math.min(commandTimeoutMs, typeof deps.seekTimeoutMs === 'number' ? deps.seekTimeoutMs : 3000);
     // Below the host's 256 KiB event limit by a margin for the envelope the main process adds.
     var maxEventBytes = typeof deps.maxEventBytes === 'number' ? deps.maxEventBytes : 250 * 1024;
     var music = null;
@@ -463,9 +466,18 @@
       }
       send('queue', { index: Math.min(300, currentIndex()), items: out });
     }
+    // MusicKit counts whole seconds. The element that plays the song has the time to the millisecond, which Listen together
+    // needs to keep two players in step. It counts only while it agrees with MusicKit's second, so an element that still
+    // holds another song's time is never taken.
+    function playbackTime() {
+      var whole = Math.max(0, num(music.currentPlaybackTime, 0));
+      var media = typeof deps.findTimeMedia === 'function' ? deps.findTimeMedia() : null;
+      var fine = media ? num(media.currentTime, -1) : -1;
+      return fine >= 0 && Math.abs(fine - whole) < 1.05 ? fine : whole;
+    }
     function sendTime(force) {
       if (!music) return;
-      var t = Math.max(0, num(music.currentPlaybackTime, 0));
+      var t = playbackTime();
       var t0 = now();
       if (!force && (t0 - lastTimeSent < TIME_EVENT_MS || Math.abs(t - lastTimeValue) < 0.2)) return;
       lastTimeSent = t0;
@@ -840,7 +852,7 @@
       var slot = chain.then(function () {
         result = dispatch(cmd);
         return new Promise(function (resolve) {
-          var timer = setTimeout(resolve, commandTimeoutMs);
+          var timer = setTimeout(resolve, cmd.op === 'seek' ? seekTimeoutMs : commandTimeoutMs);
           var done = function () {
             clearTimeout(timer);
             resolve();

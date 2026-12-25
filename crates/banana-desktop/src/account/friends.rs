@@ -36,6 +36,13 @@ pub struct FriendSong {
     pub artist: String,
 }
 
+/// One of all the friends, listening or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Buddy {
+    pub handle: String,
+    pub name: String,
+}
+
 /// Someone who asked to be friends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Request {
@@ -49,6 +56,11 @@ pub struct Request {
 pub enum Op {
     Add(String),
     Remove(String),
+    /// The first half of a block: the friends are read again. The site says ok to any username, so without this a friend
+    /// who was renamed since the last read would be called blocked and wouldn't be.
+    CheckBlock(String),
+    /// Also ends the friendship. Undone only on the site.
+    Block(String),
 }
 
 /// What the page tells the listener after a change, as a toast.
@@ -59,6 +71,9 @@ pub enum Note {
     /// Not a username at all. Anyone who is one gets [`Note::Sent`], blocked or not.
     NoOne,
     NewFriend,
+    Blocked,
+    /// The friends changed since the page drew them: nothing was sent.
+    NotBlocked,
     SlowDown,
     NewAccount,
     TooManyFriends,
@@ -70,6 +85,8 @@ pub struct Friends {
     /// The view shows and the window is visible: only then is the list read.
     pub open: bool,
     pub list: Vec<Friend>,
+    /// Every friend, as last read.
+    pub all: Vec<Buddy>,
     /// The list was read at least once, so an empty one means nobody listens.
     pub loaded: bool,
     pub etag: Option<String>,
@@ -77,7 +94,7 @@ pub struct Friends {
     pub list_at: Option<Instant>,
     pub offline: bool,
     pub incoming: Vec<Request>,
-    /// How many friends there are, so the view can tell "No friends yet" from "No one is listening".
+    /// How many friends there are, so the view can say "No friends yet".
     pub count: Option<usize>,
     /// The friends known so far, to say once that someone new is one.
     pub known: Option<BTreeSet<String>>,
@@ -102,6 +119,7 @@ pub struct Status<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     offline: bool,
     list: &'a [Friend],
+    all: &'a [Buddy],
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     incoming: Vec<&'a Request>,
@@ -190,6 +208,32 @@ impl Friends {
         }
         self.count = Some(all.len());
         self.known = Some(handles);
+        self.all = all
+            .into_iter()
+            .map(|(handle, name)| Buddy { handle, name })
+            .collect();
+    }
+
+    /// Somebody who is no friend any more, until the site's own list is read again.
+    pub fn gone(&mut self, handle: &str, now: Instant) {
+        self.list.retain(|f| f.handle != handle);
+        self.all.retain(|f| f.handle != handle);
+        if let Some(known) = &mut self.known {
+            known.remove(handle);
+        }
+        self.count = self.count.map(|n| n.saturating_sub(1));
+        self.etag = None;
+        self.next_all = self.open.then_some(now);
+    }
+
+    /// The name of a friend, or the handle when the lists don't have them.
+    pub fn name_of(&self, handle: &str) -> String {
+        self.all
+            .iter()
+            .map(|f| (&f.handle, &f.name))
+            .chain(self.list.iter().map(|f| (&f.handle, &f.name)))
+            .find(|(h, _)| *h == handle)
+            .map_or_else(|| handle.to_owned(), |(_, name)| name.clone())
     }
 
     pub fn status<'a>(&'a self, hidden: &[String]) -> Status<'a> {
@@ -197,6 +241,7 @@ impl Friends {
             loaded: self.loaded,
             offline: self.offline,
             list: &self.list,
+            all: &self.all,
             count: self.count,
             incoming: self
                 .incoming
@@ -236,7 +281,7 @@ pub fn request_id(text: &str) -> bool {
 }
 
 /// Text from the site for the page: control characters go, and it's cut to `max` characters.
-fn text(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
+pub fn text_of(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
     let text: String = value?
         .as_str()?
         .chars()
@@ -266,7 +311,7 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
             let handle = checked_handle(f)?;
             let song = f.get("song")?;
             Some(Friend {
-                name: text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
                 song: FriendSong {
                     id: song
@@ -274,8 +319,8 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
                         .and_then(serde_json::Value::as_str)
                         .filter(|id| super::site_id(id))
                         .map(str::to_owned),
-                    title: text(song.get("title"), 200)?,
-                    artist: text(song.get("artist"), 200)?,
+                    title: text_of(song.get("title"), 200)?,
+                    artist: text_of(song.get("artist"), 200)?,
                 },
             })
         })
@@ -293,7 +338,7 @@ pub fn parse_all(value: &serde_json::Value) -> Vec<(String, String)> {
         .filter_map(|f| {
             let handle = checked_handle(f)?;
             Some((
-                text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
             ))
         })
@@ -318,7 +363,7 @@ pub fn parse_requests(value: &serde_json::Value) -> Vec<Request> {
             let handle = checked_handle(r)?;
             Some(Request {
                 id,
-                name: text(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
             })
         })

@@ -1212,6 +1212,7 @@ mod desktop {
                 view.core.addon_sink(),
             )
             .with_covers(Covers::new(addon_art))
+            .trusting_test_copies(cfg!(feature = "cdp-test"))
             .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix)))
             .with_spotify_route(banana_desktop::soloist::SpotifyRoute::new(
                 &app_dir,

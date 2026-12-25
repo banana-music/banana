@@ -6,8 +6,8 @@ use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
 use super::route::{AddonPlayer, IDLE_LIMIT, MARK_FILE, SpotifyRoute, TRY_AGAIN};
 use super::tests::{
-    KEY, Login, Out, auth_state, fake_soloist, heard, launcher, paired, playing_soloist, setup,
-    snapshot, write_port,
+    KEY, Login, Out, Setup, auth_state, fake_soloist, heard, launcher, paired, playing_soloist,
+    setup, snapshot, write_port,
 };
 #[cfg(windows)]
 use super::{
@@ -1230,7 +1230,7 @@ fn the_first_song_after_the_setup_goes_to_soloist_without_a_refusal() {
 }
 
 #[test]
-fn soloist_going_away_under_a_song_fails_it() {
+fn soloist_going_away_under_a_paused_song_fails_it() {
     let setup = setup("route-gone");
     let _ = paired(&setup);
     std::fs::write(setup.dir.join(MARK_FILE), r#"{"refused":true}"#).unwrap();
@@ -1242,12 +1242,91 @@ fn soloist_going_away_under_a_song_fails_it() {
     let mut addons = AddonSide::default();
     route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
     route.take_reports();
+    // Paused, so nothing is started again.
+    route.player(&PlayerCommand::Pause, &mut addons, Instant::now());
+    let ran = setup.runs.count();
     setup.runs.end_last(1);
     route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.take_reports(), [failed(1)]);
-    // It ended by itself, so it is not started again until the listener acts.
     route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
+    assert_eq!(setup.runs.count(), ran);
+}
+
+/// A playing song on a ready Soloist, at 42 s.
+fn playing_at_42(name: &str) -> (Setup, SpotifyRoute, AddonSide) {
+    let setup = setup(name);
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    route.player(
+        &PlayerCommand::Seek {
+            position_ms: 42_000,
+        },
+        &mut addons,
+        Instant::now(),
+    );
+    route.take_reports();
+    addons.0.clear();
+    (setup, route, addons)
+}
+
+#[test]
+fn soloist_going_away_under_a_playing_song_starts_once_more_and_the_song_goes_on() {
+    let (setup, mut route, mut addons) = playing_at_42("route-gone-again");
+    let ran = setup.runs.count();
+    setup.runs.end_last(1);
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(route.take_reports(), [], "the song waits, it did not fail");
+    assert_eq!(setup.runs.count(), ran + 1);
+    assert_eq!(route.view().soloist.state, State::Starting);
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    let seek: serde_json::Value = serde_json::from_str(&heard(&fake, 4)[3]).unwrap();
+    assert_eq!(seek["command"], "seek");
+    let at = seek["position_ms"].as_u64().unwrap();
+    assert!((42_000..43_000).contains(&at), "goes on at {at}");
+    assert_eq!(addons.0, [], "nothing went to the add-on");
+    // Once per song: going away again fails it, and nothing starts.
+    setup.runs.end_last(1);
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(route.take_reports(), [failed(1)]);
+    assert_eq!(setup.runs.count(), ran + 1);
+}
+
+#[test]
+fn a_start_once_more_that_goes_wrong_fails_the_song_without_the_add_on() {
+    let (setup, mut route, mut addons) = playing_at_42("route-gone-twice");
+    setup.runs.end_last(1);
+    pass(&mut route, &mut addons, Instant::now());
+    let ran = setup.runs.count();
+    setup.runs.end_last(1);
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(route.take_reports(), [failed(1)]);
+    assert_eq!(addons.0, [], "nothing went to the add-on");
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(setup.runs.count(), ran);
+}
+
+#[test]
+fn soloist_that_quits_normally_or_is_turned_off_is_not_started_again() {
+    let (setup, mut route, mut addons) = playing_at_42("route-quit");
+    let ran = setup.runs.count();
+    setup.runs.end_last(0);
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(route.take_reports(), [failed(1)]);
+    assert_eq!(setup.runs.count(), ran);
+    let (setup, mut route, mut addons) = playing_at_42("route-off");
+    let ran = setup.runs.count();
+    route.soloist_mut().set_use(false);
+    pass(&mut route, &mut addons, Instant::now());
+    assert_eq!(route.take_reports(), [failed(1)]);
+    assert_eq!(setup.runs.count(), ran);
 }
 
 #[test]

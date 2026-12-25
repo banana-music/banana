@@ -184,7 +184,10 @@ fn a_window_sign_in_opens_the_window_hands_over_the_session_and_keeps_it_once_th
     );
     assert_eq!(harness.addons.take_sign_in_window(), None);
     // Settings' Open asks for the window again instead of a browser link.
-    harness.request(AddonRequest::OpenSignIn { id: ADDON.into() });
+    harness.request(AddonRequest::OpenSignIn {
+        id: ADDON.into(),
+        auto: false,
+    });
     assert_eq!(harness.addons.take_sign_in_link(), None);
     // That only raises the window. One that closed in the meantime must not come back.
     assert_eq!(

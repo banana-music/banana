@@ -1,5 +1,5 @@
-// Listen together: the player bar button and its panel, only in builds with the `listen-together` feature. Injected next to
-// the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// Listen together, called "Mash" in everything a person reads: the player bar button and its panel, only in builds with
+// the `listen-together` feature. Injected next to the bridge, so a build without it carries none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
 // surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
 // It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
 (() => {
@@ -9,8 +9,8 @@
         return;
     }
 
-    // Two people, in the stroke of the bar's other icons (icons.js: 24 box, 1.8 stroke, round ends).
-    const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
+    // A person with a note, in the stroke of the bar's other icons (icons.js: 24 box, 1.8 stroke, round ends).
+    const ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5 1.3 0 2.5.3 3.5 1"/><path d="M18 20.5V13l4-1"/><circle cx="16.3" cy="20.5" r="1.7"/></svg>';
 
     const css = `
 #ltBtn .dot{transform:scale(0)}
@@ -25,6 +25,8 @@
 .ltpanel .btn.wide+.btn.wide{margin-top:8px}
 .ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
 .ltpanel .lt-warn{color:var(--accent-text)}
+.ltpanel .lt-what{margin:-4px 0 12px}
+.ltpanel .lt-warn+.btn{margin-top:8px}
 .ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
 .ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
 .ltpanel .uprow .tl{font-size:15px;line-height:19px}
@@ -42,21 +44,59 @@
 .ltpanel .lt-join .btn{height:auto}
 .ltpanel .lt-join input{text-transform:uppercase;letter-spacing:.08em;font-weight:600}
 .ltpanel .lt-join input::placeholder{text-transform:none;letter-spacing:0;font-weight:400}
+.ltpanel .lt-friends{margin-top:14px;padding-top:12px;border-top:1px solid var(--b2)}
+.ltpanel .lt-friends .lt-line{margin:2px 0 0}
+.ltpanel .lt-flist{max-height:232px;overflow-y:auto;margin:0 -8px;display:flex;flex-direction:column;gap:2px}
+.ltpanel .lt-flist::-webkit-scrollbar{width:4px}
+.ltpanel .lt-flist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.ltpanel .lt-frow{display:flex;align-items:center;gap:10px;min-height:48px;padding:4px 6px 4px 8px;border-radius:10px}
+.ltpanel .lt-frow:hover{background:var(--hover2)}
+.lt-pic{flex:none;position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;font:600 13px/1 var(--ui);color:#1A1505}
+.ltpanel .lt-pic::after{content:"";position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;background:#4CC38A;box-shadow:0 0 0 2px var(--s4)}
+.lt-pic.c1{background:#EA6C86}.lt-pic.c2{background:#7C93EE}.lt-pic.c3{background:#58B59F}.lt-pic.c4{background:#F0903F}
+.lt-pic.c5{background:#C88BD6}.lt-pic.c6{background:#5BAFD3}.lt-pic.c7{background:#FFD23F}.lt-pic.c8{background:#EE5A4F}
+.ltpanel .lt-ftx{flex:1;min-width:0;display:flex;flex-direction:column}
+.ltpanel .lt-fn{font:600 14px/18px var(--ui);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-fh{font-size:12px;line-height:16px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-add{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text)}
+.ltpanel .lt-add svg{width:18px;height:18px}
+.ltpanel .lt-add:hover,.ltpanel .lt-add:focus-visible{background:var(--hover2);color:var(--accent-text);outline:none}
+.ltpanel .lt-add[aria-disabled="true"]{opacity:.35;cursor:default}
+.ltpanel .lt-add[aria-disabled="true"]:hover{background:none;color:var(--text)}
+.ltpanel .lt-invited{flex:none;padding-right:6px;font-size:12px;color:var(--accent-text)}
+.mashcard{position:fixed;top:12px;left:50%;z-index:61;display:flex;align-items:center;gap:12px;width:max-content;max-width:min(460px,calc(100vw - 16px));padding:10px 10px 10px 12px;border-radius:14px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);transform:translateX(-50%);animation:ltCardIn var(--t) var(--ease)}
+.mashcard .mc-t{flex:1;min-width:0;font-size:14px;line-height:18px;color:var(--text)}
+.mashcard .btn{flex:none;height:32px;padding:0 14px;font-size:13px}
+.mashcard .mc-t{display:flex;min-width:0;white-space:nowrap}
+.mashcard .mc-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mashcard .mc-r{flex:none}
+.mashcard.short .mc-r{display:none}
+/* The mini player has no free place but the seek bar's row, as for Banana's own notice: the card takes it, and gives it
+   to a notice for the few seconds one shows, so neither hides the other's buttons. */
+html.mini-mode:has(.mashcard:not([hidden])) .mini .prog{visibility:hidden}
+html.mini-mode .mashcard{position-anchor:--mini-prog;position-visibility:always;top:calc(anchor(top) - 4px);left:anchor(left);right:anchor(right);bottom:auto;height:calc(anchor-size(height) + 8px);width:auto;max-width:none;box-sizing:border-box;gap:0;padding:0 0 0 10px;border-radius:8px;transform:none;animation:none}
+html.mini-mode:has(#toast:not([hidden])) .mashcard{visibility:hidden}
+html.mini-mode .mashcard .lt-pic{display:none}
+html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px;padding-right:6px}
+html.mini-mode .mashcard .btn{align-self:stretch;height:auto;padding:0 9px;font-size:12px;border-radius:0;border-width:0 0 0 1px}
+html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
+@keyframes ltCardIn{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translateX(-50%)}}
+:root.reduce-motion .mashcard{animation:none}
 `;
 
     const reasons = {
-        left: { host: "They left.", guest: "The host ended the session." },
+        left: { host: "They left.", guest: "The host ended the Mash." },
         lost: "Lost the connection.",
         tooManyTries: "Too many wrong codes. Start again.",
         expired: "The code ran out. Start again.",
-        notFound: "No session found. Check the code.",
+        notFound: "No Mash found. Check the code.",
         wrongCode: "That code didn't work.",
-        portBusy: "Another session is open on this PC.",
-        failed: "Couldn't open a session.",
+        portBusy: "Another Mash is open on this PC.",
+        failed: "Couldn't start a Mash.",
     };
     const reasonText = (s) => {
         const said = reasons[s.reason];
-        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The session ended.";
+        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The Mash ended.";
     };
 
     let nextId = 0x40000000;
@@ -73,6 +113,17 @@
     let drawn = "";
     let mods = null;
     let said = null;
+    // Mash, from the account script: friends online, who is invited, and the invites that came. None while signed out,
+    // with Sync off, or in a build without accounts.
+    let mash = null;
+    let card = null;
+    let cardFor = null;
+    // Invites answered here with Join or Not now: a status already on its way may still list one.
+    const answered = new Set();
+    const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    // The same colour and initial as each friend has in the Friends panel.
+    const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
+    const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
     const SMALL_ICON = ICON.replace('viewBox', 'width="16" height="16" viewBox');
     const people = (n) => n === 0 ? "No one connected" : n === 1 ? "1 person connected" : `${n} people connected`;
@@ -106,6 +157,12 @@
         const id = nextId;
         nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
         window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "listenTogether", payload }));
+    }
+
+    function sendAccount(payload) {
+        const id = nextId;
+        nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
+        window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "account", payload }));
     }
 
     function el(tag, className, text) {
@@ -149,6 +206,118 @@
         return form;
     }
 
+    // Friends online, each with a + that invites them; one friend per Mash, so the others wait while one is invited.
+    // They sit in a slot of their own, drawn again by itself when only they change, so a typed code, the list's scroll
+    // and the focus stay put.
+    function friendsPart() {
+        const slot = el("div", "lt-fslot");
+        slot.append(...friendsBox());
+        return [slot];
+    }
+
+    function drawFriends() {
+        const slot = isOpen() && panel.querySelector(".lt-fslot");
+        if (!slot) return;
+        const top = slot.querySelector(".lt-flist")?.scrollTop || 0;
+        const active = document.activeElement;
+        const had = active && slot.contains(active) ? active.dataset.handle || "" : null;
+        slot.replaceChildren(...friendsBox());
+        const list = slot.querySelector(".lt-flist");
+        if (list) list.scrollTop = top;
+        if (had !== null) {
+            const again = [...slot.querySelectorAll(".lt-add")].find((b) => b.dataset.handle === had);
+            (again || panel).focus();
+        }
+    }
+
+    function friendsBox() {
+        if (!mash || !Array.isArray(mash.online)) return [];
+        const box = el("div", "lt-friends");
+        box.append(el("div", "mh", "Friends online"));
+        if (!mash.online.length) {
+            if (mash.loaded) box.append(el("p", "lt-line", "None of your friends are online"));
+            return [box];
+        }
+        const list = el("div", "lt-flist");
+        list.setAttribute("role", "list");
+        list.setAttribute("aria-label", "Friends online");
+        const busy = mash.invited.length > 0;
+        for (const f of mash.online) {
+            const row = el("div", "lt-frow");
+            row.setAttribute("role", "listitem");
+            const pic = el("span", "lt-pic " + colour(f.handle), initial(f.name));
+            pic.setAttribute("aria-hidden", "true");
+            const tx = el("span", "lt-ftx");
+            tx.append(el("span", "lt-fn", f.name), el("span", "lt-fh", "@" + f.handle));
+            row.append(pic, tx);
+            if (mash.invited.includes(f.handle)) {
+                row.append(el("span", "lt-invited", "Invited"));
+            } else {
+                const add = el("button", "lt-add");
+                add.type = "button";
+                add.innerHTML = PLUS;
+                add.dataset.handle = f.handle;
+                add.title = "Invite " + f.name;
+                add.setAttribute("aria-label", "Invite " + f.name);
+                if (busy) add.setAttribute("aria-disabled", "true");
+                add.addEventListener("click", () => { if (!busy) sendAccount({ do: "mashInvite", handle: f.handle }); });
+                row.append(add);
+            }
+            list.append(row);
+        }
+        box.append(list);
+        return [box];
+    }
+
+    // An invite that came: a small card at the top, over the player but clear of its controls, with Join and Not now.
+    function drawCard() {
+        const invite = mash && Array.isArray(mash.invites) ? mash.invites.find((i) => !answered.has(i.id)) || null : null;
+        if (!invite) {
+            card?.remove();
+            card = null;
+            cardFor = null;
+            return;
+        }
+        if (cardFor === invite.id && card && card.isConnected) return;
+        card?.remove();
+        cardFor = invite.id;
+        const text = invite.name + " invites you to a Mash";
+        card = el("div", "mashcard");
+        card.setAttribute("role", "group");
+        card.setAttribute("aria-label", text);
+        const pic = el("span", "lt-pic " + colour(invite.handle), initial(invite.name));
+        pic.setAttribute("aria-hidden", "true");
+        const id = invite.id;
+        const gone = () => { card?.remove(); card = null; };
+        const join = btn("Join", "primary", () => {
+            answered.add(id);
+            sendAccount({ do: "mashJoin", id });
+            gone();
+            if (!covered()) open();
+        });
+        const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
+        // Who invites matters most: without room for the whole line, the rest of it goes from view (it stays in the label
+        // and on hover), and only then is the name cut. Both buttons stay whole.
+        const line = el("span", "mc-t");
+        line.title = text;
+        line.append(el("span", "mc-n", invite.name), el("span", "mc-r", "\u00a0invites you to a Mash"));
+        card.append(pic, line, join, later);
+        const message = document.querySelector("body > #toast");
+        if (message) message.before(card); else document.body.append(card);
+        fitCard();
+        said.textContent = "";
+        setTimeout(() => { said.textContent = text; }, 50);
+    }
+
+    function fitCard() {
+        const line = card && card.querySelector(".mc-t");
+        if (!line) return;
+        card.classList.remove("short");
+        const name = line.querySelector(".mc-n");
+        // The name shrinks before the line overflows, so a cut name also means no room.
+        if (line.scrollWidth > line.clientWidth || name.scrollWidth > name.clientWidth) card.classList.add("short");
+    }
+
     function songRow(m) {
         const row = el("div", "uprow");
         const cur = m && m.state.curSong();
@@ -173,7 +342,7 @@
             case "waiting": {
                 // Over the internet the code comes once Banana's server gave the room.
                 if (!status.code) {
-                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
+                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), ...friendsPart(), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
                     break;
                 }
                 parts.push(el("div", "mh", "Your code"), el("div", "lt-code" + (status.code.length > 7 ? " long" : ""), status.code));
@@ -185,30 +354,32 @@
                         setTimeout(() => { copy.textContent = "Copy"; }, 1500);
                     } catch { /* the code stays on screen to read out */ }
                 });
-                parts.push(foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
+                parts.push(...friendsPart(), foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
             case "joining":
-                parts.push(el("div", "mh", "Listen together"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
+                parts.push(el("div", "mh", "Mash"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
                 break;
             case "together": {
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
                 else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
-                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
+                // The guest hears the same when the host plays nothing and when the host's song can't be shared.
+                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", host ? "This song can't be shared yet" : "The host has no song to share right now"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
             default: {
-                parts.push(el("div", "mh", "Listen together"));
+                parts.push(el("div", "mh", "Mash"));
+                parts.push(el("p", "lt-line lt-what", "Listen to the same songs with a friend"));
                 if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
                 // Over the internet when this build can, through Banana's server; this network stays one click away.
                 if (status.internet) {
-                    parts.push(btn("Start a session", "primary wide", () => send({ do: "host", over: "internet" })),
+                    parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })),
                         btn("On this network only", "ghost wide", () => send({ do: "host" })));
-                } else parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })));
-                parts.push(el("div", "lt-or"), joinForm());
+                } else parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host" })));
+                parts.push(...friendsPart(), el("div", "lt-or"), joinForm());
             }
         }
         return parts;
@@ -224,6 +395,7 @@
         if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
         if (name && status.why === "slowDown") return name + " asked Banana to slow down. Banana tries again later";
         if (name && status.why === "failed") return "Couldn't load this song";
+        if (status.why === "noRecording") return "Couldn't find this version on your services";
         return "You don't have this song";
     }
 
@@ -231,7 +403,9 @@
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
-        status.state === "together" ? m && m.state.curSong()?.id : null]);
+        status.state === "together" ? m && m.state.curSong()?.id : null,
+        // Whether friends show at all; what they show is drawn by drawFriends alone.
+        !!mash]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -276,6 +450,7 @@
     async function open() {
         if (!panel) return;
         if (!heard) send({ do: "status" });
+        sendAccount({ do: "mashPopup", on: true });
         panel.hidden = false;
         button.setAttribute("aria-expanded", "true");
         await draw(true);
@@ -286,6 +461,7 @@
         const inside = panel.contains(document.activeElement);
         panel.hidden = true;
         drawn = "";
+        sendAccount({ do: "mashPopup", on: false });
         button.setAttribute("aria-expanded", "false");
         if (refocus || inside) button.focus();
     }
@@ -318,7 +494,7 @@
     // The button names the state too, so it is clear with the panel closed.
     function label() {
         const state = who();
-        const name = state ? "Listen together, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Listen together";
+        const name = state ? "Mash, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Mash";
         if (button) {
             button.title = name;
             button.setAttribute("aria-label", name);
@@ -356,8 +532,8 @@
             button = el("button", "ctl tg");
             button.id = "ltBtn";
             button.type = "button";
-            button.title = "Listen together";
-            button.setAttribute("aria-label", "Listen together");
+            button.title = "Mash";
+            button.setAttribute("aria-label", "Mash");
             button.setAttribute("aria-haspopup", "dialog");
             button.setAttribute("aria-expanded", "false");
             button.setAttribute("aria-controls", "ltPanel");
@@ -378,7 +554,7 @@
         panel.hidden = true;
         panel.tabIndex = -1;
         panel.setAttribute("role", "dialog");
-        panel.setAttribute("aria-label", "Listen together");
+        panel.setAttribute("aria-label", "Mash");
         said = el("div", "sr");
         said.setAttribute("aria-live", "polite");
         // Before Banana's message, which stands above the open panel in a small window: it can only be placed by something
@@ -395,7 +571,17 @@
         document.addEventListener("pointerdown", (event) => {
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
-        addEventListener("resize", () => load().then(place).catch(() => {}));
+        addEventListener("resize", () => { fitCard(); load().then(place).catch(() => {}); });
+        document.addEventListener("banana-mash", (event) => {
+            mash = event.detail && typeof event.detail === "object" ? event.detail : null;
+            drawCard();
+            draw(false);
+            drawFriends();
+        });
+        // The list of friends is read only while the pop-up shows in a window that shows.
+        document.addEventListener("visibilitychange", () => { if (isOpen()) sendAccount({ do: "mashPopup", on: document.visibilityState !== "hidden" }); });
+        // "Start a Mash" in the Friends panel: the pop-up shows the code and who is invited.
+        document.addEventListener("banana-mash-show", () => { if (!covered() && !isOpen()) open(); });
         // The mini player has no room for the panel, so the panel goes when it comes.
         new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
             .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });

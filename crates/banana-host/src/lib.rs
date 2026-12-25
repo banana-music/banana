@@ -30,6 +30,7 @@ mod addons;
 mod apple;
 mod artist_look;
 mod demo_library;
+mod isrc;
 mod listen;
 mod listener;
 mod local;
@@ -54,6 +55,7 @@ pub use apple::{
     APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
     AppleRequest,
 };
+pub use isrc::{MAX_ISRCS, is_isrc};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -171,6 +173,8 @@ pub struct Router {
     updates: update::Updates,
     /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
     listens: Vec<Option<listen::Listen>>,
+    /// The ISRCs of songs a service named, for Listen together.
+    isrcs: isrc::Isrcs,
 }
 
 impl std::fmt::Debug for Router {
@@ -299,6 +303,7 @@ impl Router {
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
             listens: Vec::new(),
+            isrcs: isrc::Isrcs::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -1313,8 +1318,10 @@ impl Router {
                 }
                 return Vec::new();
             }
-            Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
-                self.addons.requests.push(AddonRequest::OpenSignIn { id });
+            Inbound::OpenAddonSignIn { id, auto } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::OpenSignIn { id, auto });
                 return Vec::new();
             }
             Inbound::CheckAddonUpdates if self.addons.enabled => {
@@ -1513,6 +1520,12 @@ impl Router {
             outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
+    }
+
+    /// While `on`, two songs of different services never blend: during Listen together each listener hears one service at a
+    /// time. Songs of one service keep their crossfade.
+    pub fn one_service_at_a_time(&mut self, on: bool) {
+        self.stream_fade.set_one_service(on);
     }
 
     /// Moves the fades between songs on to `now_ms`, and starts a blend into the next song when its time has come. The shell

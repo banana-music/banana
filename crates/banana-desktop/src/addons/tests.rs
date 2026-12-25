@@ -109,6 +109,8 @@ struct Spy {
     hellos: Mutex<Vec<Value>>,
     /// The `action` of every `account` request, in the order the add-on read them.
     account_actions: Mutex<Vec<String>>,
+    /// Every message about playback, as a listening add-on read it.
+    heard: Mutex<Vec<Value>>,
     /// Set to have add-ons ignore `shutdown`, so only force ends them.
     stubborn: AtomicBool,
     /// Set to have Windows refuse to remove a sandbox.
@@ -196,6 +198,12 @@ impl Launcher for FakeLauncher {
                 }
                 if message["type"] == "hello" {
                     spy.hellos.lock().unwrap().push(message.clone());
+                }
+                if message["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("listen"))
+                {
+                    spy.heard.lock().unwrap().push(message.clone());
                 }
                 if message["type"] == "account" {
                     let action = message["action"].as_str().unwrap_or_default();
@@ -461,6 +469,7 @@ fn without_add_ons_nothing_is_written_or_started_and_settings_gets_the_official_
         [
             ("soundcloud-web", AddonState::Available, true),
             ("spotify-librespot", AddonState::Available, true),
+            ("lastfm", AddonState::Available, true),
         ]
     );
     assert_eq!(harness.store.saved(), None);
@@ -965,9 +974,9 @@ fn deleting_an_add_on_folder_stops_it_and_removes_its_sandbox_even_when_it_was_o
         std::fs::remove_dir_all(harness.folder(id)).unwrap();
     }
     let out = harness.request(AddonRequest::Refresh);
-    // Nothing is installed any more, so only the two official cards are left.
+    // Nothing is installed any more, so only the official cards are left.
     let left: Vec<_> = list(&out).unwrap().iter().map(|view| view.state).collect();
-    assert_eq!(left, [AddonState::Available, AddonState::Available]);
+    assert_eq!(left, [AddonState::Available; 3]);
     // Each sandbox goes once its own process has ended, in either order.
     harness.settled();
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 0);
@@ -1359,7 +1368,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -1723,6 +1732,7 @@ fn open_link(harness: &mut Harness) -> Option<String> {
         harness
             .request(AddonRequest::OpenSignIn {
                 id: "soundcloud-web".into(),
+                auto: false,
             })
             .is_empty()
     );
@@ -3601,4 +3611,216 @@ fn turning_a_crashed_add_on_off_cancels_its_restart() {
     harness.switch("crasher", false);
     harness.addons.tick(harness.now + RESTART_PAUSES[0]);
     assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
+
+/// A connected add-on with `listen`, whose service refuses the sign-in once the first play has ended.
+fn listener(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["account", "listen"]})]
+        }
+        Some("account") => {
+            vec![
+                json!({"type": "account", "id": message["id"], "signedIn": true, "display": "nate"}),
+            ]
+        }
+        Some("listenEnd") => vec![json!({"type": "signedOut"})],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_signed_and_connected_add_on_hears_what_plays() {
+    use banana_host::{ListenEvent, ListenSong};
+
+    let start = |id| ListenEvent::Start {
+        id,
+        song: ListenSong {
+            identity: TrackIdentity::Catalog(
+                banana_core::ids::CatalogId::new("1440857781").unwrap(),
+            ),
+            artist: "Artist".into(),
+            title: "Title".into(),
+            album: None,
+            duration_ms: Some(200_000),
+        },
+        position_ms: 0,
+        ago_ms: 0,
+        now_playing: false,
+    };
+    let signed_in = |out: &[Outbound]| {
+        account_of(out, "lastfm").is_some_and(|account| account.state == AccountState::SignedIn)
+    };
+    for signed in [false, true] {
+        let tag = if signed {
+            "listen-signed"
+        } else {
+            "listen-copied"
+        };
+        let mut harness = Harness::new(tag, &[("lastfm", "lastfm", listener)]);
+        std::fs::write(
+            harness.folder("lastfm").join(MANIFEST_FILE),
+            serde_json::to_vec(&json!({
+                "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
+                "disclaimer": "Sends what you play to Last.fm.",
+                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        harness.addons.start(harness.now);
+        if signed {
+            harness.record_release("lastfm");
+        }
+        harness.switch("lastfm", true);
+        harness.until(signed_in);
+
+        harness.addons.listen(&start(1));
+        if !signed {
+            // A folder copied in by hand is told nothing. A test build may let it listen, which the next play shows.
+            harness.addons = harness.addons.trusting_test_copies(true);
+        }
+        harness.addons.listen(&start(2));
+        harness.addons.listen(&ListenEvent::Pause {
+            id: 2,
+            position_ms: 9,
+        });
+        // Not the play it heard the start of.
+        harness.addons.listen(&ListenEvent::Resume {
+            id: 7,
+            position_ms: 9,
+        });
+        harness.addons.listen(&ListenEvent::End {
+            id: 2,
+            position_ms: 10,
+        });
+        let out = harness.until(|out| {
+            account_of(out, "lastfm")
+                .is_some_and(|account| account.state == AccountState::SignedOut)
+        });
+        assert_eq!(
+            account_of(&out, "lastfm").unwrap().problem,
+            Some("reconnect")
+        );
+
+        let heard: Vec<_> = harness
+            .spy
+            .heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                (
+                    message["type"].as_str().unwrap().to_owned(),
+                    message["id"].clone(),
+                )
+            })
+            .collect();
+        let mut expected = vec![
+            ("listenStart".to_owned(), json!(2)),
+            ("listenPause".to_owned(), json!(2)),
+            ("listenEnd".to_owned(), json!(2)),
+        ];
+        if signed {
+            expected.insert(0, ("listenStart".to_owned(), json!(1)));
+        }
+        assert_eq!(heard, expected, "signed={signed}");
+    }
+}
+
+const LASTFM_AUTH: &str = "https://www.last.fm/api/auth?api_key=made-up&token=Ab3-dE6_gH9";
+const LOOKALIKE_AUTH: &str = "https://www.last.fm.example.test/api/auth?token=Ab3-dE6_gH9";
+
+/// A Last.fm add-on whose sign-in waits at `url` until it is cancelled.
+fn lastfm_sign_in(message: &Value, url: &str) -> Vec<Value> {
+    let id = message["id"].as_u64().unwrap_or_default();
+    let action = message["action"].as_str().unwrap_or_default();
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["account", "listen"]})]
+        }
+        Some("account") if action == "signIn" || (action == "status" && id > 1) => {
+            vec![json!({"type": "account", "id": id, "signedIn": false, "authUrl": url})]
+        }
+        Some("account") => vec![json!({"type": "account", "id": id, "signedIn": false})],
+        _ => Vec::new(),
+    }
+}
+
+fn lastfm_waits(message: &Value) -> Vec<Value> {
+    lastfm_sign_in(message, LASTFM_AUTH)
+}
+
+fn lastfm_lookalike(message: &Value) -> Vec<Value> {
+    lastfm_sign_in(message, LOOKALIKE_AUTH)
+}
+
+#[test]
+fn only_the_signed_last_fm_add_on_opens_last_fm_s_own_page_without_a_click() {
+    let account =
+        |state| move |out: &[Outbound]| account_of(out, "lastfm").is_some_and(|a| a.state == state);
+    for (tag, behavior, signed, opens) in [
+        ("lastfm-auto", lastfm_waits as Behavior, true, true),
+        ("lastfm-copied", lastfm_waits, false, false),
+        ("lastfm-lookalike", lastfm_lookalike, true, false),
+    ] {
+        let mut harness = Harness::new(tag, &[("lastfm", "lastfm", behavior)]);
+        std::fs::write(
+            harness.folder("lastfm").join(MANIFEST_FILE),
+            serde_json::to_vec(&json!({
+                "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
+                "disclaimer": "Sends what you play to Last.fm.",
+                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        harness.addons.start(harness.now);
+        if signed {
+            harness.record_release("lastfm");
+        }
+        harness.switch("lastfm", true);
+        harness.until(account(AccountState::SignedOut));
+        harness.request(AddonRequest::Account {
+            id: "lastfm".into(),
+            sign_in: true,
+        });
+        let out = harness.until(account(AccountState::SigningIn));
+        let url = account_of(&out, "lastfm").unwrap().url.clone().unwrap();
+        harness.request(AddonRequest::OpenSignIn {
+            id: "lastfm".into(),
+            auto: true,
+        });
+        assert_eq!(
+            harness.addons.take_sign_in_link(),
+            opens.then(|| url.clone()),
+            "{tag}"
+        );
+        // A click on Open link opens it in every case.
+        harness.request(AddonRequest::OpenSignIn {
+            id: "lastfm".into(),
+            auto: false,
+        });
+        assert_eq!(harness.addons.take_sign_in_link(), Some(url), "{tag}");
+    }
+}
+
+#[test]
+fn last_fm_s_sign_in_page_is_its_own_host_and_path_only() {
+    assert!(is_lastfm_sign_in(LASTFM_AUTH));
+    assert!(is_lastfm_sign_in("https://WWW.LAST.FM/api/auth"));
+    for url in [
+        LOOKALIKE_AUTH,
+        "http://www.last.fm/api/auth?token=x",
+        "https://last.fm/api/auth?token=x",
+        "https://www.last.fm:8443/api/auth?token=x",
+        "https://user@www.last.fm/api/auth?token=x",
+        "https://www.last.fm@example.test/api/auth?token=x",
+        "https://example.test/www.last.fm/api/auth",
+        "https://www.last.fm/api/authorize?token=x",
+        "https://www.last.fm/api/auth/../../settings",
+        "https://www.last.fm/settings?next=/api/auth",
+    ] {
+        assert!(!is_lastfm_sign_in(url), "{url}");
+    }
 }

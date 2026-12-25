@@ -877,6 +877,9 @@ impl HelperLink for Link {
                 })
                 .collect();
             answer(id, a.refs_status, json!({"data": items}))
+        } else if let Some(ParamValue::Text(code)) = params.get("filter[isrc]") {
+            a.isrc_sent.push(code.clone());
+            answer(id, None, json!({"data": a.isrc_songs}))
         } else if let Some(ParamValue::Text(gone)) = params.get("filter[equivalents]") {
             a.equivalents_sent.push(gone.clone());
             answer(id, None, json!({"data": a.equivalents}))
