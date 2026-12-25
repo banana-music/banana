@@ -20,7 +20,8 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {lookForThemes} from './themes.js';
-import {installTheme, openGallery, removeTheme} from './themeGallery.js';
+import {clearArtCache} from './artCache.js';
+import {installTheme, openGallery, removeTheme, toggleGallery} from './themeGallery.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send, servesLibrary} from './host.js';
 import {homeEditAction, homeEditKeys, initHomeEdit} from './homeEdit.js';
@@ -55,7 +56,7 @@ import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
-import {Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {H, Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {backInMenu, closeMenu, menuReturn, menuStep, openMenu, openSubMenu} from './ui/menu.js';
@@ -257,16 +258,16 @@ document.addEventListener('click', e => {
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
-  case 'themeGallery': openGallery(); break;
+  case 'themeGallery': toggleGallery(); break;
+  case 'retryThemeGallery': openGallery(); break;
   case 'installTheme': installTheme(b.dataset.gid); break;
   case 'removeTheme': removeTheme(b.dataset.gid); break;
-  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
+  // The question names the folder by its path too: when the list changed while it was open, nothing is removed.
+  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16 && H.settings?.folders?.[i] === b.dataset.path) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
-  case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;
+  case 'clearArtCache': clearArtCache(); break;
   case 'scAdd': addLink($('#q').value); break;
   // Sign in is sent only for a click the user made: e.isTrusted is false for any script-made event.
-  case 'appleSignIn': appleSignIn(e.isTrusted); break;
-  case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;

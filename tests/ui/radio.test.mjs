@@ -146,7 +146,7 @@ test('Start radio is on local song menus and hidden for SoundCloud; Apple offers
  assert.equal(cleanMix({ request: 4, tracks: 'x' }), null);
  assert.equal(DEFAULT_SETTINGS.autoplay, false);
  const html = settings.sectionHtml('playback');
- assert.match(html, /id="lbl-autoplay">Autoplay<\/div>/);
+ assert.match(html, /id="lbl-autoplay">Autoplay<\/span>/);
  assert.match(html, /data-set="autoplay" aria-checked="false"/);
 });
 
@@ -728,7 +728,8 @@ test('the Apple mix leaves a blocked artist out, and Settings lists the choice w
 
  const html = settings.sectionHtml('playback');
  assert.match(html, /data-set="blockFor"/);
- assert.match(html, /Nope<\/div><div class="ld">Artist .* until you undo it/);
+ assert.match(html, /Nope<\/span><\/span><span class="ksm">Artist .* until you undo it/);
+ assert.match(html, /data-act="unblock" data-index="0"[^>]* aria-label="Recommend again"/);
  assert.equal(blockList().length, 1);
  assert.equal(unblock(blockList()[0].id), true);
  assert.equal(blockList().length, 0);

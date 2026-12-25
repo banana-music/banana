@@ -58,7 +58,7 @@ The packaged copy of `electron.exe` is then renamed to `BananaMusicPlayer.exe` a
 
 Volume and mute from the Windows Volume mixer are saved per program path, so they start at 100 % once after an update from a version that still had `electron.exe`.
 
-Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before each start of the helper (`crates/banana-apple/src/integrity.rs`). If a file is missing, changed or added, the helper doesn't start and the Apple Music card says that it couldn't finish starting up. Installing Banana again repairs it.
+Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before each start of the helper (`crates/banana-apple/src/integrity.rs`). If a file is missing, changed or added, the helper doesn't start and the Apple Music row in Settings > Accounts says that it couldn't finish starting up. Installing Banana again repairs it.
 
 A release build made without `package.ps1` has no list and refuses a helper placed next to it. Debug builds with `apple-dev` use the development copy and skip this check.
 

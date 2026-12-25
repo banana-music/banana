@@ -142,13 +142,14 @@ test('with the service songs off, they show for this run only and local songs go
  store.settings.keepRecent = true;
  assert.equal(saved().recentSongs[1].spotify, spotifyId(4), 'a later Yes saves what played in this run');
  const settings = sectionHtml('playback');
- assert.match(settings, /<h3>Recently played<\/h3>/);
+ assert.match(settings, /id="lbl-keepRecent">Remember recently played<\/span>/);
  assert.match(settings, /data-set="keepRecent" aria-checked="true"/);
- assert.match(settings, /data-act="clearRecent" aria-labelledby="lbl-clearRecent">Clear<\/button>/);
+ // Clear asks once before it clears.
+ assert.match(settings, /aria-label="Clear recently played" data-tip data-ask="clearRecent\|\{\}">/);
  const undo = clearRecent();
  assert.deepEqual([store.recent, saved().recentSongs, saved().recent], [[], [], []]);
  assert.doesNotMatch(viewHome(), /Jump back in/);
- assert.match(sectionHtml('playback'), /data-act="clearRecent" aria-labelledby="lbl-clearRecent" disabled>/, 'nothing left to clear');
+ assert.match(sectionHtml('playback'), /aria-label="Clear recently played" data-tip disabled data-ask="clearRecent\|\{\}">/, 'nothing left to clear');
  played(localId(3));
  undo();
  assert.deepEqual(store.recent, [localId(3), localId(2), sp, localId(1)]);

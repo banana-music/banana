@@ -1,9 +1,10 @@
 import {hasOp, send} from './host.js';
 import {GALLERY} from './installedThemes.js';
 import {store} from './state.js';
-import {$, esc} from './ui/dom.js';
+import {$} from './ui/dom.js';
 import {cleanGallery, galleryGroup} from './logic/themeGallery.js';
 import {refreshSettings, setSetting} from './views/settings.js';
+import {btnHtml} from './views/settingsKit.js';
 
 /* ---------- The theme gallery, under Settings > Appearance ----------
    The host downloads the list and writes the files. The page asks, and draws what comes back. Nothing is asked for before
@@ -13,10 +14,24 @@ let gallery = null;
 let busy = null;
 
 const redraw = () => { if ($('#settings').open) refreshSettings(); };
-export const galleryHtml = (on = GALLERY) => on && hasOp('requestThemeGallery') ? galleryGroup(gallery, busy, esc) : '';
+let shown = false;
+const offered = on => on && hasOp('requestThemeGallery');
+/* The button in the Color theme row, and the themes that open right under that row. */
+export const galleryButton = (on = GALLERY) => offered(on) ? btnHtml('themeGallery', 'Browse more color themes', 'store', {kind: 'bare', state: shown && gallery?.status === 'loading' ? 'working' : '', keep: true, attrs: ' aria-expanded="' + shown + '"'}) : '';
+export const galleryHtml = (on = GALLERY) => offered(on) && shown && gallery ? galleryGroup(gallery, busy) : '';
+
+/* Opens the list, and asks for it again each time; closes it when it's open. */
+export function toggleGallery() {
+ if (gallery?.status === 'loading') return false;
+ if (!shown) return openGallery();
+ shown = false;
+ redraw();
+ return true;
+}
 
 export function openGallery() {
  if (gallery?.status === 'loading' || !hasOp('requestThemeGallery')) return false;
+ shown = true;
  gallery = {status: 'loading', themes: gallery?.themes || [], answered: null};
  send('requestThemeGallery');
  redraw();
