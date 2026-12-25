@@ -8,7 +8,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
-import {onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -1184,7 +1184,9 @@ export function spotifyBrowseRound() {
  return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
 }
 export function dropPages(source, keep = 0) {
- const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
+ // The playlist a Play is still reading stays, or the Play would end with the songs that came so far.
+ const playing = keep ? RUN.run?.ref : null;
+ const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source && !(playing && e.ref === playing)).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
