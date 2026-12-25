@@ -1023,7 +1023,8 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`, `problem` as in
+    /// `providerArtist`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
@@ -1035,6 +1036,8 @@ pub enum Outbound {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and

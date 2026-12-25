@@ -4347,6 +4347,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         next: next.map(str::to_owned),
         partial: false,
         failed,
+        problem: None,
     };
     assert_eq!(
         serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
@@ -4362,10 +4363,26 @@ fn addons_and_provider_results_have_stable_wire_names() {
             next: None,
             partial: true,
             failed: false,
+            problem: None,
         })
         .unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderArtistTracks {
+            source: "spotify".into(),
+            query_id: 6,
+            tracks: Vec::new(),
+            dates: Vec::new(),
+            next: None,
+            partial: false,
+            failed: true,
+            problem: Some(crate::BrowseProblem::NotFound),
+        })
+        .unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "spotify", "query_id": 6, "tracks": [], "failed": true, "problem": "notFound"}})
     );
     let library = |next: Option<&str>, problem| Outbound::ProviderLibrary {
         source: "soundcloud".into(),

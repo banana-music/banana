@@ -52,6 +52,8 @@ export function homeArtists() {
  for (const id of [...store.recent, ...(spotifyLikesOn() ? SPL.ids : [])]) {
   const s = song(id);
   if (!s || !addonSong(s) || s.identity?.addon?.source !== 'spotify') continue;
+  // A song kept from an earlier day (logic/recentSongs.js) counts once it plays again, or as a liked song.
+  if (s.playedBefore && !(spotifyLikesOn() && SPL.ids.includes(id))) continue;
   const artist = spotifyCredits(s)[0];
   if (!artist || seen.has(artist.id)) continue;
   seen.add(artist.id);

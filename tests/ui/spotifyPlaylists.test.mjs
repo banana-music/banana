@@ -178,6 +178,111 @@ test('a playlist page comes with its first songs; more are read only after Show 
  setRoute({name: 'search'});
 });
 
+test('a playlist whose place the add-on lost reads from the top again, once, and a failed page says why', () => {
+ start();
+ list(nextRequest, [playlist(2, {trackCount: 200})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(2);
+ const page = (from, extra = {}) => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(from + i)), failed: false, ...extra}});
+ const failed = problem => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem}});
+ setRoute({name: 'spotifyPlaylist', id: id22(2)});
+ viewSpotifyPlaylist(id22(2));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(2), trackCount: 200}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ env.take();
+ requestProviderArtistTracks('spotify', ref);
+ page(1, {next: 'p2'});
+ viewSpotifyPlaylist(id22(2));
+ page(51, {next: 'p3'});
+ assert.match(viewSpotifyPlaylist(id22(2)), /Showing 100 of 200 songs\./);
+ env.take();
+ // The add-on forgot the place of page 3: the list is read from its first page, the two that are here are passed over, and
+ // page 3 comes without a click.
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'p3'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ page(51, {next: 'q3'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q3'}]);
+ page(101, {next: 'q4'});
+ let html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Showing 150 of 200 songs\./);
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(2)).ids.length, 150, 'each song once');
+ // Each failure says why: a slow-down and a sign-out have their own line.
+ requestProviderArtistTracks('spotify', ref);
+ failed('rateLimited');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Spotify is busy\. Wait a minute, then try again\./);
+ assert.match(html, /data-act="spotifyPlaylistSongs"/, 'with Retry');
+ requestProviderArtistTracks('spotify', ref);
+ failed('signedOut');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Connect a Spotify Premium account in Settings/);
+ assert.doesNotMatch(html, /data-act="spotifyPlaylistSongs"/);
+ // A place lost again during that read from the top is not read again on its own.
+ requestProviderArtistTracks('spotify', ref);
+ env.take();
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'from the top');
+ page(1, {next: 'r2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'r2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [], 'not again');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Couldn&#39;t load more songs\./);
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(2)).ids.length, 150, 'the songs that came stay');
+ setRoute({name: 'home'});
+});
+
+test('Retry after a failed read from the top asks again, and a place lost twice starts the list again on the next click', () => {
+ start();
+ list(nextRequest, [playlist(4, {trackCount: 200})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(4);
+ const page = (from, extra = {}) => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(from + i)), failed: false, ...extra}});
+ const failed = problem => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem}});
+ setRoute({name: 'spotifyPlaylist', id: id22(4)});
+ viewSpotifyPlaylist(id22(4));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(4), trackCount: 200}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ requestProviderArtistTracks('spotify', ref);
+ page(1, {next: 'p2'});
+ viewSpotifyPlaylist(id22(4));
+ page(51, {next: 'p3'});
+ env.take();
+ // Lost, and the first page of the read from the top fails: Retry asks for that first page again.
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'p3'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ failed('rateLimited');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Spotify is busy/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'Retry asks again');
+ // After that click a lost place starts the list once more on its own; lost again in the same read, the list says so,
+ // and the next click starts it again from the top.
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [], 'nothing on its own');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Couldn&#39;t load more songs/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'from the top again');
+ page(1, {next: 's2'});
+ page(51, {next: 's3'});
+ page(101);
+ const html = viewSpotifyPlaylist(id22(4));
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(4)).ids.length, 150);
+ assert.doesNotMatch(html, /Couldn&#39;t load more songs/);
+ setRoute({name: 'home'});
+});
+
 test('once the last page is in, a playlist counts the songs that came, not the episodes and songs that can\'t play here', () => {
  start();
  list(nextRequest, [playlist(3, {trackCount: 120})]);

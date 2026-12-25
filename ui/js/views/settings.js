@@ -6,6 +6,7 @@ import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -235,6 +236,16 @@ function blockHtml() {
   })
  ]);
 }
+/* Recently played from every source (logic/recentSongs.js): the same choice as the question on Home, and Clear. Only while
+   it is switched on. Songs on this PC are kept either way, as before. */
+function recentHtml() {
+ if (!RECENT_SONGS.on) return '';
+ const none = !store.recent.length;
+ return group('Recently played', [
+  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in. Kept on this PC only.'),
+  row('clearRecent', 'Clear recently played', '', '<button class="btn ghost" data-act="clearRecent" aria-labelledby="lbl-clearRecent"' + (none ? ' disabled' : '') + '>Clear</button>')
+ ]);
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
@@ -246,7 +257,7 @@ export function sectionHtml(id) {
    sw('autoplay', 'Autoplay', 'Adds similar songs when Up next runs out.'),
    sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
-  ]) + blockHtml() + group('Volume', [
+  ]) + blockHtml() + recentHtml() + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Remembers only songs from your folders.')
   ]) + group('Lyrics', [
