@@ -1,4 +1,4 @@
-//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png`.
+//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp`.
 //!
 //! Three rules keep it small and safe:
 //!
@@ -12,6 +12,7 @@
 //!   that owns the window, and a read is capped at [`MAX_ART_BYTES`].
 
 use crate::config::{UiHeaders, serve_ui_asset};
+use banana_api::soundcloud::ArtworkKind;
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -70,11 +71,23 @@ fn nibble(byte: u8) -> Option<u8> {
     }
 }
 
-/// The two image types the route serves.
+/// The image types the route serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtKind {
     Jpeg,
     Png,
+    /// Only the wide picture of a Spotify artist page, held in memory.
+    Webp,
+}
+
+impl From<ArtworkKind> for ArtKind {
+    fn from(kind: ArtworkKind) -> Self {
+        match kind {
+            ArtworkKind::Jpeg => Self::Jpeg,
+            ArtworkKind::Png => Self::Png,
+            ArtworkKind::Webp => Self::Webp,
+        }
+    }
 }
 
 impl ArtKind {
@@ -82,6 +95,7 @@ impl ArtKind {
         match self {
             Self::Jpeg => "image/jpeg",
             Self::Png => "image/png",
+            Self::Webp => "image/webp",
         }
     }
 
@@ -89,6 +103,7 @@ impl ArtKind {
         match self {
             Self::Jpeg => "jpg",
             Self::Png => "png",
+            Self::Webp => "webp",
         }
     }
 
@@ -96,6 +111,7 @@ impl ArtKind {
         match self {
             Self::Jpeg => JPEG_HEADERS,
             Self::Png => PNG_HEADERS,
+            Self::Webp => WEBP_HEADERS,
         }
     }
 }
@@ -107,6 +123,11 @@ const JPEG_HEADERS: UiHeaders = &[
 ];
 const PNG_HEADERS: UiHeaders = &[
     ("Content-Type", "image/png"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Cache-Control", "private, max-age=31536000, immutable"),
+];
+const WEBP_HEADERS: UiHeaders = &[
+    ("Content-Type", "image/webp"),
     ("X-Content-Type-Options", "nosniff"),
     ("Cache-Control", "private, max-age=31536000, immutable"),
 ];
@@ -691,16 +712,18 @@ fn route_path(key: &ArtKey, kind: ArtKind) -> String {
     format!("/art/{}.{}", key.to_hex(), kind.extension())
 }
 
-/// Reads a page path (`/art/<32 lowercase hex>.jpg|png`) back into its key, or `None` for anything else.
+/// Reads a page path (`/art/<32 lowercase hex>.jpg|png|webp`) back into its key, or `None` for anything else.
 pub fn parse_path(path: &str) -> Option<(ArtKey, ArtKind)> {
-    let rest = path.as_bytes().strip_prefix(b"/art/")?;
-    if rest.len() != KEY_HEX_LEN + 4 {
-        return None;
-    }
-    let (hex, extension) = rest.split_at(KEY_HEX_LEN);
+    key_and_kind(path.as_bytes().strip_prefix(b"/art/")?)
+}
+
+/// `<32 lowercase hex>.jpg`, `.png` or `.webp`, byte for byte.
+fn key_and_kind(name: &[u8]) -> Option<(ArtKey, ArtKind)> {
+    let (hex, extension) = name.split_at_checked(KEY_HEX_LEN)?;
     let kind = match extension {
         b".jpg" => ArtKind::Jpeg,
         b".png" => ArtKind::Png,
+        b".webp" => ArtKind::Webp,
         _ => return None,
     };
     Some((ArtKey::from_hex_bytes(hex)?, kind))
@@ -780,23 +803,13 @@ impl ArtSource for ArtMap {
     }
 }
 
-/// Matches `GET banana://localhost/art/<32 lowercase hex>.jpg|.png` and nothing
+/// Matches `GET banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp` and nothing
 /// else: byte-wise, no decoding, no query, no fragment, no path logic.
 pub fn match_art_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
     if method != "GET" {
         return None;
     }
-    let rest = uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?;
-    if rest.len() != KEY_HEX_LEN + 4 {
-        return None;
-    }
-    let (hex, extension) = rest.split_at(KEY_HEX_LEN);
-    let kind = match extension {
-        b".jpg" => ArtKind::Jpeg,
-        b".png" => ArtKind::Png,
-        _ => return None,
-    };
-    Some((ArtKey::from_hex_bytes(hex)?, kind))
+    key_and_kind(uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?)
 }
 
 /// A served image: the exact headers and the file bytes.

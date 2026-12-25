@@ -25,7 +25,7 @@ export function entryOf(v) {
  const song = scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track);
  // Apple moved the song to another id since it was queued: rows that still list the old one show it as this entry.
  const was = knownSongOf(v.movedFrom);
- return {key: e.id, song, was: was && was !== song ? was : null, unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
+ return {key: e.id, song, was: was && was !== song ? was : null, movedFrom: v.movedFrom && typeof v.movedFrom === 'object' ? v.movedFrom : null, unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */

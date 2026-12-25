@@ -158,7 +158,7 @@ function stepThree(v) {
  const saving = v.state === 'savingKey';
  // Saving the key while the file is still being checked would cut the check short.
  const busy = saving || v.state === 'checking';
- let html = '<p>Click the box, <b>paste</b> your key with <b>Ctrl+V</b>, then press <b>Save the key</b>. Soloist <b>keeps it on this PC</b>.</p>' +
+ let html = '<p>Click the box, <b>paste</b> your key with <b>Ctrl+V</b>, then press <b>Save the key</b>.</p>' +
   '<label class="sr" for="solKey">Soloist key</label><input class="solkey" id="solKey" type="password" placeholder="Paste your key here" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="4096"' + (saving ? ' disabled' : '') + '>';
  html += problemHtml(v, 3);
  if (saving) html += '<p role="status">Saving your key...</p>';

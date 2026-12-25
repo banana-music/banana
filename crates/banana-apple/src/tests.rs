@@ -97,8 +97,9 @@ fn is_aliased(text: &str, name: &str) -> bool {
 }
 
 /// Security (S2): outside `src/apple`, banana-desktop declares the module once (`pub mod apple;` in lib.rs), only the
-/// token importer names it as `apple::token`, and the core thread names it once as `apple::wiring::starter(`, the builder
-/// of the Apple side. Only `main.rs` and its test call `core_thread::apple_side`, once each, and no file aliases either
+/// token importer names it as `apple::token`, and the core thread names it twice: once as `apple::wiring::starter(`, the
+/// builder of the Apple side, and once as `apple::artist_look::ArtistLooks::start(`, the artist look service, which needs
+/// no helper and no account. Only `main.rs` and its test call `core_thread::apple_side`, once each, and no file aliases either
 /// name with `as`.
 fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut files = Vec::new();
@@ -112,6 +113,7 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     let mut declared = 0;
     let mut named = 0;
     let mut wired = 0;
+    let mut looks = 0;
     let mut apple_side_callers = 0;
     for file in files
         .iter()
@@ -138,6 +140,12 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
         for (at, _) in text.match_indices("apple::") {
             if file == &core_thread && text[at..].starts_with("apple::wiring::starter(") {
                 wired += 1;
+                continue;
+            }
+            if file == &core_thread
+                && text[at..].starts_with("apple::artist_look::ArtistLooks::start(")
+            {
+                looks += 1;
                 continue;
             }
             assert!(
@@ -170,6 +178,10 @@ fn desktop_reaches_its_apple_module_only_through_the_allowlist(desktop: &Path) {
     assert_eq!(
         wired, 1,
         "only the core thread names apple::wiring::starter, once"
+    );
+    assert_eq!(
+        looks, 1,
+        "only the core thread starts the artist looks, once"
     );
     assert_eq!(
         apple_side_callers, 2,

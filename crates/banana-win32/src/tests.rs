@@ -6,12 +6,20 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use banana_os::InstanceOutcome;
-use tao::event_loop::EventLoopBuilder;
-use windows::Win32::UI::WindowsAndMessaging::MSG;
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::platform::windows::EventLoopBuilderExtWindows;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    IsWindow, MSG, PostMessageW, PostThreadMessageW, SendMessageW, WM_CLOSE, WM_QUIT,
+};
 
+use crate::activation::{LOOP_WINDOW_CLASS, loop_windows};
 use crate::{
-    Win32InstanceGuard, activate_message_id, install_activation_hook, is_message, is_message_id,
-    is_message_ref,
+    Win32InstanceGuard, activate_message_id, guard_loop_window, install_activation_hook,
+    is_message, is_message_id, is_message_ref,
 };
 
 /// Serializes guard tests because the named mutexes are process-wide.
@@ -177,4 +185,92 @@ fn activation_hook_installs_on_tao_builder_without_running_event_loop() {
         0,
         "installing the hook must not invoke it"
     );
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_close_posted_to_tao_s_hidden_window_leaves_the_loop_working() {
+    let closes = Rc::new(Cell::new(0_u32));
+    let seen = Rc::clone(&closes);
+    let mut builder = EventLoopBuilder::<()>::with_user_event();
+    builder.with_any_thread(true);
+    install_activation_hook(
+        &mut builder,
+        activate_message_id(),
+        || {},
+        move |_| {
+            seen.set(seen.get() + 1);
+        },
+    );
+    let mut event_loop = builder.build();
+    let helpers = loop_windows();
+    assert_eq!(
+        helpers.len(),
+        1,
+        "tao's hidden window not found as {LOOP_WINDOW_CLASS:?}"
+    );
+    let helper = helpers[0];
+
+    // As .NET's CloseMainWindow or taskkill without /F does. The event after it goes through the same window.
+    // SAFETY: plain message post to a window of this thread; no pointers are passed.
+    unsafe { PostMessageW(Some(helper), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+    event_loop.create_proxy().send_event(()).unwrap();
+
+    // Without the guard the loop would wait forever; this ends it after a while so the test fails instead.
+    // SAFETY: no arguments; it only reads the calling thread's id.
+    let thread = unsafe { GetCurrentThreadId() };
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_err()
+        {
+            // SAFETY: plain thread message with no pointers; the test thread still runs its loop here.
+            let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        }
+    });
+    let mut got_event = false;
+    event_loop.run_return(|event, _, control_flow| {
+        if let Event::UserEvent(()) = event {
+            got_event = true;
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+    let _ = done.send(());
+    watchdog.join().unwrap();
+
+    assert!(got_event, "the event after the close never arrived");
+    // SAFETY: IsWindow only reads the handle and accepts any value.
+    let still_there = unsafe { IsWindow(Some(helper)) }.as_bool();
+    assert!(still_there, "the hidden window was closed");
+    assert_eq!(
+        closes.get(),
+        0,
+        "a close of the hidden window is not a close of Banana"
+    );
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_close_sent_straight_to_tao_s_hidden_window_leaves_it_in_place() {
+    let mut builder = EventLoopBuilder::<()>::with_user_event();
+    builder.with_any_thread(true);
+    let _event_loop = builder.build();
+    let helpers = loop_windows();
+    assert_eq!(
+        helpers.len(),
+        1,
+        "tao's hidden window not found as {LOOP_WINDOW_CLASS:?}"
+    );
+    assert!(
+        guard_loop_window(),
+        "the guard was not put on the hidden window"
+    );
+
+    // As while Windows runs its own loop (a drag or an open menu): the close reaches the window without the hook.
+    // SAFETY: plain message to a window of this thread; no pointers are passed.
+    let _ = unsafe { SendMessageW(helpers[0], WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
+    // SAFETY: IsWindow only reads the handle and accepts any value.
+    let still_there = unsafe { IsWindow(Some(helpers[0])) }.as_bool();
+    assert!(still_there, "the hidden window was closed");
 }

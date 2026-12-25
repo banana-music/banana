@@ -104,7 +104,8 @@ test('rows of a connected account stay out of the document', async () => {
 test('the page and the host agree on every name in the document', async () => {
   const state = await start(null, 'fresh');
   const rust = read('crates/banana-store/src/listener.rs').split('LISTENER_KEYS: &[&str] = &[')[1].split('];')[0];
-  assert.deepEqual(Object.keys(state.listenerDocument(() => true)).sort(), [...rust.matchAll(/"(\w+)"/g)].map(m => m[1]).sort());
+  // recentSongs is written only while recently played from every source is switched on (tests/ui/recentSongs.test.mjs).
+  assert.deepEqual([...Object.keys(state.listenerDocument(() => true)), 'recentSongs'].sort(), [...rust.matchAll(/"(\w+)"/g)].map(m => m[1]).sort());
 });
 
 test('the listener\'s own songs start at zero plays', async () => {

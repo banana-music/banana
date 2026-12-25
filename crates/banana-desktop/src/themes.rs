@@ -46,7 +46,7 @@ use Kind::{Any, Solid};
 /// A test compares the values with that file.
 struct Variable(&'static str, Kind, &'static str, Option<&'static str>);
 
-/// Left out on purpose: the colors of other brands (`--dc-*`, `--lastfm`, `--apple-ink`) and everything that is no color.
+/// Left out on purpose: the colors of other brands (`--dc-*`, `--lastfm`, `--applemusic`, `--apple-ink`) and everything that is no color.
 #[rustfmt::skip]
 const VARIABLES: &[Variable] = &[
     Variable("--bg", Solid, "#0E0D0B", Some("#F7F3EA")),

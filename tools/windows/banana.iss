@@ -78,6 +78,8 @@ const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
   RuntimeKey = 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
   InstalledKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppKey}_is1';
+  // Banana with Listen together writes it at every start, so Windows opens banana-music:// links with it.
+  LinkKey = 'Software\Classes\banana-music';
 
 // An older Banana may not understand what a newer one saved, so it only goes over it when the listener says so. A silent
 // setup can't ask: it changes nothing and ends with exit code 1.
@@ -233,6 +235,20 @@ begin
     RegDeleteValue(HKCU, RunKey, '{#AppName}');
 end;
 
+// Windows would hand banana-music:// links to a program that is gone. A key that another Banana wrote stays, since
+// that one opens them now. Banana writes the command in this form.
+procedure RemoveLinkScheme;
+var
+  Command: String;
+begin
+  if RegQueryStringValue(HKCU, LinkKey + '\shell\open\command', '', Command)
+    and (CompareText(Trim(Command), '"' + ExpandConstant('{app}\{#Program}') + '" "%1"') = 0) then
+  begin
+    if RegDeleteKeyIncludingSubkeys(HKCU, LinkKey) then Log('Removed the banana-music link entry.')
+    else Log('Could not remove the banana-music link entry.');
+  end;
+end;
+
 // An older version's "Open Banana when Windows starts" opens the old file. Banana writes the entry in this form.
 procedure MoveStartupEntry;
 var
@@ -309,4 +325,5 @@ begin
   if CurUninstallStep <> usUninstall then Exit;
   StopInstalledCopy;
   RemoveStartupEntry;
+  RemoveLinkScheme;
 end;
