@@ -160,7 +160,7 @@ You and one other person can hear the same song at the same time. Nothing in thi
 Banana never sends sound. The two Bananas tell each other which song plays, by its title, artist, album and length, whether it plays and where it is, and whether the other side has the song. They don't send file names, your name or an account. These messages are sealed with a key made from the code you share, so only the two Bananas can open them.
 
 - **On this network only:** the two PCs connect directly, so each one sees the other's address on your network. To find a session, the guest's Banana asks the PCs on the network, and the host's Banana answers while it waits. Nothing goes to the Banana website.
-- **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com, which can't read them. The other person doesn't see your IP address. While the session runs, the server knows both IP addresses and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud.
+- **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com, which can't read them. The other person doesn't see your IP address. While the session runs, the server knows both IP addresses and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud. When an HTTP proxy is set in Windows or in `HTTPS_PROXY`, the connection goes through it, and that proxy then sees that Banana contacts bananatunes.com. With another kind of proxy, the connection goes there directly.
 
 A session ends when either side leaves or quits Banana. Banana keeps no record of it.
 
@@ -287,7 +287,7 @@ In a build with an address, Banana asks the server for a short-lived Apple Music
 
 ### Certificate checks
 
-When Banana downloads something itself, such as a cover, online lyrics or an add-on, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for, not what you play or search.
+When Banana downloads something itself, such as a cover, online lyrics or an add-on, or connects to bananatunes.com to [listen together](#listen-together) over the internet, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for, not what you play or search.
 
 ### Links you open
 
