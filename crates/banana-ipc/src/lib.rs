@@ -96,8 +96,6 @@ pub enum OpName {
     WatchLevels,
     /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
     RequestLyrics,
-    /// When the host pauses for the sleep timer, or that it no longer should.
-    SleepAt,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -311,11 +309,6 @@ pub enum Inbound {
     },
     RequestLyrics {
         entry: banana_core::ids::EntryId,
-    },
-    /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
-    /// host keeps the time, because a hidden page's timers can run a minute late.
-    SleepAt {
-        at: Option<u64>,
     },
     AddFolder,
     RemoveFolder {
@@ -553,7 +546,6 @@ impl fmt::Debug for Inbound {
                 .debug_struct("RequestLyrics")
                 .field("entry", entry)
                 .finish(),
-            Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -2363,7 +2355,6 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WatchLevels
                 | RequestLyrics
                 | LyricsSearch
-                | SleepAt
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -2550,14 +2541,6 @@ struct WatchLevelsPayload {
 #[serde(deny_unknown_fields)]
 struct RequestLyricsPayload {
     entry: banana_core::ids::EntryId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SleepAtPayload {
-    // Required, so an empty payload never cancels a running timer.
-    #[serde(deserialize_with = "Option::deserialize")]
-    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -3322,10 +3305,6 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         RequestLyrics => {
             let RequestLyricsPayload { entry } = parse(payload)?;
             Inbound::RequestLyrics { entry }
-        }
-        SleepAt => {
-            let SleepAtPayload { at } = parse(payload)?;
-            Inbound::SleepAt { at }
         }
         AddFolder | Rescan | ClearArtCache | RequestThemes | RequestThemeGallery => {
             match payload {

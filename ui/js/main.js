@@ -22,7 +22,7 @@ import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {lookForThemes} from './themes.js';
 import {installTheme, openGallery, removeTheme} from './themeGallery.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send, servesLibrary} from './host.js';
 import {initHover} from './hover.js';
 import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -40,13 +40,12 @@ import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAc
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountGtaBrand, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
-import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
@@ -256,7 +255,6 @@ document.addEventListener('click', e => {
   case 'closeInfo': closeSongInfo(); break;
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
-  case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;
   // A clicked line moves the song to where it starts, as moved by the song's lyrics timing.
   case 'lyricSeek': if (S.cur) { A.seek(lyricSeekMs(+b.dataset.ms)); followLyrics(); } break;
@@ -591,7 +589,8 @@ mountSonicBrand();
 mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
+// A sleep timer that an earlier version left running is forgotten.
+try { localStorage.removeItem('banana.sleepTimer.v1'); } catch { /* storage blocked */ }
 onPlayerChange();
 if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
@@ -602,7 +601,6 @@ if (live) {
  setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
-setInterval(() => tickSleep(), 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 } finally {
  // The shell stays hidden until now (layout.css), so the first painted frame is the built page.
