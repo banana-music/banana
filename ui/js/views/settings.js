@@ -6,6 +6,7 @@ import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
+import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
@@ -235,6 +236,16 @@ function blockHtml() {
   })
  ]);
 }
+/* Recently played from every source (logic/recentSongs.js): the same choice as the question on Home, and Clear. Only while
+   it is switched on. Songs on this PC are kept either way, as before. */
+function recentHtml() {
+ if (!RECENT_SONGS.on) return '';
+ const none = !store.recent.length;
+ return group('Recently played', [
+  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in. Kept on this PC only.'),
+  row('clearRecent', 'Clear recently played', '', '<button class="btn ghost" data-act="clearRecent" aria-labelledby="lbl-clearRecent"' + (none ? ' disabled' : '') + '>Clear</button>')
+ ]);
+}
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
@@ -246,7 +257,7 @@ export function sectionHtml(id) {
    sw('autoplay', 'Autoplay', 'Adds similar songs when Up next runs out.'),
    sw('crossfade', 'Crossfade', crossfadeText(appleOn())),
    crossfadeLengthRow()
-  ]) + blockHtml() + group('Volume', [
+  ]) + blockHtml() + recentHtml() + group('Volume', [
    normalizationRow(),
    sw('resume', 'Resume where you left off', 'Remembers only songs from your folders.')
   ]) + group('Lyrics', [
@@ -423,7 +434,9 @@ export function refreshSettings() {
  const closeFocused = a?.dataset?.act === 'closeSettings';
  const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
- const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
+ // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened.
+ const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'themeGallery' ? '[aria-label="Theme gallery"]' : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) || (next && $('#settings .sbody ' + next)) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
  // A control that is gone hands focus to the panel, so it never drops out to the page.
  else if (inside) $('#setPanel')?.focus({preventScroll: true});

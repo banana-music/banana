@@ -34,7 +34,7 @@ const page = (tracks, next) => onBridge({op: 'providerArtistTracks', payload: {s
 /* A 132-song playlist whose page holds its first 50, and the listener not on that page (so it asks for nothing itself). */
 function open(total = 132) {
  stopSpotifyRun();
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  settings(true);
@@ -44,7 +44,7 @@ function open(total = 132) {
  viewSpotifyPlaylist(PID);
  onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {id: REF, title: 'Long one', kind: 'playlist', artist: 'nate', permalink: 'https://open.spotify.com/playlist/' + PID, trackCount: total}, tracks: range(1, 50), failed: false}});
  viewSpotifyPlaylist(PID);
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  env.take();
  return ctxs.get('spotifyPlaylist:' + PID);
 }
@@ -104,7 +104,7 @@ test('playing one song starts from it and brings in the rest, the songs before i
  assert.deepEqual(titles(sent('extendList')), range(51, 60).map(t => t.title));
 });
 
-test('reading stops when the listener starts something else, turns the library off, or Spotify asks to wait', () => {
+test('reading stops when the listener starts something else, turns the library off, or the account is signed out', () => {
  let ctx = open();
  A.playList(ctx.ids, 0, ctx.src);
  tick();
@@ -124,10 +124,47 @@ test('reading stops when the listener starts something else, turns the library o
  ctx = open();
  A.playList(ctx.ids, 0, ctx.src);
  tick();
- onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true}});
- tick();
- assert.deepEqual(sent('providerArtistTracks').slice(1), [], 'nor after Spotify refused');
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem: 'signedOut'}});
+ mock.timers.tick(60000);
+ assert.deepEqual(sent('providerArtistTracks').slice(1), [], 'nor after Spotify no longer takes the sign-in');
  assert.equal(RUN.run, null, 'the songs already added keep playing');
+});
+
+test('a page that fails for a passing reason is asked for again three times, later each time, and the Play goes on', () => {
+ let ctx = open();
+ A.playList(ctx.ids, 0, ctx.src);
+ tick();
+ page(range(1, 50), 'p2');
+ tick();
+ assert.deepEqual(sent('providerArtistTracks').slice(-1), [{source: 'spotify', ref: REF, cursor: 'p2'}]);
+ // Spotify asks to wait: nothing for five seconds, then the same page again.
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem: 'rateLimited'}});
+ mock.timers.tick(4000);
+ assert.deepEqual(sent('providerArtistTracks'), []);
+ mock.timers.tick(1000);
+ assert.deepEqual(sent('providerArtistTracks'), [{source: 'spotify', ref: REF, cursor: 'p2'}]);
+ page(range(51, 100), 'p3');
+ assert.deepEqual(titles(sent('extendList')), range(51, 100).map(t => t.title), 'the Play goes on');
+ // Busy three times in a row: asked for again after 5, 15 and 30 seconds, then the run ends.
+ tick();
+ env.take();
+ for (const wait of [5000, 15000, 30000]) {
+  onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true}});
+  mock.timers.tick(wait);
+  assert.deepEqual(sent('providerArtistTracks'), [{source: 'spotify', ref: REF, cursor: 'p3'}], wait + ' ms');
+ }
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true}});
+ mock.timers.tick(60000);
+ assert.deepEqual(sent('providerArtistTracks'), [], 'not a fourth time');
+ assert.equal(RUN.run, null);
+ // The page of the playlist that plays stays while other Spotify pages are opened meanwhile.
+ ctx = open();
+ A.playList(ctx.ids, 0, ctx.src);
+ for (let n = 0; n < 14; n++) globalThis.__addons.requestProviderArtist('spotify', 'spotify:artist:' + String(n).padStart(22, 'Z'));
+ assert.ok(globalThis.__addons.providerCollectionState('spotify', REF), 'still there');
+ tick();
+ assert.deepEqual(sent('providerArtistTracks'), [{source: 'spotify', ref: REF}]);
+ stopSpotifyRun();
 });
 
 test('a filtered list plays what it shows, and nothing more is read without a press', () => {
@@ -138,11 +175,33 @@ test('a filtered list plays what it shows, and nothing more is read without a pr
  assert.equal(RUN.run, null);
 });
 
+test('a playlist filtered or sorted through its table plays what it shows, and reads no more', async () => {
+ const {setListQuery} = await import('../../ui/js/logic/listTools.js');
+ for (const change of [
+  () => setListQuery('spotifyPlaylist:' + PID, 'Song 1'),
+  () => { store.listSort = {...store.listSort, ['spotifyPlaylist:' + PID]: {key: 'title', dir: 'desc'}}; }
+ ]) {
+  open();
+  change();
+  setRoute({name: 'spotifyPlaylist', id: PID});
+  viewSpotifyPlaylist(PID);
+  const ctx = ctxs.get('spotifyPlaylist:' + PID);
+  assert.equal(ctx.all.length, 50);
+  A.playList(ctx.ids, 0, ctx.src);
+  tick();
+  assert.deepEqual(sent('providerArtistTracks'), [], 'nothing of the rest is read');
+  assert.equal(RUN.run, null);
+  setListQuery('spotifyPlaylist:' + PID, '');
+  store.listSort = {};
+  setRoute({name: 'home'});
+ }
+});
+
 test('a playlist longer than the limit says so, and nothing of the longer queue is saved', () => {
  open(5000);
  setRoute({name: 'spotifyPlaylist', id: PID});
  assert.match(viewSpotifyPlaylist(PID), new RegExp('Play and Shuffle use the first ' + MAX_RUN_SONGS.toLocaleString('en-US') + ' songs\\.'));
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  const ctx = ctxs.get('spotifyPlaylist:' + PID);
  const before = JSON.stringify(store.plPlayed);
  A.playList(ctx.ids, 0, ctx.src);
@@ -168,7 +227,7 @@ const likesAsked = () => sent('providerLibrary').filter(p => p.list === 'likes')
 /* Liked songs opened on its Spotify filter, its first page of 30 read, and the listener gone (so it asks nothing itself). */
 function openLikes() {
  stopSpotifyRun();
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  settings(true);
@@ -178,7 +237,7 @@ function openLikes() {
  viewLiked({name: 'liked', filter: 'spotify'});
  likesPage(likes(1, 30), 'l2');
  viewLiked({name: 'liked', filter: 'spotify'});
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  env.take();
  return ctxs.get('liked:spotify');
 }
@@ -225,14 +284,23 @@ test('Shuffle and a click on one liked song bring in the rest as well; another c
  assert.equal(RUN.run, null);
 });
 
-test('liked songs stop reading when Spotify refuses, the list starts over, or the library is turned off', () => {
+test('liked songs stop reading when the account is signed out, the list starts over, or the library is turned off', () => {
  let ctx = openLikes();
  A.playList(ctx.ids, 0, ctx.src);
  tick();
- onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'rateLimited'}});
- tick();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'signedOut'}});
+ mock.timers.tick(60000);
  assert.deepEqual(likesAsked().slice(1), []);
  assert.equal(RUN.run, null, 'the 30 already there keep playing');
+ // A slow-down is waited out, and the same page is asked for again.
+ ctx = openLikes();
+ A.playList(ctx.ids, 0, ctx.src);
+ tick();
+ env.take();
+ onBridge({op: 'providerLibrary', payload: {source: 'spotify', query_id: nextRequest, list: 'likes', failed: true, problem: 'rateLimited'}});
+ mock.timers.tick(5000);
+ assert.equal(likesAsked().length, 1, 'asked again after five seconds');
+ stopSpotifyRun();
  ctx = openLikes();
  A.playList(ctx.ids, 0, ctx.src);
  tick();
@@ -293,7 +361,7 @@ test('a run of an account that signed out does not go on for another account of 
  tick();
  page(range(51, 100), 'p3');
  tick();
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  assert.deepEqual(sent('extendList'), [], 'none of its songs join the list of the account before');
  assert.deepEqual(sent('providerArtistTracks').filter(p => p.cursor === 'p3'), [], 'and nothing more is read without a press');
  assert.equal(RUN.run, null);
@@ -314,7 +382,7 @@ test('hiding and showing the library again ends a run as well', () => {
  assert.ok(requestProviderArtistTracks('spotify', REF));
  page(range(1, 50), 'p2');
  tick();
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  assert.deepEqual(sent('extendList'), []);
  assert.equal(RUN.run, null);
 });

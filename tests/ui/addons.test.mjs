@@ -61,7 +61,7 @@ test('with addons empty, Settings and Search stay unchanged', () => {
 
  selectSource('soundcloud');
  const searchHtml = viewSearch('night drive');
- assert.match(searchHtml, /Banana can't search SoundCloud yet\./);
+ assert.match(searchHtml, /Nothing from SoundCloud\. Install the SoundCloud add-on in Settings to search it\. Try All sources\./);
  selectSource('all');
 });
 

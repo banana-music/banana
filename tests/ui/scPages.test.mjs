@@ -496,18 +496,23 @@ test('an artist with releases but no top songs still asks for the song list, and
  }, {feed: true});
 });
 
-test('an artist whose songs are all held back says so, without controls or a total, and an artist with none keeps the old line', async () => {
+test('an artist whose songs are all held back says so, without controls or a total, and an artist with none keeps the old line', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
  await withArtist({}, ({asked, draw, answer}) => {
   draw();
-  // Empty pages with a next one are read on, three of them, and then the button is offered.
-  for (let page = 1; page <= 4; page++) {
+  // Empty pages with a next one are read on: the first few at once, the others one a second. No button is offered meanwhile.
+  for (let page = 1; page <= 6; page++) {
    assert.equal(asked.length, page);
    answer({tracks: [], next: 'page-' + (page + 1)});
+   const html = draw();
    draw();
+   assert.match(songsOf(html), /Loading songs\.\.\./);
+   assert.doesNotMatch(html, /data-act="scRun"|Show more songs/);
+   if (page < 4) continue;
+   t.mock.timers.tick(999);
+   assert.equal(asked.length, page, 'page ' + (page + 1) + ' waits its second');
+   t.mock.timers.tick(1);
   }
-  assert.equal(asked.length, 4);
-  assert.match(draw(), /Show more songs/);
-  requestProviderArtistTracks('soundcloud', 'https://soundcloud.com/uploader');
   answer({tracks: []});
   const html = draw();
   assert.match(html, /SoundCloud doesn't let these songs play here\./);
@@ -530,6 +535,60 @@ test('an artist whose songs are all held back says so, without controls or a tot
   draw();
   answer({tracks: []});
   assert.match(draw(), /No public tracks or releases found/);
+ }, {feed: true});
+});
+
+test('a long list of held back songs ends at the page limit with the same line, also below an artist\'s releases', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ const artist = {id: 'soundcloud:users:42', name: 'Uploader', permalink: 'https://soundcloud.com/uploader', trackCount: 3000, followersCount: 8041};
+ for (const collections of [[], [scSet(1, 'album', '2023')]]) {
+  await withArtist({artist, collections}, ({asked, draw, answer}) => {
+   draw();
+   for (let page = 1; page <= 40; page++) {
+    assert.equal(asked.length, page);
+    answer({tracks: [], next: 'page-' + (page + 1)});
+    draw();
+    t.mock.timers.tick(1000);
+   }
+   assert.equal(asked.length, 40);
+   const html = draw();
+   assert.equal(html.split('SoundCloud doesn\'t let these songs play here.').length, 2, 'said once');
+   assert.doesNotMatch(html, /data-act="scRun"|Showing the first|Show more songs|3,?000/);
+   assert.equal(/<h2>Songs<\/h2>/.test(html), collections.length > 0);
+  }, {feed: true});
+ }
+});
+
+test('the reading on stops when the page is left and goes on when it is opened again', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ await withArtist({}, ({ref, asked, draw, answer}) => {
+  draw();
+  for (let page = 1; page <= 4; page++) { answer({tracks: [], next: 'page-' + (page + 1)}); draw(); }
+  setRoute({name: 'home'});
+  t.mock.timers.tick(5000);
+  assert.equal(asked.length, 4);
+  setRoute({name: 'scArtist', id: ref});
+  draw();
+  t.mock.timers.tick(1000);
+  assert.equal(asked.length, 5);
+ }, {feed: true});
+});
+
+test('an artist with some songs held back gets Play, Shuffle and the list with the first song that can play', async t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ await withArtist({}, ({asked, draw, answer}) => {
+  draw();
+  for (let page = 1; page <= 5; page++) { answer({tracks: [], next: 'page-' + (page + 1)}); draw(); t.mock.timers.tick(1000); }
+  assert.equal(asked.length, 6);
+  assert.doesNotMatch(draw(), /data-act="scRun"/);
+  answer({tracks: numbered(1, 3), next: 'page-7'});
+  const html = draw();
+  assert.equal(html.match(/data-act="scRun"/g).length, 2);
+  assert.equal(songRows(songsOf(html)), 3);
+  assert.match(songsOf(html), /Show more songs/);
+  assert.doesNotMatch(html, /doesn't let/);
+  t.mock.timers.tick(5000);
+  assert.equal(asked.length, 6, 'from here the next page waits for a click');
  }, {feed: true});
 });
 

@@ -34,6 +34,8 @@ pub const LISTENER_KEYS: &[&str] = &[
     "follows",
     "blocked",
     "recent",
+    // Recently played from every source (ui/js/logic/recentSongs.js). The page writes it only while that is switched on.
+    "recentSongs",
     "plays",
     "songPlays",
     "plPlayed",
@@ -48,6 +50,7 @@ pub const LISTENER_KEYS: &[&str] = &[
     "coverInSidebar",
     "npLyrics",
     "likedAppleList",
+    "appleUsed",
     "miniOnTop",
     "sidebarWidth",
     "panelWidth",

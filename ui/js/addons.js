@@ -7,11 +7,13 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
-import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
-import {onSpotifyPlaylistPage} from './spotifyRun.js';
+import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
+import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {H, Lib, store} from './state.js';
+import {H, Lib, forgetRecentSongs, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -260,13 +262,17 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), noneWas = !addonsPending() && !addonSetUp(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
- const spotifyStoppedWas = stopped('spotify');
+ const spotifyStoppedWas = stopped('spotify'), listedWas = listed;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
- const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // Every stopped source, not only the first: `some` would stop at the first that had songs.
+ let recentGone = playedWas.filter(stopped).map(forgetRecentOf).some(Boolean);
+ // Spotify songs saved by an earlier run (logic/recentSongs.js) also go when Spotify is found stopped at the start, or stops
+ // before anything played in this run: Spotify refused the sign-in, or the add-on is off or gone.
+ if (RECENT_SONGS.on && stopped('spotify') && (!listedWas || !spotifyStoppedWas) && forgetRecentOf('spotify')) recentGone = true;
  // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
  // round for Home's Spotify shelves (views/spotifyHome.js).
  if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
@@ -351,9 +357,10 @@ export function onAddons(payload) {
   }
  }
  if (soloistChanged) spotifyAddonChanged();
- // Home and Liked songs point to Search while an add-on can play and nothing else is there.
- const emptyChanged = ((streamingWas !== streamingReady() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
- if (route.name === 'search' || emptyChanged || (scHomeChanged && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ // Home and Liked songs point to Search while an add-on can play and nothing else is there. Home offers the services while
+ // none is set up.
+ const emptyChanged = ((streamingWas !== streamingReady() || noneWas !== !addonSetUp() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
+ if (route.name === 'search' || emptyChanged || ((scHomeChanged || spotifyChanged) && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
@@ -369,6 +376,13 @@ export const canProviderSearch = source => hasOp('providerSearch') && !!searchAd
 export function stoppedSearchAddon(source) {
  if (!hasOp('setAddonEnabled') || searchAddonFor(source)) return null;
  return ADDONS.list.find(a => a.state === 'failed' && a.source === source && !OFFICIAL_SOURCES.has(a.source)) || null;
+}
+
+/* What a search in `source` waits for: `missing` (its add-on is not installed), `off`, `starting`, or '' when none of these is it. */
+export function searchAddonNeed(source) {
+ if (!canInstallAddons() || !listed || canProviderSearch(source)) return '';
+ const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
+ return !own.length ? 'missing' : ['off', 'starting'].find(state => own.some(a => a.state === state)) || '';
 }
 
 /* Whether `source` can also be asked for artists, albums and playlists. */
@@ -430,13 +444,15 @@ function stopped(source) {
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available');
  return own.every(a => a.state === 'off' || (a.state === 'on' && a.account?.state === 'signedOut'));
 }
-/* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
-function forgetRecentOf(source) {
- const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
- const gone = kept.length !== store.recent.length;
- store.recent = kept;
- return gone;
-}
+/* Takes the songs of `source` out of recently played. They were never saved (state.js), unless recently played from every
+   source is switched on: then the saved list loses them too. True when there were any. */
+const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.source === source);
+
+/* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
+export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
+export const canInstallAddons = () => hasOp('installAddon');
+/* The host has not named its add-ons yet, so nobody can say whether one is set up. */
+export const addonsPending = () => canInstallAddons() && !listed;
 
 /* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
 export const streamingReady = () => activeSearchProviderSources().some(servicePlayable);
@@ -1174,8 +1190,8 @@ function pageSong(source, track) {
 const MAX_SPOTIFY_PAGES = 12;
 /* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
    `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
-   page asked and whether or not Home was open. */
-export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0};
 /* Whether Home is open with its Spotify shelves, which are made of artist pages. */
 const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
 /* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
@@ -1184,7 +1200,9 @@ export function spotifyBrowseRound() {
  return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
 }
 export function dropPages(source, keep = 0) {
- const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
+ // The playlist a Play is still reading stays, or the Play would end with the songs that came so far.
+ const playing = keep ? RUN.run?.ref : null;
+ const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source && !(playing && e.ref === playing)).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
@@ -1194,6 +1212,8 @@ export function dropSpotifyPlaylistPages() {
  for (const [key, e] of providerCollections) if (e.source === 'spotify' && spotifyId(e.ref, 'playlist')) { clearProviderEntry(e); providerCollections.delete(key); }
  if (route.name === 'spotifyPlaylist') renderView({keepFocus: true});
 }
+/* For the covers of playlists (spotifyCovers.js). Whether a Spotify page, or more of a list on one, is on its way. */
+export const spotifyPagesLoading = () => feedOwners().some(e => e.source === 'spotify' && (e.state === 'loading' || e.feed?.state === 'loading'));
 let pagesAsked = 0;
 
 function browseKey(source, ref) {
@@ -1303,23 +1323,49 @@ export function providerFeedState(source, ref) {
 export const feedHasMore = feed => !!feed && !!feed.next && feed.pages.length < MAX_FEED_PAGES;
 export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= MAX_FEED_PAGES;
 
-export function requestProviderArtistTracks(source, rawRef) {
+/* SoundCloud's pages are often empty of songs and name a next one. While no page has held a song the list reads on by itself,
+   so the page can say in the end that there is none: the first few at once and the others one a second, as long as the page
+   is open. */
+const EMPTY_PAGES_AT_ONCE = 3;
+const FEED_PACE_MS = 1000;
+export function readOnEmptyFeed(source, ref) {
+ const feed = providerFeedState(source, ref);
+ if (!feed || feed.state !== 'ready' || !feedHasMore(feed) || feed.timer) return;
+ if (feed.pages.length <= EMPTY_PAGES_AT_ONCE) { requestProviderArtistTracks(source, ref); return; }
+ feed.timer = setTimeout(() => {
+  feed.timer = 0;
+  if (providerFeedState(source, ref) !== feed || feed.state !== 'ready' || !showingFeed(ref)) return;
+  requestProviderArtistTracks(source, ref);
+  if (feed.state !== 'loading') renderView({keepFocus: true});
+ }, FEED_PACE_MS);
+ feed.timer.unref?.();
+}
+
+/* `fromTop` reads the list from its first page again, while the pages that came stay. */
+export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  const ref = String(rawRef || '').trim();
  const entry = feedOwner(source, ref);
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
+ // A read from the top whose first page failed starts at the top again.
+ if (feed.skip > 0 && !feed.next) fromTop = true;
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
- if (feed.pages.length && !feedHasMore(feed)) return feed;
- const cursor = feed.pages.length ? feed.next : null;
+ if (!fromTop && feed.pages.length && !feedHasMore(feed)) return feed;
+ const cursor = feed.pages.length && !fromTop ? feed.next : null;
+ clearTimeout(feed.timer);
+ feed.timer = 0;
  const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
  feed.request = request;
+ feed.asked = !!cursor;
+ feed.problem = null;
  feed.state = request === null ? 'failed' : 'loading';
  if (request !== null) {
   feed.timer = setTimeout(() => {
    if (entry.feed !== feed || feed.request !== request) return;
    feed.request = null;
    feed.state = 'failed';
+   feed.problem = 'timedOut';
    if (showingFeed(ref)) renderView({keepFocus: true});
    runBus.wake();
   }, SEARCH_TIMEOUT_MS);
@@ -1338,9 +1384,27 @@ export function onProviderArtistTracks(payload) {
  feed.timer = 0;
  feed.request = null;
  const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
- if (payload.failed === true || !Array.isArray(payload.tracks)) {
+ const failed = payload.failed === true || !Array.isArray(payload.tracks);
+ const problem = failed && PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
+ if (failed && problem === 'notFound' && feed.asked && !feed.restarted && entry.source === 'spotify') {
+  // The add-on no longer knows that place in the list (it restarted, or many lists were read since). The list is read from
+  // the top again, once, passing over the pages that are here already.
+  Object.assign(feed, {state: 'idle', restarted: true, skip: feed.pages.length, next: null});
+  requestProviderArtistTracks(entry.source, entry.ref, true);
+ } else if (failed) {
   feed.state = 'failed';
+  feed.problem = problem;
+  // Retry waits for a click, so a place lost after it may start the list again once more.
+  feed.restarted = false;
+ } else if (feed.skip > 0) {
+  feed.skip -= 1;
+  feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  feed.state = 'idle';
+  // The list got shorter since: what came is all there is.
+  if (!feed.next || !requestProviderArtistTracks(entry.source, entry.ref)) Object.assign(feed, {state: 'ready', skip: 0});
  } else {
+  // A later page that came back shows places work again, so one lost after this may start the list again once more.
+  if (feed.asked) feed.restarted = false;
   feed.pages.push({answered: payload.query_id, tracks, dates: datesOf(payload), art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
@@ -1368,7 +1432,11 @@ export function onProviderArtist(payload) {
   entry.collections = [];
   entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
-  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) SPOTIFY_BROWSE.refusedIn = spotifyBrowseRound();
+  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) {
+   const round = spotifyBrowseRound(), refused = SPOTIFY_BROWSE.refusedIn === round && !SPOTIFY_BROWSE.waitSince;
+   // A refused sign-in stays refused when another page is asked to wait.
+   Object.assign(SPOTIFY_BROWSE, {refusedIn: round, waitSince: entry.problem === 'rateLimited' && !refused ? Date.now() : 0});
+  }
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
@@ -1384,7 +1452,7 @@ export function onProviderArtist(payload) {
 }
 
 export function onProviderCollection(payload) {
- if (!payload || typeof payload !== 'object') return;
+ if (!payload || typeof payload !== 'object' || onSpotifyCover(payload)) return;
  const entry = [...providerCollections.values()].find(
   e => e.source === payload.source && e.request !== null && e.request === payload.query_id
  );
@@ -1445,7 +1513,7 @@ function homeArt() {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload) || onSpotifyCoverArt(payload)) return;
  // The account's lists and an artist's page also give SoundCloud on Home its pictures.
  if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;
@@ -1463,6 +1531,8 @@ export function onProviderBrowseArt(payload) {
   if (!path || !Number.isInteger(index) || index < 0) continue;
   entry.art[index] = path;
   artArrived(path);
+  const playlist = index === 0 && !artist && entry.source === 'spotify' && spotifyId(entry.ref, 'playlist');
+  if (playlist) noteSpotifyPlaylistCover(playlist, path);
   const song = pageSong(entry.source, entry.tracks[index - 1]);
   if (song) song.art = path;
   if (!shown) continue;

@@ -664,7 +664,9 @@ mod desktop {
                             let _ = writeln!(io::stderr().lock(), "media error {error:?}");
                         }
                     }
-                    Outbound::Position { entry, position_ms } => {
+                    Outbound::Position {
+                        entry, position_ms, ..
+                    } => {
                         if let Some(media) = self.media.as_mut()
                             && let Some(error) = media.on_position(*entry, *position_ms, now_ms)
                         {
@@ -857,6 +859,8 @@ mod desktop {
         if wry::webview_version().is_err() {
             return Err(StartupError::WebView2Missing);
         }
+        // Before anything of this run is written: whether an earlier run left its web view profile.
+        let profile_existed = data_dir.exists();
         std::fs::create_dir_all(&data_dir)
             .map_err(|_| StartupError::Setup("web view profile folder"))?;
 
@@ -867,6 +871,11 @@ mod desktop {
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
+        // Before the log below is written, so a first start finds nothing of an earlier one.
+        banana_desktop::listener::note_earlier_run(banana_desktop::listener::earlier_run(
+            &app_dir,
+            profile_existed,
+        ));
         let diag = DiagLog::new(&app_dir);
         diag.write(SystemTime::now(), "banana started");
         let start = StartLog::new(diag.clone());
