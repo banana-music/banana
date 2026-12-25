@@ -4,7 +4,7 @@ import {hasOp, send} from './host.js';
 import {THEMES} from './installedThemes.js';
 import {allThemes, cleanThemes, themeChoices, themesNote} from './logic/themes.js';
 import {store} from './state.js';
-import {$, esc} from './ui/dom.js';
+import {$} from './ui/dom.js';
 import {refreshSettings} from './views/settings.js';
 
 /* ---------- Color themes: Blackout, Christmas and the ones from the listener's PC ----------
@@ -36,7 +36,10 @@ export function paintTheme(root) {
  return true;
 }
 
-export const themeNote = () => themesNote(found, chosen()).map(esc).join('<br>');
+/* How to add a theme, then why one can't be used. */
+export const themeLines = () => themesNote(found, chosen());
+/* The accent a theme in the picker has, if it sets one. */
+export const themeSwatch = id => allThemes(found).find(t => t.id === id)?.colors.find(([k]) => k === '--accent')?.[1] || null;
 export const themeOptions = () => themeChoices(found, chosen());
 
 export function onThemes(p) {

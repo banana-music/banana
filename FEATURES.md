@@ -173,15 +173,15 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key. Once it is set up, your Spotify songs play through it.
 
 - Be warned when the copy of Soloist is about to stop working, and choose a newer one. Spotify ends each one after 90 days.
-- Set it up with a four-step guide that opens when Spotify refuses a song, or from Settings under Accounts.
-- Turn it off, pair it again or remove it in Settings under Accounts.
+- Set it up with a four-step guide that opens when Spotify refuses a song, or from the Soloist button on the Spotify row in Settings under Accounts.
+- Turn it off, pair it again or remove it in that button's menu.
 
 ## Add-ons
-- Connect or disconnect an account on its add-on card.
+- Connect or disconnect an account on the service's row in Settings under Accounts.
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for add-on updates looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
