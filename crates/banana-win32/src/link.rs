@@ -2,7 +2,8 @@
 //!
 //! - A Banana that is already running gets the link from the second start as `WM_COPYDATA`: at most [`MAX_LINK`] bytes
 //!   under Banana's own tag, copied out at once. No message filter is changed, so only programs at Banana's own level
-//!   or below can send it, as for any window. The receiver hands the bytes to a parser and nothing else.
+//!   or higher can send it, as for any window; lower ones can't. The receiver hands the bytes to a parser and nothing
+//!   else.
 //! - [`register_link_scheme`] tells Windows, for this user only, that Banana opens these links.
 
 use std::cell::Cell;
