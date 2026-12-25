@@ -1782,6 +1782,7 @@ impl Account {
                 .map(|from| Deletion {
                     from,
                     keep: match (self.saved.keep, self.keep_refused, self.problem) {
+                        (true, _, Some(Problem::TooOld)) => "tooOld",
                         (true, _, Some(_)) => "waiting",
                         (true, _, None) => "sending",
                         (false, true, _) => "refused",

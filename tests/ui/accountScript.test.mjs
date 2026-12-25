@@ -125,6 +125,8 @@ test('a waiting deletion is a card over every page: its day, why, and one press 
  p.status({ deletion: { from, keep: 'waiting' } });
  assert.match(p.card().text(), /isn't safe\. Banana keeps trying/);
  assert.equal(p.card().find('keep').disabled, false);
+ p.status({ deletion: { from, keep: 'tooOld' } });
+ assert.match(p.card().text(), /Update Banana, or sign in at bananatunes\.com/);
  p.status({});
  assert.equal(p.card(), null);
  p.status({ deletion: { from: 0, keep: 'refused' } });

@@ -1159,6 +1159,12 @@ fn keep_my_account_is_tried_until_the_website_has_it_also_with_sync_off() {
     assert!(account.wake(now).is_some());
     assert!(reply(&mut account, &jobs, &mut router, 0, "").is_some());
     assert_eq!(deletion(&mut account)["keep"], "waiting");
+    // This Banana is too old for the website: the page names the way that still works, and the no is kept.
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 426, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "tooOld");
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 0, "").is_some());
     // It waits a minute, unless the button is pressed again.
     assert!(reply(&mut account, &jobs, &mut router, 200, "{}").is_none());
     assert!(account.wake(now).unwrap() >= now + Duration::from_secs(59));

@@ -196,6 +196,7 @@ body:has(#acctLeave) #updateNotice{display:none}
     const leaveText = (d) => ({
         sending: "Telling the website that you want to keep it...",
         waiting: "Couldn't tell the website yet, so your account isn't safe. Banana keeps trying. Press again to try now.",
+        tooOld: "This Banana is too old to tell the website, so your account isn't safe. Update Banana, or sign in at bananatunes.com and press \"Keep my account\" there before that day.",
         refused: "The website didn't accept that from here. Sign in at bananatunes.com and press \"Keep my account\" there before that day.",
     }[d.keep] || "Someone asked us to by email. If that wasn't you, or you changed your mind, press \"Keep my account\" before that day.");
     const keepBtn = (d) => { const b = btn("Keep my account", "keep", true); b.disabled = d.keep === "sending"; return b; };
@@ -205,7 +206,7 @@ body:has(#acctLeave) #updateNotice{display:none}
     function drawLeaving() {
         const d = leaving();
         if (card.keeping && !d && status.state === "signedIn") import("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
-        card.keeping = !!d && (d.keep === "sending" || d.keep === "waiting");
+        card.keeping = !!d && ["sending", "waiting", "tooOld"].includes(d.keep);
         const draw = d && (card.hidden !== today() || card.keeping) ? JSON.stringify(d) : "";
         if (draw === card.drawn) return;
         card.drawn = draw;
