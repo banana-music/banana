@@ -1159,6 +1159,7 @@ impl Router {
                     next: None,
                     partial: false,
                     failed: true,
+                    problem: Some(BrowseProblem::Off),
                 }];
             }
             Inbound::ProviderCollection { source, target } if self.addons.enabled => {

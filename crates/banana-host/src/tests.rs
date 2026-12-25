@@ -3890,6 +3890,7 @@ mod spotify_whole_playlist {
                 next: None,
                 partial: false,
                 failed: false,
+                problem: None,
             })
             .collect();
         router.allow_addon_tracks(&pages);

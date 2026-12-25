@@ -729,6 +729,7 @@ mod tests {
             next: None,
             partial: false,
             failed: false,
+            problem: None,
         }
     }
 
