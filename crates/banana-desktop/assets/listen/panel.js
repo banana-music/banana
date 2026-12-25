@@ -1,5 +1,5 @@
-// Listen together: the player bar button and its panel, only in builds with the `listen-together` feature. Injected next to
-// the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// Listen together, called "Mash" in everything a person reads: the player bar button and its panel, only in builds with
+// the `listen-together` feature. Injected next to the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
 // surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
 // It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
 (() => {
@@ -25,6 +25,7 @@
 .ltpanel .btn.wide+.btn.wide{margin-top:8px}
 .ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
 .ltpanel .lt-warn{color:var(--accent-text)}
+.ltpanel .lt-what{margin:-4px 0 12px}
 .ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
 .ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
 .ltpanel .uprow .tl{font-size:15px;line-height:19px}
@@ -45,18 +46,18 @@
 `;
 
     const reasons = {
-        left: { host: "They left.", guest: "The host ended the session." },
+        left: { host: "They left.", guest: "The host ended the Mash." },
         lost: "Lost the connection.",
         tooManyTries: "Too many wrong codes. Start again.",
         expired: "The code ran out. Start again.",
-        notFound: "No session found. Check the code.",
+        notFound: "No Mash found. Check the code.",
         wrongCode: "That code didn't work.",
-        portBusy: "Another session is open on this PC.",
-        failed: "Couldn't open a session.",
+        portBusy: "Another Mash is open on this PC.",
+        failed: "Couldn't start a Mash.",
     };
     const reasonText = (s) => {
         const said = reasons[s.reason];
-        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The session ended.";
+        return typeof said === "object" ? said[s.role === "host" ? "host" : "guest"] : said || "The Mash ended.";
     };
 
     let nextId = 0x40000000;
@@ -189,7 +190,7 @@
                 break;
             }
             case "joining":
-                parts.push(el("div", "mh", "Listen together"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
+                parts.push(el("div", "mh", "Mash"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
                 break;
             case "together": {
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
@@ -201,13 +202,14 @@
                 break;
             }
             default: {
-                parts.push(el("div", "mh", "Listen together"));
+                parts.push(el("div", "mh", "Mash"));
+                parts.push(el("p", "lt-line lt-what", "Listen to the same songs with a friend"));
                 if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
                 // Over the internet when this build can, through Banana's server; this network stays one click away.
                 if (status.internet) {
-                    parts.push(btn("Start a session", "primary wide", () => send({ do: "host", over: "internet" })),
+                    parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })),
                         btn("On this network only", "ghost wide", () => send({ do: "host" })));
-                } else parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })));
+                } else parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host" })));
                 parts.push(el("div", "lt-or"), joinForm());
             }
         }
@@ -319,7 +321,7 @@
     // The button names the state too, so it is clear with the panel closed.
     function label() {
         const state = who();
-        const name = state ? "Listen together, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Listen together";
+        const name = state ? "Mash, " + state.text.replace(/…$/, "").replace(/^\w/, (c) => c.toLowerCase()) : "Mash";
         if (button) {
             button.title = name;
             button.setAttribute("aria-label", name);
@@ -357,8 +359,8 @@
             button = el("button", "ctl tg");
             button.id = "ltBtn";
             button.type = "button";
-            button.title = "Listen together";
-            button.setAttribute("aria-label", "Listen together");
+            button.title = "Mash";
+            button.setAttribute("aria-label", "Mash");
             button.setAttribute("aria-haspopup", "dialog");
             button.setAttribute("aria-expanded", "false");
             button.setAttribute("aria-controls", "ltPanel");
@@ -379,7 +381,7 @@
         panel.hidden = true;
         panel.tabIndex = -1;
         panel.setAttribute("role", "dialog");
-        panel.setAttribute("aria-label", "Listen together");
+        panel.setAttribute("aria-label", "Mash");
         said = el("div", "sr");
         said.setAttribute("aria-live", "polite");
         // Before Banana's message, which stands above the open panel in a small window: it can only be placed by something
