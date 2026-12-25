@@ -1911,23 +1911,48 @@ fn run(
             // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, its Apple Music songs through its
             // own Apple Music, and the answers go back to it.
             let mut looked = Vec::new();
-            for (lookup, source, target) in listen.take_asks() {
-                if source == banana_listen::wire::Service::Apple.source() {
-                    if let Some(answer) = crate::listen::ask_apple(&mut router, lookup, &target) {
-                        looked.extend(listen.looked(lookup, answer, &mut router));
+            for ask in listen.take_asks() {
+                use crate::listen::Ask;
+                let apple = banana_listen::wire::Service::Apple.source();
+                let (lookup, now_known) = match ask {
+                    Ask::Song { lookup, source, id } if source == apple => {
+                        (lookup, crate::listen::ask_apple(&mut router, lookup, &id))
                     }
-                    continue;
-                }
-                match addons.as_mut() {
-                    Some(supervisor) => supervisor.look_up(lookup, source, target, now),
-                    None => looked.extend(listen.looked(
+                    Ask::Find {
                         lookup,
-                        crate::addons::Looked::NoService,
-                        &mut router,
-                    )),
+                        source,
+                        isrc,
+                        term,
+                    } if source == apple => (
+                        lookup,
+                        crate::listen::ask_apple_find(&mut router, lookup, isrc, term),
+                    ),
+                    Ask::Song { lookup, source, id } => match addons.as_mut() {
+                        Some(supervisor) => {
+                            supervisor.look_up(lookup, source, id, now);
+                            (lookup, None)
+                        }
+                        None => (lookup, Some(crate::addons::Looked::NoService)),
+                    },
+                    Ask::Find {
+                        lookup,
+                        source,
+                        term,
+                        ..
+                    } => match addons.as_mut() {
+                        Some(supervisor) => {
+                            supervisor.find(lookup, source, term, now);
+                            (lookup, None)
+                        }
+                        None => (lookup, Some(crate::addons::Looked::NoService)),
+                    },
+                };
+                if let Some(answer) = now_known {
+                    looked.extend(listen.looked(lookup, answer, &mut router));
                 }
             }
             if let Some(supervisor) = addons.as_mut() {
+                router.note_isrcs(supervisor.take_isrcs());
                 for (lookup, answer) in supervisor.take_looked() {
                     looked.extend(listen.looked(lookup, answer, &mut router));
                 }

@@ -48,6 +48,25 @@ pub struct AddonTrack {
     /// `trackDates` in [`crate::FEATURES`].
     #[serde(default)]
     pub upload_date: Option<String>,
+    /// The recording's ISRC, when the service gives one. Only Listen together reads it, to find the same recording on
+    /// another service; one that is not twelve letters and digits is ignored. Needs `isrc` in [`crate::FEATURES`].
+    #[serde(default)]
+    pub isrc: Option<String>,
+}
+
+impl AddonTrack {
+    /// [`AddonTrack::isrc`] in its one form: two letters, three letters or digits, seven digits, upper case.
+    pub fn checked_isrc(&self) -> Option<&str> {
+        let code = self.isrc.as_deref()?;
+        let bytes = code.as_bytes();
+        let fine = bytes.len() == 12
+            && bytes[..2].iter().all(u8::is_ascii_uppercase)
+            && bytes[2..5]
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && bytes[5..].iter().all(u8::is_ascii_digit);
+        fine.then_some(code)
+    }
 }
 
 /// The day of a track as the page gets it.
