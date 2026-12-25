@@ -44,7 +44,8 @@ export function lineOrderMenu(btn) {
   onPick: id => { if (LINE_ORDERS.some(([v]) => v === id)) setSetting('discordOrder', id); }
  });
 }
-const optionRow = (label, control, info = '', k = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) + '<span class="sr" id="dsc-' + k + '">' + esc(info) + '</span>' : '') + '<span class="ksp"></span>' + control + '</div>';
+// A row with help text names it for the screen reader too (k is the switch it belongs to).
+const optionRow = (label, control, info = '', k = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) + (k ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(info) + '</span>' : '') : '') + '<span class="ksp"></span>' + control + '</div>';
 const tile = (cls, face) => '<span class="ktile ' + cls + '">' + face + '</span>';
 
 /* Last.fm: run by its add-on (addons.js `lastfmView`). What it sends is in the mark and who is connected stands after the
@@ -54,7 +55,7 @@ function lastfmHtml() {
  const v = lastfmView(), data = {addon: v.id}, id = esc(v.id);
  const said = v.connected && v.sub.startsWith('Connected');
  // The name stays while the second line tells a problem with the connected account.
- const account = v.connected && (v.account || said) ?'<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
+ const account = v.connected && (v.account || said) ? '<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
  const tag = v.tag ? '<span class="kacct">Not from Banana</span>' : '';
  // The sign-in page is a round `external` button beside the switch, and a step under way a turning one (SPEC 5).
  const link = v.link ? btnHtml('addonOpenSignIn', v.link === 'again' ? 'Open it again' : 'Open link', 'external', {data}) : '';

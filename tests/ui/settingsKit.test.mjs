@@ -129,12 +129,6 @@ test('a redraw keeps the keyboard where it was: a choice that is no setting, a m
   assert.match(src, /a\.getAttribute\('href'\) \? 'a\[href="'/);
 });
 
-test('Live lyrics tells a screen reader what others see', () => {
-  const src = read('ui/js/views/integrations.js');
-  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
-  assert.match(src, /id="dsc-' \+ k \+ '">' \+ esc\(info\)/);
-});
-
 test('focus comes back to the new control after a menu choice or a Playing/Paused choice redraws Settings', () => {
   const main = read('ui/js/main.js');
   assert.match(main, /const backSel = settingsOpenerSel\(backTo\);[\s\S]*if \(backTo && !document\.body\.contains\(backTo\) && backSel\) backTo = \$\(backSel\);/);
@@ -142,4 +136,11 @@ test('focus comes back to the new control after a menu choice or a Playing/Pause
   const src = read('ui/js/views/settings.js');
   assert.match(src, /a\.dataset\.act \? '\[data-act="' \+ CSS\.escape\(a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused keeps the focus on Paused');
   assert.match(src, /a\.classList\?\.contains\('kmark'\) \? '\.kmark\[aria-label="'/, 'a mark keeps the focus too');
+});
+
+test('the Last.fm and Live lyrics switches point to their help text', () => {
+  const src = read('ui/js/views/integrations.js');
+  assert.match(src, /aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm"/);
+  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
+  assert.match(src, /'<span class="sr" id="dsc-' \+ esc\(k\) \+ '">' \+ esc\(info\)/);
 });
