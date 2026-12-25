@@ -18,6 +18,8 @@
  --src-dot:#2A2620;--src-ring:#1A1814;--q-div:#3A352C;--src-pill:rgba(255,255,255,.05);--src-pill-on:rgba(255,255,255,.10);
  /* Settings > Integrations: its controls' lines, and Discord's own colours, which stay dark in both themes */
  --ctl-line:#2A2620;--ctl-sel:#24211A;--lastfm:#D51007;--applemusic:#FA2D48;
+ /* Settings (docs/settings-rules.md): the chosen choice, hover, round buttons, the risk mark and tooltips */
+ --set-sel:#2A2620;--set-hover:rgba(245,241,230,.07);--set-btn:#1D1A17;--set-btn-line:#4A453B;--set-warn:#F0A83C;--set-tip:#26221B;--set-tip-line:#3A352C;
  --dc-blurple:#5865F2;--dc-card:#232428;--dc-member:#2B2D31;--dc-button:#4E5058;--dc-text:#F2F3F5;--dc-text2:#DBDEE1;--dc-muted:#B5BAC1;--dc-online:#23A55A;--dc-ink:#14120F;
  --apple-ink:#F6F2EA;--ease:cubic-bezier(.2,.7,.2,1);--t-fast:.14s;--t:.22s;--t-throw:.3s;--t-trail:.46s;
  color-scheme:dark
@@ -27,7 +29,7 @@
  --text:#1A1813;--text2:#5A5446;--faint:#6B6454;
  --accent-text:#7A5C00;--accent-soft:rgba(255,210,63,.28);--ring:var(--accent-text);
  --hover:rgba(26,24,19,.05);--hover2:rgba(26,24,19,.08);--scrim:rgba(247,243,234,.9);--shadow:0 18px 50px rgba(60,48,20,.18);
- --track-off:#D8D0BF;--knob-off:#FFFFFF;
+ --track-off:#C9BFAA;--knob-off:#FFFFFF;
  /* The HANDOFF has no light stills: the light shell keeps its shipped look */
  --side-bg:var(--s1);--np-bg:var(--s1);--bar-bg:var(--s1);--bar-line:var(--b1);
  --text-soft:var(--text2);--nav-text:var(--text);--nav-on:var(--s5);--row-hover:var(--hover);
@@ -36,5 +38,6 @@
  --field:var(--s3);--field-line:var(--b2);--placeholder:var(--text2);--kbd-bg:var(--s4);--kbd-line:var(--b2);
  --src-dot:var(--s5);--src-ring:var(--s3);--q-div:var(--b3);--src-pill:var(--hover);--src-pill-on:var(--hover2);
  --ctl-line:var(--b2);--ctl-sel:var(--s5);
+ --set-sel:#DDD4C2;--set-hover:rgba(26,24,19,.07);--set-btn:#FBF8F1;--set-btn-line:#CDC3AE;--set-warn:#9A5B00;--set-tip:#FFFFFF;--set-tip-line:#D9D0BE;
  color-scheme:light
 }

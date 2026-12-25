@@ -20,11 +20,13 @@ import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
 import {integrationsHtml, resetDiscordPreview} from './integrations.js';
+import {bindKit, ic} from './settingsKit.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
  ['accounts', 'Accounts'], ['playback', 'Playback'], ['audio', 'Audio quality'], ['library', 'Library'], ['appearance', 'Appearance'], ['shortcuts', 'Shortcuts'], ['integrations', 'Integrations'], ['system', 'System']
 ];
+export const SECTION_ICONS = {accounts: 'user-round', playback: 'circle-play', audio: 'audio-lines', library: 'library', appearance: 'palette', shortcuts: 'keyboard', integrations: 'blocks', system: 'monitor'};
 export let settingsTab = 'playback';
 let openedOnce = false;
 // A host that owns settings makes keepInTray and mediaKeys live and keeps the other three off for now.
@@ -401,7 +403,7 @@ export function renderSettings(focusTab) {
  // A menu opened over Settings lives inside the dialog; the redraw below would delete it.
  const menu = $('#menu'), seated = !!menu && typeof d.contains === 'function' && d.contains(menu) && typeof d.removeChild === 'function';
  if (seated) d.removeChild(menu);
- d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + t + '</button>').join('') + '</div></div>' +
+ d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + ic(SECTION_ICONS[id]) + t + '</button>').join('') + '</div></div>' +
   '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (seated) seatMenu(menu);
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
@@ -432,7 +434,8 @@ export function refreshSettings() {
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
  const closeFocused = a?.dataset?.act === 'closeSettings';
- const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
+ const kit = !inside ? null : a.dataset.drop ? '[data-drop="' + CSS.escape(a.dataset.drop) + '"]' : a.dataset.ask ? '[data-ask="' + CSS.escape(a.dataset.ask) + '"]' : a.dataset.list ? '[data-list="' + CSS.escape(a.dataset.list) + '"]' : null;
+ const sel = !inside ? null : kit ? kit : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
  // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened.
  const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'themeGallery' ? '[aria-label="Theme gallery"]' : null;
@@ -557,8 +560,18 @@ export function settingControl(b) {
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }
 }
+/* A pick in one of the window's dropdowns: the same writers as a press on a choice. */
+export function chooseSetting(k, v) {
+ if (isLocked(k)) return;
+ if (SOUND_KEYS.includes(k)) { soundSetting(k, v); return; }
+ if (own(DISCORD_CHOICES, k) || QUALITY_KEYS.includes(k) || k === 'outputDevice') { setSetting(k, v); return; }
+ if (hostOwned(k)) return;
+ setSetting(k, v);
+ refreshSettings();
+}
 export function bindSettingsDialog() {
  const dialog = $('#settings');
+ bindKit(dialog, {redraw: refreshSettings, choose: chooseSetting, alone: id => id.startsWith('keys-')});
  const slider = e => e.target.matches('input[type=range][data-set]:enabled');
  dialog.addEventListener('pointerdown', e => {
   if (e.button === 0 && slider(e)) holdRange(e.pointerId);
