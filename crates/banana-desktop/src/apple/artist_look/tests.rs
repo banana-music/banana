@@ -112,10 +112,11 @@ fn apple(artists: &[(&str, &str, Value)]) -> Apple {
         .map(|(id, name, _)| json!({"id": id, "type": "artists", "attributes": {"name": name}}))
         .collect();
     for (id, _, page) in artists {
-        apple.pages.lock().unwrap().insert(
-            format!("{API}/us/artists/{id}?views=top-songs&extend=editorialArtwork,editorialVideo"),
-            Ok(page.to_string()),
-        );
+        apple
+            .pages
+            .lock()
+            .unwrap()
+            .insert(artist_url(id), Ok(page.to_string()));
     }
     let names: Vec<&str> = artists.iter().map(|(_, name, _)| *name).collect();
     for name in names {
