@@ -2249,11 +2249,15 @@ fn a_crossfade_between_16_bit_files_is_dithered_and_the_rest_stays_exact() {
     let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
     wait(|| engine.controls.playing.load(Ordering::Acquire));
 
-    // Each block says whether it holds mixed samples, and whether the output reported it as exact.
+    // Each block says whether it holds mixed samples, and whether the output reported it as exact. The device plays far
+    // faster than real time, so before each block the worker takes a whole turn that began after the one before. On a busy
+    // machine it can be held back for longer than the queue lasts, and the silence that leaves would end the test early.
+    let turns = &engine.controls.feed.turns;
     let mut blocks: Vec<(bool, bool)> = Vec::new();
     let mut block = vec![0.0_f32; RATE as usize / 20];
     for _ in 0..600 {
-        thread::sleep(Duration::from_millis(5));
+        let played = turns.load(Ordering::Acquire);
+        wait(|| turns.load(Ordering::Acquire) >= played + 2);
         render.write(&mut block, Duration::ZERO);
         let heard: Vec<f32> = block.iter().copied().filter(|s| s.abs() > 1e-6).collect();
         if heard.is_empty() {
