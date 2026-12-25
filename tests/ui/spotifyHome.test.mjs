@@ -29,15 +29,15 @@ test('a new listener with only Spotify gets Search on Home, not the empty librar
  store.recent = [];
  emptyLibrary();
  addons([]);
- assert.match(viewHome(), /Your library is empty/, 'without an add-on Home stays as it was');
+ assert.match(viewHome(), /Add your music/, 'without an add-on Home asks for some music');
  addons([spotify()]);
  const home = viewHome();
  assert.match(home, /<h2>Nothing played yet<\/h2>/);
  assert.match(home, /data-act="focusSearch"/);
  assert.match(home, /data-act="librarySettings"/);
- assert.doesNotMatch(home, /Your library is empty/);
+ assert.doesNotMatch(home, /Add your music/);
  addons([spotify({state: 'signedOut'})]);
- assert.match(viewHome(), /Your library is empty/, 'signed out, Search would find nothing to play');
+ assert.match(viewHome(), /Add your music/, 'signed out, Search would find nothing to play');
  resetAddons();
 });
 
