@@ -677,7 +677,8 @@ body:has(#acctLeave) #updateNotice{display:none}
         if (showing) { event.preventDefault(); event.stopPropagation(); }
     }
 
-    // What else can end Friends: the panel hidden, the window made small, Full screen or its drawer closed.
+    // What else can end Friends: the panel hidden, the window made small, Full screen or its drawer closed. What Friends
+    // opened goes back as with its button: a panel it showed hides again, a Full screen opened for it closes.
     async function watchFriends() {
         if (!fr.on) return;
         const m = await frLoad().catch(() => null);
@@ -685,7 +686,7 @@ body:has(#acctLeave) #updateNotice{display:none}
         const gone = fr.where === "np"
             ? m.state.store.settings.showNowPlaying === false || narrow()
             : !m.fs.fsOpen() || !m.fs.fsQueueOpen();
-        if (gone) closeFriends(false);
+        if (gone) closeFriends(true);
         else placeView();
     }
 
