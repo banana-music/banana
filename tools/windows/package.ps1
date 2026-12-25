@@ -165,6 +165,11 @@ try {
         }
     }
     if ($plain -match '(?i)(vcruntime|msvcp)140') { throw "$program needs $($Matches[0]).dll, which a clean Windows does not have." }
+    # Banana accounts and Listen together are off in public builds, and PRIVACY.md says so. Each leaves a name only its own
+    # code holds (account.rs, listen.rs and its panel script), so a program built with either feature is refused here.
+    foreach ($marker in 'Banana.Account.v1', 'listenTogether') {
+        if ($plain.Contains($marker) -or $plain.Replace("`0", '').Contains($marker)) { throw "$program was built with a feature that is off in public builds ($marker)." }
+    }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
     if ($tokenServer -and !$plain.Contains($tokenServer)) { throw "$program does not contain the address of the backup token server." }
     Set-Signature $exe

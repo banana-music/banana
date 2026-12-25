@@ -11,7 +11,9 @@ import {fallbackCover} from './logic/color.js';
 import {spotifyId} from './logic/spotify.js';
 import {setSidebarSpotify} from './providers.js';
 import {spotifyLikesAddon} from './spotifyLikes.js';
+import {route} from './router.js';
 import {artArrived} from './ui/art.js';
+import {renderView} from './views/index.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 export const SP_ROW_PREFIX = 'spl:';
@@ -181,4 +183,6 @@ function publish() {
   rows: SPP.key ? sidebarRows() : []
  });
  renderPlaylists();
+ // Home has a shelf of them (views/spotifyHome.js).
+ if (SPP.key && route.name === 'home') renderView({keepFocus: true});
 }
