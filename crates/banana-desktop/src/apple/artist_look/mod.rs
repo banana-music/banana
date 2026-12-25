@@ -558,15 +558,17 @@ impl Worker {
     /// token is read once more from Apple's page. When Apple refuses one that was just read, the next one waits.
     fn read(&mut self, url: &str, began: Instant) -> Result<String, ()> {
         let (round, at) = (Arc::clone(&self.round), self.at);
-        let go_on = || round.load(Ordering::Acquire) == at && began.elapsed() <= LOOK_BUDGET;
+        let on = || round.load(Ordering::Acquire) == at;
+        let go_on = || on() && began.elapsed() <= LOOK_BUDGET;
         loop {
             if !go_on() {
                 return Err(());
             }
             let reads = self.tokens.reads;
-            let Some(token) = self.tokens.get(&*self.web, &go_on) else {
+            // A token read runs to its end even past the look's time, so that a slow line has one for the next look.
+            let Some(token) = self.tokens.get(&*self.web, &on) else {
                 // Turned off while Apple's page was read: that says nothing about the next try.
-                if round.load(Ordering::Acquire) != at {
+                if !on() {
                     self.tokens.paused_until = None;
                 }
                 return Err(());
