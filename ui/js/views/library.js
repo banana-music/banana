@@ -82,7 +82,7 @@ export function appendLibrarySongs(entry, from) {
 /* ---------- The Spotify account's liked songs (spotifyLikes.js) ---------- */
 const SP_KEY = 'liked:spotify';
 // `spotifyLikes` lets Play all and a click bring in the pages not read yet (spotifyRun.js); the host sees the same source.
-const spCtx = () => ({key: SP_KEY, ids: SPL.ids, src: {kind: 'liked', id: 'liked', title: 'Liked songs', spotifyLikes: true}});
+export const spotifyLikesCtx = () => ({key: SP_KEY, ids: SPL.ids, src: {kind: 'liked', id: 'liked', title: 'Liked songs', spotifyLikes: true}});
 function spotifyLikesMeta() {
  const n = SPL.ids.length;
  return n ? (SPL.next ? n.toLocaleString('en-US') + '+ songs' : plural(n, 'song', 'songs')) : '';
@@ -115,7 +115,7 @@ function spotifyLikesBody(counted = false) {
  if (!SPL.ids.length && ['idle', 'loading'].includes(SPL.state)) return '<div aria-busy="true"><p class="scmsg" role="status">' + esc(SP.loading) + '</p></div>';
  const foot = spotifyLikesFoot();
  if (!SPL.ids.length) return foot || '<p class="scmsg">' + esc(SP.none) + '</p>';
- return trackTable(SPL.ids, spCtx(), {label: 'Spotify liked songs', counted}) + foot;
+ return trackTable(SPL.ids, spotifyLikesCtx(), {label: 'Spotify liked songs', counted}) + foot;
 }
 
 /* Liked songs. Gated off it is the one local list as before. With another source it gains the source filter All /
