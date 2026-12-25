@@ -13,7 +13,7 @@ export const RECENT_SONGS = {on: false};
 /* Local songs and service songs each keep this many, so a long Spotify evening does not push the songs on this PC out. */
 export const RECENT_KEEP = 50;
 /* The question for someone who used an earlier version (state.js), in Jump back in on Home once it holds a service song. */
-export const RECENT_ASK = 'Remember songs from Apple Music, SoundCloud and Spotify here too? The list stays on this PC.';
+export const RECENT_ASK = 'Remember songs from Apple Music, SoundCloud and Spotify here too?';
 const SPOTIFY_TRACK = /^spotify:track:[A-Za-z0-9]{22}$/;
 // Apple's own song ids are all digits; the demo's are words, and a song of the listener's Apple library has its own kind.
 const APPLE_SONG = /^\d{1,32}$/;
