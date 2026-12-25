@@ -21,7 +21,7 @@
 .menu::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
 .menu .mback{position:sticky;top:0;z-index:1;margin-bottom:4px;background-color:inherit;font-weight:600}
 .menu .mback::before{content:"";position:absolute;inset:-8px 0 100%;background-color:inherit}
-.menu .mback:hover,.menu .mback:focus-visible{background:linear-gradient(var(--hover2),var(--hover2));background-color:inherit}
+.menu .mback:hover,.menu .mback.hv,.menu .mback:focus-visible{background:linear-gradient(var(--hover2),var(--hover2));background-color:inherit}
 .menu .sep{height:1px;background:var(--b2);margin:6px 4px}
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(-4px)}to{opacity:1;transform:none}}
 
