@@ -75,7 +75,7 @@ impl Addons {
             .as_ref()
             .is_some_and(|play| !self.still_runs(play))
         {
-            self.fail_play();
+            self.fail_play(UnavailableReason::AddonUnavailable);
         }
         std::mem::take(&mut self.reports)
     }
@@ -87,7 +87,7 @@ impl Addons {
             .as_ref()
             .is_some_and(|play| play.answer_by.is_some_and(|by| now >= by))
         {
-            self.fail_play();
+            self.fail_play(UnavailableReason::AddonUnavailable);
         }
     }
 
@@ -99,7 +99,7 @@ impl Addons {
             .and_then(|slot| slot.running.as_ref())
             .is_some_and(|running| running.plays.contains(&request));
         if played && self.is_current(addon, request) {
-            self.fail_play();
+            self.fail_play(UnavailableReason::AddonUnavailable);
         }
         played
     }
@@ -173,12 +173,17 @@ impl Addons {
                 }
             }
             PlaybackState::Failed => {
+                // Only a refused key is a refusal: an output problem never opens Soloist's guide.
                 if addon == SPOTIFY_ADDON && reason == Some(FailReason::KeyRefused) {
                     let track = play.track.clone();
                     self.spotify_news
                         .push(SpotifyNews::Refused { entry, track });
                 }
-                self.fail_play();
+                self.fail_play(match reason {
+                    Some(FailReason::OutputBusy) => UnavailableReason::OutputBusy,
+                    Some(FailReason::NoOutput) => UnavailableReason::OutputUnavailable,
+                    _ => UnavailableReason::AddonUnavailable,
+                });
             }
         }
         Vec::new()
@@ -289,7 +294,7 @@ impl Addons {
             .get_mut(&play.addon)
             .and_then(|s| s.running.as_mut())
         else {
-            self.fail_play();
+            self.fail_play(UnavailableReason::AddonUnavailable);
             return;
         };
         let id = running.new_play_id();
@@ -308,7 +313,7 @@ impl Addons {
             .is_ok()
             && running.writer.send(load).is_ok();
         if !sent {
-            self.fail_play();
+            self.fail_play(UnavailableReason::AddonUnavailable);
         }
     }
 
@@ -331,14 +336,11 @@ impl Addons {
         self.play = None;
     }
 
-    fn fail_play(&mut self) {
+    fn fail_play(&mut self, reason: UnavailableReason) {
         let Some(entry) = self.play.as_ref().map(|play| play.entry) else {
             return;
         };
         self.stop_play();
-        self.reports.push(PlayerReport::Failed {
-            entry,
-            reason: UnavailableReason::AddonUnavailable,
-        });
+        self.reports.push(PlayerReport::Failed { entry, reason });
     }
 }

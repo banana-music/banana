@@ -1359,7 +1359,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -2444,6 +2444,63 @@ fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
         reports
             .iter()
             .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    });
+    assert_eq!(harness.addons.take_spotify_news(), []);
+}
+
+/// The sound output can't be opened for the first play: another program holds it. The listener then picks another
+/// output, and the next play starts.
+fn output_busy_once(message: &Value) -> Vec<Value> {
+    static PLAYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") if PLAYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => vec![
+            json!({"type": "playback", "id": message["id"], "state": "failed",
+            "positionMs": 0, "reason": "outputBusy"}),
+        ],
+        _ => player(message),
+    })
+}
+
+fn no_output(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![
+            json!({"type": "playback", "id": message["id"], "state": "failed",
+            "positionMs": 0, "reason": "noOutput"}),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+#[test]
+fn an_output_the_add_on_cannot_open_is_named_never_counts_as_a_refusal_and_retry_plays() {
+    let (mut harness, window) = loaded("play-output-busy", output_busy_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window.clone()));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::OutputBusy,
+        })
+    });
+    assert_eq!(harness.addons.take_spotify_news(), []);
+    // Retry loads the same song again, and the add-on is still the one that runs.
+    command(
+        &mut harness,
+        PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(window.rev.0 + 1),
+            ..window
+        }),
+    );
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+
+    let (mut harness, window) = loaded("play-no-output", no_output, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::OutputUnavailable,
+        })
     });
     assert_eq!(harness.addons.take_spotify_news(), []);
 }

@@ -3903,6 +3903,7 @@ fn a_song_that_cannot_play_is_passed_over_only_for_a_reason_of_its_own() {
         (AuthorizationExpired, false),
         (Connection, false),
         (OutputUnavailable, false),
+        (OutputBusy, false),
         (AddonUnavailable, false),
     ] {
         let mut s = session();

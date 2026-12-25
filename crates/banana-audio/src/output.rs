@@ -920,6 +920,31 @@ fn open_shared(
     open_stream(&device, default, controls).ok()
 }
 
+/// Whether another app holds the system default output for itself, so that Windows refuses every shared stream on it:
+/// cpal reads `AUDCLNT_E_DEVICE_IN_USE` (0x8889000A) as [`cpal::ErrorKind::DeviceBusy`]. The stream tried here is never
+/// started and carries no sound.
+// Tests set the answer themselves (`test_output_busy`).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn default_output_busy() -> bool {
+    let Some(device) = cpal::default_host().default_output_device() else {
+        return false;
+    };
+    let busy = |error: cpal::Error| error.kind() == cpal::ErrorKind::DeviceBusy;
+    match device.default_output_config() {
+        Ok(config) => device
+            .build_output_stream_raw(
+                config.config(),
+                config.sample_format(),
+                |data: &mut cpal::Data, _| data.bytes_mut().fill(0),
+                |_| {},
+                None,
+            )
+            .err()
+            .is_some_and(busy),
+        Err(error) => busy(error),
+    }
+}
+
 /// Whether another app can play on the device `id` now. A device that another program holds for itself refuses the
 /// stream. The stream opened here is dropped at once and carries only silence.
 pub(crate) fn takes_shared_stream(id: &str) -> bool {

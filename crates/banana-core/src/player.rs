@@ -59,6 +59,8 @@ pub enum UnavailableReason {
     UnsupportedFormat,
     DecodeFailed,
     OutputUnavailable,
+    /// Another app holds the sound output for itself, so nothing else can play on it.
+    OutputBusy,
     SoundCloudUnavailable,
     /// SoundCloud plays only a preview of the song.
     SoundCloudPreview,
@@ -85,6 +87,7 @@ impl UnavailableReason {
             | Self::AuthorizationExpired
             | Self::Connection
             | Self::OutputUnavailable
+            | Self::OutputBusy
             | Self::AddonUnavailable => false,
         }
     }
