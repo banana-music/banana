@@ -305,6 +305,7 @@ fn a_playlist_on_its_way_during_a_sign_out_is_answered_as_signed_out() {
             query_id,
             source: "soundcloud".into(),
             target: format!("https://soundcloud.com/nate/sets/{name}"),
+            cover_only: false,
         })
     };
     assert!(open(1, "now").is_empty());
