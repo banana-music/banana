@@ -3,9 +3,11 @@
 /* One icon means one thing (docs/settings-rules.md, section 9). A button that says it is working turns refresh-cw. */
 const ICONS = {
  'Cancel': 'x', 'Connect': 'plug', 'Disconnect': 'unplug', 'Install': 'download', 'Keep': 'x', 'Open link': 'external', 'Reinstall': 'download',
- 'Remove': 'trash-2', 'Restart': 'rotate-cw', 'Retry': 'rotate-cw', 'Show window': 'app-window', 'Turn on': 'power', 'Update': 'download',
- 'Installing...': 'refresh-cw', 'Starting...': 'refresh-cw'
+ 'Remove': 'trash-2', 'Restart': 'rotate-cw', 'Retry': 'rotate-cw', 'Show window': 'app-window', 'Sign in again': 'log-in', 'Turn on': 'power',
+ 'Update available': 'download'
 };
+/* The icons of a service's ··· menu, by item. */
+export const MENU_ICONS = {update: 'download', reinstall: 'download', connect: 'plug', disconnect: 'unplug', turnOff: 'power', uninstall: 'trash-2'};
 export const accountButton = (act, label) => ({act, label, icon: ICONS[label] || null});
 
 export const SOLOIST_NAMES = {
@@ -14,7 +16,8 @@ export const SOLOIST_NAMES = {
  on: 'Soloist is on',
  off: 'Soloist is off'
 };
-const WORKING = ['checking', 'savingKey', 'pairing', 'starting'];
+/* While Soloist works, its button says what on. */
+const WORKING = {checking: 'Checking the file...', savingKey: 'Saving your key...', pairing: 'Waiting for you to pick Banana in the Spotify app.', starting: 'Starting...'};
 
 /* The one button Soloist has, in the Spotify row. `v` is the host's view (soloist.js cleanSoloist), `installed` whether the Spotify
    add-on is, signed in or not, and `soon` whether this Soloist is old or about to be. Null: no button.
@@ -23,7 +26,7 @@ export function soloistButton(v, {installed = false, soon = false} = {}) {
  if (!v || !installed) return null;
  const set = v.program && v.keySaved && v.paired, trouble = soon || v.state === 'expired' || v.state === 'noWebSocket' || !!v.problem;
  const b = {icon: 'mic-vocal', dashed: false, dot: trouble, badge: false, slash: false, busy: false, press: 'menu', menu: []};
- if (WORKING.includes(v.state)) return {...b, icon: 'refresh-cw', busy: true, dot: false, press: 'guide', name: SOLOIST_NAMES[!set ? 'setup' : v.useSoloist ? 'on' : 'off']};
+ if (WORKING[v.state]) return {...b, icon: 'refresh-cw', busy: true, dot: false, press: 'guide', name: WORKING[v.state]};
  if (!set && !trouble) return {...b, dashed: true, dot: v.refused, press: 'guide', name: SOLOIST_NAMES[v.refused ? 'refused' : 'setup']};
  b.menu = soloistMenu(v, {set, soon});
  if (!set) return {...b, dashed: true, name: SOLOIST_NAMES[v.refused ? 'refused' : 'setup']};

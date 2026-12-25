@@ -3,12 +3,12 @@
    asks once before it signs out, disconnects, clears or removes, a list that opens, and the tooltip that names every icon.
    Everything is drawn as HTML for the Settings window, which redraws as a whole; what has to outlive a redraw (an open
    question, an open list, a check that just finished) is kept here. */
-import {APPLE_FRUIT, OFF_SLASH, P, SERVICE_PATHS, SLASH, bars, icon} from '../ui/icons.js';
+import {APPLE_FRUIT, F, OFF_SLASH, P, SERVICE_PATHS, SLASH, bars, icon} from '../ui/icons.js';
 import {esc} from '../ui/dom.js';
 import {openMenu} from '../ui/menu.js';
 
 /* An outline icon at the size the design gives it (19 in rows and on round buttons, 16 in marks and menus). */
-export const ic = (name, size = 19) => P[name] || name === 'timebar' ? icon(name, 1.9).replace('<svg', '<svg width="' + size + '" height="' + size + '"') : '';
+export const ic = (name, size = 19) => P[name] || F[name] || name === 'timebar' ? icon(name, 1.9).replace('<svg', '<svg width="' + size + '" height="' + size + '"') : '';
 const svg = (inner, size, fill) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" ' + (fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"') + ' aria-hidden="true">' + inner + '</svg>';
 /* A service's own logo, filled. `apple` is the Apple fruit (marks); `appleMusic` the Apple Music tile (row icons). */
 export function logo(id, size = 19, slash = false) {
@@ -44,12 +44,20 @@ export function row({k, lead, leadHtml, name, nameHtml, marks = [], line, lineHt
 }
 const describedBy = (k, marks) => marks.length ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(marks.map(m => m.text).join(' ')) + '</span>' : '';
 export const descAttr = (k, marks) => marks && marks.filter(Boolean).length ? ' aria-describedby="dsc-' + esc(k) + '"' : '';
+/* A service's or an app's tile. `face` is its logo at 19. Connected: a yellow check; not connected: the logo faint. The tooltip
+   says only which of the two it is, a screen reader hears the service too. `plain`: a tile that can't be connected. */
+export function tileHtml(name, face, {on = false, plain = false, cls = ''} = {}) {
+ const said = plain ? '' : ' role="img" aria-label="' + esc(name + (on ? ', connected' : ', not connected')) + '" data-tip data-say="' + (on ? 'Connected' : 'Not connected') + '"';
+ return '<span class="ktile' + (on ? '' : ' no') + (cls ? ' ' + cls : '') + '"' + (said || ' aria-hidden="true"') + '>' + face + (on ? '<span class="kbdg" aria-hidden="true">' + ic('check', 11) + '</span>' : '') + '</span>';
+}
 /* A card has no heading: its rows say what it is. The label stays for screen readers. */
 export const card = (label, rows) => '<section class="kcard" aria-label="' + esc(label) + '">' + rows.filter(Boolean).join('') + '</section>';
 
 /* ---------- Controls ---------- */
+const dataAttrs = data => Object.entries(data || {}).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
 const offAttrs = o => (o.disabled || o.locked ? ' disabled' : '') + (o.locked ? ' data-locked="true"' : '');
-export const switchHtml = (k, o = {}) => '<button type="button" class="ksw" role="switch" data-set="' + esc(k) + '" aria-checked="' + !!o.on + '" ' + (o.label ? 'aria-label="' + esc(o.label) + '"' : 'aria-labelledby="lbl-' + esc(k) + '"') + (o.desc ? ' aria-describedby="dsc-' + esc(k) + '"' : '') + offAttrs(o) + '><i></i></button>';
+/* o.act and o.data: a switch that is not a setting of the page sends data-act instead of data-set. */
+export const switchHtml = (k, o = {}) => '<button type="button" class="ksw" role="switch" ' + (o.act ? 'data-act="' + esc(o.act) + '"' + dataAttrs(o.data) : 'data-set="' + esc(k) + '"') + ' aria-checked="' + !!o.on + '" ' + (o.label ? 'aria-label="' + esc(o.label) + '"' : 'aria-labelledby="lbl-' + esc(k) + '"') + (o.desc ? ' aria-describedby="dsc-' + esc(k) + '"' : '') + offAttrs(o) + '><i></i></button>';
 /* A setting that never changes: a lock and "Always on", no switch. */
 export const lockHtml = () => '<span class="klock" role="img" tabindex="0" aria-label="Always on" data-tip>' + ic('lock') + '</span>';
 /* A segmented choice. Each option: {v, name} and one of text (a short word or number), icon, or html. o.label names the group
@@ -174,8 +182,9 @@ function makeTip(dialog) {
  let el = null, timer = 0, owner = null;
  const hide = () => { clearTimeout(timer); owner = null; if (el) el.hidden = true; };
  const show = target => {
-  const text = target.getAttribute('aria-label');
-  if (!text || !target.isConnected) return;
+  const text = target.dataset.say || target.getAttribute('aria-label');
+  // A button whose menu is open: its name would cover the menu.
+  if (!text || !target.isConnected || (target.getAttribute('aria-haspopup') === 'menu' && target.getAttribute('aria-expanded') === 'true')) return;
   if (!el || !el.isConnected) {
    el = document.createElement('div');
    el.className = 'ktip';

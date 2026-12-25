@@ -53,7 +53,7 @@ test('an old Soloist or a problem puts a dot on it and the way out in its menu',
 });
 
 test('every button of a service row has an icon', () => {
- for (const label of ['Cancel', 'Connect', 'Disconnect', 'Install', 'Installing...', 'Keep', 'Open link', 'Reinstall', 'Remove', 'Restart', 'Retry', 'Show window', 'Starting...', 'Turn on', 'Update']) {
+ for (const label of ['Cancel', 'Connect', 'Disconnect', 'Install', 'Keep', 'Open link', 'Reinstall', 'Remove', 'Restart', 'Retry', 'Show window', 'Sign in again', 'Turn on', 'Update available']) {
   assert.ok(accountButton('x', label).icon, label);
  }
 });

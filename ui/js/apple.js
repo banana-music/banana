@@ -88,11 +88,15 @@ export function onAppleStatus(p) {
  if (route.name === 'appleArtist') renderView({keepFocus: true});
 }
 
-export function appleCardHtml() {
- if (!appleOn()) return '';
+/* Where Apple Music stands, in words, for its row in Settings > Accounts. */
+export function appleSays() {
  // Signed out without a click token means that a sign in is under way.
  const st = AP.status, sent = st.state === 'signedOut' && (!u32(st.click) || AP.sent === st.click);
- const d = describeStatus(st, {signIn: signInReady(), sent, busy: AP.waiting !== null});
+ return {state: st.state, sent, busy: AP.waiting !== null, ...describeStatus(st, {signIn: signInReady(), sent, busy: AP.waiting !== null})};
+}
+export function appleCardHtml() {
+ if (!appleOn()) return '';
+ const d = appleSays();
  const buttons = d.actions.map(a => '<button class="btn ' + (a.primary ? 'primary' : 'ghost') + '" data-act="' + a.act + '"' + (a.disabled ? ' disabled' : '') + '>' + esc(a.label) + '</button>').join('');
  return '<section class="sgroup" aria-label="Apple Music"><h3>Apple Music</h3><div class="scard"><div class="srow"><div class="l" role="status"><div class="lt">' + esc(d.line) + '</div>' + (d.note ? '<div class="ld">' + esc(d.note) + '</div>' : '') + '</div>' + buttons + '</div></div></section>';
 }

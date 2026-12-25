@@ -159,11 +159,11 @@ test('Play songs from is saved with the page settings, falls back to Apple Music
  const addon = (id, source, extra = {}) => ({id, name: source, version: '1', kind: 'provider', source, capabilities: ['search', 'play'], disclaimer: 'x', official: true, enabled: true, state: 'on', ...extra});
  onBridge({op: 'addons', payload: {addons: [addon('spotify-librespot', 'spotify', {capabilities: ['search', 'play', 'account'], account: {state: 'signedIn'}}), addon('soundcloud-web', 'soundcloud')]}});
  const html = sectionHtml('accounts');
- assert.match(html, /<div class="lt" id="lbl-playFrom">Play songs from<\/div>/);
+ assert.match(html, /id="lbl-playFrom">Play songs from</);
  assert.match(html, /Preferred service when a song is on more than one\./);
  // Apple Music is not on in this test, so it is not offered, and the check sits on the next service down the list.
  assert.deepEqual([...html.matchAll(/data-set="playFrom" data-val="([^"]+)"/g)].map(m => m[1]), ['spotify', 'soundcloud', 'local']);
- assert.match(html, /data-val="spotify" aria-checked="true" tabindex="0"/);
+ assert.match(html, /data-val="spotify" aria-checked="true" tabindex="0" aria-label="Spotify"/);
 
  setSetting('playFrom', 'local');
  assert.equal(store.settings.playFrom, 'local');

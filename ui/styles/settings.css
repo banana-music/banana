@@ -8,7 +8,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .setwin{display:grid;grid-template-columns:231px minmax(0,1fr);width:min(980px,calc(var(--ui-view-w,100vw) - 48px));height:min(680px,calc(var(--ui-view-h,100vh) - 48px));border-radius:16px;overflow:hidden;background:var(--s1);border:1px solid var(--b1);box-shadow:0 40px 100px rgba(0,0,0,.55)}
 .setwin :focus-visible{outline-color:var(--accent-text)}
 .snav{display:flex;flex-direction:column;padding:20px 12px 26px;background:var(--bg);border-right:1px solid var(--b1)}
-.snav h2{font-size:24px;padding:0 12px;margin:0 0 14px}
+.snav h2{font-size:24px;line-height:31px;padding:0 12px;margin:0 0 14px}
 .snav [role=tab]{width:100%;display:flex;align-items:center;height:40px;padding:0 12px;margin-bottom:2px;border-radius:8px;font-size:15px;font-weight:500;color:var(--text-soft);transition:background var(--t-fast),color var(--t-fast)}
 .snav [role=tab]:hover{background:var(--hover);color:var(--text)}
 .snav [role=tab][aria-selected="true"]{background:var(--s4);color:var(--text);font-weight:600}
@@ -33,19 +33,6 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .srow .verctl{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:12px}
 .srow .legalctl{display:flex;flex-wrap:wrap;gap:8px}
 .srow .legalctl a{text-decoration:none}
-/* Play songs from (Settings, Accounts): title 15/700, help 13px, 40px rows with a 16px logo and a yellow check. */
-.playfrom{padding:14px 10px 8px}
-.pfhead{padding:0 8px 8px}
-.pfhead .lt{font-size:15px;font-weight:700}
-.pfhead .ld{font-size:13px;line-height:1.45;color:var(--text2);margin-top:4px;max-width:540px}
-.pflist{display:flex;flex-direction:column}
-.pfrow{display:flex;align-items:center;gap:12px;width:100%;height:40px;padding:0 8px;border-radius:8px;font-size:14px;font-weight:600;color:var(--text);text-align:left}
-.pfrow:hover{background:var(--hover)}
-.pfrow:focus-visible{outline:2px solid var(--ring);outline-offset:-2px}
-.pfrow .pflogo{flex:none;width:16px;height:16px;color:var(--faint)}
-.pfrow span{flex:1;min-width:0}
-.pfrow .tick{flex:none;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
-.pfrow[aria-checked="true"] .tick{visibility:visible}
 .srow .rng{display:flex;align-items:center;gap:16px;width:280px}
 .setwin .rng input[type=range]{touch-action:none}
 .setwin .rng input[type=range]::-webkit-slider-thumb{opacity:1}
@@ -137,7 +124,6 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .infoActions{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
 .infoActions .btn{height:36px;padding:0 14px;font-size:13px}
 .acctbtn{height:36px;padding:0 18px;border-radius:18px;font-size:14px}
-.acctrow .ld{max-width:420px;line-height:18px}
 /* The equalizer: ten vertical sliders under the preset. */
 .srow.eqrow{display:block}
 .eqgrid{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:4px;margin-top:14px}
@@ -148,14 +134,9 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .setwin input.eqrange::-webkit-slider-runnable-track{width:4px;height:100%;background:var(--track-off)}
 .setwin input.eqrange::-webkit-slider-thumb{margin-top:0;margin-left:-4px;opacity:1}
 .setwin input.eqrange:disabled::-webkit-slider-thumb{opacity:.6}
-.addonrow{align-items:center}
-.addonrow .l{flex:1 1 140px}
-.acctrow.addonrow .ld{max-width:540px}
 .addonver{color:var(--faint);font-weight:400;font-size:12px}
 .addonsrc{display:inline-flex;align-items:center;gap:4px;margin-left:6px;color:var(--text2);font-weight:400;font-size:12px}
 .addonsrc-ic{flex-shrink:0}
-.addondisc{margin-top:6px;color:var(--text2)}
-.addonacts{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:8px;flex-shrink:0;margin-left:auto}
 .btn.addonmore{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border-radius:18px}
 .addonmore svg{display:block;width:20px;height:20px;fill:currentColor}
 .addonproblem{color:var(--text2)}
@@ -268,11 +249,6 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .solbars span{flex:1;height:8px;border-radius:8px;background:var(--b3)}
 .solbars span.on{background:var(--accent)}
 .soloff{min-width:132px;font-variant-numeric:tabular-nums}
-.srow.solrow{flex-wrap:nowrap;align-items:flex-start}
-.solrow .l{flex:1 1 auto}
-.solrow .solrowacts{justify-content:flex-start;margin-top:10px}
-.solrow .switch{margin-top:4px}
-.solrow .addonproblem b,.solrow .solold{color:var(--text)}
 /* Theme gallery */
 /* The buttons go under the name when the window has no room beside it. */
 .srow.gtheme{gap:10px 16px}
@@ -289,7 +265,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .snav [role=tab][aria-selected="true"] svg{color:var(--accent-text)}
 .shead .circle{width:36px;height:36px;border-radius:18px;background:var(--bg)}
 .shead .circle:hover,.shead .circle.hv{background:var(--s5)}
-.sbody:has(>.kcard){padding:20px 36px}
+.sbody:has(>.kcard){padding:20px 38px 20px 36px}
 /* Cards and rows */
 .kcard{border:1px solid var(--b1);border-radius:14px;background:var(--s2)}
 .kcard+.kcard,.kcard+.sgroup,.sgroup+.kcard{margin-top:14px}
@@ -305,10 +281,11 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .klb{display:flex;align-items:center;gap:8px;min-width:0;min-height:20px;font-size:15px;font-weight:600}
 .kname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ksm{font-size:13px;line-height:17px;color:var(--text2)}
+.ksm>span{display:block}
 .kval{flex:none;font-size:14px;color:var(--text2);white-space:nowrap;font-variant-numeric:tabular-nums}
 .ksp{flex:1}
 /* Marks after a name */
-.kmark{position:relative;flex:none;display:flex;align-items:center;justify-content:center;height:24px;gap:5px;border-radius:7px;color:var(--faint);cursor:help;transition:color var(--t-fast)}
+.kmark{position:relative;flex:none;display:flex;align-items:center;justify-content:center;height:24px;padding:0 2px;gap:5px;border-radius:7px;color:var(--faint);cursor:help;transition:color var(--t-fast)}
 .kmark:hover,.kmark.hv,.kmark:focus-visible{color:var(--text)}
 .kmark.w,.kmark.w:hover,.kmark.w.hv{color:var(--set-warn)}
 .kmark .cut{stroke:var(--s2)}
@@ -360,7 +337,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .kdd:disabled{opacity:.5;cursor:default}
 .kddv{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .kdd.w200{width:200px}.kdd.w150{width:150px}.kdd.w124{width:124px}
-#menu[data-kind="kit"]{padding:6px;border-radius:14px;background:var(--s5);border-color:var(--set-tip-line);box-shadow:0 18px 40px rgba(0,0,0,.5)}
+#menu[data-kind="kit"]{min-width:200px;padding:6px;border-radius:14px;background:var(--s5);border-color:var(--set-tip-line);box-shadow:0 18px 40px rgba(0,0,0,.5)}
 #menu[data-kind="kit"] [role^="menuitem"]{height:36px;padding:0 10px;border-radius:9px;font-weight:500;color:var(--text)}
 #menu[data-kind="kit"] [role^="menuitem"]:hover,#menu[data-kind="kit"] [role^="menuitem"].hv,#menu[data-kind="kit"] [aria-checked="true"]{background:var(--set-sel)}
 #menu[data-kind="kit"] .mh{display:flex;align-items:center;height:30px;padding:0 10px;font-size:13px;font-weight:600}
