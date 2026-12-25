@@ -1314,6 +1314,12 @@ impl Addons {
     /// links, never while the service's slow-down lasts, and only when no other lookup is out. The answer is a
     /// `providerLookup`; the song in it may play.
     fn kept(&mut self, query_id: u32, source: &str, target: String, now: Instant) -> Vec<Outbound> {
+        // An add-on of the source that is on but not ready yet (its hello can take a few seconds) is not "off".
+        let starting = self.slots.values().any(|slot| {
+            slot.running
+                .as_ref()
+                .is_some_and(|running| running.source == source && !running.ready())
+        });
         let running = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {
                 running.source == source
@@ -1322,7 +1328,12 @@ impl Addons {
             })
         });
         let Some(running) = running else {
-            return vec![failed_lookup(source, query_id, BrowseProblem::Off)];
+            let why = if starting {
+                BrowseProblem::TimedOut
+            } else {
+                BrowseProblem::Off
+            };
+            return vec![failed_lookup(source, query_id, why)];
         };
         if running.is_limited(now) {
             return vec![failed_lookup(source, query_id, BrowseProblem::RateLimited)];

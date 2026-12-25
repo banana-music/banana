@@ -368,3 +368,31 @@ fn a_kept_song_and_listen_together_share_the_one_lookup_out() {
     }
     assert_eq!(kept_answer(&out, 5), Some((None, Some(BrowseProblem::Off))));
 }
+
+#[test]
+fn a_kept_song_pressed_while_its_add_on_starts_is_no_off_add_on() {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tag = format!(
+        "kept-starting-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let mut harness = Harness::new(&tag, &[(ID, "spotify", looking)]);
+    let manifest = json!({
+        "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
+        "disclaimer": "Probably not allowed by the service. Use at your own risk.",
+        "provider": {"source": "spotify", "executable": "bin/addon.exe",
+            "capabilities": ["search", "resolve", "browse", "account", "play"]}
+    });
+    std::fs::write(
+        harness.folder(ID).join(MANIFEST_FILE),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    harness.addons.start(harness.now);
+    harness.switch(ID, true);
+    // Its hello has not been read yet: the listener may press again in a moment.
+    assert_eq!(
+        kept_answer(&kept(&mut harness, 1, SONG), 1),
+        Some((None, Some(BrowseProblem::TimedOut)))
+    );
+}

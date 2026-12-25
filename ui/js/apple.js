@@ -130,18 +130,23 @@ function retire(entry) {
  if (!entry) return;
  clearTimeout(entry.timer); entry.timer = 0;
  if (entry.id !== null && AP.pending.get(entry.id) === entry) AP.pending.delete(entry.id);
+ // A search for a kept song that ends without its answer (a sign-out, the same words asked again, pushed out of the
+ // cache) still tells the song, so it never waits for ever (findAppleSong).
+ const then = entry.then;
+ entry.then = null;
+ if (then) then(null);
 }
 function dropSearches() {
  for (const entry of AP.cache.values()) retire(entry);
  AP.cache.clear(); AP.pending.clear();
 }
 function settle(entry, state, error = null) {
+ // A search for a song kept from an earlier run hears how it ended (findAppleSong), not that it was retired.
+ const then = entry.then;
+ entry.then = null;
  retire(entry);
  entry.state = state; entry.error = error;
  repaintSearch();
- // A search for a song kept from an earlier run hears how it ended (findAppleSong).
- const then = entry.then;
- entry.then = null;
  if (then) then(state === 'done' ? entry.ids : null);
 }
 function remember(entry) {
