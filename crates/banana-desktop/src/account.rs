@@ -146,6 +146,8 @@ pub enum PageRequest {
     Cancel,
     SignOut,
     Sync(bool),
+    /// "Keep my account": no to a deletion somebody asked the website for.
+    Keep,
     /// The answer to "Also add the songs you already like?", with those likes when the answer is yes.
     Old(bool, Vec<PageLike>),
     Likes(Vec<PageLike>),
@@ -277,6 +279,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         ("cancel", None, None, None, None) => Some(PageRequest::Cancel),
         ("signOut", None, None, None, None) => Some(PageRequest::SignOut),
         ("sync", Some(on), None, None, None) => Some(PageRequest::Sync(on)),
+        ("keep", None, None, None, None) => Some(PageRequest::Keep),
         ("old", Some(add), changes, None, None) => {
             Some(PageRequest::Old(add, changes.unwrap_or_default()))
         }
@@ -335,6 +338,11 @@ struct Saved {
     incoming: Vec<Incoming>,
     /// Friend requests hidden with "Not now", by the site's id.
     hidden_requests: Vec<String>,
+    /// Somebody asked the website to delete this account, and it will on this day: milliseconds since 1970, or 0 when
+    /// the day couldn't be read.
+    deletes_at: Option<u64>,
+    /// "Keep my account" was pressed and the website doesn't know yet. It is sent until it does, also after a restart.
+    keep: bool,
 }
 
 /// The kinds of call, so an answer finds its way.
@@ -345,6 +353,8 @@ pub enum Kind {
     Discard,
     State,
     SetSync,
+    /// `POST /me/keep`: the account stays.
+    Keep,
     Plays,
     LikesUp,
     LikesDown,
@@ -376,6 +386,13 @@ enum Problem {
     SignInFailed,
 }
 
+/// A deletion that waits, for the page: its day, and how far "Keep my account" got.
+#[derive(Serialize)]
+struct Deletion {
+    from: u64,
+    keep: &'static str,
+}
+
 /// The status the page shows.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,6 +410,8 @@ struct Status<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     problem: Option<&'static str>,
     ask_old: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deletion: Option<Deletion>,
     /// Only in test builds against a server on this PC, which open no browser.
     #[serde(skip_serializing_if = "Option::is_none")]
     connect_url: Option<&'a str>,
@@ -451,6 +470,8 @@ pub struct Account {
     next_likes_down: Option<Instant>,
     next_state: Option<Instant>,
     sync_told: bool,
+    /// The website said no to "Keep my account", so asking again is no use.
+    keep_refused: bool,
     tracker: Option<ListenId>,
     following: Option<Following>,
     tz: i16,
@@ -600,6 +621,7 @@ impl Account {
             next_likes_down: None,
             next_state: None,
             sync_told: true,
+            keep_refused: false,
             tracker: None,
             following: None,
             tz: 0,
@@ -730,6 +752,15 @@ impl Account {
                 self.dirty = true;
             }
             PageRequest::Sync(_) => {}
+            // Also with Sync off: the listener asks for this call. Pressed again, it doesn't wait for the next try.
+            PageRequest::Keep if self.signed_in() && self.saved.deletes_at.is_some() => {
+                self.saved.keep = true;
+                self.keep_refused = false;
+                self.next_try = None;
+                self.dirty = true;
+                self.save(now, true);
+            }
+            PageRequest::Keep => {}
             // With Sync off the question waits: nothing could be added now.
             PageRequest::Old(add, likes) if self.signed_in() && self.saved.sync => {
                 self.saved.asked_old = true;
@@ -861,6 +892,7 @@ impl Account {
         self.now_refused = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
+        self.keep_refused = false;
         self.history_paused = false;
         self.connect_url = None;
         self.dirty = true;
@@ -1073,6 +1105,13 @@ impl Account {
                 self.dirty = true;
                 return;
             }
+            // Asked again it would say the same, and hold every other call back. The page says to use the website.
+            400..=499 if kind == Kind::Keep && !matches!(status, 408 | 429) => {
+                self.saved.keep = false;
+                self.keep_refused = true;
+                self.dirty = true;
+                return;
+            }
             _ => return self.failed(now),
         }
         self.failures = 0;
@@ -1097,7 +1136,22 @@ impl Account {
             | Kind::FriendRequests
             | Kind::FriendAdd
             | Kind::FriendRemove => {}
+            Kind::Keep => {
+                self.saved.keep = false;
+                self.saved.deletes_at = None;
+                self.dirty = true;
+            }
             Kind::State | Kind::SetSync => {
+                self.saved.deletes_at = value.get("deletion").filter(|d| d.is_object()).map(|d| {
+                    d.get("from")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(parse_iso_ms)
+                        .unwrap_or(0)
+                });
+                if self.saved.deletes_at.is_none() {
+                    self.saved.keep = false;
+                    self.keep_refused = false;
+                }
                 if kind == Kind::SetSync {
                     self.sync_told = true;
                 }
@@ -1369,7 +1423,7 @@ impl Account {
             return None;
         }
         let want = self.now_song().map(|f| f.listen_play);
-        if !self.sync_told || (want.is_none() && self.now_shared.is_some()) {
+        if self.saved.keep || !self.sync_told || (want.is_none() && self.now_shared.is_some()) {
             return Some(now);
         }
         let mut due = Vec::new();
@@ -1443,6 +1497,16 @@ impl Account {
             return;
         };
         let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        // Before anything else, also with Sync off: without it the account would be deleted.
+        if self.saved.keep {
+            return self.send(net::Job::call(
+                Kind::Keep,
+                "POST",
+                "/api/v1/me/keep",
+                None,
+                token,
+            ));
+        }
         // A song that stopped, or may not be shown any more, is cleared first, also when Sync was just turned off.
         let want = self.now_song().map(|f| f.listen_play);
         if want.is_none() && self.now_shared.take().is_some() {
@@ -1711,6 +1775,19 @@ impl Account {
                 Problem::SignInFailed => "signInFailed",
             }),
             ask_old: self.signed_in() && self.saved.sync && !self.saved.asked_old,
+            deletion: self
+                .saved
+                .deletes_at
+                .filter(|_| self.signed_in())
+                .map(|from| Deletion {
+                    from,
+                    keep: match (self.saved.keep, self.keep_refused, self.problem) {
+                        (true, _, Some(_)) => "waiting",
+                        (true, _, None) => "sending",
+                        (false, true, _) => "refused",
+                        (false, false, _) => "",
+                    },
+                }),
             connect_url: self.connect_url.as_deref(),
             likes_in: if self.signed_in() {
                 &self.saved.incoming[..self.saved.incoming.len().min(INCOMING_PER_STATUS)]
@@ -1745,6 +1822,9 @@ impl Account {
     pub fn shut(&mut self, router: &mut Router) {
         self.follow(router);
         self.save(Instant::now(), true);
+        if let (Some(token), true) = (self.token.clone(), self.saved.keep) {
+            net::send_now(self.site.as_ref(), "POST", "/api/v1/me/keep", None, &token);
+        }
         if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
             net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
         }

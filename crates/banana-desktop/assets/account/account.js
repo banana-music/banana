@@ -172,6 +172,9 @@
     // ---------- Settings > Accounts ----------
     const css = `
 .acct-banana .srow .acts{display:flex;gap:8px;flex:none}
+.acct-banana .acctbtn[disabled]{opacity:.5}
+#acctLeave:focus{outline:none}
+body:has(#acctLeave) #updateNotice{display:none}
 .acct-banana .acctbtn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
 `;
     function el(tag, cls, t) { const n = document.createElement(tag); if (cls) n.className = cls; if (t !== undefined) n.textContent = t; return n; }
@@ -186,6 +189,44 @@
         if (controls.length === 1) r.append(controls[0]);
         else if (controls.length) { const a = el("div", "acts"); a.append(...controls); r.append(a); }
         return r;
+    }
+    // Somebody asked the website to delete this account. The same words as on the website.
+    const leaving = () => (status.state === "signedIn" && status.deletion && typeof status.deletion === "object" ? status.deletion : null);
+    const leavesOn = (d) => (Number.isFinite(d.from) && d.from > 0 ? "on " + new Date(d.from).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "soon");
+    const leaveText = (d) => ({
+        sending: "Telling the website that you want to keep it...",
+        waiting: "Couldn't tell the website yet, so your account isn't safe. Banana keeps trying. Press again to try now.",
+        refused: "The website didn't accept that from here. Sign in at bananatunes.com and press \"Keep my account\" there before that day.",
+    }[d.keep] || "Someone asked us to by email. If that wasn't you, or you changed your mind, press \"Keep my account\" before that day.");
+    const keepBtn = (d) => { const b = btn("Keep my account", "keep", true); b.disabled = d.keep === "sending"; return b; };
+    // The card over every page. "Not now" puts it away for the day; Settings > Accounts goes on saying it.
+    const card = { hidden: "", drawn: "", keeping: false };
+    const today = () => new Date().toDateString();
+    function drawLeaving() {
+        const d = leaving();
+        if (card.keeping && !d && status.state === "signedIn") import("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
+        card.keeping = !!d && (d.keep === "sending" || d.keep === "waiting");
+        const draw = d && (card.hidden !== today() || card.keeping) ? JSON.stringify(d) : "";
+        if (draw === card.drawn) return;
+        card.drawn = draw;
+        const old = document.querySelector("#acctLeave");
+        if (!draw) { old?.remove(); return; }
+        const box = el("div", "updnote");
+        box.id = "acctLeave";
+        box.setAttribute("role", "status");
+        box.setAttribute("aria-labelledby", "acctLeaveT");
+        const title = el("p", "updtitle", "Your Banana account will be deleted " + leavesOn(d));
+        title.id = "acctLeaveT";
+        const acts = el("div", "updacts");
+        const later = btn("Not now", "notNow");
+        const keep = keepBtn(d);
+        keep.className = "btn primary";
+        later.className = "btn ghost";
+        acts.append(...(card.keeping ? [] : [later]), keep);
+        box.append(title, el("p", "updtext", leaveText(d)), acts);
+        const focused = old && old.contains(document.activeElement);
+        if (old) old.replaceWith(box); else document.body.append(box);
+        if (focused) { box.tabIndex = -1; (keep.disabled ? box : keep).focus({ preventScroll: true }); }
     }
     const plays = (n) => n + (n === 1 ? " play" : " plays");
     function syncLine() {
@@ -206,6 +247,8 @@
         } else if (status.state === "signedIn") {
             const who = status.name ? "Signed in as " + status.name + (status.handle ? " (@" + status.handle + ")" : "") : "Signed in";
             rows.push(row("Banana account", who, [btn("Sign out", "signOut")], "main"));
+            const d = leaving();
+            if (d) rows.push(row("Your account will be deleted " + leavesOn(d), leaveText(d), [keepBtn(d)], "leave"));
             const s = el("button", "switch");
             s.setAttribute("role", "switch");
             s.setAttribute("aria-checked", String(!!status.sync));
@@ -239,10 +282,12 @@
     }
     async function onClick(event) {
         const b = event.target.closest && event.target.closest("[data-acct]");
-        if (!b || !b.closest(".acct-banana")) return;
+        if (!b || !b.closest(".acct-banana,#acctLeave")) return;
         event.stopPropagation();
         const what = b.dataset.acct;
         if (what === "signIn" || what === "cancel" || what === "signOut") send({ do: what });
+        else if (what === "keep") send({ do: "keep" });
+        else if (what === "notNow") { card.hidden = today(); drawLeaving(); }
         else if (what === "sync") send({ do: "sync", on: b.getAttribute("aria-checked") !== "true" });
         else if (what === "notOld") send({ do: "old", on: false });
         else if (what === "addOld") {
@@ -682,6 +727,7 @@
             if (typeof next.testNow === "boolean") document.documentElement.dataset.accountNow = String(next.testNow);
             if (typeof next.testOpened === "string") document.documentElement.dataset.accountOpened = next.testOpened;
             drawGroup();
+            drawLeaving();
             drawFriends();
             if (Array.isArray(next.likesIn)) applyIncoming(next.likesIn);
         },
@@ -704,6 +750,8 @@
         send({ do: "tz", minutes: Math.max(-840, Math.min(840, -new Date().getTimezoneOffset())) });
         setInterval(watchLikes, 1500);
         setInterval(() => send({ do: "tz", minutes: Math.max(-840, Math.min(840, -new Date().getTimezoneOffset())) }), 3600000);
+        // Put away yesterday, the card is back today.
+        setInterval(drawLeaving, 60000);
         startFriends();
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });

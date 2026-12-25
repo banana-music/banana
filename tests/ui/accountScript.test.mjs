@@ -25,9 +25,23 @@ function page() {
   ensureAppleLikeSongs() {}, ensureScLikeSongs() {}, save() {}
  };
  const actions = { setLiked(id, on) { if (on) store.likes.add(id); else store.likes.delete(id); }, drawHearts() {} };
+ /* Just enough of a page for the card about a deletion. */
+ const body = [];
+ const node = tag => {
+  const n = {
+   tag, kids: [], dataset: {}, attrs: {}, textContent: '', style: {},
+   append(...x) { n.kids.push(...x); }, setAttribute(k, v) { n.attrs[k] = v; }, contains: () => false, focus() {},
+   remove() { body.splice(body.indexOf(n), 1); }, replaceWith(x) { body.splice(body.indexOf(n), 1, x); },
+   text: () => n.textContent + n.kids.map(k => k.text()).join(' '),
+   find: what => n.dataset.acct === what ? n : n.kids.map(k => k.find(what)).find(Boolean),
+   closest: sel => sel === '[data-acct]' || sel.includes('#acctLeave') ? n : null
+  };
+  return n;
+ };
+ const listeners = [];
  const context = {
   __modules: [state, actions],
-  document: { readyState: 'complete', querySelector: () => null, addEventListener() {}, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
+  document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
@@ -40,6 +54,10 @@ function page() {
   sent, store, Lib,
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
+  card: () => body[0] ?? null,
+  async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
+  day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } }; },
+  everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
   tick
  };
@@ -91,4 +109,40 @@ test('an unlike on the site of a SoundCloud like made in Banana finds that song 
  await p.tick(); await p.tick();
  assert.equal(p.store.scLikes[link], undefined);
  assert.ok(p.store.likes.has('l.1'), 'the PC song with the same title keeps its like');
+});
+
+test('a waiting deletion is a card over every page: its day, why, and one press to keep the account', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.status({});
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from, keep: '' } });
+ assert.match(p.card().text(), /Your Banana account will be deleted on January 7, 2027 Someone asked us to by email\. If that wasn't you/);
+ await p.press('keep');
+ assert.deepEqual(p.sent.filter(m => m.do === 'keep'), [{ do: 'keep' }]);
+ p.status({ deletion: { from, keep: 'sending' } });
+ assert.equal(p.card().find('keep').disabled, true);
+ assert.equal(p.card().find('notNow'), undefined, 'it can not be put away before the website knows');
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.match(p.card().text(), /isn't safe\. Banana keeps trying/);
+ assert.equal(p.card().find('keep').disabled, false);
+ p.status({});
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from: 0, keep: 'refused' } });
+ assert.match(p.card().text(), /deleted soon .*bananatunes\.com and press "Keep my account" there/);
+ p.status({ state: 'signedOut' });
+ assert.equal(p.card(), null);
+});
+
+test('"Not now" puts the card away until the next day', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime(), monday = new Date(2026, 11, 28, 22).getTime();
+ p.day(monday);
+ p.status({ deletion: { from, keep: '' } });
+ await p.press('notNow');
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from, keep: '' }, waitingPlays: 1 });
+ assert.equal(p.card(), null, 'a new status the same day leaves it away');
+ p.day(monday + 3 * 3600000);
+ p.everyMinute();
+ assert.ok(p.card());
+ assert.equal(p.sent.some(m => m.do === 'keep'), false);
 });

@@ -19,6 +19,10 @@ fn the_page_can_ask_only_what_it_may() {
         Some(PageRequest::Tz(-180))
     );
     assert_eq!(
+        page_request(&frame(r#"{"do":"keep"}"#)),
+        Some(PageRequest::Keep)
+    );
+    assert_eq!(
         page_request(&frame(r#"{"do":"old","on":false}"#)),
         Some(PageRequest::Old(false, Vec::new()))
     );
@@ -28,6 +32,8 @@ fn the_page_can_ask_only_what_it_may() {
     );
     for bad in [
         r#"{"do":"signIn","on":true}"#,
+        r#"{"do":"keep","on":true}"#,
+        r#"{"do":"keep","handle":"ana"}"#,
         r#"{"do":"sync"}"#,
         r#"{"do":"tz","minutes":5000}"#,
         r#"{"do":"likes"}"#,
@@ -1073,4 +1079,132 @@ fn opening_the_site_goes_only_to_its_own_pages() {
         account.opened.as_deref(),
         Some("http://localhost:8080/friends")
     );
+}
+
+/// Takes the next call and gives its answer. Returns its method and path, or `None` when no call waits.
+fn reply(
+    account: &mut Account,
+    jobs: &mpsc::Receiver<net::Job>,
+    router: &mut Router,
+    status: u16,
+    body: &str,
+) -> Option<String> {
+    account.step(router, Instant::now());
+    let Ok(net::Job::Call {
+        kind, method, path, ..
+    }) = jobs.try_recv()
+    else {
+        return None;
+    };
+    account.done(
+        Done::Answer {
+            kind,
+            status,
+            body: body.to_owned(),
+            etag: None,
+        },
+        router,
+    );
+    Some(format!("{method} {path}"))
+}
+
+fn deletion(account: &mut Account) -> serde_json::Value {
+    account.shown = None;
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    status["deletion"].clone()
+}
+
+const LEAVING: &str = r#"{"historyPaused":false,"sync":"on","handle":"ana","name":"Ana","deletion":{"at":"2026-12-24T16:54:53.785Z","from":"2027-01-07T16:54:53.785Z"}}"#;
+const STAYING: &str = r#"{"historyPaused":false,"sync":"on","handle":"ana","name":"Ana"}"#;
+
+#[test]
+fn a_waiting_deletion_is_shown_and_keep_my_account_stops_it() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    assert!(deletion(&mut account).is_null());
+    // Nothing waits, so the button's request does nothing.
+    account.page(PageRequest::Keep, &mut router);
+    assert!(!account.saved.keep);
+
+    account.next_state = Some(Instant::now());
+    let state = reply(&mut account, &jobs, &mut router, 200, LEAVING);
+    assert_eq!(state.as_deref(), Some("GET /api/v1/device/state"));
+    let from = parse_iso_ms("2027-01-07T16:54:53.785Z").unwrap();
+    assert_eq!(
+        deletion(&mut account),
+        serde_json::json!({"from": from, "keep": ""})
+    );
+
+    // Pressed: it goes before everything else, and a quit in between doesn't lose it.
+    account.next_state = Some(Instant::now());
+    account.page(PageRequest::Keep, &mut router);
+    assert_eq!(deletion(&mut account)["keep"], "sending");
+    let saved: Saved =
+        serde_json::from_str(&serde_json::to_string(&account.saved).unwrap()).unwrap();
+    assert!(saved.keep && saved.deletes_at == Some(from));
+    let keep = reply(&mut account, &jobs, &mut router, 200, r#"{"ok":true}"#);
+    assert_eq!(keep.as_deref(), Some("POST /api/v1/me/keep"));
+    assert!(deletion(&mut account).is_null());
+    assert!(!account.saved.keep);
+}
+
+#[test]
+fn keep_my_account_is_tried_until_the_website_has_it_also_with_sync_off() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.saved.sync = false;
+    account.saved.deletes_at = Some(5);
+    account.page(PageRequest::Keep, &mut router);
+    let now = Instant::now();
+    assert!(account.wake(now).is_some());
+    assert!(reply(&mut account, &jobs, &mut router, 0, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "waiting");
+    // It waits a minute, unless the button is pressed again.
+    assert!(reply(&mut account, &jobs, &mut router, 200, "{}").is_none());
+    assert!(account.wake(now).unwrap() >= now + Duration::from_secs(59));
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 503, "").is_some());
+    assert!(account.saved.keep);
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 200, r#"{"ok":true}"#).is_some());
+    assert!(deletion(&mut account).is_null());
+    // With Sync off the website hears nothing more.
+    assert!(reply(&mut account, &jobs, &mut router, 200, "{}").is_none());
+}
+
+#[test]
+fn a_no_from_the_website_holds_nothing_back_and_the_page_says_so() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.saved.deletes_at = Some(5);
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 404, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "refused");
+    account.next_state = Some(Instant::now());
+    let next = reply(&mut account, &jobs, &mut router, 200, STAYING);
+    assert_eq!(next.as_deref(), Some("GET /api/v1/device/state"));
+    assert!(
+        deletion(&mut account).is_null(),
+        "stopped on the website meanwhile"
+    );
+}
+
+#[test]
+fn a_deletion_whose_day_cannot_be_read_is_still_shown_and_signing_out_forgets_it() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.next_state = Some(Instant::now());
+    reply(
+        &mut account,
+        &jobs,
+        &mut router,
+        200,
+        r#"{"deletion":{"from":"next week"}}"#,
+    );
+    assert_eq!(deletion(&mut account)["from"], 0);
+    // The key doesn't open the site any more: the account is gone, or this PC was disconnected.
+    account.next_state = Some(Instant::now());
+    reply(&mut account, &jobs, &mut router, 401, "");
+    assert!(deletion(&mut account).is_null());
+    assert_eq!(account.saved.deletes_at, None);
 }
