@@ -1,6 +1,6 @@
 import {hasOp, send} from '../host.js';
 import {APPLE_ID, LOCAL_ID} from '../logic/clean.js';
-import {curSong, position, scTrackLink} from '../state.js';
+import {S, curSong, position, scTrackLink} from '../state.js';
 
 /* ---------- Lyrics timing ----------
    Synced lyrics can be shown earlier or later for one song, in steps of STEP_MS up to LIMIT_MS either way. A positive value
@@ -90,11 +90,26 @@ const ASK_MS = 5000;
 const asking = new Map();
 let asks = 0;
 
+/* Apple can give a song another catalog id while it waits in the queue. Its entry then names the id it was queued with, and a
+   timing saved under that one goes over to the new id, unless the new id has a timing of its own. */
+const oldKey = () => S.cur && S.cur.movedFrom ? lyricsKey({identity: S.cur.movedFrom}) : '';
+/* New key to old key, until the saved value of the new one comes. */
+const movedKeys = new Map();
+
 /* Called while synced lyrics of the song playing are on screen. */
 export function wantLyricsOffset() {
  const key = currentLyricsKey();
  if (!key || known.has(key) || asked === key || inFlight.has(key) || !lasting(key)) return;
  asked = key;
+ const old = oldKey();
+ if (old && old !== key) {
+  movedKeys.set(key, old);
+  // Asked first: answers come in order, so the old value is here when the new id's answer comes.
+  if (!known.has(old) && !inFlight.has(old)) askSaved(old);
+ }
+ askSaved(key);
+}
+function askSaved(key) {
  const n = ++asks;
  asking.set(key, n);
  ask(key, 'requestLyricsOffset', {key});
@@ -114,11 +129,15 @@ export function onLyricsOffset(p) {
  asking.delete(p.key);
  if (asked === p.key) asked = '';
  const mine = p.key === currentLyricsKey(), before = mine ? lyricsOffset() : 0, saved = cleanOffset(p.ms);
+ const old = movedKeys.get(p.key), carried = old && known.get(old) || 0, from = saved || carried;
+ movedKeys.delete(p.key);
  const presses = held.get(p.key);
  held.delete(p.key);
- const ms = presses ? cleanOffset((presses.from ?? saved) + presses.steps) : saved;
+ const ms = presses ? cleanOffset((presses.from ?? from) + presses.steps) : from;
  remember(p.key, ms);
  if (ms !== saved) ask(p.key, 'setLyricsOffset', {key: p.key, ms});
+ // The old id lets go of it, or a later reset would be undone by it the next time.
+ if (carried) { remember(old, 0); ask(old, 'setLyricsOffset', {key: old, ms: 0}); }
  if (mine && ms !== before) changed(!!presses);
 }
 

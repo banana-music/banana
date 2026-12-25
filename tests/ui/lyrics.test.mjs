@@ -333,6 +333,63 @@ test('fast presses all count: an answer to an older press, while newer ones are 
   env.take();
 });
 
+test('a timing saved under the id a song had before Apple moved it goes over to the new id, once', () => {
+  const show = (entry, catalog, movedFrom) => {
+    onBridge({ op: 'snapshot', payload: { state: 'open', rev: 200 + entry, playing: false, position_ms: 0, shuffle: false, repeat: 'off', can_next: false, has_history: false,
+      current: { entry: { id: entry, track: { identity: { catalog }, title: 'Moved ' + entry, artist: 'Artist One', album: 'Quiet Album', durationMs: 180000 }, origin: 'pick' }, availability: { state: 'confirmed' }, ...(movedFrom ? { movedFrom } : {}) }, picks: [], lane: [] } });
+    onBridge({ op: 'lyrics', payload: { entry, lyrics: synced } });
+  };
+  const answer = (id, ms) => onBridge({ op: 'lyricsOffset', payload: { key: 'apple:' + id, ms } });
+  const ask = id => ['requestLyricsOffset', { key: 'apple:' + id }], set = (id, ms) => ['setLyricsOffset', { key: 'apple:' + id, ms }];
+  toggleNPLyrics(false);
+  playSong(60, 1, 0);
+  toggleNPLyrics(true);
+  env.take();
+  show(61, '9002', { catalog: '9001' });
+  assert.deepEqual(offsetCalls(), [ask('9001'), ask('9002')], 'the old id first');
+  answer('9001', 1500);
+  assert.equal(timing.lyricsOffset(), 0, 'nothing moves before the new id has answered');
+  answer('9002', 0);
+  assert.equal(timing.lyricsOffset(), 1500);
+  assert.deepEqual(offsetCalls(), [set('9002', 1500), set('9001', 0)], 'saved under the new id before the old one goes');
+  answer('9002', 1500); answer('9001', 0);
+  // A reset stays a reset, also when the song comes from a row with the old id again.
+  timing.resetLyricsOffset();
+  assert.deepEqual(offsetCalls(), [set('9002', 0)]);
+  answer('9002', 0);
+  show(62, '9002', { catalog: '9001' });
+  assert.equal(timing.lyricsOffset(), 0);
+  assert.deepEqual(offsetCalls(), []);
+
+  // The new id's own timing wins.
+  show(63, '9004', { catalog: '9003' });
+  answer('9003', 1000); answer('9004', -500);
+  assert.equal(timing.lyricsOffset(), -500);
+  assert.deepEqual(offsetCalls(), [ask('9003'), ask('9004'), set('9003', 0)]);
+  // An early press counts from the timing that goes over.
+  show(64, '9006', { catalog: '9005' });
+  timing.nudgeLyrics('earlier');
+  answer('9005', 1000); answer('9006', 0);
+  assert.equal(timing.lyricsOffset(), 1250);
+  assert.deepEqual(offsetCalls(), [ask('9005'), ask('9006'), set('9006', 1250), set('9005', 0)]);
+  // Its lyrics were already on screen when Apple moved it: the old id is not asked twice.
+  show(65, '9007');
+  answer('9007', 750);
+  show(65, '9008', { catalog: '9007' });
+  answer('9008', 0);
+  assert.equal(timing.lyricsOffset(), 750);
+  assert.deepEqual(offsetCalls(), [ask('9007'), ask('9008'), set('9008', 750), set('9007', 0)]);
+  // Nothing saved under either, and a movedFrom that names no song.
+  show(66, '9010', { catalog: '9009' });
+  answer('9009', 0); answer('9010', 0);
+  show(67, '9011', '9010');
+  answer('9011', 0);
+  assert.equal(timing.lyricsOffset(), 0);
+  assert.deepEqual(offsetCalls(), [ask('9009'), ask('9010'), ask('9011')]);
+  toggleNPLyrics(false);
+  env.take();
+});
+
 test('a press before the saved timing came is put on it, never over it', () => {
   toggleNPLyrics(false);
   playSong(38, 8, 0);
