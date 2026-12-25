@@ -250,7 +250,10 @@ if (process.platform === 'darwin') {
     // The real sips skips a picture it can't use and still ends well. This one makes only the smallest.
     assert.match(fail(program, 'sips', 'case $* in *icon_16x16.png*) exec /usr/bin/sips "$@" ;; esac'), /The icon does not have all 10 sizes/);
 
-    for (const marker of markers) assert.match(fail(compile(path.join(dir, marker), { folder: marker }), 'codesign', ''), refused(marker));
+    for (const marker of markers) {
+      const banned = compile(path.join(dir, marker), { folder: marker });
+      for (const args of [[], ['--dmg']]) assert.match(fail(banned, 'codesign', '', { args }), refused(marker));
+    }
     // A search that fails says nothing about the program.
     assert.match(fail(program, 'grep', 'case $* in *listenTogether*) exit 2 ;; esac; exec /usr/bin/grep "$@"'), /^package\.sh: Can't look for listenTogether in /m);
 
@@ -269,6 +272,9 @@ if (process.platform === 'darwin') {
     const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"', { args: ['--dmg'], ...imaging });
     // The new app is in and its disk image is not when someone stops the script, and then stops it again at each step of the way back.
     fail(foreign, 'mv', '/bin/mv "$@"; case $2 in */old.app) ;; *) kill "$PPID" ;; esac', { args: ['--dmg'], ...imaging });
+    // Ctrl+C also reaches the command that runs. On the way back, no mv may stop before it has moved the app.
+    const pressed = 'case $1 in */disk/Banana.app) /bin/mv "$@"; kill -INT "$PPID"; exit ;; esac; case $2 in */old.app) ;; *) kill -INT $$ ;; esac; exec /bin/mv "$@"';
+    fail(foreign, 'mv', pressed, { args: ['--dmg'], ...imaging });
     assert.match(warnings, /^Warning: .*foreign contains folder names of the Mac that built it/m);
     assert.match(warnings, /^Warning: the symbol names in .*foreign are misaligned/m);
   });
