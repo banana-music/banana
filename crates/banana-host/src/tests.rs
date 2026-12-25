@@ -3527,6 +3527,68 @@ fn playlist_genre_is_read_from_reloaded_preferences() {
 }
 
 #[test]
+fn lyrics_offset_is_saved_rounded_and_read_from_reloaded_preferences() {
+    let key = "local:l.0123456789abcdef0123456789abcdef".to_owned();
+    let mut router = Router::new(HostMode::Demo);
+    assert!(matches!(
+        &router.relay(Inbound::RequestLyricsOffset(key.clone()))[..],
+        [Outbound::LyricsOffset { key: saved, ms: 0 }] if saved == &key
+    ));
+    assert!(
+        router.take_prefs_to_save().is_none(),
+        "asking changes nothing"
+    );
+    let reply = router.relay(Inbound::SetLyricsOffset {
+        key: key.clone(),
+        ms: 1_400,
+    });
+    assert!(
+        matches!(&reply[..], [Outbound::LyricsOffset { key: saved, ms: 1_500 }] if saved == &key)
+    );
+
+    let mut disk = banana_store::MemoryPrefsBackend::default();
+    banana_store::save_prefs(&mut disk, &router.take_prefs_to_save().unwrap()).unwrap();
+    let (prefs, warning) = banana_store::load_prefs(&disk);
+    assert_eq!(warning, None);
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.set_preferences(prefs);
+    assert!(matches!(
+        &restarted.relay(Inbound::RequestLyricsOffset(key.clone()))[..],
+        [Outbound::LyricsOffset { ms: 1_500, .. }]
+    ));
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: key.clone(),
+            ms: -60_000
+        })[..],
+        [Outbound::LyricsOffset { ms: -10_000, .. }]
+    ));
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: key.clone(),
+            ms: 0
+        })[..],
+        [Outbound::LyricsOffset { ms: 0, .. }]
+    ));
+    assert!(
+        restarted
+            .take_prefs_to_save()
+            .unwrap()
+            .lyrics_offsets
+            .is_empty()
+    );
+    // A key the store refuses is answered with nothing saved.
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: "has space".into(),
+            ms: 500
+        })[..],
+        [Outbound::LyricsOffset { ms: 0, .. }]
+    ));
+    assert!(restarted.take_prefs_to_save().is_none());
+}
+
+#[test]
 fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
     let playing =
         |router: &Router| matches!(router.snapshot(), QueueSnapshot::Open { playing: true, .. });

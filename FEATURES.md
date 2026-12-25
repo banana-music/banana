@@ -34,6 +34,7 @@
 - Set the sleep timer to stop after a delay or at the end of the current track.
 - Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
+- Show a song's synced lyrics earlier or later with the small − and + buttons under them, in Now playing and full screen, or with [ and ] while lyrics have focus. Each press is a quarter second, up to 10 seconds. Press the time between the buttons to reset it. Banana keeps it for that song on this PC.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
 - Start radio from a local song's menu to hear related music from your library.

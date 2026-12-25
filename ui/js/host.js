@@ -6,6 +6,7 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
+import {onLyricsOffset} from './player/lyricsOffset.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
@@ -234,6 +235,7 @@ export function onBridge(m) {
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
+   case 'lyricsOffset': onLyricsOffset(m.payload); break;
    case 'addons': onAddons(m.payload); radioAddonsChanged(); askSoloist(); break;
    case 'soloist': onSoloist(m.payload); break;
    case 'updateStatus': onUpdateStatus(m.payload); break;
