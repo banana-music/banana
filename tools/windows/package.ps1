@@ -29,7 +29,7 @@ $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 # another app, which an installed banana.exe in the folder Banana matched.
 $program = 'BananaMusic.exe'
 # The Cargo features of banana-desktop that a public build has. Nothing else: cdp-test and apple-dev are for test copies.
-$features = 'accounts,listen-together'
+$features = 'accounts,listen-together,listen-apple'
 
 function Step([string]$text) { Write-Host "==> $text" }
 function Invoke-Checked([string]$what, [scriptblock]$run) {
@@ -150,8 +150,7 @@ try {
     Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
     if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
-    # The features every public build has since 0.2.0: Banana accounts with Friends, and Listen together. Apple Music songs in
-    # Listen together (`listen-apple`) stay out until they were tried with Apple Music on both sides.
+    # The features every public build has since 0.2.0: Banana accounts with Friends, and Listen together with Apple Music songs.
     Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana --features $features }
     $exe = Join-Path $stage $program
     Copy-Item target\release\banana.exe $exe

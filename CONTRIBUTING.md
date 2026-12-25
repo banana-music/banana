@@ -34,7 +34,7 @@ Two Cargo features exist for debug builds only, and a release build with either 
 - `cdp-test` is for scripted runs of the real window. It allows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (for example a remote debugging port), `BANANA_DATA_DIR` for a separate data folder and `BANANA_TEST_PICK_FOLDER` to answer the folder picker. CI does not use it.
 - `apple-dev` lets a debug build find a development copy of the Apple helper.
 
-Two more are in every public build: the installer builds with `--features accounts,listen-together` (`tools/windows/package.ps1`). `accounts` is the Banana account with Friends, and `listen-together` is Listen together. A plain `cargo build` leaves both out; add the same `--features` to try them.
+Three more are in every public build: the installer builds with `--features accounts,listen-together,listen-apple` (`tools/windows/package.ps1`). `accounts` is the Banana account with Friends, `listen-together` is Listen together, and `listen-apple` adds Apple Music songs to it. A plain `cargo build` leaves them out; add the same `--features` to try them.
 
 ## Tests and checks
 

@@ -41,7 +41,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Its Apple Music songs have their own switch, off in every build, the installer's too.
+          # Its Apple Music songs have their own switch, on in the installer's build.
           cargo clippy -p banana-desktop --features listen-apple --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-apple --lib --locked listen::
@@ -50,9 +50,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features accounts --lib --locked account::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy -p banana-desktop --features accounts,listen-together --all-targets --locked -- -D warnings
+          cargo clippy -p banana-desktop --features accounts,listen-together,listen-apple --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p banana-desktop --features accounts,listen-together --lib --locked
+          cargo test -p banana-desktop --features accounts,listen-together,listen-apple --lib --locked
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

@@ -30,7 +30,7 @@ accounts = ["dep:banana-account"]
 # nothing of it is compiled or shown without it.
 listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier"]
 # Listen together with Apple Music songs: the host shares an Apple Music song by its catalogue number, and the guest looks it
-# up with its own sign-in in its own country's catalogue. Off until it was tried with Apple Music on both sides.
+# up with its own sign-in in its own country's catalogue. In every public build since 0.2.0 (tools/windows/package.ps1).
 listen-apple = ["listen-together"]
 
 [dependencies]
