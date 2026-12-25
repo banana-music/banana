@@ -68,7 +68,9 @@ function setClock(snapMs, was, now) {
 export function applyPosition(p) {
  const ms = +field(p || {}, 'positionMs', 'position_ms');
  if (S.locked || !S.cur || !p || S.cur.key !== p.entry || !(ms >= 0) || seekDrag) return;
- setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now());
+ // A local song's report can wait up to a quarter second before it gets here; it says how long, and the clock counts from then.
+ const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), 1000);
+ setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now() - age);
  tickProgress();
  // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
  tickSleep();

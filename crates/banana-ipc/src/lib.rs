@@ -403,10 +403,12 @@ pub enum Inbound {
         source: String,
         target: String,
     },
-    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`.
+    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`. With
+    /// `cover_only` the answer leaves out the tracks, and only the page's own picture follows.
     ProviderCollection {
         source: String,
         target: String,
+        cover_only: bool,
     },
     /// One page of all an artist's tracks, for an add-on whose hello listed `browseTracks`. `cursor` is absent for the first
     /// page and otherwise the `next` of the page before. Answered by `providerArtistTracks`.
@@ -596,10 +598,15 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("target_len", &target.len())
                 .finish(),
-            Self::ProviderCollection { source, target } => f
+            Self::ProviderCollection {
+                source,
+                target,
+                cover_only,
+            } => f
                 .debug_struct("ProviderCollection")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("cover_only", cover_only)
                 .finish(),
             Self::ProviderArtistTracks {
                 source,
@@ -899,10 +906,13 @@ pub enum Outbound {
     },
     Snapshot(banana_core::session::QueueSnapshot),
     /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
-    /// while the seek bar is dragged.
+    /// while the seek bar is dragged. `age_ms` says how long ago the sound was at `position_ms`, when the player knows;
+    /// left out when it is now.
     Position {
         entry: banana_core::ids::EntryId,
         position_ms: u32,
+        #[serde(skip_serializing_if = "is_zero")]
+        age_ms: u32,
     },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1029,12 +1039,15 @@ pub enum Outbound {
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
     /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    /// `credits` is as in `providerSearchResults`, for `tracks`.
     ProviderLibrary {
         source: String,
         query_id: u32,
         list: LibraryList,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1427,6 +1440,11 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
@@ -2534,6 +2552,16 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderCollectionPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default, rename = "cover")]
+    cover_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderLibraryPayload {
     source: String,
     list: LibraryList,
@@ -2796,16 +2824,27 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderSearchCatalog { source, query }
             }
         }
-        ProviderArtist | ProviderCollection => {
+        ProviderArtist => {
             let ProviderBrowsePayload { source, target } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
             let target = target.trim().to_owned();
-            if op == ProviderArtist {
-                Inbound::ProviderArtist { source, target }
-            } else {
-                Inbound::ProviderCollection { source, target }
+            Inbound::ProviderArtist { source, target }
+        }
+        ProviderCollection => {
+            let ProviderCollectionPayload {
+                source,
+                target,
+                cover_only,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderCollection {
+                source,
+                target: target.trim().to_owned(),
+                cover_only,
             }
         }
         ProviderArtistTracks => {

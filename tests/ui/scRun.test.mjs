@@ -250,13 +250,15 @@ test('a cover the host gives a queued song shows on it', () => {
  assert.deepEqual(S.up.map(e => song(e.song).art), [art, undefined]);
 });
 
-test('the artist page offers Play and Shuffle, also when it has releases and a song list but no top songs', () => {
+test('the artist page offers Play and Shuffle once it has a song to play, also when it has no top songs', () => {
  const {answer} = setup({tracks: []});
  let html = viewScArtist(REF);
+ assert.doesNotMatch(html, /data-act="scRun"/, 'no song is known yet');
+ answer({tracks: range(1, 3)});
+ html = viewScArtist(REF);
  assert.match(html, /aria-label="Shuffle Uploader"/);
  assert.match(html, /aria-label="Play Uploader"/);
  assert.match(html, /data-act="scRun" data-kind="artist"[^>]*data-shuffle="1"/);
- answer({tracks: range(1, 3)});
  assert.equal(playPage('artist', REF, false), true);
  settleHost();
  playToTheEnd();
@@ -421,6 +423,49 @@ test('a press that waits for the first page is dropped when the listener plays s
  assert.match(document.querySelector('#toast').innerHTML, /Couldn&#39;t load the songs\.|Couldn't load the songs\./, 'the press is answered');
 });
 
+test('a run over pages of held back songs asks for one a second after the first few, and says when none can play', t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e6});
+ const {answer} = setup({tracks: []});
+ setRoute({name: 'home'});
+ playPage('artist', REF, false);
+ for (let page = 1; page <= 6; page++) {
+  const before = asked.length;
+  answer({tracks: [], next: 'p' + (page + 1)});
+  if (page > 3) {
+   t.mock.timers.tick(999);
+   assert.equal(asked.length, before, 'page ' + (page + 1) + ' waits');
+   t.mock.timers.tick(1);
+  }
+  assert.equal(asked.length, before + 1);
+ }
+ answer({tracks: []});
+ assert.equal(SC.run, null);
+ assert.deepEqual(env.take(), []);
+ assert.match(document.querySelector('#toast').innerHTML, /No songs here can play\./);
+});
+
+test('songs that play are followed by later ones past held back pages, without a burst', t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e6});
+ const {answer} = setup({tracks: range(1, 3)});
+ setRoute({name: 'home'});
+ playPage('artist', REF, false);
+ settleHost();
+ for (let page = 1; page <= 8; page++) {
+  const before = asked.length;
+  answer({tracks: [], next: 'p' + (page + 1)});
+  if (page > 3) {
+   t.mock.timers.tick(999);
+   assert.equal(asked.length, before, 'page ' + (page + 1) + ' waits');
+   t.mock.timers.tick(1);
+  }
+  assert.equal(asked.length, before + 1);
+ }
+ answer({tracks: range(4, 6)});
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 6)));
+});
+
 test('Undo of Add to queue also stops the songs still loading', () => {
  const {answerPage} = setupRelease();
  queuePage(SET);
@@ -506,10 +551,10 @@ test('Clear ends a long Add to queue or Play, so Up next stays empty', () => {
 });
 
 /* What a row's button says, as main.js reads it. */
-const rowOf = (html, n, top = false) => {
- const tag = [...html.matchAll(/<button [^>]*data-act="scBrowsePlay"[^>]*>/g)].map(m => m[0]).find(t => t.includes('data-link="' + link(n) + '"') && t.includes('data-top="1"') === top);
+const rowOf = (html, n, top = false, copy = 0) => {
+ const tag = [...html.matchAll(/<button class="(?:findNum|bigrow)[^>]*data-act="scBrowsePlay"[^>]*>/g)].map(m => m[0]).filter(t => t.includes('data-link="' + link(n) + '"') && t.includes('data-top="1"') === top)[copy];
  const at = name => (new RegExp('data-' + name + '="([^"]*)"').exec(tag) || [])[1];
- return [at('kind'), at('id'), at('link'), at('top') === '1'];
+ return [at('kind'), at('id'), at('link'), at('top') === '1', +at('place') || 0];
 };
 
 test('a song clicked in the list of an artist plays, the songs below it follow, and no page is read for it', () => {
@@ -560,6 +605,30 @@ test('a song the page does not hold any more plays by itself', () => {
  answer({tracks: range(1, 5)});
  playPageFrom('artist', REF, link(99), false);
  assert.deepEqual(env.calls.map(([op, payload]) => [op, payload.permalink]), [['addSoundCloudLink', link(99)]]);
+});
+
+test('the second copy of a song in a playlist plays on from its own row', () => {
+ const {answerPage} = setupRelease({total: 9, held: 4});
+ // Songs 1 2 3 1 4 2 5: the list as the page shows it once its pages came, longer than the answer held.
+ const listed = [1, 2, 3, 1, 4, 2, 5].map(track);
+ answerPage({tracks: listed});
+ playPageFrom(...rowOf(viewScCollection(SET), 1, false, 1));
+ settleHost();
+ assert.equal(linkAt(current), link(1));
+ assert.deepEqual(laneLinks(), linksOf([4, 2, 5].map(track)), 'not songs 2 and 3 between the copies first');
+ assert.deepEqual(earlier, [link(3)], 'a song that only stands above waits for Repeat all');
+ // The first copy goes on as before, each song once.
+ playPageFrom(...rowOf(viewScCollection(SET), 1));
+ settleHost();
+ assert.deepEqual(laneLinks(), linksOf([2, 3, 4, 5].map(track)));
+ // With words in the filter box the place counts in the list they leave.
+ setListQuery('scCollection:' + SET, 'track');
+ try {
+  playPageFrom(...rowOf(viewScCollection(SET), 2, false, 1));
+  settleHost();
+  assert.equal(linkAt(current), link(2));
+  assert.deepEqual(laneLinks(), [link(5)]);
+ } finally { clearListQuery('scCollection:' + SET); }
 });
 
 test('a song clicked on a release plays on through the release', () => {
