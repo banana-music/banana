@@ -1204,6 +1204,7 @@ fn an_update_cut_off_between_its_two_moves_loses_nothing() {
 }
 
 /// A program can keep a file of the old copy open after an update, so that copy cannot be deleted yet.
+#[cfg(windows)]
 #[test]
 fn an_old_copy_still_in_use_does_not_bring_a_removed_add_on_back() {
     use std::os::windows::fs::OpenOptionsExt;
