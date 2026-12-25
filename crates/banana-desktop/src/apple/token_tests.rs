@@ -1,9 +1,11 @@
 //! Tests for the stored Apple Music developer token. Every token here is synthetic: a well-formed JWT with a fake
 //! signature, never a real token.
 
+#[cfg(windows)]
+use super::token::CredentialVault;
 use super::token::{
-    CredentialVault, ImportError, MAX_INPUT_BYTES, MIN_REMAINING, StoredTokenSource, TOKEN_TARGET,
-    TokenProblem, TokenVault, check_token, format_utc, import, read_bounded,
+    ImportError, MAX_INPUT_BYTES, MIN_REMAINING, StoredTokenSource, TOKEN_TARGET, TokenProblem,
+    TokenVault, check_token, format_utc, import, read_bounded,
 };
 use banana_apple::supervisor::TokenSource;
 use banana_auth::AuthError;

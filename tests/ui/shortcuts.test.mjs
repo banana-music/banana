@@ -57,7 +57,8 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
 
  const all = ITEMS(win);
  assert.deepEqual(displays(win, 'placeSongs'), [['Ctrl', 'Shift', 'Enter']]);
- assert.equal(all.length, 28);
+ assert.deepEqual(displays(win, 'lyricsTiming'), [['['], [']']]);
+ assert.equal(all.length, 29);
  for (const it of all) {
   assert.ok(it.label, 'label for ' + it.id);
   assert.ok(it.keys.length >= 1 && it.keys.every(c => c.display.length >= 1 && c.spoken.length === c.display.length), 'keys for ' + it.id);
@@ -203,7 +204,7 @@ test('list navigation handles arrows, Home, End and Page keys with clamping', ()
  assert.deepEqual(LIST_KEYS, ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
  assert.match(MAIN, /moveRowFocus\(rows, t, e\.key\)/);
  assert.match(MAIN, /moveRowFocus\(rows, upRow, e\.key\)/);
- assert.match(MAIN, /if \(npShown\(\) && first\) \{ first\.focus\(\); return true; \}/);
+ assert.match(MAIN, /if \(npShown\(\) && first\) \{ first\.focus\(\{preventScroll: true\}\); return true; \}/);
  assert.match(MAIN, /case 'togglePanel': \{/);
  assert.match(MAIN, /setSetting\('showNowPlaying', next\)/);
 });
@@ -252,3 +253,4 @@ test('the L shortcut likes Apple catalog and SoundCloud songs on this PC and lea
   for (const k of Object.keys(store.appleLikes)) delete store.appleLikes[k];
  }
 });
+

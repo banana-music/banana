@@ -1272,6 +1272,7 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
 }
 
 /// A proxy reaches the add-on only as Banana hands it over, never from Banana's own environment.
+#[cfg(windows)]
 #[test]
 fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
     use super::launch::environment;
@@ -2375,6 +2376,9 @@ fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
         reports.contains(&PlayerReport::Started { entry: ENTRY() })
     });
     assert_eq!(harness.addons.take_spotify_news(), [SpotifyNews::Played]);
+    assert!(harness.addons.spotify_on());
+    harness.switch("spotify-librespot", false);
+    assert!(!harness.addons.spotify_on(), "off");
 
     let (mut harness, window) = loaded("play-refused", key_refused, true);
     command(&mut harness, PlayerCommand::LoadWindow(window));

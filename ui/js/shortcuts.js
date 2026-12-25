@@ -37,7 +37,8 @@ const CATALOG = [
   {id: 'mute', label: 'Mute or unmute', keys: [['M']]},
   {id: 'shuffle', label: 'Turn shuffle on or off', keys: [['Mod', 'S']]},
   {id: 'repeat', label: 'Cycle repeat', keys: [['Mod', 'R']]},
-  {id: 'like', label: 'Like or unlike the current song', keys: [['L']]}
+  {id: 'like', label: 'Like or unlike the current song', keys: [['L']]},
+  {id: 'lyricsTiming', label: 'Show synced lyrics earlier or later', keys: [['['], [']']], desc: 'While lyrics have focus.'}
  ]},
  {title: 'Search and lists', items: [
   {id: 'search', label: 'Go to search', keys: [['Mod', 'K'], ['/']]},

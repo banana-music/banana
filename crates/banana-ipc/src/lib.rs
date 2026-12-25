@@ -80,6 +80,9 @@ pub enum OpName {
     RequestSettings,
     RequestPlaylistGenre,
     SetPlaylistGenre,
+    /// A song's lyrics timing, saved on this PC.
+    RequestLyricsOffset,
+    SetLyricsOffset,
     SetSetting,
     SaveListenerData,
     /// The equalizer and loudness normalization for local playback.
@@ -265,6 +268,12 @@ pub enum Inbound {
     SetPlaylistGenre {
         key: String,
         genre: Option<String>,
+    },
+    RequestLyricsOffset(String),
+    /// How much earlier (positive) or later lyrics show for the song, in milliseconds. The store rounds and limits it.
+    SetLyricsOffset {
+        key: String,
+        ms: i32,
     },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
@@ -490,6 +499,11 @@ impl fmt::Debug for Inbound {
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
             Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
+            Self::RequestLyricsOffset(_) => f.write_str("RequestLyricsOffset"),
+            Self::SetLyricsOffset { ms, .. } => f
+                .debug_struct("SetLyricsOffset")
+                .field("ms", ms)
+                .finish_non_exhaustive(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -844,6 +858,11 @@ pub enum Outbound {
         key: String,
         genre: Option<String>,
     },
+    /// A song's saved lyrics timing (0 when none). The reply to `requestLyricsOffset` and `setLyricsOffset`.
+    LyricsOffset {
+        key: String,
+        ms: i32,
+    },
     /// The color themes in the themes folder, and the folders Banana could not use.
     Themes(ThemeList),
     /// The theme gallery's list, after it is asked for and after an install or remove.
@@ -880,10 +899,13 @@ pub enum Outbound {
     },
     Snapshot(banana_core::session::QueueSnapshot),
     /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
-    /// while the seek bar is dragged.
+    /// while the seek bar is dragged. `age_ms` says how long ago the sound was at `position_ms`, when the player knows;
+    /// left out when it is now.
     Position {
         entry: banana_core::ids::EntryId,
         position_ms: u32,
+        #[serde(skip_serializing_if = "is_zero")]
+        age_ms: u32,
     },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1010,12 +1032,15 @@ pub enum Outbound {
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
     /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    /// `credits` is as in `providerSearchResults`, for `tracks`.
     ProviderLibrary {
         source: String,
         query_id: u32,
         list: LibraryList,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1408,6 +1433,11 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
@@ -2242,6 +2272,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestSettings
                 | RequestPlaylistGenre
                 | SetPlaylistGenre
+                | RequestLyricsOffset
+                | SetLyricsOffset
                 | SetSetting
                 | SaveListenerData
                 | SetSound
@@ -2987,6 +3019,32 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::SetPlaylistGenre { key, genre }
         }
+        RequestLyricsOffset => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OffsetKey {
+                key: String,
+            }
+            let OffsetKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestLyricsOffset(key)
+        }
+        SetLyricsOffset => {
+            // A whole number of milliseconds: a fraction, a string or a number past i32 is refused.
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OffsetChange {
+                key: String,
+                ms: i32,
+            }
+            let OffsetChange { key, ms } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetLyricsOffset { key, ms }
+        }
         RequestSettings => {
             match payload {
                 Value::Null => {}
@@ -3151,6 +3209,7 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
             | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Held { .. }
             | banana_core::player::PlayerReport::Loading { .. }
+            | banana_core::player::PlayerReport::PausedElsewhere { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);

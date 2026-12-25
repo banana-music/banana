@@ -1588,6 +1588,107 @@ mod wave5_local {
         assert!(off.restore_paused().is_empty());
         assert_eq!(queue_of(&off), (None, false, 0, Vec::new()));
     }
+
+    /// The fake, with a playhead the test sets and position reports the test hands it, like the local engine's.
+    struct HeardEngine {
+        fake: FakePlaybackEngine,
+        head: Arc<Mutex<Option<banana_playback::Playhead>>>,
+        reports: Arc<Mutex<Vec<PlayerReport>>>,
+    }
+
+    impl PlaybackEngine for HeardEngine {
+        fn playhead(&self) -> Option<banana_playback::Playhead> {
+            *self.head.lock().unwrap()
+        }
+        fn kind(&self) -> EngineKind {
+            self.fake.kind()
+        }
+        fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError> {
+            self.fake.apply(cmd)
+        }
+        fn drain_reports(&mut self) -> Vec<PlayerReport> {
+            let mut reports = self.fake.drain_reports();
+            reports.append(&mut self.reports.lock().unwrap());
+            reports
+        }
+    }
+
+    #[test]
+    fn a_local_position_tells_the_page_how_long_ago_the_sound_was_there() {
+        use banana_playback::Playhead;
+        use std::time::{Duration, Instant};
+        let head = Arc::new(Mutex::new(None));
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let engine = HeardEngine {
+            fake: FakePlaybackEngine::new(FakeScript::default()),
+            head: Arc::clone(&head),
+            reports: Arc::clone(&reports),
+        };
+        let mut router = Router::with_local(Box::new(engine), catalog(2, "Tide"));
+        ui(
+            &mut router,
+            "playNow",
+            json!({"track": play(0), "origin": "pick"}),
+        );
+        let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = router.snapshot()
+        else {
+            panic!("a current song");
+        };
+        let entry = view.entry.id;
+        let mut report = |position_ms| {
+            reports
+                .lock()
+                .unwrap()
+                .push(PlayerReport::Position { entry, position_ms });
+            let said: Vec<_> = router
+                .tick(0)
+                .into_iter()
+                .filter_map(|message| match message {
+                    Outbound::Position {
+                        entry: of,
+                        position_ms,
+                        age_ms,
+                    } if of == entry => Some((position_ms, age_ms)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(said.len(), 1, "{said:?}");
+            said[0]
+        };
+        let heard = |position_ms, ago_ms, playing| {
+            Some(Playhead {
+                entry,
+                position_ms,
+                at: Instant::now() - Duration::from_millis(ago_ms),
+                playing,
+            })
+        };
+        // An engine that does not know when its sound is heard: the report is taken as now.
+        assert_eq!(report(10_000), (10_000, 0));
+        // The sound was at 10.25 s 40 ms ago, so it was at 10 s 290 ms ago (and the few ms this test takes).
+        *head.lock().unwrap() = heard(10_250, 40, true);
+        let (position_ms, age_ms) = report(10_000);
+        assert_eq!(position_ms, 10_000);
+        assert!((290..390).contains(&age_ms), "{age_ms}");
+        // A playhead that does not describe the report says nothing: paused, behind it, too far ahead, or another song.
+        for other in [
+            heard(10_250, 40, false),
+            heard(9_000, 40, true),
+            heard(12_000, 40, true),
+            heard(10_250, 2_000, true),
+        ] {
+            *head.lock().unwrap() = other;
+            assert_eq!(report(10_000), (10_000, 0), "{other:?}");
+        }
+        *head.lock().unwrap() = Some(Playhead {
+            entry: banana_core::ids::EntryId::from_raw(entry.get() + 100),
+            ..heard(10_250, 40, true).unwrap()
+        });
+        assert_eq!(report(10_000), (10_000, 0));
+    }
 }
 
 const TOGGLE: &[u8] = br#"{"v":1,"id":7,"sender":"ui","op":"togglePlay","payload":{}}"#;
@@ -3524,6 +3625,68 @@ fn playlist_genre_is_read_from_reloaded_preferences() {
         &reply[..],
         [Outbound::PlaylistGenre { genre: None, .. }]
     ));
+}
+
+#[test]
+fn lyrics_offset_is_saved_rounded_and_read_from_reloaded_preferences() {
+    let key = "local:l.0123456789abcdef0123456789abcdef".to_owned();
+    let mut router = Router::new(HostMode::Demo);
+    assert!(matches!(
+        &router.relay(Inbound::RequestLyricsOffset(key.clone()))[..],
+        [Outbound::LyricsOffset { key: saved, ms: 0 }] if saved == &key
+    ));
+    assert!(
+        router.take_prefs_to_save().is_none(),
+        "asking changes nothing"
+    );
+    let reply = router.relay(Inbound::SetLyricsOffset {
+        key: key.clone(),
+        ms: 1_400,
+    });
+    assert!(
+        matches!(&reply[..], [Outbound::LyricsOffset { key: saved, ms: 1_500 }] if saved == &key)
+    );
+
+    let mut disk = banana_store::MemoryPrefsBackend::default();
+    banana_store::save_prefs(&mut disk, &router.take_prefs_to_save().unwrap()).unwrap();
+    let (prefs, warning) = banana_store::load_prefs(&disk);
+    assert_eq!(warning, None);
+    let mut restarted = Router::new(HostMode::Demo);
+    restarted.set_preferences(prefs);
+    assert!(matches!(
+        &restarted.relay(Inbound::RequestLyricsOffset(key.clone()))[..],
+        [Outbound::LyricsOffset { ms: 1_500, .. }]
+    ));
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: key.clone(),
+            ms: -60_000
+        })[..],
+        [Outbound::LyricsOffset { ms: -10_000, .. }]
+    ));
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: key.clone(),
+            ms: 0
+        })[..],
+        [Outbound::LyricsOffset { ms: 0, .. }]
+    ));
+    assert!(
+        restarted
+            .take_prefs_to_save()
+            .unwrap()
+            .lyrics_offsets
+            .is_empty()
+    );
+    // A key the store refuses is answered with nothing saved.
+    assert!(matches!(
+        &restarted.relay(Inbound::SetLyricsOffset {
+            key: "has space".into(),
+            ms: 500
+        })[..],
+        [Outbound::LyricsOffset { ms: 0, .. }]
+    ));
+    assert!(restarted.take_prefs_to_save().is_none());
 }
 
 #[test]

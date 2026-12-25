@@ -34,6 +34,7 @@
 - Set the sleep timer to stop after a delay or at the end of the current track.
 - Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
+- Show a song's synced lyrics earlier or later with the small − and + buttons under them, in Now playing and full screen, or with [ and ] while lyrics have focus. Each press is a quarter second, up to 10 seconds. Press the time between the buttons to reset it. Banana keeps it for that song on this PC.
 - Shuffle songs with Ctrl+S.
 - Skip forward or back a song with Ctrl+Right or Ctrl+Left.
 - Start radio from a local song's menu to hear related music from your library.
@@ -141,7 +142,6 @@
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Get SoundCloud shelves on Home: trending songs and SoundCloud's picks, and your own songs, playlists and artists when signed in. A song you click plays on through its row.
-- Get Spotify shelves on Home: More from shelves of up to three artists you played since Banana started, each with the artist's own albums, newest first.
 - Play or shuffle tracks from an artist page, album or playlist. A song you click plays on through its list.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
@@ -155,6 +155,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 
 - Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts. Spotify's sign-in page opens in your browser. Then choose Spotify under Play songs from.
+- Get Spotify shelves on Home: your newest liked songs with See all, your playlists, and More from shelves of up to three artists you played since Banana started or like, each with the artist's own albums, newest first.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them, all of them up to 1,200, not only those shown. Needs an add-on release that reads them.
@@ -162,7 +163,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist
-For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key.
+For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key. Once it is set up, your Spotify songs play through it.
 
 - Be warned when the copy of Soloist is about to stop working, and choose a newer one. Spotify ends each one after 90 days.
 - Set it up with a four-step guide that opens when Spotify refuses a song, or from Settings under Accounts.
