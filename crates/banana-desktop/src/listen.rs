@@ -55,8 +55,12 @@ const MATCH_EVERY: Duration = Duration::from_secs(1);
 /// A Spotify or SoundCloud lookup that failed for a passing reason is tried this many times in all, this far apart.
 const LOOKUP_TRIES: u8 = 3;
 const LOOKUP_AGAIN: Duration = Duration::from_secs(5);
-/// A host's song is looked up only once it stayed this long, and at most this many lookups go out a minute, so a host
-/// that changes songs every second can't make the guest's account ask its service all session long.
+/// A host's song is first looked up once it stayed [`LOOKUP_SOON`], while fewer than [`LOOKUP_SOON_CAP`] lookups went out
+/// in the last [`LOOKUP_WINDOW`], so the guest's sound starts soon. After that only once it stayed [`LOOKUP_AFTER`].
+/// At most [`LOOKUP_CAP`] lookups go out in any [`LOOKUP_WINDOW`], tries again included, so a host that changes songs
+/// every second can't make the guest's account ask its service all session long.
+const LOOKUP_SOON: Duration = Duration::from_secs(1);
+const LOOKUP_SOON_CAP: usize = 5;
 const LOOKUP_AFTER: Duration = Duration::from_secs(5);
 const LOOKUP_CAP: usize = 10;
 const LOOKUP_WINDOW: Duration = Duration::from_secs(60);
@@ -259,7 +263,8 @@ struct Asked {
 }
 
 /// A guest's lookups of the host's Spotify and SoundCloud songs through its own add-on: only for a song that stayed
-/// [`LOOKUP_AFTER`], at most [`LOOKUP_CAP`] a minute, one at a time, and none after a sign-out or a slow-down.
+/// [`LOOKUP_SOON`] (or [`LOOKUP_AFTER`] past a few a minute), at most [`LOOKUP_CAP`] a minute, one at a time, and none after a
+/// sign-out or a slow-down.
 #[derive(Default)]
 struct Lookups {
     asked: Option<Asked>,
@@ -327,7 +332,13 @@ impl Lookups {
                     self.looked_n = Some(n);
                     return None;
                 }
-                if stayed < LOOKUP_AFTER {
+                // Only a song's first try comes soon; one that failed waits LOOKUP_AGAIN above.
+                let wait = if in_window(&mut self.recent, now) < LOOKUP_SOON_CAP {
+                    LOOKUP_SOON
+                } else {
+                    LOOKUP_AFTER
+                };
+                if stayed < wait {
                     return None;
                 }
                 if !under_cap(&mut self.recent, now) {
@@ -350,6 +361,13 @@ impl Lookups {
 
     /// What the add-on answered to lookup `lookup`. `found` is whether it gave a song that may play.
     fn answer(&mut self, lookup: u32, looked: &Looked, now: Instant) -> Settled {
+        // A sign-out or a slow-down holds for the rest of the session, also when it answers a song the host has moved on
+        // from: a host that changes songs right after each lookup can't keep the guest's add-on asking.
+        match looked {
+            Looked::SignedOut => self.stopped = Some(Missing::SignedOut),
+            Looked::Limited => self.stopped = Some(Missing::SlowDown),
+            _ => {}
+        }
         let Some(asked) = self
             .asked
             .as_mut()
@@ -361,14 +379,8 @@ impl Lookups {
         let why = match looked {
             Looked::Found(_) => None,
             Looked::NoService => Some(Missing::NoService),
-            Looked::SignedOut => {
-                self.stopped = Some(Missing::SignedOut);
-                Some(Missing::SignedOut)
-            }
-            Looked::Limited => {
-                self.stopped = Some(Missing::SlowDown);
-                Some(Missing::SlowDown)
-            }
+            Looked::SignedOut => Some(Missing::SignedOut),
+            Looked::Limited => Some(Missing::SlowDown),
             Looked::NotHere => Some(Missing::NotHere),
             Looked::Failed if asked.tries < LOOKUP_TRIES => {
                 asked.again_at = Some(now + LOOKUP_AGAIN);
@@ -1197,14 +1209,19 @@ fn missing_name(why: Missing) -> &'static str {
 }
 
 /// Counts a lookup at `now` when fewer than [`LOOKUP_CAP`] went out in the last [`LOOKUP_WINDOW`].
-fn under_cap(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+/// How many lookups went out in the last [`LOOKUP_WINDOW`]. Older ones are forgotten.
+fn in_window(recent: &mut VecDeque<Instant>, now: Instant) -> usize {
     while recent
         .front()
         .is_some_and(|at| now.saturating_duration_since(*at) >= LOOKUP_WINDOW)
     {
         recent.pop_front();
     }
-    if recent.len() >= LOOKUP_CAP {
+    recent.len()
+}
+
+fn under_cap(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+    if in_window(recent, now) >= LOOKUP_CAP {
         return false;
     }
     recent.push_back(now);
@@ -1220,18 +1237,48 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_floods_songs_gets_ten_lookups_a_minute_and_only_for_songs_that_stayed() {
+    fn a_host_that_floods_songs_gets_five_quick_lookups_a_minute_and_ten_in_all() {
         let (mut lookups, start, mut ids) = (Lookups::default(), Instant::now(), 0);
         let mut sent = 0;
-        // A new song every second for two minutes: each stays one second, so none is looked up.
+        // A new song every second for two minutes, each looked at once it held a second: five lookups go out in each minute.
+        let mut times = Vec::new();
+        assert_eq!(
+            lookups.step(
+                500,
+                Some(&spotify_song(500)),
+                false,
+                LOOKUP_SOON - Duration::from_millis(1),
+                start,
+                &mut ids
+            ),
+            None,
+            "not before it held a second"
+        );
         for n in 0..120 {
             lookups.new_song();
-            let now = start + Duration::from_secs(u64::from(n));
+            let now = start + Duration::from_secs(u64::from(n) + 1);
             let song = spotify_song(n);
-            assert_eq!(
-                lookups.step(n, Some(&song), false, Duration::from_secs(1), now, &mut ids),
-                None
-            );
+            let soon = lookups.step(n, Some(&song), false, LOOKUP_SOON, now, &mut ids);
+            if let Some((id, ..)) = soon {
+                times.push(now);
+                lookups.answer(id, &Looked::NotHere, now);
+            }
+        }
+        assert_eq!(times.len(), 2 * LOOKUP_SOON_CAP, "{times:?}");
+        assert_eq!(
+            times
+                .iter()
+                .filter(|at| at.duration_since(start) <= LOOKUP_WINDOW)
+                .count(),
+            LOOKUP_SOON_CAP,
+            "exactly five in the first minute"
+        );
+        for (i, at) in times.iter().enumerate() {
+            let within = times[i..]
+                .iter()
+                .filter(|later| later.duration_since(*at) < LOOKUP_WINDOW)
+                .count();
+            assert!(within <= LOOKUP_SOON_CAP, "{within} in a minute from {i}");
         }
         // Songs that stay five seconds: ten go out in the first minute, then the guest's line says why it waits.
         let later = start + Duration::from_secs(1_000);
@@ -1306,6 +1353,25 @@ mod tests {
             assert_eq!(lookups.why, Some(stopped), "said again for the next song");
             assert!(lookups.settled(2));
         }
+        // A sign-out that answers a song the host has already moved on from still holds.
+        let mut lookups = Lookups::default();
+        let (id, ..) = lookups
+            .step(1, Some(&spotify_song(1)), false, LOOKUP_SOON, now, &mut ids)
+            .unwrap();
+        lookups.new_song();
+        assert_eq!(lookups.answer(id, &Looked::Limited, now), Settled::Stale);
+        assert_eq!(
+            lookups.step(
+                2,
+                Some(&spotify_song(2)),
+                false,
+                LOOKUP_AFTER,
+                now,
+                &mut ids
+            ),
+            None
+        );
+        assert_eq!(lookups.why, Some(Missing::SlowDown));
         let mut lookups = Lookups::default();
         let song = spotify_song(3);
         let (mut id, ..) = lookups
