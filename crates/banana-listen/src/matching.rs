@@ -323,10 +323,13 @@ fn is_artist(part: &str) -> bool {
     !lead.is_empty() && part_kind(&lead) != Part::Versions
 }
 
-/// The versions any word of `part` names, such as "live" in "Lead, Live at Wembley" or "remix" in "Lead & Guest (Remix)".
-fn versions_in(part: &str) -> Vec<&'static str> {
-    fold(part)
-        .split(' ')
+/// The versions the words after the lead artist of `part` name, such as "live" in "Lead, Live at Wembley" or "remix" in
+/// "Lead & Guest (Remix)". The artist's own name counts for none, so "The Piano Guys" names no version.
+fn versions_after_artist(part: &str) -> Vec<&'static str> {
+    let folded = fold(part);
+    let lead = first_artist(part);
+    let rest = folded.strip_prefix(lead.as_str()).unwrap_or(&folded);
+    rest.split(' ')
         .filter_map(|word| {
             VERSIONS
                 .iter()
@@ -362,12 +365,11 @@ fn readings(title: &str, artist: &str) -> Vec<Reading> {
     let mut out = vec![(title_parts(title), own.clone())];
     let mut read_as = |name: &str, part: &str| {
         let lead = first_artist(part);
-        if lead == own {
-            // The uploader's own name: the rest is the title, whatever words it holds.
-            out.push((title_parts(name), lead));
-        } else if is_artist(part) {
+        // The uploader's own name may name a version ("Live"); another part may not. Either way the rest is the title,
+        // whatever words it holds, and a version named after the artist goes with it.
+        if lead == own || is_artist(part) {
             let (name, mut versions) = title_parts(name);
-            versions.extend(versions_in(part));
+            versions.extend(versions_after_artist(part));
             versions.sort_unstable();
             versions.dedup();
             out.push(((name, versions), lead));
@@ -677,6 +679,37 @@ mod tests {
             assert_eq!(
                 pick_recording(&upload, [(1, found("Tone", "Test Artist", 200_000, None))]),
                 None,
+                "{title}"
+            );
+        }
+        // Also when the artist uploaded it.
+        for title in [
+            "Tone - Test Artist feat. Guest (Acoustic)",
+            "Tone - Test Artist, Live at Wembley",
+            "Test Artist feat. Guest (Live) - Tone",
+            "Test Artist & Guest (Remix) - Tone",
+        ] {
+            assert_eq!(
+                pick_recording(&studio, [(1, found(title, "Test Artist", 200_000, None))]),
+                None,
+                "{title}"
+            );
+            let upload = song(title, "Test Artist", None, Some(200_000));
+            assert_eq!(
+                pick_recording(&upload, [(1, found("Tone", "Test Artist", 200_000, None))]),
+                None,
+                "{title}"
+            );
+        }
+        // An artist whose own name holds a version word names no version with it.
+        let piano = song("Tone", "The Piano Guys", None, Some(200_000));
+        for (title, uploader) in [
+            ("The Piano Guys - Tone", "The Piano Guys"),
+            ("Tone - The Piano Guys", "The Piano Guys"),
+        ] {
+            assert_eq!(
+                pick_recording(&piano, [(1, found(title, uploader, 200_000, None))]),
+                Some(1),
                 "{title}"
             );
         }
