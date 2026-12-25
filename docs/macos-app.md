@@ -46,7 +46,7 @@ macOS fills the image as a hidden disk and closes it again, so nothing shows on 
 1. Open the `.dmg` file.
 2. Drag Banana onto Applications. For an update, quit Banana first and let the Finder replace the old one.
 3. Eject the Banana disk. The `.dmg` file can go to the Trash.
-4. Open Banana from Applications. macOS blocks a downloaded copy the first time. [The temporary signature](#the-temporary-signature) says how to allow it.
+4. Open Banana from Applications. macOS blocks a downloaded copy the first time. Click **Done**, not Move to Trash. Then open System Settings, Privacy & Security, scroll down, click **Open Anyway** and confirm. If macOS already blocks the `.dmg` file in step 1, allow it the same way. [The temporary signature](#the-temporary-signature) says why.
 
 ## The checksum file
 
