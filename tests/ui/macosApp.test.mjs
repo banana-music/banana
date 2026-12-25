@@ -154,6 +154,13 @@ if (process.platform === 'darwin') {
     return [[(stat.mode & 0o777).toString(8), name, hash], ...(stat.isDirectory() ? contents(folder, name) : [])];
   });
 
+  /** Checks that the signature of an app is valid and asks macOS for no special right. */
+  function checkSignature(app) {
+    const signature = run('codesign', ['--verify', '--strict', '--verbose=2', app]);
+    assert.equal(signature.status, 0, signature.stderr);
+    assert.equal(run('codesign', ['--display', '--entitlements', '-', '--xml', app]).stdout, '');
+  }
+
   test('package.sh makes a signed app with every icon size, and the same bytes the second time', (t) => {
     const { dir, program, out } = standIn(t);
     const app = path.join(out, 'Banana.app');
@@ -212,8 +219,7 @@ if (process.platform === 'darwin') {
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
     const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);
     assert.ok(fs.readFileSync(packed).includes('local_name')); // Someone else's program goes in as it is.
-    const signature = run('codesign', ['--verify', '--strict', '--verbose=2', app]);
-    assert.equal(signature.status, 0, signature.stderr);
+    checkSignature(app);
 
     const icons = path.join(dir, 'check.iconset');
     run('iconutil', ['-c', 'iconset', '-o', icons, path.join(app, 'Contents/Resources', `${info.CFBundleIconFile}.icns`)]);
@@ -267,7 +273,9 @@ if (process.platform === 'darwin') {
 
   test('package.sh --dmg puts the app and a link to Applications in a compressed disk image', (t) => {
     const { dir, program, out } = standIn(t);
-    const made = pack(['--binary', program, '--out', out, '--dmg']);
+    oldApp(out, identifier);
+    fs.writeFileSync(path.join(out, diskImage(native)), 'old image');
+    const made = pack(['--dmg', '--binary', program, '--out', out]);
     assert.equal(made.status, 0, made.stderr);
     const [app, image] = ['Banana.app', diskImage(native)].map((name) => path.join(out, name));
     assert.ok(made.stdout.startsWith(`Banana ${version} (${native}): ${app}\nDisk image: ${image}\nThe signature is temporary`), made.stdout);
@@ -284,22 +292,29 @@ if (process.platform === 'darwin') {
     assert.equal(attached.status, 0, attached.stderr);
     try {
       assert.match(run('diskutil', ['info', '-plist', disk]).stdout, /<key>VolumeName<\/key>\s*<string>Banana<\/string>/);
-      assert.deepEqual(fs.readdirSync(disk).filter((name) => !name.startsWith('.')).sort(), ['Applications', 'Banana.app']);
+      // Nothing else is on the disk, not even hidden. Only macOS itself may keep a list of changes there.
+      assert.deepEqual(fs.readdirSync(disk).filter((name) => name !== '.fseventsd').sort(), ['Applications', 'Banana.app']);
       assert.equal(fs.readlinkSync(path.join(disk, 'Applications')), '/Applications');
       assert.deepEqual(contents(path.join(disk, 'Banana.app')), contents(app));
-      const signature = run('codesign', ['--verify', '--strict', path.join(disk, 'Banana.app')]);
-      assert.equal(signature.status, 0, signature.stderr);
+      assert.ok(contents(app).every(([mode]) => mode === '755' || mode === '644'));
+      checkSignature(path.join(disk, 'Banana.app'));
     } finally {
       run('hdiutil', ['detach', '-force', disk]);
     }
+
+    const before = fs.readFileSync(image);
+    assert.equal(pack(['--binary', program, '--out', out]).status, 0);
+    assert.deepEqual(fs.readFileSync(image), before, 'without --dmg the image from an earlier run stays');
   });
+
+  test('package.sh --help names --dmg', () => assert.match(pack(['--help']).stdout, /^ {2}--dmg /m));
 
   test('package.sh --dmg tries again when macOS is busy, and keeps the old app and disk image when it cannot finish', (t) => {
     const { dir, program, out } = standIn(t);
     const asked = path.join(dir, 'asked');
     oldApp(out, identifier);
     fs.writeFileSync(path.join(out, diskImage(native)), 'old image');
-    const files = contents(out);
+    let files = contents(out);
     const write = 'for file; do :; done; echo image >"$file"';
     /** Runs package.sh with these commands instead of the real ones. Gives what it asked of them, and its messages. */
     const fail = (commands, env) => {
@@ -321,7 +336,8 @@ if (process.platform === 'darwin') {
 
     // The second try works. Then the new app goes in, and the last step fails.
     const second = `[ "$1" != create ] || { [ "$(grep -c '^create$' '${asked}')" -gt 3 ] || exit 1; ${write}; }`;
-    const [retried] = fail({ diskutil: 'exit 1', hdiutil: second, sleep: '', mv: `case $* in *${diskImage(native)}) exit 1 ;; esac; exec /bin/mv "$@"` });
+    const lastStep = `case $* in *${diskImage(native)}) exit 1 ;; esac; exec /bin/mv "$@"`;
+    const [retried] = fail({ diskutil: 'exit 1', hdiutil: second, sleep: '', mv: lastStep });
     assert.match(retried, new RegExp(`^${[diskutil, hdiutil, 'sleep 5', diskutil, hdiutil, 'hdiutil verify -quiet Banana.dmg', 'mv '].join(' ')}`));
 
     // This image is signed and no disk image at all. Only the real hdiutil notices.
@@ -329,6 +345,11 @@ if (process.platform === 'darwin') {
     const [signed, damaged] = fail({ diskutil: write, codesign: '' }, { BANANA_SIGN_IDENTITY: certificate });
     assert.ok(signed.endsWith(`${diskutil} codesign --sign ${certificate} --timestamp --identifier ${identifier}.dmg Banana.dmg codesign --verify --strict Banana.dmg`), signed);
     assert.match(damaged, /The disk image is damaged/);
+
+    // With no old app in the folder, the new one doesn't stay behind either.
+    fs.rmSync(path.join(out, 'Banana.app'), { recursive: true });
+    files = contents(out);
+    fail({ diskutil: write, hdiutil: '', mv: lastStep });
   });
 
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
@@ -393,6 +414,7 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
 
     const built = build('__FILE__');
     assert.equal(built.status, 0, built.stderr);
+    checkSignature(path.join(out, 'Banana.app'));
     const names = (program) => ['/cargo/library.c', '_main', 'local_name', dir].filter((name) => fs.readFileSync(program).includes(name));
     assert.deepEqual(names(path.join(target, 'release/banana')), ['/cargo/library.c', '_main', 'local_name', dir]);
     assert.deepEqual(names(path.join(out, 'Banana.app/Contents/MacOS/Banana')), ['/cargo/library.c', '_main']);
