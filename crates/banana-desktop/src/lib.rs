@@ -34,6 +34,7 @@ mod lyrics_worker;
 pub mod media;
 mod online_lyrics;
 pub mod roots;
+pub mod self_update;
 pub mod shell;
 #[cfg(windows)]
 pub mod signin_window;

@@ -4001,6 +4001,8 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
             state: UpdateState::Available,
             version: Some(version.into()),
             dismissed,
+            percent: None,
+            reason: None,
         }])
     };
     let mut router = Router::new(HostMode::Demo);

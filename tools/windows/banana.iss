@@ -320,6 +320,20 @@ begin
   MoveShortcuts;
 end;
 
+// Banana's Update button runs this setup with /BananaRestart=1 and has already closed itself. Banana starts again when the
+// setup ends: in the new version after an install, in the old one when the setup stopped or rolled back.
+// {app} isn't known yet when the setup stopped early, so the fixed folder from [Setup] is used.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+  Folder: String;
+begin
+  if ExpandConstant('{param:BananaRestart|0}') <> '1' then Exit;
+  Folder := ExpandConstant('{localappdata}\Programs\{#AppName}');
+  if not FileExists(Folder + '\{#Program}') then Exit;
+  Exec(Folder + '\{#Program}', '', Folder, SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usUninstall then Exit;

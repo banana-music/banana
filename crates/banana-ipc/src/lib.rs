@@ -143,6 +143,7 @@ pub enum OpName {
     CheckForUpdate,
     DismissUpdate,
     OpenReleasePage,
+    InstallUpdate,
     SoloistState,
     SoloistPick,
     SoloistKey,
@@ -491,6 +492,8 @@ pub enum Inbound {
     DismissUpdate,
     /// Open the release page of the newer version. The page sends no address: the host builds it.
     OpenReleasePage,
+    /// Download, check and install the newer version, then start Banana again. Only after the listener pressed Update.
+    InstallUpdate,
     /// The Soloist setup steps and switch.
     Soloist(SoloistOp),
 }
@@ -700,6 +703,7 @@ impl fmt::Debug for Inbound {
             Self::CheckForUpdate => f.write_str("CheckForUpdate"),
             Self::DismissUpdate => f.write_str("DismissUpdate"),
             Self::OpenReleasePage => f.write_str("OpenReleasePage"),
+            Self::InstallUpdate => f.write_str("InstallUpdate"),
             Self::Soloist(op) => f.debug_tuple("Soloist").field(op).finish(),
         }
     }
@@ -791,6 +795,12 @@ pub enum UpdateState {
     Available,
     NoRelease,
     Failed,
+    /// The listener pressed Update: the installer is downloading.
+    Downloading,
+    /// Checked and started: the installer closes Banana and starts it again.
+    Installing,
+    /// The update did not go through. `reason` says why.
+    UpdateFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,6 +979,12 @@ pub enum Outbound {
         version: Option<String>,
         /// The listener already put the notice for `version` away.
         dismissed: bool,
+        /// While downloading: how much has arrived, 0 to 100.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        percent: Option<u8>,
+        /// After a failed update: one word for why.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
     /// another answer then follows.
@@ -2407,6 +2423,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | CheckForUpdate
                 | DismissUpdate
                 | OpenReleasePage
+                | InstallUpdate
                 | SoloistState
                 | SoloistPick
                 | SoloistKey
@@ -3101,7 +3118,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::CheckAddonUpdates
         }
-        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+        CheckForUpdate | DismissUpdate | OpenReleasePage | InstallUpdate => {
             match payload {
                 Value::Null => {}
                 Value::Object(fields) if fields.is_empty() => {}
@@ -3110,6 +3127,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             match op {
                 CheckForUpdate => Inbound::CheckForUpdate,
                 DismissUpdate => Inbound::DismissUpdate,
+                InstallUpdate => Inbound::InstallUpdate,
                 _ => Inbound::OpenReleasePage,
             }
         }

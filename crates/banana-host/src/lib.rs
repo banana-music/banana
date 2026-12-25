@@ -1335,6 +1335,7 @@ impl Router {
             Inbound::CheckForUpdate => return self.check_for_update(),
             Inbound::DismissUpdate => return self.dismiss_update(),
             Inbound::OpenReleasePage => return self.open_release_page(),
+            Inbound::InstallUpdate => return self.install_update(),
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
