@@ -9,10 +9,10 @@ use std::collections::VecDeque;
 
 const SAMPLES: usize = 16;
 /// The guest presses Play again this long after a Play that did not make its copy play, and twice as long after each
-/// further one, up to [`PLAY_AGAIN_MAX_US`]. Its copy failed then (the service refused the song, or its player went
-/// away), and each press asks the service for the song anew. The first press again comes at once, as it may well work:
-/// a player that went away can be back by then.
-const PLAY_AGAIN_US: u64 = 30_000_000;
+/// further one, up to [`PLAY_AGAIN_MAX_US`]. Its copy failed then (the service refused the song, its player went away, or
+/// the network dropped for a moment), and each press asks the service for the song anew. The first press again comes at
+/// once, as it may well work: a player that went away can be back by then.
+const PLAY_AGAIN_US: u64 = 5_000_000;
 /// The longest wait between two such presses.
 const PLAY_AGAIN_MAX_US: u64 = 300_000_000;
 
@@ -509,8 +509,12 @@ mod tests {
             }
             now += S / 10;
         }
-        // At once, then after 30 s, 60 s and 120 s, where the old way pressed every 0.6 s.
-        assert_eq!(presses, [10, 40, 100], "presses at {presses:?} s");
+        // At once, then after 5, 10, 20, 40 and 80 s, where the old way pressed every 0.6 s.
+        assert_eq!(
+            presses,
+            [10, 15, 25, 45, 85, 165],
+            "presses at {presses:?} s"
+        );
         // Once it plays, the next Play that does not take is pressed again at once.
         let mut follower = Follower::default();
         assert_eq!(
