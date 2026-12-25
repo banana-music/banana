@@ -233,7 +233,10 @@ function restoreRecent(list) {
   : e.soundcloud ? keptScSong(e.soundcloud, e)
   : songFromMeta({identity: {addon: {source: 'spotify', id: e.spotify}}, title: e.title, artist: e.artist, album: e.album, durationMs: e.durationMs}));
 }
-/* Recently played as it is saved: a local song by its id (when `keep` takes it), a service song as recentEntry keeps it. */
+/* A recently played id saved as a local song: `keep` takes it, and it is a song on this PC. A page id made for a service
+   song whose song is gone (appleLike:, scLike:, sc.) is not one, even though no run made it up. */
+const localRecent = (id, keep) => keep(id) && (song(id) ? !serviceSong(song(id)) : LOCAL_ID.test(id));
+/* Recently played as it is saved: a local song by its id, a service song as recentEntry keeps it. */
 function recentDocument(keep) {
  const out = [];
  for (const id of store.recent) {
@@ -241,18 +244,31 @@ function recentDocument(keep) {
   if (serviceSong(s)) {
    const e = recentEntry({...s, artist: artistName(s), album: albumTitle(s)}, scTrackLink(s));
    if (e) out.push(e);
-  } else if (keep(id)) out.push(id);
+  } else if (localRecent(id, keep)) out.push(id);
  }
  return out;
 }
+/* Songs of a service that stopped (a sign-out, Turn off, Uninstall) leave recently played. `gone` is asked of each song.
+   They are saved out too while recently played from every source is on. True when there were any. */
+let forgottenSinceClear = null;
+export function forgetRecentSongs(gone) {
+ if (forgottenSinceClear) forgottenSinceClear.push(gone);
+ const kept = store.recent.filter(id => !gone(song(id)));
+ const changed = kept.length !== store.recent.length;
+ store.recent = kept;
+ if (changed && RECENT_SONGS.on) save();
+ return changed;
+}
 /* Settings, Playback: Clear. Empties Jump back in, songs from every source. Returns the undo, which puts the cleared songs
-   back after anything played since. */
+   back after anything played since, leaving out songs that are gone since and those of a service that stopped since. */
 export function clearRecent() {
- const was = store.recent;
+ const was = store.recent, stopped = [];
+ forgottenSinceClear = stopped;
  store.recent = [];
  save();
  return () => {
-  store.recent = store.recent.concat(was.filter(id => !store.recent.includes(id)));
+  const back = was.filter(id => !store.recent.includes(id) && song(id) && !stopped.some(gone => gone(song(id))));
+  store.recent = store.recent.concat(back);
   save();
  };
 }
@@ -359,7 +375,7 @@ export function listenerDocument(keep) {
   settings: store.settings, library: [...store.library].filter(keep), likes: [...store.likes].filter(keep),
   appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], blocked: store.blocked,
   // `recent` keeps the local songs only, as before; `recentSongs` keeps the same list with the service songs in it.
-  recent: store.recent.filter(id => keep(id) && !serviceSong(song(id))).slice(0, 50), ...(RECENT_SONGS.on ? {recentSongs: recentDocument(keep)} : {}),
+  recent: store.recent.filter(id => localRecent(id, keep)).slice(0, 50), ...(RECENT_SONGS.on ? {recentSongs: recentDocument(keep)} : {}),
   plays: store.plays, songPlays: keepKeys(store.songPlays, keep),
   plPlayed: keepKeys(store.plPlayed, keep),
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),

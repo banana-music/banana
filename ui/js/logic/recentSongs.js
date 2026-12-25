@@ -1,7 +1,9 @@
 /* Recently played from every source: the songs behind Home's Jump back in, kept in listener.json under `recentSongs`.
    Local songs are kept by their Banana id, as `recent` keeps them. A song from Apple Music, SoundCloud or Spotify is kept
    by what plays it again (its catalog id, public link or Spotify track) with the words a card shows, so it is back on
-   Home after a restart. Nothing is asked from any service for it: no cover, no details. No page state lives here.
+   Home after a restart. No cover is kept. Nothing is asked of Apple Music or Spotify for it; a SoundCloud song's cover is
+   asked of SoundCloud by its public link once its card is on screen, as for a liked SoundCloud song (scLikeCovers.js).
+   No page state lives here.
 
    Off until it is switched on (RECENT_SONGS). While off, the page saves and reads no `recentSongs`, and Jump back in is what it was. */
 import {scLink} from './clean.js';

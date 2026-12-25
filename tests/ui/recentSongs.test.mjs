@@ -181,3 +181,53 @@ test('saved Spotify songs go when Spotify signs out, is off or gone, also when i
  }
  resetAddons();
 });
+
+test('a played Apple Music song stays when the list that showed it leaves, or Apple Music only restarts', async () => {
+ const {AB, purgeSongs} = await import('../../ui/js/browse/collections.js');
+ start();
+ const ap = appleSong('x-apple8', '222'), other = appleSong('x-apple9', '333');
+ AB.songs.add(ap); AB.songs.add(other);
+ played(ap);
+ purgeSongs(new Set([ap, other]));
+ assert.ok(song(ap), 'played: kept when its list is evicted');
+ assert.equal(song(other), undefined, 'not played: goes as before');
+ for (const state of ['starting', 'recovering', 'unavailable']) onBridge({op: 'appleStatus', payload: {state}});
+ assert.deepEqual([store.recent, song(ap)?.title], [[ap], 'Ivy'], 'a passing Apple state keeps it');
+ assert.equal(saved().recentSongs[0].apple, '222');
+});
+
+test('a page id made for a service song is never saved as a local song once its song is gone', () => {
+ start();
+ played(localId(1));
+ store.recent.unshift('appleLike:222', 'scLike:' + LINK, 'sc.7');
+ const doc = saved();
+ assert.deepEqual([doc.recent, doc.recentSongs], [[localId(1)], [localId(1)]]);
+ // A local song whose library has not arrived yet keeps its place.
+ store.recent.unshift(localId(9));
+ Lib.songs.delete(localId(9));
+ assert.deepEqual(saved().recent, [localId(9), localId(1)]);
+});
+
+test('its Apple Music songs go, saved ones too, when Apple Music is signed out or not set up', () => {
+ for (const state of ['signedOut', 'notSetUp', 'notInstalled']) {
+  start();
+  onBridge({op: 'appleStatus', payload: {state: 'connected'}});
+  played(appleSong('x-apple10', '444'));
+  played(localId(1));
+  onBridge({op: 'appleStatus', payload: {state}});
+  assert.deepEqual([store.recent, saved().recentSongs], [[localId(1)], [localId(1)]], state);
+ }
+});
+
+test('Undo after Clear leaves out the songs of a service that stopped in between', () => {
+ start();
+ addons([spotify()]);
+ const sp = spotifySong(9);
+ played(localId(1));
+ played(sp);
+ const undo = clearRecent();
+ addons([spotify({state: 'signedOut'})]);
+ undo();
+ assert.deepEqual([store.recent, saved().recentSongs], [[localId(1)], [localId(1)]]);
+ resetAddons();
+});

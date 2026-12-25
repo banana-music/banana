@@ -7,7 +7,8 @@ import {showsLikedLibrary} from '../logic/appleLibrary.js';
 import {WIRE, cleanGenre, cleanRef, refKey} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
 import {backStack, fwdStack, go, route} from '../router.js';
-import {Lib, S} from '../state.js';
+import {RECENT_SONGS} from '../logic/recentSongs.js';
+import {Lib, S, store} from '../state.js';
 import {$$} from '../ui/dom.js';
 
 /* ---------- Apple Music Home and list pages: the page side of appleBrowse ----------
@@ -139,6 +140,9 @@ export function purgeSongs(ids = null) {
  for (const id of ids || []) if (keep.has(id)) stillShown.add(id);
  if (S.cur) keep.add(S.cur.song);
  for (const e of S.up) keep.add(e.song);
+ // Recently played from every source holds Apple songs too (logic/recentSongs.js). They stay through a list leaving and
+ // through a passing Apple state such as starting or recovering; apple.js takes them out of it first when the account ends.
+ if (RECENT_SONGS.on) for (const id of store.recent) keep.add(id);
  for (const e of AP.cache.values()) for (const id of e.ids || []) keep.add(id);
  for (const e of AA.cache.values()) for (const id of e.songs || []) keep.add(id);
  for (const e of AB.cols.values()) for (const id of e.songs) keep.add(id);

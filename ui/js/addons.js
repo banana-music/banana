@@ -12,7 +12,7 @@ import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {H, Lib, save, store} from './state.js';
+import {H, Lib, forgetRecentSongs, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -436,13 +436,7 @@ function stopped(source) {
 }
 /* Takes the songs of `source` out of recently played. They were never saved (state.js), unless recently played from every
    source is switched on: then the saved list loses them too. True when there were any. */
-function forgetRecentOf(source) {
- const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
- const gone = kept.length !== store.recent.length;
- store.recent = kept;
- if (gone && RECENT_SONGS.on) save();
- return gone;
-}
+const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.source === source);
 
 /* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
 export const streamingReady = () => activeSearchProviderSources().some(servicePlayable);
