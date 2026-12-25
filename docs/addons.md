@@ -153,6 +153,7 @@ Banana to the add-on:
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
 | `volume` | `id`, `percent` (0 to 100) | none |
+| `output` | optional `device`: `name` (its Windows name) and `nth` (which of the devices with that name, from 0, in Windows' order). Without `device`, the Windows default. Sent only to the Spotify add-on from 0.3.0 (see Playing). | none |
 | `shutdown` | none | none; exit |
 
 The `resolve` request is reserved for later add-ons.
@@ -328,6 +329,7 @@ No session travels in these messages. The add-on already holds the one it accept
 An add-on with `play` plays its own tracks through the computer's audio. Banana tells it what to do and shows what it reports.
 
 - `play` starts a track. Its `id` names this play, and every later message about it carries the same `id`. Banana sends `volume` just before it, and again whenever the volume changes.
+- `output` says where to play, as Settings' output device. Banana sends it after the add-on's `hello`, whenever the device changes, also under a playing track, and before a `play` when the add-on has not had the current one. A device that is gone, or that another program holds for itself, is sent as the Windows default. Nothing is sent while the Windows default was never left. An add-on that cannot open the device plays on the default. Banana sends it only to `spotify-librespot` at version 0.3.0 or later (`OUTPUT_MIN_ADDON`), because earlier releases refuse a message they do not know.
 - Send `playback` when the state changes, and every second or so while the track plays so the position moves. `durationMs` once is enough. `ended` means the track ran out; `failed`, or an `error` with the play's `id`, means it could not be played.
 - While a track should be playing, 20 seconds without a `playing` event counts as failed. A paused or ended play may stay silent.
 - Events and errors for an earlier play are ignored, so an add-on need not race a `stop`.

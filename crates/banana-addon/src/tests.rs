@@ -725,6 +725,31 @@ fn playback_messages_have_stable_wire_names_and_bounded_times() {
         serde_json::to_value(HostMessage::Volume { id: 4, percent: 80 }).unwrap(),
         json!({"type": "volume", "id": 4, "percent": 80})
     );
+    let device = crate::OutputDevice {
+        name: "Made-up Speakers".into(),
+        nth: 1,
+    };
+    assert_eq!(
+        serde_json::to_value(HostMessage::Output {
+            device: Some(device.clone())
+        })
+        .unwrap(),
+        json!({"type": "output", "device": {"name": "Made-up Speakers", "nth": 1}})
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Output { device: None }).unwrap(),
+        json!({"type": "output"})
+    );
+    // A device's name stays out of anything that formats the message for a log.
+    assert!(
+        !format!(
+            "{:?}",
+            HostMessage::Output {
+                device: Some(device)
+            }
+        )
+        .contains("Made-up")
+    );
     let decode =
         |value: serde_json::Value| AddonMessage::decode(&serde_json::to_vec(&value).unwrap());
     assert!(

@@ -68,6 +68,23 @@ impl Addons {
         }
     }
 
+    /// Where the add-ons that take it ([`takes_output`]) play from now on: the router's target for the web players. Each
+    /// running one is told at once, even under a song, and one that starts later after its `hello`.
+    pub fn set_output(&mut self, target: banana_playback::WebOutput) {
+        let device = target.device.map(|device| OutputDevice {
+            name: device.name,
+            nth: device.nth,
+        });
+        self.output = Some(device);
+        for running in self
+            .slots
+            .values_mut()
+            .filter_map(|slot| slot.running.as_mut())
+        {
+            running.send_output(&self.output);
+        }
+    }
+
     /// What happened to the playing entry since the last call. Also notices an add-on that went away under it.
     pub fn take_reports(&mut self) -> Vec<PlayerReport> {
         if self
@@ -283,7 +300,7 @@ impl Addons {
             .is_some_and(|play| play.addon == addon && play.id == Some(request))
     }
 
-    /// Sends the volume and the track under a new play id.
+    /// Sends the output device when the add-on has not had it, then the volume and the track under a new play id.
     fn begin(&mut self, now: Instant) {
         let percent = self.volume;
         let Some(play) = &mut self.play else {
@@ -297,6 +314,7 @@ impl Addons {
             self.fail_play(UnavailableReason::AddonUnavailable);
             return;
         };
+        running.send_output(&self.output);
         let id = running.new_play_id();
         play.id = Some(id);
         play.ended = false;

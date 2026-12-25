@@ -1,5 +1,6 @@
-//! The output device for the players that are web pages: Apple Music and SoundCloud. The router decides what they
-//! should use and remembers what they could not.
+//! The output device for the players that are web pages, Apple Music and SoundCloud, and for the Spotify add-on, which
+//! also can't take Windows' device id. The router decides what they should use and remembers what the web players could
+//! not.
 
 use banana_ipc::settings::WebPlayer;
 use banana_playback::{OutputMode, WebOutput};
@@ -15,6 +16,8 @@ pub(super) struct WebOutputs {
     refused: Vec<WebPlayer>,
     /// The target the SoundCloud player has not been given yet.
     for_soundcloud: Option<WebOutput>,
+    /// The target the add-on supervisor has not been given yet.
+    for_addons: Option<WebOutput>,
 }
 
 impl Router {
@@ -48,6 +51,7 @@ impl Router {
             device,
         };
         self.web.for_soundcloud = Some(self.web.target.clone());
+        self.web.for_addons = Some(self.web.target.clone());
         self.send_apple_output();
     }
 
@@ -63,6 +67,12 @@ impl Router {
     /// The target the SoundCloud player has not been given yet. The shell hands it over before that player's commands.
     pub fn take_soundcloud_output(&mut self) -> Option<WebOutput> {
         self.web.for_soundcloud.take()
+    }
+
+    /// The target the add-on supervisor has not been given yet. The shell hands it over before the add-on commands, so
+    /// a song that starts with a new device gets it first.
+    pub fn take_addon_output(&mut self) -> Option<WebOutput> {
+        self.web.for_addons.take()
     }
 
     /// A player's answer to the target numbered `seq`: whether it plays on that device.

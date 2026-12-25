@@ -65,7 +65,24 @@ fn router(device: Option<&str>, refusing: Option<&str>) -> Router {
 fn the_system_default_gives_the_web_players_nothing_to_do() {
     let mut router = router(None, None);
     assert_eq!(router.take_soundcloud_output(), None);
+    assert_eq!(router.take_addon_output(), None);
     assert_eq!(router.web_fallback(), []);
+}
+
+#[test]
+fn the_add_ons_get_each_new_target_once_like_soundcloud() {
+    let mut router = router(Some("c"), None);
+    let first = router.take_addon_output().expect("a target at start");
+    assert_eq!(router.take_soundcloud_output().as_ref(), Some(&first));
+    assert_eq!(router.take_addon_output(), None, "handed over once");
+    // A device that is gone leaves them on the default under a new number.
+    router.set_preferences(Preferences {
+        output_device: Some("gone".into()),
+        ..Preferences::default()
+    });
+    let next = router.take_addon_output().expect("the change");
+    assert_eq!(next.device, None);
+    assert_ne!(next.seq, first.seq);
 }
 
 #[test]

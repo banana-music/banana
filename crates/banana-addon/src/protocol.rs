@@ -246,7 +246,31 @@ pub enum HostMessage {
         id: u32,
         percent: u8,
     },
+    /// Where the add-on plays: the output device chosen in Banana, or the Windows default without `device`. No `id` and
+    /// no answer. Sent only to an add-on that reads it (`banana-desktop`'s `takes_output`): after its `hello`, whenever
+    /// the choice changes, and before a `play` when it has not had the current one.
+    Output {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        device: Option<OutputDevice>,
+    },
     Shutdown,
+}
+
+/// An output device as Windows names it, for a player that cannot take Windows' own device id: its name, and which of
+/// the devices with that name it is, counted from 0 in Windows' order.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct OutputDevice {
+    pub name: String,
+    pub nth: u32,
+}
+
+/// Without the name: a device's name stays out of every log.
+impl std::fmt::Debug for OutputDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputDevice")
+            .field("nth", &self.nth)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
