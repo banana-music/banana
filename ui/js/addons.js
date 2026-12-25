@@ -261,7 +261,7 @@ export function onAddons(payload) {
  const inBody = !!active && typeof active.closest === 'function' && !!active.closest('#settings .sbody');
  const activeAddon = inBody ? (active.dataset?.addon || active.dataset?.addonRow || null) : null;
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
- const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
+ const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), noneWas = !addonsPending() && !addonSetUp(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  const spotifyStoppedWas = stopped('spotify');
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
@@ -352,8 +352,9 @@ export function onAddons(payload) {
   }
  }
  if (soloistChanged) spotifyAddonChanged();
- // Home and Liked songs point to Search while an add-on can play and nothing else is there.
- const emptyChanged = ((streamingWas !== streamingReady() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
+ // Home and Liked songs point to Search while an add-on can play and nothing else is there. Home offers the services while
+ // none is set up.
+ const emptyChanged = ((streamingWas !== streamingReady() || noneWas !== !addonSetUp() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
  if (route.name === 'search' || emptyChanged || ((scHomeChanged || spotifyChanged) && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
@@ -370,6 +371,13 @@ export const canProviderSearch = source => hasOp('providerSearch') && !!searchAd
 export function stoppedSearchAddon(source) {
  if (!hasOp('setAddonEnabled') || searchAddonFor(source)) return null;
  return ADDONS.list.find(a => a.state === 'failed' && a.source === source && !OFFICIAL_SOURCES.has(a.source)) || null;
+}
+
+/* What a search in `source` waits for: `missing` (its add-on is not installed), `off`, `starting`, or '' when none of these is it. */
+export function searchAddonNeed(source) {
+ if (!canInstallAddons() || !listed || canProviderSearch(source)) return '';
+ const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
+ return !own.length ? 'missing' : ['off', 'starting'].find(state => own.some(a => a.state === state)) || '';
 }
 
 /* Whether `source` can also be asked for artists, albums and playlists. */
@@ -438,6 +446,12 @@ function forgetRecentOf(source) {
  store.recent = kept;
  return gone;
 }
+
+/* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
+export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
+export const canInstallAddons = () => hasOp('installAddon');
+/* The host has not named its add-ons yet, so nobody can say whether one is set up. */
+export const addonsPending = () => canInstallAddons() && !listed;
 
 /* Whether an add-on can find and play songs now (Spotify, SoundCloud), so a page with nothing on it can point to Search. */
 export const streamingReady = () => activeSearchProviderSources().some(servicePlayable);

@@ -8,7 +8,7 @@ import {cleanIdentity, str} from './logic/clean.js';
 import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
-import {Lib, curSong, inPlayer, isLocal, song, songFromMeta} from './state.js';
+import {Lib, curSong, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
 import {setAppleStorefront} from './songInfo.js';
@@ -67,6 +67,7 @@ export function onAppleStatus(p) {
  AP.status = st;
  setAppleStorefront(st.storefront);
  clearWait();
+ if (!store.appleUsed && (st.state === 'connected' || st.reason === 'backupSignIn')) { store.appleUsed = true; save(); }
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
