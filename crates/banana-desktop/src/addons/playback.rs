@@ -184,6 +184,22 @@ impl Addons {
         Vec::new()
     }
 
+    /// Whether the Spotify add-on runs and is not signed out, for the Spotify route.
+    pub fn spotify_on(&self) -> bool {
+        self.slots
+            .get(SPOTIFY_ADDON)
+            .and_then(|slot| slot.running.as_ref())
+            .is_some_and(|running| {
+                running.ready()
+                    && running.account.as_ref().is_none_or(|account| {
+                        matches!(
+                            account.view.state,
+                            AccountState::SignedIn | AccountState::Checking
+                        )
+                    })
+            })
+    }
+
     /// What the Spotify add-on said since the last call, for the Spotify route.
     pub fn take_spotify_news(&mut self) -> Vec<SpotifyNews> {
         std::mem::take(&mut self.spotify_news)

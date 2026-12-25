@@ -3198,6 +3198,7 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
             | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Held { .. }
             | banana_core::player::PlayerReport::Loading { .. }
+            | banana_core::player::PlayerReport::PausedElsewhere { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);
