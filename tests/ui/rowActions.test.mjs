@@ -234,13 +234,15 @@ test('context menu opens at the pointer with roles and viewport clamping; text f
  res = fire('contextmenu', { target: blank, clientX: 10, clientY: 10 });
  assert.equal(res.prevented, true);
  assert.equal(menu.hidden, true);
- // So do a slider, a color and a list: nobody types text there.
- for (const type of ['range', 'color', 'select-one']) {
-  fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
-  assert.equal(menu.hidden, false);
-  res = fire('contextmenu', { target: { ...input, type }, clientX: 50, clientY: 60 });
-  assert.equal(res.prevented, true, type);
-  assert.equal(menu.hidden, true, type);
+ // So do a slider, a color and a list: nobody types text there. Every kind of text field keeps copy and paste.
+ for (const [types, prevented] of [[['range', 'color', 'select-one'], true], [['search', 'text', 'textarea', 'password'], false]]) {
+  for (const type of types) {
+   fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
+   assert.equal(menu.hidden, false);
+   res = fire('contextmenu', { target: { ...input, type }, clientX: 50, clientY: 60 });
+   assert.equal(res.prevented, prevented, type);
+   assert.equal(menu.hidden, true, type);
+  }
  }
 });
 
