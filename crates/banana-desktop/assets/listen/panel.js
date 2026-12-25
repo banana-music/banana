@@ -70,6 +70,7 @@
 .mashcard .mc-t{display:flex;min-width:0;white-space:nowrap}
 .mashcard .mc-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .mashcard .mc-r{flex:none}
+.mashcard.short .mc-r{display:none}
 /* The mini player has no free place but the seek bar's row, as for Banana's own notice: the card takes it, and gives it
    to a notice for the few seconds one shows, so neither hides the other's buttons. */
 html.mini-mode:has(.mashcard:not([hidden])) .mini .prog{visibility:hidden}
@@ -295,14 +296,26 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             if (!covered()) open();
         });
         const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
-        // The name gives way first in a narrow window; the rest of the line and both buttons stay whole.
+        // Who invites matters most: without room for the whole line, the rest of it goes from view (it stays in the label
+        // and on hover), and only then is the name cut. Both buttons stay whole.
         const line = el("span", "mc-t");
+        line.title = text;
         line.append(el("span", "mc-n", invite.name), el("span", "mc-r", "\u00a0invites you to a Mash"));
         card.append(pic, line, join, later);
         const message = document.querySelector("body > #toast");
         if (message) message.before(card); else document.body.append(card);
+        fitCard();
         said.textContent = "";
         setTimeout(() => { said.textContent = text; }, 50);
+    }
+
+    function fitCard() {
+        const line = card && card.querySelector(".mc-t");
+        if (!line) return;
+        card.classList.remove("short");
+        const name = line.querySelector(".mc-n");
+        // The name shrinks before the line overflows, so a cut name also means no room.
+        if (line.scrollWidth > line.clientWidth || name.scrollWidth > name.clientWidth) card.classList.add("short");
     }
 
     function songRow(m) {
@@ -558,7 +571,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         document.addEventListener("pointerdown", (event) => {
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
-        addEventListener("resize", () => load().then(place).catch(() => {}));
+        addEventListener("resize", () => { fitCard(); load().then(place).catch(() => {}); });
         document.addEventListener("banana-mash", (event) => {
             mash = event.detail && typeof event.detail === "object" ? event.detail : null;
             drawCard();
