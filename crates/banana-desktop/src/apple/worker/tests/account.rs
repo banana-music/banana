@@ -297,7 +297,11 @@ fn a_playback_lookup_in_flight_at_sign_out_or_a_new_sign_in_tells_the_router_not
             rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
         }
         release(&rig);
-        let late = rig.drain(Duration::from_millis(300));
+        // Not much longer: after two seconds the songs of this window are asked for again.
+        let mut late = rig.until_rig(|rig| {
+            !(rig.worker.waiting.iter()).any(|w| matches!(w, Waiting::Lookup(..)))
+        });
+        late.extend(rig.drain(Duration::from_millis(50)));
         assert_eq!(
             lookup_traffic(&late),
             0,
@@ -716,8 +720,7 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     quick_browse(&mut rig);
     rig.link.0.lock().unwrap().hold_storefront = true;
     rig.send(auth(AuthState::SignedIn));
-    rig.drain(Duration::from_millis(40));
-    assert!(rig.sent().iter().any(|path| path == "/v1/me/storefront"));
+    wait_for_request(&mut rig, "/v1/me/storefront");
     let out = rig.send(auth(AuthState::SignedOut));
     rig.release_account_reads();
     let late = rig.drain(Duration::from_millis(120));
@@ -750,8 +753,7 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     quick_browse(&mut rig);
     rig.link.0.lock().unwrap().hold_library = true;
     rig.send(auth(AuthState::SignedIn));
-    rig.drain(Duration::from_millis(60));
-    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    wait_for_request(&mut rig, "/v1/me/library/songs");
     let out = rig.send(auth(AuthState::SignedOut));
     rig.release_account_reads();
     let late = rig.drain(Duration::from_millis(120));
@@ -773,8 +775,7 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     quick_browse(&mut rig);
     rig.link.0.lock().unwrap().hold_library = true;
     rig.send(auth(AuthState::SignedIn));
-    rig.drain(Duration::from_millis(60));
-    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    wait_for_request(&mut rig, "/v1/me/library/songs");
     let out = rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
     rig.release_account_reads();
     let late = rig.drain(Duration::from_millis(120));
@@ -796,8 +797,7 @@ fn late_sign_in_evidence_after_sign_out_or_helper_replacement_never_enables_brow
     quick_browse(&mut rig);
     rig.link.0.lock().unwrap().hold_library = true;
     rig.send(auth(AuthState::SignedIn));
-    rig.drain(Duration::from_millis(60));
-    assert!(rig.sent().iter().any(|path| path == "/v1/me/library/songs"));
+    wait_for_request(&mut rig, "/v1/me/library/songs");
     rig.send(WorkerMsg::Notice(Notice::Status(
         banana_apple::machine::Status::Recovering,
     )));

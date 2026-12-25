@@ -51,7 +51,9 @@ fn duplicate_pending_reads_coalesce_and_the_wait_queue_is_bounded() {
         query: None,
     };
 
-    // Nine distinct reads while every reply is held: two run, six wait, the ninth is refused Busy.
+    // Nine distinct reads while every reply is held: two run, six wait, the ninth is refused Busy. Earlier reads end first,
+    // so both slots are free.
+    rig.until_rig(|rig| rig.worker.catalog.in_flight() == 0);
     rig.hold_browse();
     let sent_before = rig.browse_sent().len();
     let queued: Vec<(u32, AppleBrowseRequest)> =
@@ -59,6 +61,7 @@ fn duplicate_pending_reads_coalesce_and_the_wait_queue_is_bounded() {
     for (id, request) in queued.clone() {
         rig.send(browse_msg(id, request));
     }
+    rig.until_rig(|rig| rig.browse_sent().len() >= sent_before + 2);
     rig.drain(Duration::from_millis(50));
     assert_eq!(
         rig.browse_sent().len(),
@@ -289,7 +292,8 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
     assert_eq!(rig.browse_sent().len(), 15);
 
     // Load-more cooldown: refused Busy without consuming the cursor; the same handle works after the window.
-    rig.worker.browse.policy.load_more_cooldown = Duration::from_millis(80);
+    let cooldown = Duration::from_secs(60);
+    rig.worker.browse.policy.load_more_cooldown = cooldown;
     let out = rig.browse(
         77,
         AppleBrowseRequest {
@@ -302,7 +306,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         AppleBrowseFailure::Busy
     );
     assert_eq!(rig.browse_sent().len(), 15);
-    std::thread::sleep(Duration::from_millis(95));
+    rig.worker.clock -= cooldown;
     rig.send(browse_msg(
         78,
         AppleBrowseRequest {
@@ -317,8 +321,8 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
     );
 
     // Refresh cooldown: a second refresh inside the window is Busy, and nothing is sent or retired.
-    rig.worker.browse.policy.refresh_cooldown = Duration::from_millis(80);
-    std::thread::sleep(Duration::from_millis(95));
+    rig.worker.browse.policy.refresh_cooldown = cooldown;
+    rig.worker.clock -= cooldown;
     rig.send(browse_msg(
         79,
         AppleBrowseRequest {
@@ -353,23 +357,16 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
 
 #[test]
 fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
-    let mut rig = new_rig_with_timeout(&[], Duration::from_millis(120));
+    let mut rig = new_rig_with_timeout(&[], Duration::from_millis(300));
     quick_browse(&mut rig);
     rig.worker.browse.policy.retry_base = Duration::from_millis(2);
     sign_in_browse(&mut rig);
-    rig.hold_browse();
-    rig.send(browse_msg(85, req(AppleBrowseView::Recent)));
-    // Wait past the catalog deadline: the first attempt times out and queues a bounded retry.
-    rig.drain(Duration::from_millis(180));
-    assert_eq!(
-        rig.browse_sent().len(),
-        2,
-        "one retry was sent after the timeout"
-    );
-    assert!(pages(&rig.drain(Duration::from_millis(20))).is_empty());
-    // Releasing both held replies delivers the late answer for the timed-out request and the answer for the retry.
-    rig.release_all_browse();
-    let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 85));
+    // The first attempt times out and queues a bounded retry. The moment that goes out, the late answer for the timed-out
+    // request comes and then the answer for the retry, which has a deadline of its own.
+    rig.hold_browse_until(2);
+    let mut out = rig.send(browse_msg(85, req(AppleBrowseView::Recent)));
+    out.extend(rig.until(|seen| pages(seen).iter().any(|page| page.0 == 85)));
+    out.extend(rig.drain(Duration::from_millis(20)));
     let answered = pages(&out);
     assert_eq!(
         answered.len(),
@@ -378,7 +375,11 @@ fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
     );
     let page = &answered[0];
     assert_eq!(page.1, 1);
-    assert_eq!(rig.browse_sent().len(), 2);
+    assert_eq!(
+        rig.browse_sent().len(),
+        2,
+        "one retry was sent after the timeout"
+    );
     // The collection was only committed once.
     let collection = rig
         .worker

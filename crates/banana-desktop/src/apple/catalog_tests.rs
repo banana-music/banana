@@ -1737,7 +1737,7 @@ fn invalid_browse_requests_never_reach_the_helper() {
 
 #[test]
 fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_replies() {
-    let (catalog, link, forwarded) = scripted(quick(300));
+    let (catalog, link, forwarded) = plain();
     // Malformed answer.
     let bad = catalog.library_songs(25, 0, None).expect("sent");
     let id = link.script().browse_sent[0].0;
@@ -1813,7 +1813,9 @@ fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_repli
     assert_eq!(catalog.in_flight(), 0);
     assert!(forwarded.lock().expect("sink").is_empty());
 
-    // A browse request that never gets an answer times out and frees its slot.
+    // A browse request that never gets an answer times out and frees its slot. Only this one has a short deadline: above,
+    // it would also end the four held requests when the computer is slow.
+    let (catalog, _link, _forwarded) = scripted(quick(300));
     let timed_out = catalog.genres(&us(), 20, 0, None).expect("sent");
     assert_eq!(settle(timed_out).map(drop), Err(CatalogError::Timeout));
     assert_eq!(catalog.in_flight(), 0);

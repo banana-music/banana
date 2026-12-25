@@ -173,6 +173,8 @@ struct Answers {
     /// While held, browse answers wait in `browse_held` until the test releases them.
     browse_hold: bool,
     browse_held: VecDeque<Notice>,
+    /// The number of browse reads sent that ends the hold by itself.
+    browse_hold_until: Option<usize>,
     /// Storefront code the storefront read answers with; defaults to `FAKE_STOREFRONT`.
     storefront: Option<&'static str>,
     /// Artwork templates for browse fixtures; defaults to none so older browse tests see keyless items.
@@ -386,6 +388,9 @@ impl ArtFetcher for Fetcher {
     }
 }
 
+/// The pause between two polls of a rig.
+const LOOK_PAUSE: Duration = Duration::from_millis(5);
+
 struct Rig {
     worker: Worker<Port>,
     rx: mpsc::Receiver<WorkerMsg>,
@@ -529,21 +534,44 @@ impl Rig {
         let mut seen = Vec::new();
         while !done(&seen) {
             assert!(Instant::now() < end, "timed out; saw {seen:?}");
-            let from = seen.len();
-            while let Ok(message) = self.rx.try_recv() {
-                self.worker.handle(message, &mut seen);
-            }
-            self.worker.poll(&mut seen);
-            self.show(&mut seen, from);
-            std::thread::sleep(Duration::from_millis(5));
+            self.look(&mut seen);
         }
         seen
     }
 
-    /// Polls (and takes art results) for a while.
+    /// Polls until `done` holds for the rig itself, such as the reads it has sent. Fails after 10 s.
+    fn until_rig(&mut self, mut done: impl FnMut(&Self) -> bool) -> Vec<WorkerOut> {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out; saw {seen:?}");
+            self.look(&mut seen);
+        }
+        seen
+    }
+
+    /// One poll, and a pause.
+    fn look(&mut self, seen: &mut Vec<WorkerOut>) {
+        let from = seen.len();
+        while let Ok(message) = self.rx.try_recv() {
+            self.worker.handle(message, seen);
+        }
+        self.worker.poll(seen);
+        self.show(seen, from);
+        std::thread::sleep(LOOK_PAUSE);
+    }
+
+    /// Polls (and takes art results) for a while. On a slow or busy computer fewer polls fit in the same time, so it also
+    /// makes as many as fit on a free one.
     fn drain(&mut self, time: Duration) -> Vec<WorkerOut> {
         let end = Instant::now() + time;
-        self.until(|_| Instant::now() >= end)
+        let mut looks = time.as_millis() / LOOK_PAUSE.as_millis();
+        let mut seen = Vec::new();
+        while looks > 0 || Instant::now() < end {
+            self.look(&mut seen);
+            looks = looks.saturating_sub(1);
+        }
+        seen
     }
 
     fn sent(&self) -> Vec<String> {
@@ -556,6 +584,13 @@ impl Rig {
 
     fn hold_browse(&mut self) {
         self.link.0.lock().unwrap().browse_hold = true;
+    }
+
+    /// Holds browse answers until `sent` browse reads have gone out in all, then gives them in the order of their reads.
+    fn hold_browse_until(&mut self, sent: usize) {
+        let mut a = self.link.0.lock().unwrap();
+        a.browse_hold = true;
+        a.browse_hold_until = Some(sent);
     }
 
     /// Moves one held browse answer into the link's inbox, if one is waiting.
