@@ -36,6 +36,13 @@ pub struct FriendSong {
     pub artist: String,
 }
 
+/// One of all the friends, listening or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Buddy {
+    pub handle: String,
+    pub name: String,
+}
+
 /// Someone who asked to be friends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Request {
@@ -70,6 +77,8 @@ pub struct Friends {
     /// The view shows and the window is visible: only then is the list read.
     pub open: bool,
     pub list: Vec<Friend>,
+    /// Every friend, as last read.
+    pub all: Vec<Buddy>,
     /// The list was read at least once, so an empty one means nobody listens.
     pub loaded: bool,
     pub etag: Option<String>,
@@ -77,7 +86,7 @@ pub struct Friends {
     pub list_at: Option<Instant>,
     pub offline: bool,
     pub incoming: Vec<Request>,
-    /// How many friends there are, so the view can tell "No friends yet" from "No one is listening".
+    /// How many friends there are, so the view can say "No friends yet".
     pub count: Option<usize>,
     /// The friends known so far, to say once that someone new is one.
     pub known: Option<BTreeSet<String>>,
@@ -102,6 +111,7 @@ pub struct Status<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     offline: bool,
     list: &'a [Friend],
+    all: &'a [Buddy],
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     incoming: Vec<&'a Request>,
@@ -190,6 +200,10 @@ impl Friends {
         }
         self.count = Some(all.len());
         self.known = Some(handles);
+        self.all = all
+            .into_iter()
+            .map(|(handle, name)| Buddy { handle, name })
+            .collect();
     }
 
     pub fn status<'a>(&'a self, hidden: &[String]) -> Status<'a> {
@@ -197,6 +211,7 @@ impl Friends {
             loaded: self.loaded,
             offline: self.offline,
             list: &self.list,
+            all: &self.all,
             count: self.count,
             incoming: self
                 .incoming
