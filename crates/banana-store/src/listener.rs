@@ -48,6 +48,7 @@ pub const LISTENER_KEYS: &[&str] = &[
     "coverInSidebar",
     "npLyrics",
     "likedAppleList",
+    "appleUsed",
     "miniOnTop",
     "sidebarWidth",
     "panelWidth",
