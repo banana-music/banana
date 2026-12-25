@@ -3953,6 +3953,21 @@ fn a_spotify_playlist_and_its_songs_are_held_back_with_the_library() {
     assert!(router.handle(Sender::Ui, &page(94)).is_empty());
     assert!(router.handle(Sender::Ui, &songs(95)).is_empty());
     assert_eq!(router.take_addon_requests().len(), 2);
+    let cover = wire(
+        "ui",
+        96,
+        "providerCollection",
+        &format!(r#"{{{playlist},"cover":true}}"#),
+    );
+    assert!(router.handle(Sender::Ui, &cover).is_empty());
+    assert!(matches!(
+        router.take_addon_requests().as_slice(),
+        [banana_host::AddonRequest::Collection {
+            query_id: 96,
+            cover_only: true,
+            ..
+        }]
+    ));
 }
 
 /// A Spotify playlist that is longer than its page (ui/js/spotifyRun.js): the list starts with the page's songs and the rest
