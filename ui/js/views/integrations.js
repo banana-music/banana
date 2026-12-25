@@ -55,7 +55,7 @@ function lastfmHtml() {
  const v = lastfmView(), data = {addon: v.id}, id = esc(v.id);
  const said = v.connected && v.sub.startsWith('Connected');
  // The name stays while the second line tells a problem with the connected account.
- const account = v.connected && (v.account || said) ?'<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
+ const account = v.connected && (v.account || said) ? '<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
  const tag = v.tag ? '<span class="kacct">Not from Banana</span>' : '';
  // The sign-in page is a round `external` button beside the switch, and a step under way a turning one (SPEC 5).
  const link = v.link ? btnHtml('addonOpenSignIn', v.link === 'again' ? 'Open it again' : 'Open link', 'external', {data}) : '';
