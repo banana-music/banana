@@ -153,7 +153,7 @@ The website also sees your IP address and your version of Banana, and it knows t
 
 If the website stops accepting the key, for example because you disconnected this PC at https://bananatunes.com/settings/listening or deleted your account, Banana deletes the key and everything that waits.
 
-### Listen together
+### Mash
 
 You and one other person can hear the same song at the same time. Nothing in this section happens until you start or join a session. It works without a Banana account.
 
@@ -299,7 +299,7 @@ In a build with an address, Banana asks the server for a short-lived Apple Music
 
 ### Certificate checks
 
-When Banana downloads something itself, such as a cover, online lyrics or an add-on, or connects to bananatunes.com to [listen together](#listen-together) over the internet, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for.
+When Banana downloads something itself, such as a cover, online lyrics or an add-on, or connects to bananatunes.com for a [Mash](#mash) over the internet, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for.
 
 ### Links you open
 
@@ -317,7 +317,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 ## What Banana does not do
 
-- No contact with a server of the Banana project except the [backup token server](#backup-token-server) and the Banana website, if you sign in to a [Banana account](#banana-account) or [listen together](#listen-together) over the internet. No analytics, tracking pixels, advertising or crash uploads.
+- No contact with a server of the Banana project except the [backup token server](#backup-token-server) and the Banana website, if you sign in to a [Banana account](#banana-account) or use [Mash](#mash) over the internet. No analytics, tracking pixels, advertising or crash uploads.
 - No upload of your music files, library or playlists to the Banana project. Songs you play and like go there only with a Banana account and Sync on.
 - No online lookup for covers of your local files. Banana uses cover art inside your files or image files in your music folders, as shown in Settings.
 - No selling or renting of personal information.
@@ -326,7 +326,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 Depending on where you live, you may have rights over personal data about you. These can include asking for access, correction, deletion, a copy, information about who it is shared with, and the ability to withdraw consent or object to certain uses. In Brazil, the LGPD (Law 13.709/2018) gives people rights such as confirmation of processing, access, correction, anonymization, blocking or deletion of unnecessary or excessive data, portability where applicable, deletion of data processed with consent, information about sharing, and the right to petition the ANPD.
 
-This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device, and a Banana account is optional. Without one, the only servers of the Banana project that Banana contacts are the [backup token server](#backup-token-server) and, when you [listen together](#listen-together) over the internet, the Banana website. Both use your IP address to limit requests. With one, the Banana website also holds your profile and the plays and likes Banana sent, and you can download or delete them there. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email support@bananatunes.com. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
+This policy does not claim that Banana or the Banana project complies with the LGPD or any other privacy law. Banana runs on your device, and a Banana account is optional. Without one, the only servers of the Banana project that Banana contacts are the [backup token server](#backup-token-server) and, when you use [Mash](#mash) over the internet, the Banana website. Both use your IP address to limit requests. With one, the Banana website also holds your profile and the plays and likes Banana sent, and you can download or delete them there. Most information Banana uses is on your own PC and under your control, so you can use the steps above to reach, correct or delete it. Some information is held by other services, and requests about it should go to those services. For a privacy request, email support@bananatunes.com. For bug reports, use the GitHub Issues page linked below. Issues are public, so do not post private information there.
 
 ## Other services' policies
 
