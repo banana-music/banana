@@ -644,9 +644,7 @@ impl Lookups {
                 if !self.room(now, service.source, cost) || !under_cap(&mut self.recent, now) {
                     return None;
                 }
-                let Some(asked) = self.asked.as_mut() else {
-                    return None;
-                };
+                let asked = self.asked.as_mut()?;
                 asked.id = take_id();
                 asked.tries += 1;
                 asked.out = true;

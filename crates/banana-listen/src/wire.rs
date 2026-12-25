@@ -357,9 +357,8 @@ mod tests {
         let service =
             r#""service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}"#;
         for bad in [
-            format!(
-                r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a","isrc":"USRC11700001"}}}}"#
-            ),
+            r#"{"t":"song","n":1,"song":{"title":"x","artist":"a","isrc":"USRC11700001"}}"#
+                .to_owned(),
             format!(
                 r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a",{service},"isrc":"usrc11700001"}}}}"#
             ),

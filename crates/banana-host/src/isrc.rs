@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn only_codes_in_their_one_form_are_kept_and_only_the_newest() {
         let mut router = Router::new(HostMode::Demo);
-        let song = |n: usize| TrackIdentity::Catalog(CatalogId::new(&(n + 1).to_string()).unwrap());
+        let song = |n: usize| TrackIdentity::Catalog(CatalogId::new((n + 1).to_string()).unwrap());
         router.note_isrcs([
             (song(0), "USRC11700001".to_owned()),
             (song(1), "usrc11700001".to_owned()),
