@@ -165,7 +165,7 @@ The page asks when its window gets the focus, at most once a second. For the fir
 
 The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
 
-## Listen together (test builds only)
+## Listen together
 
 The app calls it "Mash". The code keeps the older name.
 
