@@ -13,7 +13,7 @@ const {viewHome} = await import('../../ui/js/views/home.js');
 const {SPL, moreSpotifyLikes, retrySpotifyLikes} = await import('../../ui/js/spotifyLikes.js');
 const {SPP} = await import('../../ui/js/spotifyPlaylists.js');
 const {ctxs} = await import('../../ui/js/views/shared.js');
-const {SPH, homeArtists, retrySpotifyHome, spotifyHomeDraw} = await import('../../ui/js/views/spotifyHome.js');
+const {SPH, WAIT_MS, homeArtists, retrySpotifyHome, spotifyHomeDraw} = await import('../../ui/js/views/spotifyHome.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
@@ -133,7 +133,7 @@ test('once Spotify asks Banana to wait, or refuses the sign-in, no more pages ar
   const draw = spotifyHomeDraw();
   assert.deepEqual(asked(), [], problem);
   assert.doesNotMatch(draw.body, /class="shelf/, 'no shelf and no placeholder');
-  assert.match(draw.body, problem === 'signedOut' ? /no longer accepts this sign-in.*data-act="appleSettings"/ : /asked Banana to slow down.*data-act="spotifyHomeRetry"/);
+  assert.match(draw.body, problem === 'signedOut' ? /no longer accepts this sign-in.*data-act="appleSettings".*data-act="spotifyHomeRetry"/ : /asked Banana to slow down.*data-act="spotifyHomeRetry"/);
   assert.equal(SPH.stopped, true);
  }
  // Another account asks again, also for the page the account before was refused.
@@ -377,4 +377,44 @@ test('the account\'s playlists have a shelf where Banana reads them', () => {
  assert.match(body, /<h3 id="spshp">Your playlists<\/h3>/);
  assert.match(body, /data-route="spotifyPlaylist" data-id="P{21}1"[^>]*>.*Mix 1.*11 songs/);
  assert.doesNotMatch(body, /Nothing from Spotify/);
+});
+
+test('a wait that Spotify asked for runs out by itself; a refused sign-in does not', () => {
+ mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e12});
+ try {
+  // The liked songs were asked to wait.
+  start(spotify(), true, true);
+  spotifyHomeDraw();
+  likesRefused('rateLimited');
+  env.take();
+  mock.timers.tick(WAIT_MS - 1000);
+  spotifyHomeDraw();
+  assert.equal(likesAsked(), 0, 'not before its time');
+  mock.timers.tick(1000);
+  assert.equal(likesAsked(), 1, 'Home, drawn again at the end of the wait, asks');
+  likes([LIKE(1)]);
+  assert.match(spotifyHomeDraw().body, /Liked 1/);
+  // An artist page was, and Home is closed when the wait ends.
+  played(1);
+  spotifyHomeDraw();
+  refused('rateLimited');
+  env.take();
+  setRoute({name: 'search'});
+  mock.timers.tick(WAIT_MS);
+  assert.deepEqual(asked(), [], 'nothing while Home is closed');
+  setRoute({name: 'home'});
+  assert.match(spotifyHomeDraw().body, /aria-busy="true"/);
+  assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);
+  // A sign-in that Spotify refused stays refused, also when another page is asked to wait after it.
+  refused('signedOut');
+  env.take();
+  mock.timers.tick(3 * WAIT_MS);
+  spotifyHomeDraw();
+  assert.deepEqual(asked(), []);
+  assert.equal(SPH.stopped, true);
+  retrySpotifyHome();
+  assert.deepEqual(asked(), ['spotify:artist:' + ART(1)], 'until Try again');
+ } finally {
+  mock.timers.reset();
+ }
 });

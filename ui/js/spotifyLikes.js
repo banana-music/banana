@@ -18,7 +18,7 @@ const MAX_ENTRIES = 50;
 const TIMEOUT_MS = 17000;
 const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 
-const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, artFirst: false, restarted: false});
+const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, artFirst: false, restarted: false, failedAt: 0});
 // `round` counts the times the list started again from the top, so Play all on an earlier round adds nothing (spotifyRun.js).
 export const SPL = {key: null, round: 0, ...idle()};
 
@@ -103,6 +103,7 @@ export function onSpotifyLikes(payload) {
  } else if (payload.failed !== false) {
   SPL.state = 'failed';
   SPL.problem = PROBLEMS.has(payload.problem) ? payload.problem : null;
+  SPL.failedAt = Date.now();
  } else {
   const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_ENTRIES) : [];
   const seen = new Set(SPL.ids);

@@ -3,16 +3,19 @@
    playlists where Banana reads them, and a More from shelf for each of up to three artists. Those are the artists of the
    Spotify songs played in this run, newest played first, and then the artists of the newest liked songs.
    Everything is asked for one after another, and only while Spotify's pages can open: the first page of the liked songs,
-   which Liked songs shows too, and then the artist pages. Once Spotify refuses the sign-in or asks Banana to wait, nothing
-   more is asked for in the session until the listener presses Try again. An artist with no releases, or whose page failed,
+   which Liked songs shows too, and then the artist pages. When Spotify asks Banana to wait, nothing more is asked for
+   until the wait has run out (WAIT_MS) or the listener presses Try again. Once it refuses the sign-in, nothing more is asked
+   for in the session until Try again or a new sign-in. An artist with no releases, or whose page failed,
    has no shelf. Nothing of the library is read before the listener has chosen "Show my Spotify library"; until then the
-   section offers that button. With a library to read, the section always says something: placeholders, shelves, or one line with a button. */
+   section offers that button. With a library to read, the section always says something: placeholders, shelves, or one line
+   with a button. */
 import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist, spotifyBrowseRound} from '../addons.js';
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {SPL, ensureSpotifyLikes, retrySpotifyLikes, spotifyLibraryAsk, spotifyLibraryChosen, spotifyLikesOn} from '../spotifyLikes.js';
 import {spotifyPlaylists, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
 import {fallbackCover} from '../logic/color.js';
 import {plural} from '../logic/util.js';
+import {route} from '../router.js';
 import {addonSong, song, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
@@ -26,7 +29,9 @@ import {ctxs, overflowBtn, shelfCols} from './shared.js';
 import {spotifyArtistFace, spotifyReleaseCard, spotifyReleases} from './spotify.js';
 
 const MAX_ARTISTS = 3;
-/* Problems after which no further page is asked for in this session. */
+/* How long the section waits when Spotify asks Banana to slow down. The add-on keeps to a longer time that Spotify names. */
+export const WAIT_MS = 5 * 60 * 1000;
+/* Problems after which no further page is asked for: until the wait is over, or in this session. */
 const STOPPING = new Set(['rateLimited', 'signedOut']);
 /* Problems of the liked songs after which the artist pages would only be refused too. */
 const LIKES_STOPPING = new Set([...STOPPING, 'offline']);
@@ -35,7 +40,7 @@ const LIKES_STOPPING = new Set([...STOPPING, 'offline']);
    arrives, also for a page the listener opened, stops the shelves asking until the next round. `asked` holds the pages
    asked for in this round: one an earlier round was refused is asked for again. `again` is set by Try again, after which
    every page that failed before is asked for once more. */
-export const SPH = {key: null, stopped: false, asked: new Set(), again: false};
+export const SPH = {key: null, stopped: false, asked: new Set(), again: false, timer: 0};
 
 const refOf = id => 'spotify:artist:' + id;
 /* The first credited artist of each Spotify song played in this run, newest played first, and then of the newest liked songs:
@@ -64,6 +69,22 @@ function likesFirst() {
 const likesFailed = () => spotifyLikesOn() && SPL.state === 'failed' && !SPL.pages.length;
 /* Nothing more is asked for until Try again, or until Liked songs could be read there. */
 const halted = () => SPH.stopped || (likesFailed() && LIKES_STOPPING.has(SPL.problem));
+
+/* A wait that Spotify asked for has run out: what it held back is wanted again. Until then Home is drawn again at its end. */
+function endWait() {
+ const likes = likesFailed() && SPL.problem === 'rateLimited' ? SPL.failedAt : 0;
+ const pages = SPOTIFY_BROWSE.refusedIn === SPH.key ? SPOTIFY_BROWSE.waitSince : 0;
+ clearTimeout(SPH.timer); SPH.timer = 0;
+ if (!likes && !pages) return;
+ const left = Math.min(WAIT_MS, Math.max(likes, pages) + WAIT_MS - Date.now());
+ if (left > 0) {
+  SPH.timer = setTimeout(() => { SPH.timer = 0; if (route.name === 'home') renderView({keepFocus: true}); }, left);
+  SPH.timer.unref?.();
+  return;
+ }
+ if (likes) retrySpotifyLikes();
+ if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set()}); }
+}
 
 /* Asks for the next artist page that is wanted, unless one is on its way already. */
 function pump(artists) {
@@ -133,7 +154,7 @@ function failedLine(some, artists) {
  const problem = likesFailed() ? SPL.problem : SPH.stopped ? refused.find(p => STOPPING.has(p)) : null;
  // An artist page that failed on its own only counts when there is nothing else to show.
  if (!likesFailed() && !SPH.stopped && (some || !refused.some(p => p !== 'notFound'))) return '';
- if (problem === 'signedOut') return serviceLineHtml(SP.signedOut, 'appleSettings', 'Open Settings', 'spsh:settings');
+ if (problem === 'signedOut') return serviceLineHtml(SP.signedOut, 'appleSettings', 'Open Settings', 'spsh:settings', '<button class="btn ghost" data-act="spotifyHomeRetry" data-fk="spsh:retry">Try again</button>');
  const why = Object.hasOwn(SP, problem || '') ? SP[problem] : likesFailed() ? SP.failed : some ? 'Couldn\'t load the rest of Spotify.' : 'Couldn\'t load Spotify.';
  return serviceLineHtml(why, 'spotifyHomeRetry', 'Try again', 'spsh:retry');
 }
@@ -145,6 +166,7 @@ export function spotifyHomeDraw() {
  if (status !== 'ready') return null;
  const key = spotifyBrowseRound();
  if (key !== SPH.key) Object.assign(SPH, {key, stopped: false, asked: new Set(), again: false});
+ endWait();
  const waiting = likesFirst(), artists = homeArtists();
  if (!waiting) pump(artists);
  const shelves = [waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf(), playlistsShelf(), ...artists.map(shelfOf)].filter(Boolean);

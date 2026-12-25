@@ -1174,8 +1174,8 @@ function pageSong(source, track) {
 const MAX_SPOTIFY_PAGES = 12;
 /* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
    `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
-   page asked and whether or not Home was open. */
-export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0};
 /* Whether Home is open with its Spotify shelves, which are made of artist pages. */
 const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
 /* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
@@ -1368,7 +1368,11 @@ export function onProviderArtist(payload) {
   entry.collections = [];
   entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
-  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) SPOTIFY_BROWSE.refusedIn = spotifyBrowseRound();
+  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) {
+   const round = spotifyBrowseRound(), refused = SPOTIFY_BROWSE.refusedIn === round && !SPOTIFY_BROWSE.waitSince;
+   // A refused sign-in stays refused when another page is asked to wait.
+   Object.assign(SPOTIFY_BROWSE, {refusedIn: round, waitSince: entry.problem === 'rateLimited' && !refused ? Date.now() : 0});
+  }
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
