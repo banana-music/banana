@@ -12,6 +12,7 @@
 import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist, spotifyBrowseRound} from '../addons.js';
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {SPL, ensureSpotifyLikes, retrySpotifyLikes, spotifyLibraryAsk, spotifyLibraryChosen, spotifyLikesOn} from '../spotifyLikes.js';
+import {wantSpotifyCovers} from '../spotifyCovers.js';
 import {spotifyPlaylists, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
 import {fallbackCover} from '../logic/color.js';
 import {plural} from '../logic/util.js';
@@ -125,10 +126,10 @@ function likedShelf() {
 /* The account's playlists, which the sidebar has read already. There are none while Banana doesn't read playlists. */
 function playlistsShelf() {
  if (!spotifyPlaylistsAddon()) return '';
- const cards = spotifyPlaylists().slice(0, HOME_SHELF_ITEMS).map(({item, id, art}) => {
+ const cards = spotifyPlaylists().slice(0, HOME_SHELF_ITEMS).map(({item, id, art, quad}) => {
   const title = String(item.title || ''), open = ' data-act="go" data-route="spotifyPlaylist" data-id="' + esc(id) + '"';
   const count = Number.isInteger(item.trackCount) && item.trackCount > 0 ? plural(item.trackCount, 'song', 'songs') : '';
-  return '<div class="card"><button class="open"' + open + ' data-fk="spp:' + esc(id) + '" aria-label="Open ' + esc(title) + '">' + artHtml({cover: fallbackCover(id), art}) + '</button><button class="t"' + open + ' tabindex="-1">' + esc(title) + '</button><span class="s">' + esc(count) + '</span></div>';
+  return '<div class="card"><button class="open"' + open + ' data-fk="spp:' + esc(id) + '" aria-label="Open ' + esc(title) + '">' + artHtml({cover: fallbackCover(id), art, quad}) + '</button><button class="t"' + open + ' tabindex="-1">' + esc(title) + '</button><span class="s">' + esc(count) + '</span></div>';
  });
  return cards.length ? serviceShelfHtml({id: 'spshp', key: 'spp', title: 'Your playlists', cols: shelfCols, cards}) : '';
 }
@@ -169,6 +170,7 @@ export function spotifyHomeDraw() {
  endWait();
  const waiting = likesFirst(), artists = homeArtists();
  if (!waiting) pump(artists);
+ wantSpotifyCovers();
  const shelves = [waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf(), playlistsShelf(), ...artists.map(shelfOf)].filter(Boolean);
  let body = shelves.join('');
  body += failedLine(shelves.length > 0, artists);

@@ -24,11 +24,14 @@ const MAX_ENTRIES = 50;
 const TIMEOUT_MS = 17000;
 const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 
-const idle = () => ({state: 'idle', pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false});
+const idle = () => ({state: 'idle', pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false, movedAt: 0});
+/* What is known of covers. It outlives a list that starts over: `covers` holds, by playlist id, the picture of a playlist's own
+   page, and the rest is the work of spotifyCovers.js: the playlists it asked for, the one it reads now, and whether it stopped. */
+const noCovers = () => ({quads: new Map(), covers: new Map(), coverAsked: new Set(), coverRead: null, coverStop: false});
 /* `quads` holds, by playlist id, the covers of the first songs of a playlist that was opened and has no picture of its own. */
 /* `round` goes up whenever the account or the choice to show the library changes, also back to the same name, so Play on
    a playlist of the account before adds nothing more (spotifyRun.js). The list starting over after `notFound` keeps it. */
-export const SPP = {key: null, round: 0, ...idle(), quads: new Map()};
+export const SPP = {key: null, round: 0, ...idle(), ...noCovers()};
 
 /* The add-on that may list the playlists now, or null. */
 export function spotifyPlaylistsAddon() {
@@ -36,11 +39,14 @@ export function spotifyPlaylistsAddon() {
  return addon && addon.capabilities.includes('browseTracks') ? addon : null;
 }
 
-function clear() {
+function startOver() {
  if (SPP.busy) clearTimeout(SPP.busy.timer);
  if (SPP.artTimer) clearTimeout(SPP.artTimer);
  Object.assign(SPP, idle());
- SPP.quads.clear();
+}
+function clear() {
+ startOver();
+ Object.assign(SPP, noCovers());
 }
 /* After every `addons` and `settings` message: another account, or none, starts the list again, and the pages of the
    playlists of the account before are let go. */
@@ -80,11 +86,8 @@ function more() {
 /* Try again after a failure. When the add-on no longer knew the place in the list, the list starts again from the top. */
 export function retrySpotifyPlaylists() {
  if (SPP.state !== 'failed') return false;
- if (SPP.problem === 'notFound') {
-  const key = SPP.key, quads = new Map(SPP.quads);
-  clear();
-  Object.assign(SPP, {key, quads});
- } else SPP.state = SPP.pages.length ? 'ready' : 'idle';
+ if (SPP.problem === 'notFound') startOver();
+ else SPP.state = SPP.pages.length ? 'ready' : 'idle';
  const asked = more();
  publish();
  return asked;
@@ -98,9 +101,8 @@ export function onSpotifyPlaylists(payload) {
  SPP.busy = null;
  if (payload.failed !== false && payload.problem === 'notFound' && busy.cursor && !SPP.restarted) {
   // The add-on no longer knows that place in the list: start the list again, once.
-  const key = SPP.key, quads = new Map(SPP.quads);
-  clear();
-  Object.assign(SPP, {key, quads, restarted: true});
+  startOver();
+  SPP.restarted = true;
   more();
  } else if (payload.failed !== false) {
   SPP.state = 'failed';
@@ -108,6 +110,7 @@ export function onSpotifyPlaylists(payload) {
  } else {
   const items = Array.isArray(payload.collections) ? payload.collections.slice(0, MAX_ENTRIES) : [];
   SPP.pages.push({answered: payload.query_id, items, art: []});
+  SPP.movedAt = Date.now();
   SPP.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
   if (payload.partial === true) SPP.partial = true;
   // `restarted` stays: the pages here follow on their own, so a place that is lost again would start the list over and over.
@@ -131,6 +134,7 @@ export function onSpotifyPlaylistsArt(payload) {
   page.art[index] = path;
   artArrived(path);
  }
+ SPP.movedAt = Date.now();
  // Covers come one by one: the sidebar is drawn once for those that come together.
  if (!SPP.artTimer) {
   SPP.artTimer = setTimeout(() => { SPP.artTimer = 0; publish(); }, 120);
@@ -150,6 +154,14 @@ export function noteSpotifyPlaylistCovers(id, paths) {
  publish();
 }
 
+/* The picture of a playlist's own page came: its own, or else its first song's cover. The sidebar row and Home show it when
+   the list brought none. */
+export function noteSpotifyPlaylistCover(id, path) {
+ if (!SPP.key || SPP.covers.get(id) === path) return;
+ SPP.covers.set(id, path);
+ publish();
+}
+
 /* The playlists, each once, in the account's order, with their pictures. */
 export function spotifyPlaylists() {
  const out = [], seen = new Set();
@@ -158,7 +170,8 @@ export function spotifyPlaylists() {
    const id = spotifyId(item?.id, 'playlist');
    if (!id || seen.has(id) || item.kind !== 'playlist') return;
    seen.add(id);
-   out.push({item, id, art: page.art[1 + i] || null});
+   const art = page.art[1 + i] || SPP.covers.get(id) || null;
+   out.push({item, id, art, quad: art ? undefined : SPP.quads.get(id)});
   });
  }
  return out;
@@ -167,12 +180,12 @@ export function spotifyPlaylists() {
 /* ---------- Sidebar ----------
    One row for each playlist. A row opens the Spotify playlist page. */
 function sidebarRows() {
- return spotifyPlaylists().map(({item, id, art}, i) => ({
+ return spotifyPlaylists().map(({item, id, art, quad}, i) => ({
   id: SP_ROW_PREFIX + id, title: String(item.title || ''), sub: String(item.artist || ''), source: 'spotify', ref: id,
   // After the playlists of a service that was there first, when neither was played.
   order: 6000 + i,
   trackCount: Number.isInteger(item.trackCount) && item.trackCount >= 0 ? item.trackCount : null,
-  cover: fallbackCover(id), art: art || undefined, quad: art ? undefined : SPP.quads.get(id)
+  cover: fallbackCover(id), art: art || undefined, quad
  }));
 }
 function publish() {
