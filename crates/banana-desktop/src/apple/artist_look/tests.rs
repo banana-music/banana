@@ -6,9 +6,8 @@ use banana_apple::art::ArtError;
 use banana_ipc::LookSong;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
-const NOW_EXP: u64 = 4_000_000_000;
 const SPOTIFY: &str = "spotify:artist:00FQb4jTyendYWaN8pK0wa";
 const BANNER: &str = "https://is1-ssl.mzstatic.com/image/thumb/Banner/{w}x{h}bb.jpg";
 const LOGO: &str = "https://is1-ssl.mzstatic.com/image/thumb/Logo/{w}x{h}bb.jpg";
@@ -16,12 +15,15 @@ const STILL: &str = "https://is1-ssl.mzstatic.com/image/thumb/Still/{w}x{h}bb.jp
 const MASTER: &str = "https://mvod.itunes.apple.com/itunes-assets/x/master.m3u8";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
 
+/// A token with 30 days left: one that says it lasts over a year is not taken. The same one in the whole run.
 fn token() -> String {
+    static EXPIRES: OnceLock<u64> = OnceLock::new();
+    let expires = *EXPIRES.get_or_init(|| now_secs() + 30 * 86_400);
     let part = |text: &str| URL_SAFE_NO_PAD.encode(text);
     format!(
         "{}.{}.{}",
         part(r#"{"alg":"ES256","kid":"K"}"#),
-        part(&format!(r#"{{"iss":"AMPWebPlay","exp":{NOW_EXP}}}"#)),
+        part(&format!(r#"{{"iss":"AMPWebPlay","exp":{expires}}}"#)),
         "s".repeat(40)
     )
 }

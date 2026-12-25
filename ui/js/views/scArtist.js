@@ -1,4 +1,4 @@
-import {canBrowseTracks, canProviderBrowse, feedHasMore, providerArtistState, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
+import {canBrowseTracks, canProviderBrowse, feedHasMore, providerArtistState, readOnEmptyFeed, requestProviderArtist, requestProviderArtistTracks} from '../addons.js';
 import {fallbackCover} from '../logic/color.js';
 import {listQueryOf} from '../logic/listTools.js';
 import {fmt, plural} from '../logic/util.js';
@@ -22,10 +22,9 @@ import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.
    counts: 0 is the avatar, then the tracks, then the releases, and after them the profile's banner. A page of the song list names its places `p<query>.<n>`. */
 
 export const SC_ARTIST_TOP_ROWS = 6;
-/* How many pages of the song list are asked for unprompted while none has held a song. */
-const EMPTY_PAGES_ON_OWN = 3;
 /* For songs SoundCloud lists and will not play here. It names no reason: the page is not told one. */
 export const SC_HELD_BACK = 'SoundCloud doesn\'t let these songs play here.';
+const songsSection = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
 const personCover = id => ['avatar', ...fallbackCover(id).slice(1)];
 const avatarSource = (entry, ref) => ({cover: personCover(entry.artist.id || ref), art: entry.art?.[0]});
 
@@ -73,15 +72,14 @@ const shelf = (title, list) => list.length
 /* The songs below the releases. An add-on that can list every track (`browseTracks`) fills it a page at a time, and the first page
    is asked for as the page opens. One that cannot (an older release), or whose first page failed, shows the tracks its artist
    answer held, which may be only some of them, and says so. */
-function songsHtml(entry, a, rows, ref) {
- const feed = canBrowseTracks('soundcloud') ? entry.feed : null;
+function songsHtml(a, rows, ref, feed, feedRows) {
  const key = 'scSongs:' + ref;
- const section = (list, foot) => '<section class="sec scall" aria-label="Songs"><div class="sechead"><h2>Songs</h2></div>' + list + foot + '</section>';
  if (feed) {
-  const feedRows = feedRowsOf(feed);
-  // SoundCloud's pages can be empty of songs and name a next one, so a few are read on before a button is offered. A page
-  // that failed stops this.
-  if (!feedRows.length && feed.state === 'ready' && feedHasMore(feed) && feed.pages.length <= EMPTY_PAGES_ON_OWN) requestProviderArtistTracks('soundcloud', ref);
+  // No page has held a song yet: the list reads on by itself and says so. A page that failed stops this.
+  if (!feedRows.length && feed.state === 'ready' && feedHasMore(feed)) {
+   readOnEmptyFeed('soundcloud', ref);
+   if (feed.state !== 'failed') return songsSection('', '<p class="scmsg" role="status">Loading songs...</p>');
+  }
   // A first page that failed leaves the artist answer's own tracks, so the list is never empty because of a failure alone.
   const shown = feedRows.length ? feedRows : feed.state === 'failed' && rows.length > SC_ARTIST_TOP_ROWS ? rows : [];
   const more = feedHasMore(feed);
@@ -89,13 +87,13 @@ function songsHtml(entry, a, rows, ref) {
   if (more && feed.state === 'ready' && listQueryOf(key).trim()) requestProviderArtistTracks('soundcloud', ref);
   const list = shown.length ? songListHtml(key, 'songs by ' + a.name, shown, a.name, {page: ['artist', ref]}) : '';
   const foot = pagedFootHtml({feed, count: shown.length, have: feedRows.length, total: a.trackCount || 0, ref, unit: 'tracks'});
-  return list || foot ? section(list, foot) : '';
+  return list || foot ? songsSection(list, foot) : '';
  }
  if (rows.length <= SC_ARTIST_TOP_ROWS) return '';
  // While words are typed, the list is searched, so it says plainly that only the songs it holds can be.
  const searching = !!listQueryOf(key).trim();
  const short = a.trackCount > rows.length ? '<p class="scmsg" role="status">' + (searching ? 'Only ' + rows.length + ' of ' + a.trackCount + ' songs can be searched here.' : 'Showing ' + rows.length + ' of ' + a.trackCount + ' tracks.') + '</p>' : '';
- return section(songListHtml(key, 'songs by ' + a.name, rows, a.name, {page: ['artist', ref]}), short);
+ return songsSection(songListHtml(key, 'songs by ' + a.name, rows, a.name, {page: ['artist', ref]}), short);
 }
 
 /* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. A wide header
@@ -127,13 +125,13 @@ export function viewScArtist(rawRef) {
  // The song list is asked for here, before anything else decides the page is empty: an artist may have releases and a song list
  // and no top songs. The first page is asked for once, as the page opens; the button asks for each page after it.
  if (!entry.feed) requestProviderArtistTracks('soundcloud', ref);
- const songs = songsHtml(entry, a, rows, ref);
- // Whether every list has been read to its end and held no song. A list that failed or was cut short does not count.
  const feed = canBrowseTracks('soundcloud') ? entry.feed : null;
- const noSongs = !rows.length && (feed ? feed.state === 'ready' && !feed.next && !feed.partial && !feedRowsOf(feed).length : !canBrowseTracks('soundcloud'));
- const heldBack = noSongs && !collections.length && a.trackCount > 0;
- // Play queues the top songs and then every song; Shuffle mixes them. Either needs a song to start from.
- const playable = !noSongs && (rows.length > 0 || !!entry.feed);
+ const feedRows = feed ? feedRowsOf(feed) : [];
+ // Play queues the top songs and then every song; Shuffle mixes them. Either needs a song to start from, so they come with the first one.
+ const playable = rows.length > 0 || feedRows.length > 0;
+ // Whether every list has been read as far as it goes and held no song. A list that failed or left songs out does not count.
+ const heldBack = !playable && a.trackCount > 0 && (feed ? feed.state === 'ready' && !feedHasMore(feed) && !feed.partial : !canBrowseTracks('soundcloud'));
+ const songs = songsHtml(a, rows, ref, feed, feedRows) || (heldBack && collections.length ? songsSection('', '<p class="scmsg">' + SC_HELD_BACK + '</p>') : '');
  const playBtn = playable
   ? '<button class="roundbtn" data-act="scRun" data-kind="artist" data-id="' + esc(ref) + '" data-shuffle="1" aria-label="Shuffle ' + esc(a.name) + '">' + icon('shuffle') + '</button>' +
    '<button class="roundbtn play" data-act="scRun" data-kind="artist" data-id="' + esc(ref) + '" aria-label="Play ' + esc(a.name) + '">' + icon('play') + '</button>'

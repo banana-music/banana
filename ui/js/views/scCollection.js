@@ -124,7 +124,7 @@ export function pagedFootHtml({feed, count, have, total, ref, unit}) {
   return left + '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>';
  }
  // The list stops at the page limit on purpose; saying so is better than a button that does nothing.
- if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + count.toLocaleString('en-US') + (total > count ? ' of ' + total.toLocaleString('en-US') : '') + ' songs.</p>';
+ if (feedCapped(feed) && count) return '<p class="scmsg" role="status">Showing the first ' + count.toLocaleString('en-US') + (total > count ? ' of ' + total.toLocaleString('en-US') : '') + ' songs.</p>';
  if (feed.partial) return '<p class="scmsg" role="status">Some songs could not be listed.</p>';
  return '';
 }

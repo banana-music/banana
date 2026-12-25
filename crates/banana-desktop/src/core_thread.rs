@@ -1266,7 +1266,7 @@ fn run(
         .filter(|_| banana_host::APPLE_ARTIST_LOOK)
         .and_then(|(art, tx)| {
             let tx = tx.clone();
-            crate::artist_look::ArtistLooks::start(Arc::clone(art), move |message| {
+            crate::apple::artist_look::ArtistLooks::start(Arc::clone(art), move |message| {
                 tx.send(CoreMsg::ArtistLook(Box::new(message))).is_ok()
             })
         });
