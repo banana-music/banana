@@ -4389,6 +4389,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         query_id: 7,
         list: banana_addon::LibraryList::LikedPlaylists,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: next.map(str::to_owned),
@@ -4436,10 +4437,21 @@ fn a_position_message_is_small_and_names_its_song() {
     let position = Outbound::Position {
         entry: banana_core::ids::EntryId::from_raw(7),
         position_ms: 61_250,
+        age_ms: 0,
     };
     assert_eq!(
         serde_json::to_value(&position).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
+    );
+    // A report that waited says how long.
+    let aged = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+        age_ms: 140,
+    };
+    assert_eq!(
+        serde_json::to_value(&aged).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250, "age_ms": 140}})
     );
 }
 

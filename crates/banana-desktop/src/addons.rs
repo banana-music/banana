@@ -839,6 +839,7 @@ fn failed_library(
         query_id,
         list,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: None,
@@ -2158,7 +2159,17 @@ impl Addons {
                         cancel_removal(data_dir);
                     }
                     self.updates.remove(id);
-                    if id == SIGN_IN_WINDOW_ADDON && std::mem::take(&mut self.new_soundcloud) {
+                    // A first install turns SoundCloud on Home on only when that release has Home. An older one leaves
+                    // it off, so a later update that brings Home shows Show SoundCloud on Home instead (PRIVACY.md).
+                    if id == SIGN_IN_WINDOW_ADDON
+                        && std::mem::take(&mut self.new_soundcloud)
+                        && self.found.iter().any(|one| {
+                            one.id == id
+                                && one.manifest.as_ref().is_ok_and(|manifest| {
+                                    manifest.provider.capabilities.contains(&Capability::Home)
+                                })
+                        })
+                    {
                         self.soundcloud_change = Some(true);
                     }
                     // Recorded only here, after the release passed every check and its files are in place, and for

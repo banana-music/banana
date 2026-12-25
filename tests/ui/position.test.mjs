@@ -33,6 +33,21 @@ test('a position moves the clock of the current song and leaves the queue alone'
  assert.equal(position(), 90000);
 });
 
+test('a position that says how old it is counts from when the sound was there', () => {
+ snapshot({positionMs: 0});
+ now += 250;
+ onBridge({op: 'position', payload: {entry: 1, position_ms: 400, age_ms: 150}});
+ assert.equal(position(), 550, 'the sound went on while the report waited');
+ now += 100;
+ assert.equal(position(), 650);
+ for (const age of [-40, 'x', null]) {
+  onBridge({op: 'position', payload: {entry: 1, position_ms: 1000, age_ms: age}});
+  assert.equal(position(), 1000, 'a bad age counts as none: ' + age);
+ }
+ onBridge({op: 'position', payload: {entry: 1, position_ms: 1000, age_ms: 60000}});
+ assert.equal(position(), 2000, 'never more than a second');
+});
+
 test('a position of another song, of nothing or during a drag is ignored', () => {
  snapshot({positionMs: 5000});
  for (const bad of [() => at(2, 70), () => at(1, 'x'), () => at(1, -5), () => onBridge({op: 'position'}), () => onBridge({op: 'position', payload: {entry: 1}})]) {
