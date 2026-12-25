@@ -150,12 +150,14 @@ fn set(github: &FakeGitHub, url: &str, answer: Answer) {
     github.answers.lock().unwrap().insert(url.into(), answer);
 }
 
+/// How long a download may send nothing: enough for a slow computer, and still short for the tests of one that stalls.
+const IDLE: Duration = Duration::from_secs(2);
+
 /// A supervisor that installs from `github`, with a fake process for the official SoundCloud add-on.
 fn harness(tag: &str, github: &FakeGitHub) -> Harness {
     let mut harness = Harness::with_fakes(tag, &[], &[(ID, hello_search)]);
-    harness.addons.installer = Some(
-        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
-    );
+    harness.addons.installer =
+        Some(Installer::new(Arc::new(github.clone()), signed).idle_timeout(IDLE));
     harness.addons.start(harness.now);
     harness
 }
@@ -449,9 +451,8 @@ fn an_old_install_from_before_the_floor_keeps_working_and_updates_to_an_allowed_
     let out = harness.until(has_state(ID, AddonState::On));
     assert_eq!(state_of(&out, ID), Some((AddonState::On, None)));
     assert_eq!(harness.spy.live.load(Ordering::SeqCst), 1);
-    harness.addons.installer = Some(
-        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
-    );
+    harness.addons.installer =
+        Some(Installer::new(Arc::new(github.clone()), signed).idle_timeout(IDLE));
 
     // 0.1.1 is newer than what is installed but below the floor: it is not offered as an update.
     Release::new("0.1.1", b"still old program").publish(&github);
@@ -1339,9 +1340,8 @@ fn a_check_does_not_offer_the_installed_version_when_local_files_differ_but_rein
         &[(ID, "soundcloud", hello_search)],
         &[],
     );
-    again.addons.installer = Some(
-        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
-    );
+    again.addons.installer =
+        Some(Installer::new(Arc::new(github.clone()), signed).idle_timeout(IDLE));
     std::fs::write(again.folder(ID).join("bin").join(EXE), b"edited by hand").unwrap();
     std::fs::write(
         again.folder(ID).join("addon.json"),
@@ -1604,9 +1604,8 @@ fn start_checks_the_installed_official_add_ons_once() {
     let github = FakeGitHub::default();
     Release::new("0.3.0", b"second program").publish(&github);
     let mut harness = Harness::with_fakes("check-start", &[(ID, "soundcloud", hello_search)], &[]);
-    harness.addons.installer = Some(
-        Installer::new(Arc::new(github.clone()), signed).idle_timeout(Duration::from_millis(200)),
-    );
+    harness.addons.installer =
+        Some(Installer::new(Arc::new(github.clone()), signed).idle_timeout(IDLE));
     let out = harness.addons.start(harness.now);
     // The first list goes out at once, without waiting for GitHub.
     assert!(!view_of(&out, ID).update);
