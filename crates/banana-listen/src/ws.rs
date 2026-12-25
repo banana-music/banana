@@ -169,7 +169,7 @@ impl Ws {
     }
 
     /// The next message, or `None` when one read brought no whole message. Pings are answered here.
-    pub fn next(&mut self) -> io::Result<Option<Message>> {
+    pub fn read_message(&mut self) -> io::Result<Option<Message>> {
         let mut read_once = false;
         loop {
             if let Some((opcode, payload, used)) = parse(&self.buf)? {

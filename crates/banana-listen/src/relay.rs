@@ -180,7 +180,7 @@ impl Server {
 
     /// The next message from the server, `None` when nothing whole came within one short read.
     fn poll(&mut self) -> Result<Option<FromServer>, End> {
-        match self.ws.next() {
+        match self.ws.read_message() {
             Ok(Some(Message::Text(text))) => serde_json::from_str(&text)
                 .map(Some)
                 .map_err(|_| End::Refused),
