@@ -42,8 +42,13 @@ export function renderUpdateNotice() {
  box.hidden = !show;
  if (!show) { box.innerHTML = ''; box._version = ''; return; }
  // Left alone when it already says this, so a settings reply does not move the focus or repeat the announcement.
- const key = UPDATE.version + '|' + UPDATE.state + '|' + UPDATE.percent;
- if (!wasHidden && box._version === key) return;
+ // The percent alone changes only the button's text, so a screen reader doesn't read the whole notice at each step.
+ const key = UPDATE.version + '|' + UPDATE.state;
+ if (!wasHidden && box._version === key) {
+  const progress = box.querySelector?.('[data-progress]');
+  if (progress && UPDATE.state === 'downloading') progress.textContent = 'Downloading ' + UPDATE.percent + '%';
+  return;
+ }
  box._version = key;
  const own = ownVersion();
  box.innerHTML = '<p class="updtitle" id="updTitle">Banana ' + esc(UPDATE.version) + ' is out</p>'
@@ -55,7 +60,7 @@ export function renderUpdateNotice() {
 function updateButtons() {
  const notNow = '<button class="btn ghost" data-act="dismissUpdate">Not now</button>';
  const page = '<button class="btn primary" data-act="openReleasePage">Open release page</button>';
- if (UPDATE.state === 'downloading') return '<button class="btn primary" disabled aria-live="polite">Downloading ' + UPDATE.percent + '%</button>';
+ if (UPDATE.state === 'downloading') return '<button class="btn primary" data-progress disabled aria-live="off">Downloading ' + UPDATE.percent + '%</button>';
  if (UPDATE.state === 'installing') return '<button class="btn primary" disabled aria-live="polite">Installing</button>';
  if (UPDATE.state === 'updateFailed' || !hasOp('installUpdate')) return notNow + page;
  return notNow + '<button class="btn primary" data-act="installUpdate">Update</button>';

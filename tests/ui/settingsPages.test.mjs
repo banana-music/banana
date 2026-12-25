@@ -32,7 +32,7 @@ test('up to date is a mark; a newer Banana gets a second line and Update before 
 
 test('the second line follows the update, and a failed one offers the release page instead', () => {
  let html = update({ state: 'downloading', version: '9.9.9', percent: 42 });
- assert.match(html, /role="status">Downloading Banana 9\.9\.9… 42%</);
+ assert.match(html, /<span class="ksm">Downloading Banana 9\.9\.9… 42%</);
  assert.deepEqual(acts(html), [['installUpdate', 'Downloading 42%'], CHECK]);
  env.take();
  assert.equal(updateAction('installUpdate'), true);

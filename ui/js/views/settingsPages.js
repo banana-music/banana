@@ -97,8 +97,9 @@ function versionRow() {
  const done = isDone('checkForUpdate');
  const check = !asks ? '' : st === 'checking' ? btnHtml('checkForUpdate', 'Checking', 'refresh-cw', {state: 'working', keep: true})
   : btnHtml('checkForUpdate', done ? checkResult() : 'Check now', 'refresh-cw', {state: done ? 'done' : ''});
+ // The percent moves on the second line without being read out at each step.
  const line = asks && !current && st !== 'checking' ? updateLine() : '';
- return row({k: 'version', leadHtml: '<span class="klead kbanana">' + MARK + '</span>', name: appVersionLabel(), marks: current ? [{kind: 'ok', text: updateLine()}] : [], line, status: true, control: update + check});
+ return row({k: 'version', leadHtml: '<span class="klead kbanana">' + MARK + '</span>', name: appVersionLabel(), marks: current ? [{kind: 'ok', text: updateLine()}] : [], line, status: st !== 'downloading', control: update + check});
 }
 function cacheRow() {
  const real = !!H.settings && hasOp('clearArtCache'), scanning = H.settings?.scan?.state === 'scanning';

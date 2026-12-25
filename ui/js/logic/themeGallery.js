@@ -1,5 +1,5 @@
 import {esc} from '../ui/dom.js';
-import {askHtml, btnHtml, row} from '../views/settingsKit.js';
+import {askHtml, btnHtml, ic, row} from '../views/settingsKit.js';
 
 /* What the theme gallery shows. The host has checked every theme; the page still takes only what it can draw safely. */
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/, COLOR = /^#[0-9a-f]{6}$/;
@@ -59,7 +59,7 @@ export function galleryGroup(g, busy) {
   return row({k: 'theme-' + t.id, leadHtml: previewSvg(t.preview), name: t.name, line: under, tile: true, cls: 'gtheme', marks: t.state === 'installed' ? [{kind: 'ok', text: 'Installed'}] : [], control: controls});
  };
 
- const head = g.status === 'loading' ? (g.themes.length ? '' : line('Loading…'))
+ const head = g.status === 'loading' ? (g.themes.length ? '' : '<div class="krow gline"><span class="klead">' + ic('refresh-cw').replace('<svg', '<svg class="spin"') + '</span><span class="ksm" role="status">Loading…</span></div>')
   : TROUBLE[g.status] ? line(TROUBLE[g.status], g.status === 'newer' ? '' : btnHtml('retryThemeGallery', 'Try again', 'rotate-cw'))
   : g.themes.length ? '' : line('No themes yet');
  return wrap(head + g.themes.map(theme).join(''));
