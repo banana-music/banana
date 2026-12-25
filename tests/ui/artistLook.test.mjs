@@ -13,6 +13,7 @@ const {setRoute} = await import('../../ui/js/router.js');
 const {H} = await import('../../ui/js/state.js');
 const {markArtBroken} = await import('../../ui/js/ui/art.js');
 const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
+const {HEAD_FADE_MS, fadeHeader} = await import('../../ui/js/views/artistHeader.js');
 const {viewSpotifyArtist} = await import('../../ui/js/views/spotify.js');
 const {providerArtistState} = await import('../../ui/js/addons.js');
 
@@ -218,4 +219,51 @@ test('a Spotify page has the same header, with its Follow button', () => {
  const html = viewSpotifyArtist(BAND);
  assert.match(html, /class="arthead wide"[^>]*data-artist-source="spotify"/);
  assert.match(html, /class="heroline"><h1>.*wordmark.*data-act="follow"/s);
+});
+
+/* As much of a header as a fade touches. */
+function header(look, cls, filled = true) {
+ const classes = new Set(['arthead', ...cls]), style = {};
+ return {
+  dataset: {look}, children: [], gone: false, attrs: {}, inert: false, classes,
+  classList: {add: (...names) => names.forEach(n => classes.add(n)), remove: (...names) => names.forEach(n => classes.delete(n)), contains: n => classes.has(n)},
+  style: {setProperty(k, v) { style[k] = v; }, removeProperty(k) { delete style[k]; }, all: style},
+  querySelector: s => s === '.artacts' && filled ? {} : null, querySelectorAll: () => [],
+  setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute() {}, addEventListener(name, f) { this.ended = f; },
+  append(node) { this.children.push(node); }, remove() { this.gone = true; }
+ };
+}
+const shown = head => ({querySelector: () => head});
+
+test('a header that changes fades over once, and the old one goes even while it was still coming in', () => {
+ setRoute({name: 'scArtist', id: LINK});
+ const hold = header(LINK + ' hold', ['roomy'], false), plain = header(LINK + ' plain', ['roomy']);
+ fadeHeader(shown(plain), hold, 1000);
+ assert.ok(plain.classes.has('arriving'), 'nothing was there, so the new one only comes in');
+ assert.equal(plain.children.length, 0);
+ const wide = header(LINK + ' banner apple', ['wide']);
+ fadeHeader(shown(wide), plain, 1200);
+ assert.deepEqual(wide.children, [plain]);
+ assert.ok(plain.classes.has('leaving') && !plain.classes.has('arriving'));
+ assert.equal(plain.style.all['--since'], undefined);
+ assert.ok(plain.inert && plain.attrs['aria-hidden'] === 'true');
+ assert.ok(wide.classes.has('swapping'), 'the name moves, so it waits for the old one to go');
+ // The page is drawn again on the way: the same fade goes on, and it is over when its time is.
+ const again = header(LINK + ' banner apple', ['wide']);
+ fadeHeader(shown(again), wide, 1300);
+ assert.equal(again.style.all['--since'], '-100ms');
+ assert.deepEqual(again.children, [plain]);
+ const later = header(LINK + ' banner apple', ['wide']);
+ fadeHeader(shown(later), again, 1200 + HEAD_FADE_MS);
+ assert.equal(later.children.length, 0);
+});
+
+test('another artist\'s header, or another page, does not fade over', () => {
+ setRoute({name: 'scArtist', id: LINK});
+ const other = header('https://soundcloud.com/other plain', ['roomy']), wide = header(LINK + ' banner own', ['wide']);
+ fadeHeader(shown(wide), other, 5000);
+ assert.equal(wide.children.length, 0);
+ setRoute({name: 'home'});
+ fadeHeader(shown(wide), header(LINK + ' plain', ['roomy']), 5000);
+ assert.equal(wide.children.length, 0);
 });

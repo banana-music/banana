@@ -71,6 +71,8 @@ export function fadeHeader(v, old, now = performance.now()) {
  if (!node.querySelector('.artacts')) { head.classList.add('arriving'); return; }
  if (head.classList.contains('wide') && !node.classList.contains('wide')) head.classList.add('swapping');
  node.querySelector('.leaving')?.remove();
+ // It may still carry its own coming in, which would win over its going.
+ node.classList.remove('arriving', 'swapping'); node.style.removeProperty('--since');
  node.classList.add('leaving');
  node.setAttribute('aria-hidden', 'true'); node.inert = true;
  // What finds the page's own parts by name must not find the old ones.
