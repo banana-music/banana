@@ -9,7 +9,7 @@ import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './s
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
 import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
-import {onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
 import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
@@ -1199,7 +1199,9 @@ export function spotifyBrowseRound() {
  return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
 }
 export function dropPages(source, keep = 0) {
- const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
+ // The playlist a Play is still reading stays, or the Play would end with the songs that came so far.
+ const playing = keep ? RUN.run?.ref : null;
+ const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source && !(playing && e.ref === playing)).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
@@ -1338,25 +1340,31 @@ export function readOnEmptyFeed(source, ref) {
  feed.timer.unref?.();
 }
 
-export function requestProviderArtistTracks(source, rawRef) {
+/* `fromTop` reads the list from its first page again, while the pages that came stay. */
+export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  const ref = String(rawRef || '').trim();
  const entry = feedOwner(source, ref);
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
+ // A read from the top whose first page failed starts at the top again.
+ if (feed.skip > 0 && !feed.next) fromTop = true;
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
- if (feed.pages.length && !feedHasMore(feed)) return feed;
- const cursor = feed.pages.length ? feed.next : null;
+ if (!fromTop && feed.pages.length && !feedHasMore(feed)) return feed;
+ const cursor = feed.pages.length && !fromTop ? feed.next : null;
  clearTimeout(feed.timer);
  feed.timer = 0;
  const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
  feed.request = request;
+ feed.asked = !!cursor;
+ feed.problem = null;
  feed.state = request === null ? 'failed' : 'loading';
  if (request !== null) {
   feed.timer = setTimeout(() => {
    if (entry.feed !== feed || feed.request !== request) return;
    feed.request = null;
    feed.state = 'failed';
+   feed.problem = 'timedOut';
    if (showingFeed(ref)) renderView({keepFocus: true});
    runBus.wake();
   }, SEARCH_TIMEOUT_MS);
@@ -1375,9 +1383,27 @@ export function onProviderArtistTracks(payload) {
  feed.timer = 0;
  feed.request = null;
  const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
- if (payload.failed === true || !Array.isArray(payload.tracks)) {
+ const failed = payload.failed === true || !Array.isArray(payload.tracks);
+ const problem = failed && PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
+ if (failed && problem === 'notFound' && feed.asked && !feed.restarted && entry.source === 'spotify') {
+  // The add-on no longer knows that place in the list (it restarted, or many lists were read since). The list is read from
+  // the top again, once, passing over the pages that are here already.
+  Object.assign(feed, {state: 'idle', restarted: true, skip: feed.pages.length, next: null});
+  requestProviderArtistTracks(entry.source, entry.ref, true);
+ } else if (failed) {
   feed.state = 'failed';
+  feed.problem = problem;
+  // Retry waits for a click, so a place lost after it may start the list again once more.
+  feed.restarted = false;
+ } else if (feed.skip > 0) {
+  feed.skip -= 1;
+  feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  feed.state = 'idle';
+  // The list got shorter since: what came is all there is.
+  if (!feed.next || !requestProviderArtistTracks(entry.source, entry.ref)) Object.assign(feed, {state: 'ready', skip: 0});
  } else {
+  // A later page that came back shows places work again, so one lost after this may start the list again once more.
+  if (feed.asked) feed.restarted = false;
   feed.pages.push({answered: payload.query_id, tracks, dates: datesOf(payload), art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;

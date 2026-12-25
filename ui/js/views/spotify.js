@@ -213,13 +213,20 @@ function firstCovers(ids) {
  const paths = [...new Set(ids.map(sid => Lib.songs.get(sid)?.art).filter(Boolean))].slice(0, 4);
  return paths.length === 4 ? paths : null;
 }
+/* Why the next songs didn't come, with Retry, or with Settings when nobody is signed in any more. */
+function moreFailed(problem, id) {
+ const retry = '<button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button>';
+ if (problem === 'signedOut') return '<p class="scmsg" role="status">' + esc(SHARED.signedOut) + '</p><p>' + settingsButton + '</p>';
+ const why = problem === 'offline' || problem === 'rateLimited' || problem === 'timedOut' ? SHARED[problem] : 'Couldn\'t load more songs.';
+ return '<p class="scmsg" role="status">' + esc(why) + ' ' + retry + '</p>';
+}
 /* What is said, or offered, under a playlist that holds more songs than its page brought. More are read only when asked for. */
 function playlistFoot(feed, id, shown, total) {
  const more = '<button class="btn ghost scmore" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(SP.more) + '</button>';
  const left = total > shown ? '<p class="scmsg">Showing ' + shown + ' of ' + total + ' songs.</p>' : '';
  if (!feed) return left + more;
  if (feed.state === 'loading') return '<p class="scmsg" role="status">' + esc(SHARED.loading) + '</p>';
- if (feed.state === 'failed') return '<p class="scmsg" role="status">Couldn\'t load more songs. <button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button></p>';
+ if (feed.state === 'failed') return moreFailed(feed.problem, id);
  if (feedHasMore(feed)) return left + more;
  if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' songs.</p>';
  if (feed.partial) return '<p class="scmsg" role="status">' + esc(SP.partial) + '</p>';
@@ -244,6 +251,9 @@ export function viewSpotifyPlaylist(id) {
  }
  const fed = feed ? feedIds(feed) : [];
  const ids = fed.length > held.length ? fed : held;
+ // Once the last page is in, the songs that came are the count: Spotify's own counts episodes and songs that can't play here.
+ const whole = !!feed && feed.state === 'ready' && feed.pages.length > 0 && !feed.next && !feed.partial;
+ const count = whole ? ids.length : total;
  const quad = entry.art[0] ? null : firstCovers(ids);
  if (quad) noteSpotifyPlaylistCovers(id, quad);
  const cover = {...coverOf(entry, id), quad};
@@ -254,13 +264,13 @@ export function viewSpotifyPlaylist(id) {
  ctxs.set(ctx.key, ctx);
  const account = spotifyPlaylistsAddon()?.account?.display;
  const byline = owner && owner !== account ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';
- const chips = [total ? plural(total, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
+ const chips = [count ? plural(count, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
  const play = ids.length
   ? '<button class="btn primary" data-act="playCtx" data-ctx="' + ctx.key + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctx.key + '">' + icon('shuffle') + 'Shuffle</button>'
   : '';
  const table = ids.length ? trackTable(ids, ctx, {covers: true, likes: false, label: title + ' songs', counted: true}) : '<div class="empty"><p role="status">Spotify lists no songs you can play here.</p></div>';
- const partial = total > ids.length;
- const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, total) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '';
+ const partial = count > ids.length;
+ const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, count) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + count + ' songs.</p>' : '';
  const length = ids.length && !partial ? '<div class="albfoot">' + esc(fmtTotal(totalMs(ids))) + '</div>' : '';
  // Play and Shuffle bring in the rest of the playlist (spotifyRun.js), up to a limit.
  const capped = paged && total > MAX_RUN_SONGS ? '<p class="scmsg">Play and Shuffle use the first ' + MAX_RUN_SONGS.toLocaleString('en-US') + ' songs.</p>' : '';
