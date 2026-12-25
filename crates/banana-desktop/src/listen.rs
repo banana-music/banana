@@ -529,7 +529,8 @@ impl Listen {
             measure,
             asks: Vec::new(),
             next_lookup: 0,
-            own_title: Box::new(|_, _| true),
+            // Until the library's paths are given, no song from this PC goes.
+            own_title: Box::new(|_, _| false),
         }
     }
 
@@ -1213,8 +1214,6 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
     data_dir.join(MEASURE_FILE)
 }
 
-/// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
-/// Spotify or SoundCloud track, and `None` for anything else (Apple Music, a SoundCloud playlist).
 /// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title").
 fn own_title(path: &Path, title: &str) -> bool {
     let fold = |text: &str| -> String {
@@ -1228,6 +1227,8 @@ fn own_title(path: &Path, title: &str) -> bool {
     !title.is_empty() && stem.as_deref() != Some(title.as_str()) && title != "unknowntitle"
 }
 
+/// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
+/// Spotify or SoundCloud track, and `None` for anything else (Apple Music, a SoundCloud playlist).
 fn shared_service(identity: &TrackIdentity) -> Option<Option<ServiceSong>> {
     match identity {
         TrackIdentity::Local(_) => Some(None),
@@ -1296,8 +1297,12 @@ mod tests {
         assert!(!own_title(path, "Unknown Title"));
         assert!(!own_title(path, " "));
         let mut listen = Listen::new(mpsc::channel().0, None);
-        listen.read_titles_from(None);
         let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
+        assert!(
+            !(listen.own_title)(&id, "Blue Monday"),
+            "nothing goes before the paths are given"
+        );
+        listen.read_titles_from(None);
         assert!(
             !(listen.own_title)(&id, "Blue Monday"),
             "without the library's paths nothing goes"
