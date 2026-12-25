@@ -838,6 +838,7 @@ fn failed_library(
         query_id,
         list,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: None,
