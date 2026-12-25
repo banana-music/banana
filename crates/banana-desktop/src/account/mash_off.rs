@@ -37,6 +37,9 @@ impl Mash {
     pub fn join(&mut self, _id: &str, _now: Instant) {}
     pub fn invite_failed(&mut self) {}
     pub fn not_now(&mut self, _id: &str, _now: Instant) {}
+    pub fn pictures(&mut self) -> impl Iterator<Item = &mut super::friends::Picture> {
+        std::iter::empty()
+    }
     pub fn close_call(&mut self) -> Option<Call> {
         None
     }

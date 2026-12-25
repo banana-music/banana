@@ -286,3 +286,26 @@ test('friends coming online redraw only their own part of the Mash pop-up, so a 
   assert.match(redraw, /scrollTop = top/);
   assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
 });
+
+test('a friend has the face or the picture from the website, and their initial without one or when it does not load', () => {
+ const part = source.slice(source.indexOf('const initial ='), source.indexOf('function sendOpen'));
+ const box = () => {
+  const classes = new Set(), b = { innerHTML: '', kids: [], classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) }, replaceChildren(...k) { b.kids = k; b.innerHTML = ''; } };
+  Object.defineProperty(b, 'textContent', { get: () => b.letter, set(v) { b.letter = v; b.kids = []; b.innerHTML = ''; } });
+  return b;
+ };
+ const document = { createElement: () => ({ on: {}, addEventListener(type, f) { this.on[type] = f; } }) };
+ const put = person => { const b = box(); vm.runInNewContext(`const text = v => typeof v === 'string' ? v : ''; ${part} putPic(b, person);`, { b, person, document }); return b; };
+ const face = put({ name: 'Ana', pic: 'face:3' });
+ assert.match(face.innerHTML, /^<svg .*#58B59F/);
+ assert.ok(face.classList.has('has-pic'));
+ const path = `/art/${'0123456789abcdef'.repeat(2)}.jpg`;
+ const photo = put({ name: 'Bo', pic: path });
+ assert.equal(photo.kids[0].src, path);
+ photo.kids[0].on.error();
+ assert.deepEqual([photo.letter, photo.kids.length, photo.classList.has('has-pic')], ['B', 0, false]);
+ for (const pic of [undefined, null, 'face:7', '/media/p/abcdefghijklmnopqrstuv.jpg', 'https://evil.example/a.jpg', path + '?x']) {
+  const none = put({ name: 'cy', pic });
+  assert.deepEqual([none.letter, none.kids.length, none.innerHTML], ['C', 0, ''], String(pic));
+ }
+});

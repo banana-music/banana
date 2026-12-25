@@ -25,6 +25,7 @@ import {queuedCreditKey, restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMore
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
 import {miniActive} from './mini.js';
+import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {playMotion} from '../appleArtistMotion.js';
 
 /* ---------- Full-screen Now playing (backlog item 42) ----------
@@ -38,7 +39,7 @@ import {playMotion} from '../appleArtistMotion.js';
    opened it. While it is open the shell behind it is inert, so Tab stays inside. Reduced motion (the setting or the OS) shows and
    hides it at once. It is drawn only while open: onPlayerChange calls renderFullscreen, which returns at once when closed.
 
-   Hooks for more of the song (lyrics, credits, Song info, a sleep timer):
+   Hooks for more of the song (lyrics, credits, Song info):
    - registerNowPlayingSlot(id, {title, order, render(song)}) adds a titled card under the controls. render returns an HTML string
      (escape what you print) or '' to hide the card for that song. The built-in "Credits" card (order 10) is one of them.
    - registerNowPlayingAction({id, label, icon, run(song)}) adds an icon button to the top bar (with pressed() a toggle).
@@ -72,7 +73,7 @@ function actionHtml(a) {
   (a.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + (a.pressed ? ' aria-pressed="' + !!read(a.pressed) + '"' : '') + (a.needsSong && !curSong() ? ' disabled' : '') + '>' + (badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2)) + '</button>';
 }
 /* Updates the top bar's hook buttons in place (a countdown, a label, enabled or not) without rebuilding them, so a focused
-   button or an open menu is kept. nowplaying.js calls it with the sleep button's own updates. */
+   button or an open menu is kept. */
 export function updateNowPlayingActions() {
  if (!open) return;
  const tools = part('tools');
@@ -134,8 +135,10 @@ export function toolsHtml() {
 }
 export function queueHtml() {
  const up = S.up.slice(0, upShown.fs);
- return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
-  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued.') + '</div>') + '</div>';
+ // In a Mash a guest's Up next is the host's queue, as in Now playing.
+ const mash = mashQueueHtml();
+ return '<div class="fs-qhead"><h3 id="fsqh">Up next</h3>' + (S.up.length && mash === null ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '<button class="iconbtn" data-act="fsQueue" aria-label="Close Up next" title="Close">' + icon('x', 2) + '</button></div>' +
+  '<div class="uplist fs-uplist" role="list" aria-labelledby="fsqh" tabindex="-1">' + (mash !== null ? mash : up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (autoplayNotice() ? esc(autoplayNotice()) : 'Nothing queued.') + '</div>') + '</div>';
 }
 /* The source's title is an artist or album name for these kinds, so it opens that page, by the source's own id. */
 const FROM_PAGES = {album: id => !!album(id), artist: id => !!artist(id), appleArtist: id => routeValid({name: 'appleArtist', id}), spotifyArtist: id => routeValid({name: 'spotifyArtist', id}) && canProviderBrowse('spotify'), spotifyAlbum: id => routeValid({name: 'spotifyAlbum', id}) && canProviderBrowse('spotify'), spotifyPlaylist: id => routeValid({name: 'spotifyPlaylist', id}) && canProviderBrowse('spotify')};
@@ -192,9 +195,9 @@ function drawFullscreen(r) {
  if (q) {
   q.hidden = !queueOpen;
   if (queueOpen) {
-   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || '', queuedCreditKey(song(e.song))])]);
+   const qk = JSON.stringify([autoplayNotice(), S.upMore, ...S.up.map(e => [e.key, e.song, e.unavailable || '', e.zone || '', queuedCreditKey(song(e.song))]), mashQueueKey()]);
    const covers = S.up.map(e => artKey(songCover(e.song).art)).join('|');
-   if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
+   if (cache.queue !== qk || (cache.covers !== covers && !patchRows(q))) { cache.queue = qk; cancelWithin(q); const spec = upFocusSpec(q), top = upScroll(q, 'fs'); q.innerHTML = queueHtml(); fillMashPics(q); paintQueue(); restoreUpScroll(q, top); if (spec) restoreUpRowFocus(q, spec, '[data-act="fsQueue"]'); }
    cache.covers = covers;
   }
  }

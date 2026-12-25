@@ -3435,12 +3435,31 @@ impl Addons {
                 let listed = listed::from_addon(&source, tracks, plays);
                 let track = listed::for_page(&listed).tracks.into_iter().next();
                 let problem = track.is_none().then_some(BrowseProblem::NotFound);
+                // Its cover follows, numbered like a page's first song.
+                let wanted: Vec<_> = listed
+                    .into_iter()
+                    .take(usize::from(track.is_some()))
+                    .filter_map(|one| {
+                        Some(Wanted {
+                            index: 1,
+                            address: one.picture?,
+                            size: covers::Size::Row,
+                        })
+                    })
+                    .collect();
                 out.push(Outbound::ProviderLookup {
                     source: source.clone(),
                     query_id,
                     track,
                     problem,
                 });
+                out.extend(browse_covers(
+                    self.covers.as_ref(),
+                    &source,
+                    query_id,
+                    &wanted,
+                    &self.sink,
+                ));
             }
             (Request::Kept(query_id), Reply::Error(code)) => {
                 let problem = match running.browse_problem(code) {
