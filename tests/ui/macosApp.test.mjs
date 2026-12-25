@@ -251,6 +251,8 @@ if (process.platform === 'darwin') {
     assert.match(fail(program, 'sips', 'case $* in *icon_16x16.png*) exec /usr/bin/sips "$@" ;; esac'), /The icon does not have all 10 sizes/);
 
     for (const marker of markers) assert.match(fail(compile(path.join(dir, marker), { folder: marker }), 'codesign', ''), refused(marker));
+    // A search that fails says nothing about the program.
+    assert.match(fail(program, 'grep', 'case $* in *listenTogether*) exit 2 ;; esac; exec /usr/bin/grep "$@"'), /^package\.sh: Can't look for listenTogether in /m);
 
     // This codesign writes down what it is asked, and then finds the signature not valid.
     const [asked, certificate] = [path.join(dir, 'asked'), 'Developer ID Application: Nobody (TEAM)'];

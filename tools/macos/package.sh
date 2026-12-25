@@ -121,7 +121,14 @@ cp -X "$binary" "$program"
 # Banana accounts and Listen together are off in public builds, and PRIVACY.md says so. Each leaves a name that only its own code
 # holds, so a program with one of them is refused here, as the script for the Windows installer does.
 for marker in Banana.Account.v1 listenTogether; do
-  ! LC_ALL=C grep -qaF -e "$marker" "$program" || fail "$binary was built with a feature that is off in public builds ($marker)."
+  code=0
+  LC_ALL=C grep -qaF -e "$marker" "$program" || code=$?
+  # 1 means that the name is not in there. Anything higher means that nobody looked.
+  case $code in
+    0) fail "$binary was built with a feature that is off in public builds ($marker)." ;;
+    1) ;;
+    *) fail "Can't look for $marker in $binary." ;;
+  esac
 done
 # The name of any home folder gives away an account. /Users/Shared belongs to everyone.
 if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$program" ||
