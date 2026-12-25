@@ -899,10 +899,13 @@ pub enum Outbound {
     },
     Snapshot(banana_core::session::QueueSnapshot),
     /// The song `entry` is at `position_ms`, and nothing else changed since the last `snapshot`. Sent as a song plays and
-    /// while the seek bar is dragged.
+    /// while the seek bar is dragged. `age_ms` says how long ago the sound was at `position_ms`, when the player knows;
+    /// left out when it is now.
     Position {
         entry: banana_core::ids::EntryId,
         position_ms: u32,
+        #[serde(skip_serializing_if = "is_zero")]
+        age_ms: u32,
     },
     Notice(banana_core::notice::Notice),
     Prompt(banana_core::queue::KeepQueuePrompt),
@@ -1427,6 +1430,11 @@ pub struct AppleBrowseArtKeyError;
 
 fn no_credits(credits: &[Vec<banana_addon::ProviderCredit>]) -> bool {
     credits.iter().all(Vec::is_empty)
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn no_dates(dates: &[Option<banana_addon::ProviderDate>]) -> bool {
@@ -3198,6 +3206,7 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
             | banana_core::player::PlayerReport::Duration { .. }
             | banana_core::player::PlayerReport::Held { .. }
             | banana_core::player::PlayerReport::Loading { .. }
+            | banana_core::player::PlayerReport::PausedElsewhere { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {
         return Err(IpcError::NotAllowed);

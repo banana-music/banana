@@ -9,7 +9,8 @@
 //! - [`protocol`]: the commands and events of Soloist's WebSocket API.
 //! - [`ws`]: the WebSocket client.
 //! - [`player`]: plays Banana's songs through it, one at a time.
-//! - [`route`]: sends a Spotify song to the add-on or to Soloist, and keeps the note that Spotify refuses the account.
+//! - [`route`]: sends a Spotify song to Soloist once it is set up, or to the add-on, and keeps the note that Spotify
+//!   refuses the account.
 
 pub mod player;
 pub mod protocol;
@@ -29,6 +30,25 @@ pub use runner::{LaunchError, Launcher, Problem, Process, Soloist, State, View};
 
 /// The folder in Banana's data folder that holds Soloist's data, cache and Banana's few settings for it.
 pub const FOLDER: &str = "Soloist";
+
+/// Lines about Soloist for Banana's log file. Only fixed words, states, exit codes and yes or no: never a key, an
+/// account, a song, a Spotify URI or a port.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Notes(Option<crate::diag_log::DiagLog>);
+
+impl Notes {
+    fn new(data_dir: &std::path::Path) -> Self {
+        Self(Some(crate::diag_log::DiagLog::new(data_dir)))
+    }
+
+    fn line(&self, line: &str) {
+        let line = format!("soloist {line}");
+        crate::core_thread::log_line(&line);
+        if let Some(log) = &self.0 {
+            log.write(std::time::SystemTime::now(), &line);
+        }
+    }
+}
 
 #[cfg(windows)]
 pub use real::JobLauncher;

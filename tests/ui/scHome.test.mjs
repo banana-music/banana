@@ -104,6 +104,24 @@ test('shelves that came before a refusal stay, and Try again reads the missing o
  assert.deepEqual(asked(), ['picks']);
 });
 
+test('a shelf that failed for an ordinary reason offers Try again, and a settled answer does not', async () => {
+ start(true);
+ section();
+ await tick();
+ answer('trending', {tracks: [track(1)]});
+ await tick();
+ answer('picks', {failed: true, problem: 'timedOut'});
+ env.take();
+ await tick();
+ assert.match(section(), /Song 1[\s\S]*Could not load the rest of SoundCloud\.[\s\S]*data-act="scHomeRetry"/);
+ retryScHome();
+ await tick();
+ assert.deepEqual(asked(), ['picks'], 'Try again asks for the failed shelf');
+ answer('picks', {failed: true, problem: 'notFound'});
+ await tick();
+ assert.doesNotMatch(section(), /scHomeRetry/, 'nothing there is not a failure to try again');
+});
+
 test('an add-on without artist pages is not asked for one again and again', async () => {
  start(true, false, [addon({capabilities: ['search', 'account', 'home']})]);
  SCH.played = 'https://soundcloud.com/someone';

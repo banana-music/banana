@@ -79,6 +79,9 @@ pub const DEMO_COLLECTION_CAP: usize = 5_000;
 pub const DEMO_PUMP_ROUNDS: usize = 16;
 /// Longest stretch of virtual time one `tick` hands to the fake engine.
 pub const DEMO_TICK_CAP_MS: u64 = 5_000;
+/// The oldest a local position report can be and still be told to the page as that old. The core loop turns about every
+/// quarter second, so anything much older means the playhead and the report do not belong together.
+const MAX_REPORT_AGE_MS: u32 = 1_000;
 
 /// `Demo` opens the session at startup and plays through a fake engine and
 /// the mock catalog. `Local` plays from the supplied library and engine.
@@ -1934,6 +1937,7 @@ impl Router {
             self.resume_baseline = None;
             self.clear_resume = true;
         }
+        let position_report = matches!(input, Input::Player(PlayerReport::Position { .. }));
         for effect in self.session.handle(input) {
             match &effect {
                 Effect::Player(PlayerCommand::SetVolume { percent, muted })
@@ -1950,9 +1954,15 @@ impl Router {
                     *sent_snapshot = true;
                     self.snapshot_message(snapshot)
                 }
-                Effect::Position { entry, position_ms } => {
-                    Outbound::Position { entry, position_ms }
-                }
+                Effect::Position { entry, position_ms } => Outbound::Position {
+                    entry,
+                    position_ms,
+                    age_ms: if position_report {
+                        self.report_age_ms(entry, position_ms)
+                    } else {
+                        0
+                    },
+                },
                 Effect::Player(command) if embedded => {
                     players.push(command);
                     continue;
@@ -1970,6 +1980,36 @@ impl Router {
         if self.pending_resume.is_some() && self.session.has_queue() {
             self.pending_resume = None;
         }
+    }
+
+    /// How long ago the local engine's song was heard at `position_ms`, from its playhead. Its reports wait for the next
+    /// turn of the core loop, up to a quarter second, and the page would otherwise take each one as now. 0 when the
+    /// playhead does not describe this report: another player has the song, it is paused, or the two are far apart.
+    fn report_age_ms(&self, entry: banana_core::ids::EntryId, position_ms: u32) -> u32 {
+        if self.soundcloud.active.is_some()
+            || self.apple.active.is_some()
+            || self.addons.active.is_some()
+        {
+            return 0;
+        }
+        let Some(head) = self
+            .playhead()
+            .filter(|head| head.entry == entry && head.playing)
+        else {
+            return 0;
+        };
+        // The playhead may have moved on since the report: the sound was at `position_ms` that much earlier.
+        let Some(ahead) = head.position_ms.checked_sub(position_ms) else {
+            return 0;
+        };
+        let now = std::time::Instant::now();
+        let since = now.saturating_duration_since(head.at).as_millis();
+        let until = head.at.saturating_duration_since(now).as_millis();
+        let age = (u128::from(ahead) + since).saturating_sub(until);
+        u32::try_from(age)
+            .ok()
+            .filter(|age| *age <= MAX_REPORT_AGE_MS)
+            .unwrap_or(0)
     }
 
     fn active_engine(&mut self) -> Option<&mut (dyn PlaybackEngine + Send + 'static)> {
