@@ -228,7 +228,7 @@ export const A = {
       if (!skipped && src?.title) toast(NOTICE.started(k), undo);
      });
     } else queueListParts(list, listParts(tracks), earlier);
-   }, text => { skipped = true; toast(text, undo); });
+   }, text => { skipped = true; toast(text, undo); }, () => A.playSong(ids[at]));
    return;
   }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
@@ -374,12 +374,7 @@ export const A = {
  },
  // The same for songs an add-on named (radio.js), which the host takes only from its own copy of that answer.
  appendRelated(tracks, related = false) { for (const track of tracks) send('appendAutoplay', related ? {track, related: true} : {track}); },
- toggle() {
-  // Play/Pause is Banana's stop control. Leave the parts already queued, and drop any still loading or waiting to send.
-  stopSavedSoundCloudList();
-  if (S.cur && S.playing) cancelAutoplay();
-  if (live) send('togglePlay'); else Sim.toggle();
- },
+ toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
  prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },

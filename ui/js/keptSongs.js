@@ -138,9 +138,9 @@ const SOUND_CLOUD_RETRY_MS = 500;
 let soundCloudBusyUntil = 0;
 
 /* Commit each ordered part as soon as it is ready. Only one link is out at once, so a later answer cannot overtake it. */
-export function prepareSoundCloudList(rows, part, done) {
+export function prepareSoundCloudList(rows, part, done, pickedFallback) {
  otherChoice();
- soundCloudList = {rows, part, done, index: 0, results: new Map(), skipped: new Set(), started: false,
+ soundCloudList = {rows, part, done, pickedFallback, index: 0, results: new Map(), skipped: new Set(), started: false,
   at: mark(), chosen: songStarts.chosen, retry: 0, hideLoading: null};
  resolveSoundCloudList();
 }
@@ -216,7 +216,11 @@ function resolveSoundCloudList() {
   }
   const track = row.track || job.results.get(row.link);
   if (track) batch.push({...row, track});
-  else if (row.title) job.skipped.add(row.title);
+  else if (row.picked && row.link) {
+   // A failed lookup must never replace the clicked song with the next one.
+   cancelSoundCloudList();
+   return job.pickedFallback();
+  } else if (row.title) job.skipped.add(row.title);
  }
  emitSoundCloudPart(job, batch);
  cancelSoundCloudList();

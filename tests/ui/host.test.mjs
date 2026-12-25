@@ -8,7 +8,7 @@ const host = await import('../../ui/js/host.js');
 const { A, entryOf, onBridge, live } = host;
 const { resetKeptLookups } = await import('../../ui/js/keptSongs.js');
 const { ADDONS } = await import('../../ui/js/addons.js');
-const { resetLink } = await import('../../ui/js/soundcloud.js');
+const { onLinkError, resetLink } = await import('../../ui/js/soundcloud.js');
 const { appleOn } = await import('../../ui/js/apple.js');
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
 const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
@@ -398,7 +398,7 @@ test('a missing lookup times out, the next ready song starts, and skipped tracks
   assert.match(f.toast().innerHTML, /Undo/);
 });
 
-test('replacing, clearing, or stopping a list drops results still on the way', t => {
+test('replacing, clearing, or undoing a list drops results still on the way', t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const f = savedSoundCloudFixture(['First', 'Second', 'Third']);
   t.after(f.clean);
@@ -407,10 +407,14 @@ test('replacing, clearing, or stopping a list drops results still on the way', t
   const stop = [
     [() => A.playSong(f.local), 'playNow'],
     [() => { S.up = [{key: 10}]; A.clear(); }, 'clearQueue'],
-    [() => A.toggle(), 'togglePlay'],
+    [() => {
+      onBridge({op: 'notice', payload: {kind: {kind: 'started', sourceTitle: 'Liked songs'}, undo: 11}});
+      f.toast()._undo();
+    }, 'undo'],
   ];
   let id = 0;
   for (const [act, op] of stop) {
+    host.quiet(0);
     A.playList(f.ids, 0, f.src);
     assert.deepEqual(f.take(), [f.lookup(0)]);
     f.answer(++id, 0);
@@ -420,8 +424,49 @@ test('replacing, clearing, or stopping a list drops results still on the way', t
     act();
     assert.deepEqual(f.take().map(([sent]) => sent), [op]);
     f.answer(++id, 1);
-    assert.deepEqual(f.take(), [], 'no part or further lookup follows the stop');
+    assert.deepEqual(f.take(), [], 'no part or further lookup follows cancellation');
   }
+});
+
+test('a refused or unanswered pick plays only the picked SoundCloud link', t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const f = savedSoundCloudFixture(['Picked']);
+  t.after(f.clean);
+  const play = () => A.playList([f.local, f.ids[0], f.local], 1, f.src, false, true);
+  const publicLink = [['addSoundCloudLink', {permalink: f.links[0], placement: 'now'}]];
+  play();
+  assert.deepEqual(f.take(), [f.lookup(0)]);
+  f.answer(1, null, 'rateLimited');
+  assert.deepEqual(f.take(), publicLink);
+  onLinkError('soundCloudLookupFailed');
+  resetLink();
+
+  play();
+  assert.deepEqual(f.take(), [f.lookup(0)]);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(f.take(), publicLink);
+  f.answer(2, 0);
+  assert.deepEqual(f.take(), [], 'the late result cannot start another list');
+  onLinkError('soundCloudLookupFailed');
+  resetLink();
+});
+
+test('pausing and resuming leaves the rest of the list loading', t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const f = savedSoundCloudFixture(['Middle']);
+  t.after(f.clean);
+  A.playList([f.local, f.ids[0], f.local], 0, f.src);
+  const [start, lookup] = f.take();
+  assert.equal(start[0], 'startList');
+  assert.deepEqual(lookup, f.lookup(0));
+
+  A.toggle();
+  A.toggle();
+  assert.deepEqual(f.take().map(([op]) => op), ['togglePlay', 'togglePlay']);
+  f.answer(1, 0);
+  const parts = f.take();
+  assert.ok(parts.every(([op, payload]) => op === 'extendList' && payload.list === start[1].list));
+  assert.deepEqual(eachSong(parts).map(([, p]) => p.track.identity), [{soundCloud: f.links[0]}, {local: f.local}]);
 });
 
 test('clearing before the first lookup finishes hides the loading message', t => {
