@@ -57,8 +57,8 @@ test("the host's controls and Add people show only to whom they belong", () => {
   assert.match(together, /if \(host && \["add", "invite"\]\.some\(.*\)\) buttons\.push\(iconBtn\(SLIDERS, "Host controls"/, 'no host controls without a rule the core sends');
   assert.match(together, /if \(host && rulesOpen\) parts\.push\(rulesMenu\(\)\)/);
   const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
-  assert.match(menu, /"Who can add songs"/);
-  assert.match(menu, /"Who can invite"/);
+  assert.match(menu, /"Add songs"/);
+  assert.match(menu, /"Invite people"/);
   assert.match(menu, /filter\(\(\[key\]\) => now\[key\] === "host" \|\| now\[key\] === "all"\)/, 'a rule the core does not send is not offered');
   assert.match(menu, /const next = \{ do: "rules" \}/);
 });
@@ -93,13 +93,17 @@ test('each Copy copies the code beside it', () => {
   assert.doesNotMatch(panel, /copyBtn|codeRow\(\)/);
 });
 
-test("the host's controls are two rows with the segmented choice of Settings, one person or several", () => {
+test("the host's controls: \"Guests can\", two rows with the switch of Settings, on is every guest, off is only the host", () => {
   const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
-  assert.match(menu, /el\("div", "kseg"\)/);
-  assert.match(menu, /seg\.setAttribute\("role", "radiogroup"\)/);
-  assert.match(menu, /\[\["host", "Only me", ONE\], \["all", "Everyone", ALL\]\]/);
-  assert.match(menu, /item\.title = label;[\s\S]*item\.setAttribute\("aria-label", label\)/, 'named on hover and for screen readers');
-  assert.doesNotMatch(menu, /menuitemradio|"menu lt-rules"/);
+  assert.match(menu, /el\("div", "mh", "Guests can"\)/);
+  assert.match(menu, /\[\["add", "Add songs", ADD_SONGS\], \["invite", "Invite people", INVITE\]\]/);
+  assert.match(menu, /kit\.switchHtml\(/, 'the one switch builder of Settings, no second copy');
+  assert.match(menu, /on: now\[key\] === "all"/);
+  assert.match(menu, /label: "Guests can " \+ head\.toLowerCase\(\)/, 'named "Guests can add songs" for screen readers');
+  assert.match(menu, /row\.addEventListener\("click", flip\)/, 'a click anywhere on the row flips it');
+  assert.match(menu, /on \? "all" : "host"/);
+  assert.match(panel, /import\("\/js\/views\/settingsKit\.js"\)/);
+  assert.doesNotMatch(panel, /kseg|Only me|Everyone|Who can/);
 });
 
 test('the door is whole, its arrow leaves to the right, and it is not the Sign out icon of Settings', () => {

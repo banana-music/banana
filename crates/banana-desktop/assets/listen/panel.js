@@ -90,10 +90,11 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 .ltpanel .lt-hostrow .btn.lt-sync{flex:none;height:32px;padding:0 14px}
 .ltpanel .lt-coderow{display:flex;align-items:center;gap:8px}
 .ltpanel .lt-coderow .lt-code{min-width:0}
-.ltpanel .lt-rule{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
-.ltpanel .lt-rulename{font-size:14px;font-weight:600;color:var(--text)}
-.ltpanel .lt-rules{margin-top:8px;padding-top:8px;border-top:1px solid var(--b2)}
-.ltpanel .lt-rules .kseg .o svg{width:17px;height:17px}
+.ltpanel .lt-rules{margin-top:8px;padding:12px 0 4px;border-top:1px solid var(--b2)}
+.ltpanel .lt-rules .mh{padding:0 0 2px}
+.ltpanel .lt-rule{display:flex;align-items:center;gap:14px;height:44px;cursor:pointer}
+.ltpanel .lt-rule>svg{flex:none;width:20px;height:20px;color:var(--text2)}
+.ltpanel .lt-rulename{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--text)}
 .ltpanel .lt-faces{display:flex;flex:none;padding-left:6px}
 .ltpanel .lt-faces .lt-pic{width:24px;height:24px;margin-left:-6px;font-size:11px;box-shadow:0 0 0 2px var(--s4);overflow:hidden}
 .ltpanel .lt-faces .lt-pic::after{content:none}
@@ -167,9 +168,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     // An open door with an arrow out of it: leaving a Mash, or ending it for the host.
     const DOOR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V3H4v18h10v-6"/><path d="M4 3l6 2.5v16.5"/><path d="M13 12h8.5M18.5 9l3 3-3 3"/></svg>';
     const COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    // One person, several people: who may add songs or invite.
-    const ONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5.2 20c.7-3.2 3.3-5 6.8-5s6.1 1.8 6.8 5"/></svg>';
-    const ALL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
+    // A list with a plus: add songs.
+    const ADD_SONGS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 12h12M3 18h8M18 15v6M15 18h6"/></svg>';
     // A person with a plus: invite more people.
     const INVITE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M19 8v6M16 11h6"/></svg>';
     // Two sliders: the host's controls.
@@ -257,41 +257,33 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return row;
     }
 
-    // The host's controls: who can add songs and who can invite, each a row with the segmented choice of the new Settings. The
-    // host checks both itself.
+    // The host's controls: "Guests can" add songs, invite people, each a row with the switch of the new Settings. On is the
+    // rule "all" (every guest may), off is "host" (only the host). A click anywhere on the row flips it at once.
     function rulesMenu() {
         const now = status.rules || {};
         const box = el("div", "lt-rules");
         box.setAttribute("role", "group");
-        box.setAttribute("aria-label", "Host controls");
+        box.setAttribute("aria-label", "Guests can");
+        box.append(el("div", "mh", "Guests can"));
+        const kit = M && M.kit;
         // Only the rules this side's Banana knows; a Mash core without one sends none for it.
-        for (const [key, head] of [["add", "Who can add songs"], ["invite", "Who can invite"]].filter(([key]) => now[key] === "host" || now[key] === "all")) {
+        for (const [key, head, face] of [["add", "Add songs", ADD_SONGS], ["invite", "Invite people", INVITE]].filter(([key]) => now[key] === "host" || now[key] === "all")) {
+            if (!kit) break;
             const row = el("div", "lt-rule");
-            const name = el("span", "lt-rulename", head);
-            name.id = "lt-rule-" + key;
-            const seg = el("div", "kseg");
-            seg.setAttribute("role", "radiogroup");
-            seg.setAttribute("aria-labelledby", name.id);
-            for (const [value, label, face] of [["host", "Only me", ONE], ["all", "Everyone", ALL]]) {
-                const on = now[key] === value;
-                const item = el("button", "o");
-                item.type = "button";
-                item.innerHTML = face;
-                item.title = label;
-                item.setAttribute("role", "radio");
-                item.setAttribute("aria-label", label);
-                item.setAttribute("aria-checked", String(on));
-                item.tabIndex = on ? 0 : -1;
-                item.dataset.rule = key + ":" + value;
-                item.addEventListener("click", () => {
-                    if (now[key] === value) return;
-                    const next = { do: "rules" };
-                    for (const k of ["add", "invite"]) if (now[k] === "host" || now[k] === "all") next[k] = k === key ? value : now[k];
-                    send(next);
-                });
-                seg.append(item);
-            }
-            row.append(name, seg);
+            row.innerHTML = face;
+            row.append(el("span", "lt-rulename", head));
+            row.insertAdjacentHTML("beforeend", kit.switchHtml("mash-" + key, { act: "mash-rule", data: { rule: key }, on: now[key] === "all", label: "Guests can " + head.toLowerCase() }));
+            const sw = row.querySelector(".ksw");
+            const flip = () => {
+                const on = sw.getAttribute("aria-checked") !== "true";
+                sw.setAttribute("aria-checked", String(on));
+                const next = { do: "rules" };
+                for (const k of ["add", "invite"]) if (now[k] === "host" || now[k] === "all") next[k] = k === key ? (on ? "all" : "host") : now[k];
+                now[key] = next[key];
+                send(next);
+            };
+            sw.addEventListener("click", (e) => { e.stopPropagation(); flip(); });
+            row.addEventListener("click", flip);
             box.append(row);
         }
         return box;
@@ -311,7 +303,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     const load = () => mods || (mods = Promise.all([
         import("/js/state.js"), import("/js/player/cover.js"), import("/js/ui/toast.js"), import("/js/shellZoom.js"), import("/js/ui/art.js"), import("/js/logic/color.js"),
         import("/js/player/mashQueue.js"), import("/js/player/nowplaying.js"),
-    ]).then(([state, cover, toast, zoom, art, color, mq, np]) => (M = { state, cover, toast, zoom, art, color, mq, np })));
+        import("/js/views/settingsKit.js"),
+    ]).then(([state, cover, toast, zoom, art, color, mq, np, kit]) => (M = { state, cover, toast, zoom, art, color, mq, np, kit })));
     let M = null;
 
     function send(payload) {
@@ -542,7 +535,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 const buttons = [];
                 if (can.invite) buttons.push(iconBtn(INVITE, "Add people", () => { adding = !adding; rulesOpen = false; draw(true); }, adding));
                 const rules = status.rules || {};
-                if (host && ["add", "invite"].some((k) => rules[k] === "host" || rules[k] === "all")) buttons.push(iconBtn(SLIDERS, "Host controls", () => { rulesOpen = !rulesOpen; draw(true).then(() => rulesOpen && panel.querySelector('.lt-rules [role=radio][tabindex="0"]')?.focus()); }, rulesOpen));
+                if (host && ["add", "invite"].some((k) => rules[k] === "host" || rules[k] === "all")) buttons.push(iconBtn(SLIDERS, "Host controls", () => { rulesOpen = !rulesOpen; draw(true).then(() => rulesOpen && panel.querySelector('.lt-rules .ksw')?.focus()); }, rulesOpen));
                 buttons.push(iconBtn(DOOR, host ? "End" : "Leave", () => send({ do: "leave" })));
                 if (host && rulesOpen) parts.push(rulesMenu());
                 parts.push(foot(buttons));
