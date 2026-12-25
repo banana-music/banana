@@ -17,6 +17,8 @@
 #ltBtn.live .dot{transform:scale(1)}
 .ltpanel{width:320px;padding:14px 16px 16px;cursor:default}
 .ltpanel:focus{outline:none}
+.ltpanel{anchor-name:--listen}
+@media (max-width:1440px){html:not(.mini-mode) body:has(.ltpanel:not([hidden]))>.toast{bottom:min(max(anchor(--listen top),anchor(--note top,0px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
 .ltpanel .mh{padding:0 0 8px}
 .ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
 .ltpanel .lt-code.long{font-size:25px;letter-spacing:.06em}
@@ -357,7 +359,10 @@
         panel.setAttribute("aria-label", "Listen together");
         said = el("div", "sr");
         said.setAttribute("aria-live", "polite");
-        document.body.append(panel, said);
+        // Before Banana's message, which stands above the open panel in a small window: it can only be placed by something
+        // that comes earlier in the page.
+        const message = document.querySelector("body > #toast");
+        if (message) message.before(panel, said); else document.body.append(panel, said);
         document.addEventListener("keydown", (event) => {
             if (event.key === "Escape" && isOpen()) {
                 event.stopPropagation();
