@@ -7,7 +7,7 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
-import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
+import {onSpotifyCover, onSpotifyCoverArt, wantSpotifyCovers} from './spotifyCovers.js';
 import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
 import {RECENT_SONGS} from './logic/recentSongs.js';
@@ -167,6 +167,8 @@ export function resetAddons() {
  listed = false;
  removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
+ SPOTIFY_BROWSE.following = false;
+ SPOTIFY_BROWSE.home = [];
  ADDONS.canCheck = false;
  ADDONS.checking = false;
  pendingUninstall = null;
@@ -1190,8 +1192,18 @@ function pageSong(source, track) {
 const MAX_SPOTIFY_PAGES = 12;
 /* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
    `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
-   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in. */
-export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0};
+   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in.
+   `following`: this Banana follows a Listen together session, whose songs it looks up with the same Spotify limit.
+   `home`: the artists Home's shelves are made of, three at most, whose pages stay while there is room. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0, following: false, home: []};
+/* From the Listen together panel (assets/listen/panel.js). While a session is followed, Home's artist shelves and the covers of
+   playlists ask Spotify for nothing more. What is loaded stays, and the rest is asked for once the session is over. */
+export function followSession(on) {
+ if (SPOTIFY_BROWSE.following === (on === true)) return;
+ SPOTIFY_BROWSE.following = on === true;
+ if (route.name === 'home') renderView({keepFocus: true});
+ if (!SPOTIFY_BROWSE.following) wantSpotifyCovers();
+}
 /* Whether Home is open with its Spotify shelves, which are made of artist pages. */
 const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
 /* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
@@ -1203,7 +1215,9 @@ export function dropPages(source, keep = 0) {
  // The playlist a Play is still reading stays, or the Play would end with the songs that came so far.
  const playing = keep ? RUN.run?.ref : null;
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source && !(playing && e.ref === playing)).map(([key, e]) => ({map, key, e})));
- held.sort((a, b) => a.e.at - b.e.at);
+ // Home's own artist pages go last: they are often the oldest, and its shelves would load again after a few other pages.
+ const home = new Set(SPOTIFY_BROWSE.home);
+ held.sort((a, b) => home.has(a.e.ref) - home.has(b.e.ref) || a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
 /* The pages of the Spotify account's playlists belong to that account and to the listener's choice to show its library: when
