@@ -1234,15 +1234,15 @@ impl Addons {
     }
 
     /// Looks up the song `target` of `source` for Listen together, through the listener's own add-on: a Spotify track
-    /// reference or a SoundCloud link. Only an add-on that resolves links and plays is asked, one song at a time, and the
-    /// answer comes from [Addons::take_looked] under `lookup`.
+    /// reference or a SoundCloud link. Only an add-on that resolves links is asked, one song at a time, and the answer
+    /// comes from [Addons::take_looked] under `lookup`. A SoundCloud song plays in Banana's own SoundCloud player, so its
+    /// add-on needs no `play`; a song of an add-on without `play` is left out on the way, and is then not here.
     pub fn look_up(&mut self, lookup: u32, source: &str, target: String, now: Instant) {
         let running = self.slots.values_mut().find_map(|slot| {
             slot.running.as_mut().filter(|running| {
                 running.source == source
                     && running.ready()
                     && running.capabilities.contains(&Capability::Resolve)
-                    && running.capabilities.contains(&Capability::Play)
             })
         });
         let Some(running) = running else {
