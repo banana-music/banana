@@ -749,19 +749,32 @@ fn t_app_data_directory_is_local_app_data_banana_with_a_test_only_override() {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    let local = Path::new("C:\\Users\\x\\AppData\\Local");
+    const WINDOWS: [&str; 2] = ["C:\\Users\\x\\AppData\\Local", "C:\\scratch\\banana-test"];
+    const MACOS: [&str; 2] = [
+        "/Users/x/Library/Application Support",
+        "/scratch/banana-test",
+    ];
+    // A full path on one system is a relative one on the other.
+    let ([local, custom], [_, foreign]) = if cfg!(windows) {
+        (WINDOWS, MACOS)
+    } else {
+        (MACOS, WINDOWS)
+    };
+    let local = Path::new(local);
     let default = local.join("Banana");
     assert_eq!(app_data_directory(local, None, false), default);
     assert_eq!(app_data_directory(local, None, true), default);
-    let custom = OsStr::new("C:\\scratch\\banana-test");
+    let custom = OsStr::new(custom);
     // Only a test build honours the override.
     assert_eq!(app_data_directory(local, Some(custom), false), default);
     assert_eq!(
         app_data_directory(local, Some(custom), true),
-        Path::new("C:\\scratch\\banana-test")
+        Path::new(custom)
     );
     // A relative override is never trusted.
-    for relative in ["data", ".\\data", "..\\data", ""] {
+    for relative in [
+        "data", ".\\data", "..\\data", "./data", "../data", "", foreign,
+    ] {
         assert_eq!(
             app_data_directory(local, Some(OsStr::new(relative)), true),
             default,
