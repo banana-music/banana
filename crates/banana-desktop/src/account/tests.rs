@@ -761,7 +761,6 @@ fn playing(account: &mut Account, heard: u64) {
         play: Play::new("p".into(), song.clone(), 1_000, 0),
         heard,
         song,
-        started_ms: 1_798_131_293_785,
         playing: true,
     });
 }
@@ -806,7 +805,11 @@ fn the_song_playing_now_goes_only_when_the_site_allows_it_and_after_ten_seconds(
     );
     let body: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
     assert_eq!(body["song"]["title"], "Title");
-    assert_eq!(body["startedAt"], "2026-12-24T16:54:53.785Z");
+    assert_eq!(
+        body.get("startedAt"),
+        None,
+        "the site doesn't use it, so it isn't sent"
+    );
     assert_eq!(body["song"].get("ref"), None);
     answer(
         &mut account,

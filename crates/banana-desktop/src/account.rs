@@ -435,9 +435,8 @@ struct Following {
     listen_play: u32,
     play: Play,
     heard: u64,
-    /// What the site may hear of it as the song playing now, and when it started.
+    /// What the site may hear of it as the song playing now. When it started stays here: the site doesn't use it.
     song: Song,
-    started_ms: u64,
     playing: bool,
 }
 
@@ -1546,9 +1545,7 @@ impl Account {
         if let Some(following) = self.now_song()
             && (want != self.now_shared || due(self.next_now))
         {
-            let body =
-                serde_json::json!({"song": following.song, "startedAt": iso(following.started_ms)})
-                    .to_string();
+            let body = serde_json::json!({ "song": following.song }).to_string();
             self.now_shared = want;
             self.next_now = Some(now + NOW_EVERY);
             return self.send(net::Job::call(
@@ -1693,7 +1690,6 @@ impl Account {
                                 play: Play::new(play_id, song.clone(), started_ms, self.tz),
                                 heard: 0,
                                 song,
-                                started_ms,
                                 playing: true,
                             });
                 }
