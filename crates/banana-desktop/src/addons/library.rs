@@ -6,7 +6,7 @@ use super::{
 };
 use banana_addon::{
     AddonArtist, AddonCollectionSummary, AddonTrack, LibraryList, ProviderArtistView,
-    ProviderCollectionSummaryView, to_artist_view, to_collection_summary_view,
+    ProviderCollectionSummaryView, ProviderCredit, to_artist_view, to_collection_summary_view,
 };
 use banana_core::track::TrackMeta;
 use banana_ipc::Outbound;
@@ -15,6 +15,8 @@ use banana_ipc::Outbound;
 pub(super) struct LibraryPage {
     list: LibraryList,
     tracks: Vec<TrackMeta>,
+    /// The credited artists of each of `tracks`, in the same order.
+    credits: Vec<Vec<ProviderCredit>>,
     collections: Vec<ProviderCollectionSummaryView>,
     artists: Vec<ProviderArtistView>,
     pictures: Vec<Option<String>>,
@@ -32,6 +34,7 @@ pub(super) fn library_page(
     let mut page = LibraryPage {
         list,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         pictures: Vec::new(),
@@ -39,7 +42,8 @@ pub(super) fn library_page(
     match list {
         LibraryList::Likes => {
             let listed = listed::from_addon(source, tracks, plays);
-            page.tracks = listed::for_page(&listed).tracks;
+            let for_page = listed::for_page(&listed);
+            (page.tracks, page.credits) = (for_page.tracks, for_page.credits);
             page.pictures = listed.into_iter().map(|one| one.picture).collect();
         }
         LibraryList::Playlists | LibraryList::LikedPlaylists => {
@@ -83,6 +87,7 @@ impl LibraryPage {
                 query_id,
                 list: self.list,
                 tracks: self.tracks.clone(),
+                credits: self.credits.clone(),
                 collections: self.collections.clone(),
                 artists: self.artists.clone(),
                 next: next.clone(),
@@ -113,6 +118,7 @@ impl LibraryPage {
             }
             // One of the three holds the entries, and the pictures are as many.
             self.tracks.truncate(self.pictures.len());
+            self.credits.truncate(self.pictures.len());
             self.collections.truncate(self.pictures.len());
             self.artists.truncate(self.pictures.len());
             next = None;

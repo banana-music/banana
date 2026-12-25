@@ -51,6 +51,7 @@ import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
+import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
@@ -294,6 +295,7 @@ document.addEventListener('click', e => {
   case 'scHomeShow': setScHome(true); break;
   case 'scHomeHide': hideScHomeOffer(); break;
   case 'scHomeRetry': retryScHome(); break;
+  case 'spotifyHomeRetry': retrySpotifyHome(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);
@@ -399,8 +401,9 @@ function runShortcut(action, target) {
    if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
    toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
-   if (npShown() && first) { first.focus(); return true; }
-   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }
+   // The panel may still be sliding in from past the window's edge: focus without scrolling the page sideways to it.
+   if (npShown() && first) { first.focus({preventScroll: true}); return true; }
+   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus({preventScroll: true}); return true; } }
    toast('Up next is hidden at this window width.');
    return true;
   }

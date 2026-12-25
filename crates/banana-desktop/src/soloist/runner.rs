@@ -45,6 +45,9 @@ const PORT_LIMIT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long after [`PORT_LIMIT`] a connected Soloist may take to say whether it is signed in.
 const AUTH_LIMIT: Duration = Duration::from_secs(15);
+/// How long a Soloist that was signed in may take to sign in again. Spotify's documentation: a replaced session is
+/// announced too, not only a logout.
+const LOGIN_AGAIN_LIMIT: Duration = Duration::from_secs(10);
 /// Events kept for the player between two polls. Far more than Soloist sends in that time.
 const MAX_EVENTS: usize = 256;
 const SETTINGS_FILE: &str = "soloist.json";
@@ -131,6 +134,8 @@ struct Settings {
     paired: bool,
     use_soloist: bool,
     build_date: Option<String>,
+    /// The last start never got signed in. A second one in a row means that the pairing is gone.
+    login_missed: bool,
 }
 
 impl Default for Settings {
@@ -141,6 +146,7 @@ impl Default for Settings {
             paired: false,
             use_soloist: true,
             build_date: None,
+            login_missed: false,
         }
     }
 }
@@ -220,8 +226,16 @@ pub struct Soloist {
     port: Option<u16>,
     /// The one reconnect a run may use.
     reconnected: bool,
+    /// This run said that nobody is signed in. Soloist says so to a client that connects before it has restored its
+    /// session, so it only counts when no login follows.
+    signed_out: bool,
+    /// Set while a Soloist that was signed in signs in again.
+    login_by: Option<Instant>,
     events: VecDeque<Event>,
     volume: u8,
+    /// The state and problem in the last log line.
+    noted: (State, Option<Problem>),
+    log: super::Notes,
 }
 
 impl fmt::Debug for Soloist {
@@ -241,6 +255,7 @@ impl Soloist {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut soloist = Self {
+            log: super::Notes::new(dir.parent().unwrap_or(&dir)),
             dir,
             settings,
             launcher,
@@ -250,10 +265,14 @@ impl Soloist {
             connection: None,
             port: None,
             reconnected: false,
+            signed_out: false,
+            login_by: None,
             events: VecDeque::new(),
             volume: 40,
+            noted: (State::NotSetUp, None),
         };
         soloist.state = soloist.resting();
+        soloist.note_state();
         soloist
     }
 
@@ -293,6 +312,31 @@ impl Soloist {
     /// Whether everything is in place to start it: a program, a key and a pairing.
     pub fn is_set_up(&self) -> bool {
         self.settings.program && self.settings.key_saved && self.settings.paired
+    }
+
+    /// Whether a song may start it, or it is starting: set up, and the last run did not go wrong.
+    pub fn may_start(&self) -> bool {
+        self.is_set_up()
+            && match self.state {
+                State::Starting => true,
+                State::Stopped => self.problem.is_none(),
+                _ => false,
+            }
+    }
+
+    /// Logs the state when it is another one than in the last line.
+    fn note_state(&mut self) {
+        let now = (self.state, self.problem);
+        if std::mem::replace(&mut self.noted, now) != now {
+            self.log.line(&format!(
+                "state={:?} problem={:?} program={} key_saved={} paired={}",
+                self.state,
+                self.problem,
+                self.settings.program,
+                self.settings.key_saved,
+                self.settings.paired
+            ));
+        }
     }
 
     fn program_path(&self) -> PathBuf {
@@ -481,6 +525,9 @@ impl Soloist {
         self.problem = None;
         self.port = None;
         self.reconnected = false;
+        self.signed_out = false;
+        self.login_by = None;
+        self.note_state();
         Ok(())
     }
 
@@ -490,6 +537,8 @@ impl Soloist {
         self.port = None;
         self.events.clear();
         if let Some(mut job) = self.job.take() {
+            self.log
+                .line(&format!("ended by Banana in state={:?}", self.state));
             job.kill();
         }
         self.state = self.resting();
@@ -583,6 +632,7 @@ impl Soloist {
                 }
                 Some(0) => {
                     self.settings.paired = true;
+                    self.settings.login_missed = false;
                     self.save();
                     self.rest(None);
                 }
@@ -601,6 +651,7 @@ impl Soloist {
                     self.watch(now, port_until);
                 }
                 Some(code) => {
+                    self.log.line(&format!("ended by itself code={code}"));
                     self.connection = None;
                     if code == EXPIRED_EXIT {
                         self.expired();
@@ -611,6 +662,7 @@ impl Soloist {
             },
             None => {}
         }
+        self.note_state();
         before != self.view()
     }
 
@@ -632,37 +684,38 @@ impl Soloist {
             }
             let Some(port) = self.port else {
                 if now >= port_until {
+                    self.log.line("gave up: no port file");
                     // Soloist runs, but without its WebSocket Banana can't control it.
                     self.give_up();
                 }
                 return;
             };
             match Connection::open(port, CONNECT_TIMEOUT) {
-                Ok(connection) => self.connection = Some(connection),
+                Ok(connection) => {
+                    self.log.line("connected");
+                    self.connection = Some(connection);
+                }
                 Err(_) if !self.reconnected => {
                     self.reconnected = true;
                     return;
                 }
                 Err(_) => {
+                    self.log.line("gave up: no connection");
                     self.give_up();
                     return;
                 }
             }
         }
-        // Connected, but Soloist never said whether it is signed in.
-        if self.state == State::Starting && now >= port_until + AUTH_LIMIT {
-            self.give_up();
-            return;
-        }
         while let Some(message) = self.connection.as_mut().and_then(Connection::try_next) {
             match message {
                 Incoming::Text(text) => {
                     if let Some(event) = protocol::parse(&text) {
-                        self.heard(event);
+                        self.heard(event, now);
                     }
                 }
                 Incoming::Closed => {
                     self.connection = None;
+                    self.log.line("connection closed");
                     if self.reconnected {
                         self.give_up();
                     } else {
@@ -671,27 +724,60 @@ impl Soloist {
                     return;
                 }
             }
-            if self.job.is_none() {
-                return;
+        }
+        if self.state == State::Starting && now >= self.login_by.unwrap_or(port_until + AUTH_LIMIT)
+        {
+            if self.signed_out {
+                self.never_signed_in();
+            } else {
+                self.log
+                    .line("gave up: it never said whether it is signed in");
+                self.give_up();
             }
         }
     }
 
-    fn heard(&mut self, event: Event) {
+    /// Soloist runs but no login came. Without internet that happens to a good pairing too, so it is only taken as gone
+    /// when it happens at two starts in a row, or right after Soloist said that it was signed out.
+    fn never_signed_in(&mut self) {
+        let gone = self.login_by.is_some() || self.settings.login_missed;
+        self.log
+            .line(&format!("gave up: not signed in, pairing_gone={gone}"));
+        self.settings.login_missed = !gone;
+        if gone {
+            self.settings.paired = false;
+        }
+        self.save();
+        self.stop();
+        if !gone {
+            self.problem = Some(Problem::StartFailed);
+        }
+    }
+
+    fn heard(&mut self, event: Event, now: Instant) {
         match event {
             Event::Auth {
                 logged_in: true, ..
             } => {
+                self.log.line("says signed_in=true");
                 self.state = State::Ready;
                 self.problem = None;
+                self.signed_out = false;
+                self.login_by = None;
+                if std::mem::take(&mut self.settings.login_missed) {
+                    self.save();
+                }
             }
             Event::Auth {
                 logged_in: false, ..
             } => {
-                // The paired session is gone: it has to be paired again.
-                self.settings.paired = false;
-                self.save();
-                self.stop();
+                self.log.line("says signed_in=false");
+                self.signed_out = true;
+                if self.state == State::Ready {
+                    self.state = State::Starting;
+                    self.login_by = Some(now + LOGIN_AGAIN_LIMIT);
+                    self.events.clear();
+                }
             }
             event if self.state == State::Ready => {
                 if self.events.len() == MAX_EVENTS {
@@ -752,6 +838,9 @@ impl Soloist {
     }
     pub(super) fn reconnected_for_tests(&self) -> bool {
         self.reconnected
+    }
+    pub(super) fn signed_out_for_tests(&self) -> bool {
+        self.signed_out
     }
     pub(super) fn connected_for_tests(&self) -> bool {
         self.connection.is_some()
