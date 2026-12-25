@@ -25,9 +25,26 @@ function page() {
   ensureAppleLikeSongs() {}, ensureScLikeSongs() {}, save() {}
  };
  const actions = { setLiked(id, on) { if (on) store.likes.add(id); else store.likes.delete(id); }, drawHearts() {} };
+ /* Just enough of a page for the card about a deletion. */
+ const body = [];
+ const node = tag => {
+  const n = {
+   tag, kids: [], dataset: {}, attrs: {}, textContent: '', style: {},
+   append(...x) { n.kids.push(...x); }, setAttribute(k, v) { n.attrs[k] = v; }, contains: () => false, focus() {},
+   remove() { body.splice(body.indexOf(n), 1); }, replaceWith(x) { body.splice(body.indexOf(n), 1, x); },
+   text: () => n.textContent + n.kids.map(k => k.text()).join(' '),
+   find: what => n.dataset.acct === what ? n : n.kids.map(k => k.find(what)).find(Boolean),
+   closest: sel => sel === '[data-acct]' || sel.includes('#acctLeave') ? n : null
+  };
+  return n;
+ };
+ const listeners = [];
+ /* Settings, open on Accounts. */
+ let group = null;
+ const settings = { '#tab-accounts': { getAttribute: () => 'true' }, '#settings #setPanel': { querySelector: () => null, prepend: x => { group = x; } } };
  const context = {
   __modules: [state, actions],
-  document: { readyState: 'complete', querySelector: () => null, addEventListener() {}, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
+  document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
@@ -40,6 +57,12 @@ function page() {
   sent, store, Lib,
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
+  card: () => body[0] ?? null,
+  settings: () => group.text(),
+  async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
+  async pressInSettings(what) { await listeners[0]({ target: group.find(what), stopPropagation() {} }); await tick(); },
+  day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
+  everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
   tick
  };
@@ -91,4 +114,100 @@ test('an unlike on the site of a SoundCloud like made in Banana finds that song 
  await p.tick(); await p.tick();
  assert.equal(p.store.scLikes[link], undefined);
  assert.ok(p.store.likes.has('l.1'), 'the PC song with the same title keeps its like');
+});
+
+test('a waiting deletion is a card over every page: its day, why, and one press to keep the account', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.status({});
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from, keep: '' } });
+ assert.match(p.card().text(), /Your Banana account will be deleted on January 7, 2027 Someone asked us to by email\. If that wasn't you/);
+ await p.press('keep');
+ assert.deepEqual(p.sent.filter(m => m.do === 'keep'), [{ do: 'keep' }]);
+ p.status({ deletion: { from, keep: 'sending' } });
+ assert.equal(p.card().find('keep').disabled, true);
+ assert.ok(p.card().find('notNow'), 'it can be put away in every state');
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.match(p.card().text(), /isn't safe\. Banana keeps trying/);
+ assert.equal(p.card().find('keep').disabled, false);
+ p.status({ deletion: { from, keep: 'tooOld' } });
+ assert.match(p.card().text(), /Update Banana, or sign in at bananatunes\.com/);
+ p.status({});
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from: 0, keep: 'refused' } });
+ assert.match(p.card().text(), /deleted soon .*bananatunes\.com and press "Keep my account" there/);
+ p.status({ state: 'signedOut' });
+ assert.equal(p.card(), null);
+});
+
+test('"Not now" puts the card away until the next day', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime(), monday = new Date(2026, 11, 28, 22).getTime();
+ p.day(monday);
+ p.status({ deletion: { from, keep: '' } });
+ await p.press('notNow');
+ assert.equal(p.card(), null);
+ p.status({ deletion: { from, keep: '' }, waitingPlays: 1 });
+ assert.equal(p.card(), null, 'a new status the same day leaves it away');
+ p.day(monday + 3 * 3600000);
+ p.everyMinute();
+ assert.ok(p.card());
+ assert.equal(p.sent.some(m => m.do === 'keep'), false);
+});
+
+test('"Not now" also works while the website is not told yet; the card comes back when the website can not be told', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime(), day = new Date(2026, 11, 28, 12).getTime();
+ p.day(day);
+ for (const keep of ['sending', 'waiting', 'tooOld', 'refused']) {
+  p.status({});
+  p.status({ deletion: { from, keep } });
+  await p.press('notNow');
+  assert.equal(p.card(), null, keep);
+  p.status({ deletion: { from, keep }, waitingPlays: 1 });
+  assert.equal(p.card(), null, keep + ' stays away the same day');
+  p.day(day + 24 * 3600000); p.everyMinute();
+  assert.ok(p.card(), keep + ' is back the next day');
+  assert.equal(p.card().dataset.keep, keep);
+  p.day(day);
+ }
+ p.status({ deletion: { from, keep: 'waiting' } });
+ await p.press('notNow');
+ p.status({ deletion: { from, keep: 'sending' } });
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.equal(p.card(), null, 'another try of its own is nothing new');
+ p.status({ deletion: { from, keep: 'refused' } });
+ assert.match(p.card().text(), /didn't accept that/);
+ assert.equal(p.sent.some(m => m.do === 'keep'), false);
+});
+
+test('"Keep my account" pressed in Settings shows the card again, so a failure is seen', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.status({ deletion: { from, keep: '' } });
+ await p.press('notNow');
+ await p.pressInSettings('keep');
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.match(p.card().text(), /isn't safe/);
+});
+
+test('with Sync off, the card goes once its day is over, and Settings says that Banana cannot know', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.day(from - 3600000);
+ p.status({ sync: false, deletion: { from, keep: '' } });
+ assert.ok(p.card());
+ p.day(from + 60000);
+ p.everyMinute();
+ assert.equal(p.card(), null);
+ p.status({ sync: false, waitingPlays: 1, deletion: { from, keep: '' } });
+ assert.match(p.settings(), /was to be deleted on January 7, 2027 That day has passed\. .*can't check.*bananatunes\.com, or press "Keep my account"\. Keep my account/);
+ p.status({ sync: false, deletion: { from, keep: 'waiting' } });
+ assert.ok(p.card(), 'a no still waits to be sent');
+ assert.match(p.settings(), /will be deleted on January 7, 2027/);
+ p.status({ sync: true, deletion: { from, keep: '' } });
+ assert.ok(p.card(), 'with Sync on the website says when it is over');
+});
+
+test('Friends ended by the window puts back what it opened, as its button does', () => {
+  const code = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
+  const watch = code.slice(code.indexOf('async function watchFriends()'), code.indexOf('async function seatFullscreenAction'));
+  assert.match(watch, /if \(gone\) closeFriends\(true\);/);
+  assert.doesNotMatch(watch, /closeFriends\(false\)/);
 });

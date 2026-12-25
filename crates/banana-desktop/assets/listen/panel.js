@@ -17,6 +17,8 @@
 #ltBtn.live .dot{transform:scale(1)}
 .ltpanel{width:320px;padding:14px 16px 16px;cursor:default}
 .ltpanel:focus{outline:none}
+.ltpanel{anchor-name:--listen}
+@media (max-width:1440px){html:not(.mini-mode) body:has(.ltpanel:not([hidden]))>.toast{bottom:min(max(anchor(--listen top),anchor(--note top,0px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
 .ltpanel .mh{padding:0 0 8px}
 .ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
 .ltpanel .lt-code.long{font-size:25px;letter-spacing:.06em}
@@ -62,6 +64,9 @@
     // Whether the host's status came yet: one sent while the page was still loading is dropped, and then the panel asks
     // again, or it would offer only this network.
     let heard = false;
+    // A code a link brought: it fills the join field once, and the listener still presses Join.
+    let offered = null;
+    let lastOffer = 0;
     let before = status;
     let button = null;
     let panel = null;
@@ -133,6 +138,7 @@
         input.spellcheck = false;
         input.setAttribute("aria-label", "Code");
         field.append(input);
+        if (offered) { input.value = offered; input.dataset.offered = "1"; offered = null; }
         const join = el("button", "btn ghost", "Join");
         join.type = "submit";
         form.append(field, join);
@@ -189,6 +195,7 @@
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
+                else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
@@ -210,19 +217,21 @@
     // Why one side can't play the song. The host only hears that the guest can't; the guest reads why, so they can fix it.
     function missingText(host) {
         if (host) return "Your friend can't play this song";
-        const name = status.service === "spotify" ? "Spotify" : status.service === "soundcloud" ? "SoundCloud" : null;
+        const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
         if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
-        if (name && status.why === "slowDown") return name + " asked Banana to slow down. Leave and join again later";
+        if (name && status.why === "slowDown") return name + " asked Banana to slow down. Banana tries again later";
         if (name && status.why === "failed") return "Couldn't load this song";
         return "You don't have this song";
     }
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
+        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
+        // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
+        status.state === "together" ? m && m.state.curSong()?.id : null]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -254,9 +263,15 @@
         const focusedInside = panel.contains(document.activeElement);
         panel.replaceChildren(...content(m));
         place(m);
-        // Focus goes into the panel: the code field when there is one, else the panel itself (Tab reaches its buttons).
-        if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+        // Focus goes into the panel: the panel itself after a link filled the code, so a key meant for the page can't press
+        // Join; else the code field when there is one, else the panel (Tab reaches its buttons).
+        const filled = panel.querySelector('input[data-offered="1"]');
+        if (filled) panel.focus();
+        else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
+
+    // Something the panel can't show above: the mini player, or a dialog.
+    const covered = () => document.documentElement.classList.contains("mini-mode") || !!document.querySelector("dialog[open]");
 
     async function open() {
         if (!panel) return;
@@ -318,8 +333,17 @@
                 before = status;
                 status = next;
                 heard = true;
-                draw(false);
+                const offer = next.offer;
+                if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
+                    lastOffer = offer.n;
+                    offered = offer.code;
+                    // Under the mini player or a dialog the code waits in the field for the next time the panel opens.
+                    if (isOpen()) draw(true); else if (!covered()) open();
+                } else draw(false);
                 notify();
+                // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
+                const following = next.state === "together" && next.role !== "host";
+                import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
             }
         },
     });
@@ -357,9 +381,13 @@
         panel.setAttribute("aria-label", "Listen together");
         said = el("div", "sr");
         said.setAttribute("aria-live", "polite");
-        document.body.append(panel, said);
+        // Before Banana's message, which stands above the open panel in a small window: it can only be placed by something
+        // that comes earlier in the page.
+        const message = document.querySelector("body > #toast");
+        if (message) message.before(panel, said); else document.body.append(panel, said);
         document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && isOpen()) {
+            // The mini player or a dialog over the panel takes its own Escape.
+            if (event.key === "Escape" && isOpen() && !covered()) {
                 event.stopPropagation();
                 close(true);
             }
@@ -368,6 +396,9 @@
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
         addEventListener("resize", () => load().then(place).catch(() => {}));
+        // The mini player has no room for the panel, so the panel goes when it comes.
+        new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
+            .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
         // The song in the panel follows the player while it is open.
         setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
         // The bar is drawn by the page after load and may be drawn again; the button goes back each time.

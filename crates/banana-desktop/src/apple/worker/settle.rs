@@ -34,6 +34,8 @@ pub(super) enum Waiting {
     Lookup(u32, WindowRev, Vec<(EntryId, String)>, Pending<SongList>),
     /// The library read for the evidence of a sign-in in this storefront.
     Library(StorefrontId, Pending<Option<String>>),
+    /// A Listen together lookup, with the account generation it was asked in: its number, the song asked and which read.
+    ListenLookup(u32, u32, CatalogId, ListenRead, Pending<SongList>),
 }
 
 /// Which core read an artist page waits for: the full one, or the smaller one that follows a read the helper found too large.
@@ -151,6 +153,9 @@ impl<P: HelperPort> Worker<P> {
                 }
             }
             Waiting::Mix(phase, pending) => self.settle_mix(phase, pending, out),
+            Waiting::ListenLookup(generation, lookup, song, read, pending) => {
+                self.settle_listen(generation, lookup, song, read, pending, out);
+            }
             Waiting::Write(request, write, pending) => {
                 self.settle_write(request, write, pending, out);
             }

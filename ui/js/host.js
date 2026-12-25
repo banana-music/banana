@@ -10,7 +10,7 @@ import {onLyricsOffset} from './player/lyricsOffset.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
-import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
+import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, recentChoiceUnsaved, save, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
@@ -30,6 +30,7 @@ import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
+import {onProviderLookup} from './keptSongs.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
@@ -242,6 +243,7 @@ export function onBridge(m) {
    case 'soloist': onSoloist(m.payload); break;
    case 'updateStatus': onUpdateStatus(m.payload); break;
    case 'providerSearchResults': onProviderSearchResults(m.payload); break;
+   case 'providerLookup': onProviderLookup(m.payload); break;
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); scHomeMoved(); break;
@@ -327,5 +329,6 @@ export function connectHost() {
  window.addEventListener?.('focus', lookForThemes);
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
+ if (recentChoiceUnsaved()) save();
  tellListener(START_PROBLEMS[SAVED.state]);
 }

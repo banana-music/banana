@@ -8,7 +8,8 @@ import {cleanIdentity, str} from './logic/clean.js';
 import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
-import {Lib, curSong, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
+import {RECENT_SONGS} from './logic/recentSongs.js';
+import {Lib, curSong, forgetRecentSongs, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
 import {setAppleStorefront} from './songInfo.js';
@@ -60,6 +61,7 @@ function startWait(kind) {
 }
 
 /* ---------- Status, Settings card and actions ---------- */
+const APPLE_ENDED = new Set(['signedOut', 'notSetUp', 'notInstalled']);
 export function onAppleStatus(p) {
  const st = cleanStatus(p);
  if (!st) return;
@@ -68,6 +70,10 @@ export function onAppleStatus(p) {
  setAppleStorefront(st.storefront);
  clearWait();
  if (!store.appleUsed && (st.state === 'connected' || st.reason === 'backupSignIn')) { store.appleUsed = true; save(); }
+ // With recently played from every source on, its Apple Music songs go, saved ones too, once Apple Music is signed out or
+ // not set up. Starting, recovering or a passing failure keeps them, and so does the backup connection's request to sign in
+ // once more, because the earlier sign-in is kept then. This comes first, so the songs go with the lists below.
+ if (RECENT_SONGS.on && APPLE_ENDED.has(st.state) && st.reason !== 'backupSignIn') forgetRecentSongs(s => !!s?.apple);
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
@@ -124,15 +130,24 @@ function retire(entry) {
  if (!entry) return;
  clearTimeout(entry.timer); entry.timer = 0;
  if (entry.id !== null && AP.pending.get(entry.id) === entry) AP.pending.delete(entry.id);
+ // A search for a kept song that ends without its answer (a sign-out, the same words asked again, pushed out of the
+ // cache) still tells the song, so it never waits for ever (findAppleSong).
+ const then = entry.then;
+ entry.then = null;
+ if (then) then(null);
 }
 function dropSearches() {
  for (const entry of AP.cache.values()) retire(entry);
  AP.cache.clear(); AP.pending.clear();
 }
 function settle(entry, state, error = null) {
+ // A search for a song kept from an earlier run hears how it ended (findAppleSong), not that it was retired.
+ const then = entry.then;
+ entry.then = null;
  retire(entry);
  entry.state = state; entry.error = error;
  repaintSearch();
+ if (then) then(state === 'done' ? entry.ids : null);
 }
 function remember(entry) {
  AP.cache.delete(entry.key);
@@ -161,6 +176,20 @@ export function appleSearch(term) {
  entry.id = id; entry.state = 'searching'; entry.error = null;
  AP.pending.set(id, entry);
  entry.timer = setTimeout(() => { if (AP.pending.get(id) === entry) settle(entry, 'failed', 'timeout'); }, SEARCH_TIMEOUT_MS);
+}
+
+/* One Apple search for the title and artist of song `s`, kept in recently played from an earlier run (keptSongs.js): Apple
+   search results are what lets the host play an Apple song. `done` gets the ids found, or null when the search failed.
+   False when nothing was asked. */
+export function findAppleSong(s, done) {
+ if (!live || !appleConnected() || !s) return false;
+ const q = clipQuery(searchTerm([s.title, s.artistName].filter(Boolean).join(' ')));
+ if (!q) return false;
+ appleSearch(q);
+ const entry = AP.cache.get(q);
+ if (!entry || entry.state !== 'searching') return false;
+ entry.then = done;
+ return true;
 }
 
 /* Called when the search page is drawn. A query with no entry (never asked while the account was connected, or pushed out of

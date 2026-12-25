@@ -220,13 +220,20 @@ function firstCovers(ids) {
  const paths = [...new Set(ids.map(sid => Lib.songs.get(sid)?.art).filter(Boolean))].slice(0, 4);
  return paths.length === 4 ? paths : null;
 }
+/* Why the next songs didn't come, with Retry, or with Settings when nobody is signed in any more. */
+function moreFailed(problem, id) {
+ const retry = '<button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button>';
+ if (problem === 'signedOut') return '<p class="scmsg" role="status">' + esc(SHARED.signedOut) + '</p><p>' + settingsButton + '</p>';
+ const why = problem === 'offline' || problem === 'rateLimited' || problem === 'timedOut' ? SHARED[problem] : 'Couldn\'t load more songs.';
+ return '<p class="scmsg" role="status">' + esc(why) + ' ' + retry + '</p>';
+}
 /* What is said, or offered, under a playlist that holds more songs than its page brought. More are read only when asked for. */
 function playlistFoot(feed, id, shown, total) {
  const more = '<button class="btn ghost scmore" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(SP.more) + '</button>';
  const left = total > shown ? '<p class="scmsg">Showing ' + shown + ' of ' + total + ' songs.</p>' : '';
  if (!feed) return left + more;
  if (feed.state === 'loading') return '<p class="scmsg" role="status">' + esc(SHARED.loading) + '</p>';
- if (feed.state === 'failed') return '<p class="scmsg" role="status">Couldn\'t load more songs. <button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button></p>';
+ if (feed.state === 'failed') return moreFailed(feed.problem, id);
  if (feedHasMore(feed)) return left + more;
  if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' songs.</p>';
  if (feed.partial) return '<p class="scmsg" role="status">' + esc(SP.partial) + '</p>';

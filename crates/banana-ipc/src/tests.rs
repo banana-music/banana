@@ -825,6 +825,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -1334,6 +1335,43 @@ fn a_discord_card_change_names_only_known_choices() {
         json!({"order": "songSongSong"}),
         json!({"unknown": true}),
         json!(true),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn an_artist_page_home_asks_for_by_itself_says_so_and_nothing_else_rides_along() {
+    let decoded = |payload: serde_json::Value| {
+        decode(
+            &input(&envelope("ui", "providerArtist", payload)),
+            Sender::Ui,
+        )
+        .map(|(_, inbound)| inbound)
+    };
+    let artist = "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb";
+    for (payload, shelf) in [
+        (json!({"source": "spotify", "ref": artist}), false),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": true}),
+            true,
+        ),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": false}),
+            false,
+        ),
+    ] {
+        assert!(
+            matches!(
+                decoded(payload.clone()),
+                Ok(Inbound::ProviderArtist { shelf: got, .. }) if got == shelf
+            ),
+            "{payload}"
+        );
+    }
+    for refused in [
+        json!({"source": "spotify", "ref": artist, "shelf": "yes"}),
+        json!({"source": "spotify", "ref": artist, "home": true}),
     ] {
         assert!(decoded(refused.clone()).is_err(), "{refused}");
     }
@@ -4279,6 +4317,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     for op in [
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -4311,6 +4350,40 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    // The answer to the lookup of a kept song: the song, or null with why.
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderLookup {
+            source: "spotify".into(),
+            query_id: 9,
+            track: None,
+            problem: Some(BrowseProblem::RateLimited),
+        })
+        .unwrap(),
+        json!({"op": "providerLookup",
+            "payload": {"source": "spotify", "query_id": 9, "track": null, "problem": "rateLimited"}})
+    );
+    let lookup = |payload: Value| {
+        decode(
+            &input(&envelope("ui", "providerLookup", payload)),
+            Sender::Ui,
+        )
+    };
+    assert!(matches!(
+        lookup(json!({"source": "spotify", "ref": " spotify:track:4cOdK2wGLETKBW3PvgPWqT "})).unwrap(),
+        (_, Inbound::ProviderLookup { source, target })
+            if source == "spotify" && target == "spotify:track:4cOdK2wGLETKBW3PvgPWqT"
+    ));
+    for bad in [
+        json!({"source": "Spotify", "ref": "spotify:track:4cOdK2wGLETKBW3PvgPWqT"}),
+        json!({"source": "spotify", "ref": ""}),
+        json!({"source": "spotify", "ref": "<a>"}),
+    ] {
+        assert_eq!(lookup(bad).unwrap_err(), IpcError::Bounds);
+    }
+    assert_eq!(
+        lookup(json!({"source": "spotify", "ref": "x", "title": "y"})).unwrap_err(),
+        IpcError::Schema
     );
     // The days of the tracks, in their order. A release date and the day of an upload are told apart.
     let day = |day: &str, uploaded| {
@@ -4482,6 +4555,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         next: next.map(str::to_owned),
         partial: false,
         failed,
+        problem: None,
     };
     assert_eq!(
         serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
@@ -4497,10 +4571,26 @@ fn addons_and_provider_results_have_stable_wire_names() {
             next: None,
             partial: true,
             failed: false,
+            problem: None,
         })
         .unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderArtistTracks {
+            source: "spotify".into(),
+            query_id: 6,
+            tracks: Vec::new(),
+            dates: Vec::new(),
+            next: None,
+            partial: false,
+            failed: true,
+            problem: Some(crate::BrowseProblem::NotFound),
+        })
+        .unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "spotify", "query_id": 6, "tracks": [], "failed": true, "problem": "notFound"}})
     );
     let library = |next: Option<&str>, problem| Outbound::ProviderLibrary {
         source: "soundcloud".into(),
