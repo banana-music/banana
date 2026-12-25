@@ -1,4 +1,5 @@
 import {appleOn} from './apple.js';
+import {accountButton} from './logic/accountRows.js';
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {setSpotifyInstalled, soloistRowHtml, soloistSaved, spotifyAddonChanged} from './soloist.js';
@@ -603,7 +604,15 @@ const FAILED_TEXT = {
  tooMany: 'Banana already loaded the most add-ons it can.'
 };
 const rowProblem = code => (code && (ROW_PROBLEM[code] || PROBLEM_TEXT[code])) || '';
-const rowBtn = (act, label, id, opts = {}) => '<button class="btn ghost acctbtn" data-act="' + act + '" data-addon="' + esc(id) + '"' + (opts.disabled ? ' disabled' : '') + (opts.busy ? ' aria-busy="true"' : '') + '>' + esc(label) + '</button>';
+/* A row is made as data (rowModel) and drawn in rowHtml: its buttons as {act, label, icon, id, disabled, busy}, its lines as {kind, text}. */
+const rowBtn = (act, label, id, opts = {}) => ({...accountButton(act, label), id, disabled: !!opts.disabled, busy: !!opts.busy});
+const rowBtnHtml = b => '<button class="btn ghost acctbtn" data-act="' + b.act + '" data-addon="' + esc(b.id) + '"' + (b.disabled ? ' disabled' : '') + (b.busy ? ' aria-busy="true"' : '') + '>' + esc(b.label) + '</button>';
+const LINE_HTML = {
+ url: t => '<div class="ld addonurl" title="' + esc(t) + '">' + esc(t) + '</div>',
+ code: t => '<div class="ld">Your code: <strong class="addoncode">' + esc(t) + '</strong></div>',
+ problem: t => '<div class="ld addonproblem" role="status">' + esc(t) + '</div>',
+ note: t => '<div class="ld">' + esc(t) + '</div>'
+};
 
 export function serviceAddon(source) {
  return ADDONS.list.find(a => a.official === true && a.source === source) || null;
@@ -649,14 +658,14 @@ function signingInPart(addon, label) {
   status = 'Finish in the ' + label + ' window.';
  } else {
   status = 'Finish in your browser.';
-  if (account.url) lines.push('<div class="ld addonurl" title="' + esc(account.url) + '">' + esc(account.url) + '</div>');
-  if (account.code) lines.push('<div class="ld">Your code: <strong class="addoncode">' + esc(account.code) + '</strong></div>');
+  if (account.url) lines.push({kind: 'url', text: account.url});
+  if (account.code) lines.push({kind: 'code', text: account.code});
  }
- let main = '';
+ const main = [];
  // Banana's own SoundCloud window can end up behind other windows: the same message brings it forward.
- if (account.window === true && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Show window', addon.id);
- else if (!inWindow && account.url && hasOp('openAddonSignIn')) main += rowBtn('addonOpenSignIn', 'Open link', addon.id);
- main += rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')});
+ if (account.window === true && hasOp('openAddonSignIn')) main.push(rowBtn('addonOpenSignIn', 'Show window', addon.id));
+ else if (!inWindow && account.url && hasOp('openAddonSignIn')) main.push(rowBtn('addonOpenSignIn', 'Open link', addon.id));
+ main.push(rowBtn('addonSignOut', 'Cancel', addon.id, {disabled: !hasOp('addonAccount')}));
  return {status, lines, main};
 }
 
@@ -665,21 +674,21 @@ function rowModel(addon, label) {
  const state = addon ? addon.state : 'available';
  const canInstall = hasOp('installAddon') && !!addon && addon.official === true;
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
- const model = {status: '', lines: [], main: '', menu: []};
+ const model = {status: '', lines: [], main: [], menu: [], connected: addon?.account?.state === 'signedIn'};
  if (!addon || state === 'available') {
   model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
-  model.main = rowBtn('installAddon', 'Install', id, {disabled: !canInstall});
+  model.main = [rowBtn('installAddon', 'Install', id, {disabled: !canInstall})];
   return model;
  }
  if (state === 'installing') {
   model.status = 'Downloading and checking the add-on.';
-  model.main = rowBtn('installAddon', 'Installing...', id, {disabled: true, busy: true});
+  model.main = [rowBtn('installAddon', 'Installing...', id, {disabled: true, busy: true})];
   return model;
  }
  if (pendingUninstall === addon.id) {
   model.status = addon.source === 'spotify' && soloistSaved()
    ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
-  model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
+  model.main = [rowBtn('cancelUninstallAddon', 'Keep', id), rowBtn('confirmUninstallAddon', 'Remove', id)];
   return model;
  }
  if (removing === addon.id) {
@@ -693,29 +702,29 @@ function rowModel(addon, label) {
  // failed or invalid row says its problem as the status instead.
  const ownLine = state === 'on' || state === 'starting' || state === 'off' || state === 'changed';
  const installProblem = ownLine && addon.problem ? rowProblem(addon.problem) : '';
- if (installProblem) model.lines.push('<div class="ld addonproblem" role="status">' + esc(installProblem) + '</div>');
+ if (installProblem) model.lines.push({kind: 'problem', text: installProblem});
  if (state === 'invalid') {
   model.status = rowProblem(addon.problem) || 'This add-on can\'t be loaded.';
-  if (addon.official === true && canInstall) model.main = rowBtn('installAddon', 'Reinstall', id);
+  if (addon.official === true && canInstall) model.main = [rowBtn('installAddon', 'Reinstall', id)];
   model.menu = moreItems(addon);
   return model;
  }
  if (state === 'failed') {
   model.status = FAILED_TEXT[addon.problem] || rowProblem(addon.problem) || 'Stopped unexpectedly.';
-  model.main = rowBtn('turnOnAddon', 'Restart', id, {disabled: !canToggle});
+  model.main = [rowBtn('turnOnAddon', 'Restart', id, {disabled: !canToggle})];
   model.menu = moreItems(addon, updateItem);
   return model;
  }
  if (state === 'off' || state === 'changed') {
   model.status = (state === 'changed' ? 'Changed since you turned it on.' : 'Off')
    + (update ? ' \u00b7 Update available' : '');
-  model.main = rowBtn('turnOnAddon', 'Turn on', id, {disabled: !canToggle});
+  model.main = [rowBtn('turnOnAddon', 'Turn on', id, {disabled: !canToggle})];
   model.menu = moreItems(addon, updateItem);
   return model;
  }
  if (state === 'starting') {
   model.status = 'Starting...';
-  model.main = rowBtn('turnOnAddon', 'Starting...', id, {disabled: true, busy: true});
+  model.main = [rowBtn('turnOnAddon', 'Starting...', id, {disabled: true, busy: true})];
   model.menu = moreItems(addon, updateItem);
   return model;
  }
@@ -729,7 +738,7 @@ function rowModel(addon, label) {
   model.menu = moreItems(addon, updateItem);
   return model;
  }
- let accountMain = '';
+ let accountMain = [];
  let accountItem = null, libraryItem = null;
  const canAct = hasOp('addonAccount');
  if (!account) {
@@ -739,24 +748,24 @@ function rowModel(addon, label) {
  } else if (account.state === 'signedIn') {
   model.status = account.display ? 'Connected as ' + account.display : 'Connected';
   // A Disconnect that did not work leaves the account connected; the row says so and keeps Disconnect to try again.
-  if (account.problem) model.lines.push('<div class="ld">' + esc(accountProblemText(account)) + '</div>');
-  accountMain = canAct ? rowBtn('addonSignOut', 'Disconnect', id) : '';
+  if (account.problem) model.lines.push({kind: 'note', text: accountProblemText(account)});
+  accountMain = canAct ? [rowBtn('addonSignOut', 'Disconnect', id)] : [];
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
   if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
  } else {
   model.status = account.problem ? accountProblemText(account) : 'Not connected';
-  accountMain = rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct});
+  accountMain = [rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct})];
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
-  if (showsLibraryChoice(addon)) model.lines.push('<div class="ld">Connecting also shows your Spotify library in Banana.</div>');
+  if (showsLibraryChoice(addon)) model.lines.push({kind: 'note', text: 'Connecting also shows your Spotify library in Banana.'});
   if (canAct && canForgetSession(addon)) {
-   accountMain += rowBtn('addonSignOut', 'Forget saved sign-in', id);
+   accountMain.push(rowBtn('addonSignOut', 'Forget saved sign-in', id));
   }
  }
  // SoundCloud on Home can be turned on and off signed in or out.
  if (showsHomeChoice(addon)) libraryItem = {id: 'soundcloudHome', label: scHomeChoice() ? 'Hide SoundCloud from Home' : 'Show SoundCloud on Home'};
  if (update) {
   model.status += ' \u00b7 Update available';
-  model.main = mainUpdate;
+  model.main = [mainUpdate];
   const actions = accountItem ? [accountItem] : [];
   if (libraryItem?.id === 'soundcloudHome') actions.push(libraryItem);
   if (canAct && canForgetSession(addon)) actions.push({id: 'disconnect', label: 'Forget saved sign-in'});
@@ -786,10 +795,10 @@ function rowHtml(addon, label, manual = false) {
   : '';
  return '<div class="srow acctrow addonrow" data-addon-row="' + esc(id) + '" tabindex="-1"><div class="l"><div class="lt">' + esc(label) + tag + '</div>'
   + '<div class="ld addonstate" role="status">' + esc(model.status) + '</div>'
-  + model.lines.join('')
+  + model.lines.map(l => LINE_HTML[l.kind](l.text)).join('')
   + (noticeText ? '<div class="ld addonnotice" role="status">' + esc(noticeText) + '</div>' : '')
   + (risk ? '<div class="ld addondisc">' + esc(risk) + '</div>' : '')
-  + '</div><div class="addonacts">' + model.main + more + '</div></div>';
+  + '</div><div class="addonacts">' + model.main.map(rowBtnHtml).join('') + more + '</div></div>';
 }
 
 // The button stays focusable while a check runs, so the keyboard doesn't lose its place.
