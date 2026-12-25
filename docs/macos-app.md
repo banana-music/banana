@@ -23,6 +23,7 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 - The legal files are the same five as in the Windows installer. One of them has the [licence texts](#licence-texts) of every crate.
 - The app opens on macOS 15 and later, on the kind of Mac that built it: Apple silicon or Intel.
 - The names of Banana's inner functions stay out of the app, so a macOS crash report names fewer of them. `target/release/banana` still has them.
+- Banana accounts and Listen together stay out of public builds. The script refuses a program that has either of them, also one from `--binary`.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
 - macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them. Don't add one for something Banana doesn't use.
 - Leave `NSSupportsSuddenTermination` out of `Info.plist`. With it, macOS may end Banana without a word, before its last save.

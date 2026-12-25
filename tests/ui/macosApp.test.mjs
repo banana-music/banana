@@ -13,6 +13,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
 const identifier = 'io.github.banana-music.banana';
 const legal = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-LICENSES.txt'];
+/** The names that give away a program with Banana accounts or Listen together. Both are off in public builds. */
+const markers = ['Banana.Account.v1', 'listenTogether'];
+const refused = (marker) => new RegExp(`^package\\.sh: .* was built with a feature that is off in public builds \\(${marker.replaceAll('.', '\\.')}\\)\\.$`, 'm');
 
 /** What `cargo metadata` says about a Banana that links the crate `a`, which comes with its own licence text. */
 function metadata(dir) {
@@ -29,6 +32,12 @@ test('the Mac app carries the same legal files as the Windows installer', () => 
   const expected = [.../Copy-Item (LICENSE, .*) \$stage/.exec(windows)[1].split(', '), collected(windows)];
   assert.deepEqual([.../cp -X (LICENSE .*) "\$contents\/Resources\/"/.exec(mac)[1].split(' '), collected(mac)], expected);
   assert.deepEqual(expected, legal);
+});
+
+test('the Mac app refuses the same features as the Windows installer', () => {
+  const [windows, mac] = [read('tools/windows/package.ps1'), read('tools/macos/package.sh')];
+  assert.deepEqual(/foreach \(\$marker in (.+)\) \{/.exec(windows)[1].split(', '), markers.map((marker) => `'${marker}'`));
+  assert.deepEqual(/for marker in (.+); do/.exec(mac)[1].split(' '), markers);
 });
 
 test('the licence texts of the Mac app cover its crates and fonts, and nothing that only Windows has', (t) => {
@@ -235,6 +244,8 @@ if (process.platform === 'darwin') {
     // The real sips skips a picture it can't use and still ends well. This one makes only the smallest.
     assert.match(fail(program, 'sips', 'case $* in *icon_16x16.png*) exec /usr/bin/sips "$@" ;; esac'), /The icon does not have all 10 sizes/);
 
+    for (const marker of markers) assert.match(fail(compile(path.join(dir, marker), { folder: marker }), 'codesign', ''), refused(marker));
+
     // This codesign writes down what it is asked, and then finds the signature not valid.
     const [asked, certificate] = [path.join(dir, 'asked'), 'Developer ID Application: Nobody (TEAM)'];
     fail(program, 'codesign', `printf '%s\\n' "$@" >>'${asked}'; [ "$1" != --verify ]`, { BANANA_SIGN_IDENTITY: certificate });
@@ -412,12 +423,13 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
     for (const [text, message, env] of [
       [`"${dir}/main.rs"`, /^package\.sh: The program contains folder names of the Mac that built it/m],
       ['"/Users/someone/main.rs"', /^package\.sh: The program contains folder names of the Mac that built it/m],
+      ...markers.map((marker) => [`"${marker}"`, refused(marker)]),
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'xcrun', `cp '${misaligned}' "$3"`, cargo.PATH)],
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'otool', '[ "$1" = -hv ] && exec /usr/bin/otool "$@"', cargo.PATH)],
     ]) {
-      const refused = build(text, env);
-      assert.equal(refused.status, 1);
-      assert.match(refused.stderr, message);
+      const result = build(text, env);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, message);
       assert.deepEqual(fs.readdirSync(out), []);
     }
   });

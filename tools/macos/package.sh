@@ -116,6 +116,11 @@ cp -X "$binary" "$program"
 # This takes out the names of Banana's inner functions, and with them this Mac's folder of Rust's standard library. xcrun finds
 # Apple's strip even when the PATH has another one.
 [ -z "$built" ] || xcrun strip -x "$program"
+# Banana accounts and Listen together are off in public builds, and PRIVACY.md says so. Each leaves a name that only its own code
+# holds, so a program with one of them is refused here, as the script for the Windows installer does.
+for marker in Banana.Account.v1 listenTogether; do
+  ! LC_ALL=C grep -qaF -e "$marker" "$program" || fail "$binary was built with a feature that is off in public builds ($marker)."
+done
 # The name of any home folder gives away an account. /Users/Shared belongs to everyone.
 if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$program" ||
   LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$program" | LC_ALL=C grep -qvxF /Users/Shared/; then
