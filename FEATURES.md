@@ -100,6 +100,12 @@
 - Turn on the ten-band equalizer under Audio quality and pick a preset or adjust each band. It's off by default.
 - Use Volume normalization under Playback to even out loudness by track or album. It's off by default.
 
+## Banana account
+- Add the songs you already like in Banana to your account when you sign in. Banana asks first.
+- Keep your likes the same in Banana and on the Banana website.
+- Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
+- Turn Sync off in Settings under Accounts to stop sending plays and likes.
+
 ## Apple Music
 - Add albums, playlists and artists to your Apple Music favorites, from an album or playlist menu or with Follow on an artist page.
 - Add Apple songs to your Apple Music playlists, make new ones, and save songs and albums to your Apple Music library.

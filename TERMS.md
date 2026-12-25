@@ -16,6 +16,8 @@ Some features connect to music services or other tools. You need your own accoun
 
 Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. If Apple's own token for Apple Music can't be used, Banana can ask a small server run by the Banana maintainer for another one. The server is there for Banana only. It may have no token to give, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
 
+A Banana account is optional. It's an account on the Banana website, which insxnsive also runs, and the website's [terms](https://bananatunes.com/terms) and [privacy policy](https://bananatunes.com/privacy) apply to it.
+
 ## Your files and content
 
 You are responsible for the music files and other content you use with Banana, and for having the right to use them. Banana only reads your music files. It does not give you any rights to music, cover art or other content you did not already have.
