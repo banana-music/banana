@@ -1172,6 +1172,10 @@ impl Listen {
             self.held = hold;
             out.extend(router.relay(Inbound::Command(Command::HoldQueue { on: hold })));
         }
+        // Both sides hear one service at a time while they listen together: no blend from one service into another.
+        let together = matches!(&self.role, Role::Following(following) if following.joined)
+            || matches!(&self.role, Role::Leading(leading) if leading.joined);
+        router.one_service_at_a_time(together);
         out
     }
 

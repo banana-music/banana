@@ -1520,6 +1520,12 @@ impl Router {
         outbound
     }
 
+    /// While `on`, two songs of different services never blend: during Listen together each listener hears one service at a
+    /// time. Songs of one service keep their crossfade.
+    pub fn one_service_at_a_time(&mut self, on: bool) {
+        self.stream_fade.set_one_service(on);
+    }
+
     /// Moves the fades between songs on to `now_ms`, and starts a blend into the next song when its time has come. The shell
     /// calls it after every message and tick, before it takes the commands for the players.
     pub fn advance_stream_fade(&mut self, now_ms: u64) -> Vec<Outbound> {
