@@ -25,7 +25,7 @@ export function entryOf(v) {
  const song = scSong(e, v.artUrl) || appleEntrySong(v) || songFromMeta(e.track);
  // Apple moved the song to another id since it was queued: rows that still list the old one show it as this entry.
  const was = knownSongOf(v.movedFrom);
- return {key: e.id, song, was: was && was !== song ? was : null, unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
+ return {key: e.id, song, was: was && was !== song ? was : null, movedFrom: v.movedFrom && typeof v.movedFrom === 'object' ? v.movedFrom : null, unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
 }
 /* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
    metadata-only snapshot that repeats the core's last position. */
@@ -68,7 +68,9 @@ function setClock(snapMs, was, now) {
 export function applyPosition(p) {
  const ms = +field(p || {}, 'positionMs', 'position_ms');
  if (S.locked || !S.cur || !p || S.cur.key !== p.entry || !(ms >= 0) || seekDrag) return;
- setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now());
+ // A local song's report can wait up to a quarter second before it gets here; it says how long, and the clock counts from then.
+ const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), 1000);
+ setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now() - age);
  tickProgress();
  // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
  tickSleep();

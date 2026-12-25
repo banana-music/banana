@@ -29,6 +29,8 @@ const ACCOUNT_SHELVES = ['recent', 'feed', 'forYou'];
 const TITLES = {recent: 'Recently played', feed: 'New from artists you follow', forYou: 'Made for you', likes: 'Your liked songs', trending: 'Trending'};
 /* After one of these, asking on would only be refused again. */
 const STOPS = new Set(['rateLimited', 'offline', 'off']);
+/* Answers that asking again would not change: nobody signed in, nothing there, or not offered. */
+const SETTLED = new Set(['signedOut', 'notFound', 'unsupported']);
 
 export const SCH = {key: null, shelves: new Map(), busy: null, stopped: false, played: null, artist: null, artTimer: 0};
 
@@ -104,7 +106,7 @@ function pump() {
    const entry = providerArtistState('soundcloud', ref);
    if (entry?.state === 'loading') return false;
    // An add-on that lists no artist pages is asked for none.
-   if (!entry) { if (!requestProviderArtist('soundcloud', ref)) continue; return true; }
+   if (!entry) { if (!requestProviderArtist('soundcloud', ref, false, true)) continue; return true; }
   } else if (!shelf(step)) {
    // An account shelf that found nobody signed in means the other account shelves would find the same.
    if (ACCOUNT_SHELVES.includes(step) && ACCOUNT_SHELVES.some(n => shelf(n)?.problem === 'signedOut')) continue;
@@ -161,8 +163,19 @@ export function scHomeMoved() {
  SCH.artTimer.unref?.();
 }
 
+/* Something failed that asking again could fix, and nothing is out: a shelf that timed out or failed, a list of the account,
+   or the artist of More from. Without this, such a shelf stayed away for the rest of the run with no Try again. */
+function retryable() {
+ if (SCH.busy) return false;
+ if ([...SCH.shelves.values()].some(e => e.state === 'failed' && !SETTLED.has(e.problem))) return true;
+ if (SCL.key && ['likes', 'following'].some(name => scList(name).state === 'failed')) return true;
+ return !!SCH.artist && providerArtistState('soundcloud', SCH.artist)?.state === 'failed';
+}
+
 export function retryScHome() {
  for (const [name, entry] of SCH.shelves) if (entry.state === 'failed') SCH.shelves.delete(name);
+ // The artist of More from is asked for again too.
+ if (SCH.artist && providerArtistState('soundcloud', SCH.artist)?.state === 'failed') requestProviderArtist('soundcloud', SCH.artist, true);
  // A list of the account that failed is read again too; what it already holds stays.
  for (const name of ['likes', 'following']) {
   const list = scList(name);
@@ -265,9 +278,9 @@ export function scHomeDraw() {
  pumpSoon();
  const waiting = !!SCH.busy || (!SCH.stopped && !SCH.shelves.size);
  const again = text => serviceLineHtml(text, 'scHomeRetry', 'Try again', 'sch:retry');
- if (body) return {body: body + (SCH.stopped ? again('Could not load the rest of SoundCloud.') : ''), busy: waiting};
+ if (body) return {body: body + (SCH.stopped || retryable() ? again('Could not load the rest of SoundCloud.') : ''), busy: waiting};
  if (waiting) return {body: loading, busy: true};
- return [...SCH.shelves.values()].some(e => e.state === 'failed') ? {body: again('Could not load SoundCloud.')} : null;
+ return [...SCH.shelves.values()].some(e => e.state === 'failed') || retryable() ? {body: again('Could not load SoundCloud.')} : null;
 }
 addHomeService('soundcloud', scHomeDraw);
 

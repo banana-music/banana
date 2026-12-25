@@ -1338,6 +1338,43 @@ fn a_discord_card_change_names_only_known_choices() {
 }
 
 #[test]
+fn an_artist_page_home_asks_for_by_itself_says_so_and_nothing_else_rides_along() {
+    let decoded = |payload: serde_json::Value| {
+        decode(
+            &input(&envelope("ui", "providerArtist", payload)),
+            Sender::Ui,
+        )
+        .map(|(_, inbound)| inbound)
+    };
+    let artist = "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb";
+    for (payload, shelf) in [
+        (json!({"source": "spotify", "ref": artist}), false),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": true}),
+            true,
+        ),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": false}),
+            false,
+        ),
+    ] {
+        assert!(
+            matches!(
+                decoded(payload.clone()),
+                Ok(Inbound::ProviderArtist { shelf: got, .. }) if got == shelf
+            ),
+            "{payload}"
+        );
+    }
+    for refused in [
+        json!({"source": "spotify", "ref": artist, "shelf": "yes"}),
+        json!({"source": "spotify", "ref": artist, "home": true}),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [
@@ -4347,6 +4384,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         next: next.map(str::to_owned),
         partial: false,
         failed,
+        problem: None,
     };
     assert_eq!(
         serde_json::to_value(tracks(Some("o=9"), false)).unwrap(),
@@ -4362,16 +4400,33 @@ fn addons_and_provider_results_have_stable_wire_names() {
             next: None,
             partial: true,
             failed: false,
+            problem: None,
         })
         .unwrap(),
         json!({"op": "providerArtistTracks",
             "payload": {"source": "soundcloud", "query_id": 6, "tracks": [], "partial": true, "failed": false}})
+    );
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderArtistTracks {
+            source: "spotify".into(),
+            query_id: 6,
+            tracks: Vec::new(),
+            dates: Vec::new(),
+            next: None,
+            partial: false,
+            failed: true,
+            problem: Some(crate::BrowseProblem::NotFound),
+        })
+        .unwrap(),
+        json!({"op": "providerArtistTracks",
+            "payload": {"source": "spotify", "query_id": 6, "tracks": [], "failed": true, "problem": "notFound"}})
     );
     let library = |next: Option<&str>, problem| Outbound::ProviderLibrary {
         source: "soundcloud".into(),
         query_id: 7,
         list: banana_addon::LibraryList::LikedPlaylists,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: next.map(str::to_owned),
@@ -4419,10 +4474,21 @@ fn a_position_message_is_small_and_names_its_song() {
     let position = Outbound::Position {
         entry: banana_core::ids::EntryId::from_raw(7),
         position_ms: 61_250,
+        age_ms: 0,
     };
     assert_eq!(
         serde_json::to_value(&position).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
+    );
+    // A report that waited says how long.
+    let aged = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+        age_ms: 140,
+    };
+    assert_eq!(
+        serde_json::to_value(&aged).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250, "age_ms": 140}})
     );
 }
 

@@ -10,7 +10,9 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /* Apple library references are private to the connected account and this session. A sort key that names one
    (view:library.kind.id, e.g. playlistTracks:library.playlist.x) stays in memory only and is never written or read back. */
 const APPLE_LIBRARY_LIST_KEY = /(?:^|:)library\.(?:album|playlist|artist|shelf)\./;
-const keyOk = k => typeof k === 'string' && k.length > 0 && k.length <= 240 && !UNSAFE_KEYS.has(k) && !APPLE_LIBRARY_LIST_KEY.test(k);
+/* A Spotify playlist's sort names the playlist, which can be private: it stays in memory too. */
+const SPOTIFY_LIST_KEY = /^spotifyPlaylist:/;
+const keyOk = k => typeof k === 'string' && k.length > 0 && k.length <= 240 && !UNSAFE_KEYS.has(k) && !APPLE_LIBRARY_LIST_KEY.test(k) && !SPOTIFY_LIST_KEY.test(k);
 
 export function cleanSortValue(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;

@@ -10,7 +10,7 @@ import {onLyricsOffset} from './player/lyricsOffset.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
-import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, songFromMeta, useHostPlaylistGenres} from './state.js';
+import {H, Lib, S, connectListenerSaver, loadLibrary, metaOf, recentChoiceUnsaved, save, songFromMeta, useHostPlaylistGenres} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {onPlaylistGenre} from './ui/playlistGenre.js';
 import {toast} from './ui/toast.js';
@@ -323,5 +323,6 @@ export function connectHost() {
  window.addEventListener?.('focus', lookForThemes);
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
+ if (recentChoiceUnsaved()) save();
  tellListener(START_PROBLEMS[SAVED.state]);
 }

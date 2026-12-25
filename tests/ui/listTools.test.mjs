@@ -420,3 +420,18 @@ test('list tool styles define the filter field, sortable header buttons and empt
  assert.match(css, /\.listsortbtn:hover,\.listsortbtn\.hv\{/);
  assert.match(css, /\.listempty\{[^}]*text-align:center/);
 });
+
+test('a Spotify playlist sort stays in memory only and never reaches saved state', () => {
+ loadLocal();
+ const secret = 'spotifyPlaylist:PRIVATEspotify000000001';
+ assert.equal(applyListSort(secret, 'title'), true);
+ store.listSort.librarySongs = { key: 'title', dir: 'asc' };
+ assert.deepEqual(store.listSort[secret], { key: 'title', dir: 'asc' }, 'the sort stays live for this session');
+ save();
+ flushSave();
+ const raw = localStorage.getItem(KEY) || '';
+ assert.equal(raw.includes('PRIVATEspotify'), false, 'the playlist id never reaches the saved file');
+ assert.deepEqual(JSON.parse(raw).listSort, { librarySongs: { key: 'title', dir: 'asc' } });
+ assert.deepEqual(cleanListSort({ [secret]: { key: 'title', dir: 'asc' } }), {}, 'nor is it read back');
+ store.listSort = {};
+});

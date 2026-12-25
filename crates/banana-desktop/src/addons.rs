@@ -401,7 +401,13 @@ struct Running {
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
     events: (Instant, u32),
+    /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
+    /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
+    limited_until: Option<Instant>,
 }
+
+/// How long Banana's own reads of a service wait after it asked to slow down: as long as Home waits.
+const LIMIT_REST: Duration = Duration::from_secs(5 * 60);
 
 struct Pending {
     request: Request,
@@ -419,8 +425,9 @@ enum Request {
     Catalog(u32),
     /// An artist page request, with the page's query id.
     Artist(u32),
-    /// An album or playlist page request, with the page's query id.
-    Collection(u32),
+    /// An album or playlist page request, with the page's query id. With `cover_only` the page wants its picture and none of
+    /// its tracks.
+    Collection { query_id: u32, cover_only: bool },
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
     /// The songs similar to one track, with the page's query id.
@@ -591,7 +598,8 @@ impl Running {
         self.hello_by.is_none()
     }
 
-    /// A request for a catalog is left out: it has a place of its own, so it never takes one from a search or a page.
+    /// A request for a catalog and a Listen together lookup are left out: each has a place of its own, so it never takes one
+    /// from a search or a page, nor waits for them.
     fn searches_out(&self) -> usize {
         self.pending
             .values()
@@ -600,13 +608,22 @@ impl Running {
                     pending.request,
                     Request::Search(_)
                         | Request::Artist(_)
-                        | Request::Collection(_)
+                        | Request::Collection { .. }
                         | Request::ArtistTracks(_)
                         | Request::Related(_)
-                        | Request::Lookup(_)
                 )
             })
             .count()
+    }
+
+    /// The service asked to slow down at `now`. A later time is kept, never an earlier one.
+    fn limited(&mut self, now: Instant) {
+        let until = now + LIMIT_REST;
+        self.limited_until = Some(self.limited_until.map_or(until, |was| was.max(until)));
+    }
+
+    fn is_limited(&self, now: Instant) -> bool {
+        self.limited_until.is_some_and(|until| now < until)
     }
 
     /// Whether a new search may go out now. Only one search is out at a time: add-ons answer in turn, so a search the
@@ -721,7 +738,7 @@ impl Running {
             Request::Search(_)
             | Request::Catalog(_)
             | Request::Artist(_)
-            | Request::Collection(_)
+            | Request::Collection { .. }
             | Request::ArtistTracks(_)
             | Request::Related(_)
             | Request::Lookup(_)
@@ -822,7 +839,7 @@ fn failed_related(source: &str, query_id: u32) -> Outbound {
     }
 }
 
-fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
+fn failed_artist_tracks(source: &str, query_id: u32, problem: Option<BrowseProblem>) -> Outbound {
     Outbound::ProviderArtistTracks {
         source: source.to_owned(),
         query_id,
@@ -831,6 +848,7 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         next: None,
         partial: false,
         failed: true,
+        problem,
     }
 }
 
@@ -845,6 +863,7 @@ fn failed_library(
         query_id,
         list,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: None,
@@ -1160,12 +1179,14 @@ impl Addons {
                 query_id,
                 source,
                 target,
-            } => self.artist(query_id, &source, target, now),
+                shelf,
+            } => self.artist(query_id, &source, target, shelf, now),
             AddonRequest::Collection {
                 query_id,
                 source,
                 target,
-            } => self.collection(query_id, &source, target, now),
+                cover_only,
+            } => self.collection(query_id, &source, target, cover_only, now),
             AddonRequest::ArtistTracks {
                 query_id,
                 source,
@@ -1249,11 +1270,16 @@ impl Addons {
             self.looked.push((lookup, Looked::NoService));
             return;
         };
-        let busy = running.searches_out() >= MAX_IN_FLIGHT
-            || running
-                .pending
-                .values()
-                .any(|pending| matches!(pending.request, Request::Lookup(_)));
+        // After a slow-down nothing is asked until it is over, whichever read got it.
+        if running.is_limited(now) {
+            self.looked.push((lookup, Looked::Limited));
+            return;
+        }
+        // A lookup has a place of its own: searches and Home's pages never hold it up. One is out at a time.
+        let busy = running
+            .pending
+            .values()
+            .any(|pending| matches!(pending.request, Request::Lookup(_)));
         let message = |id| HostMessage::Resolve { id, url: target };
         if busy || !running.send(Request::Lookup(lookup), message, now) {
             self.looked.push((lookup, Looked::Failed));
@@ -1745,12 +1771,16 @@ impl Addons {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_artist(&running.source, query_id, why));
                     }
-                    Request::Collection(query_id) => {
+                    Request::Collection { query_id, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_collection(&running.source, query_id, why));
                     }
                     Request::ArtistTracks(query_id) => {
-                        out.push(failed_artist_tracks(&running.source, query_id));
+                        out.push(failed_artist_tracks(
+                            &running.source,
+                            query_id,
+                            Some(BrowseProblem::TimedOut),
+                        ));
                     }
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
@@ -2194,7 +2224,17 @@ impl Addons {
                         cancel_removal(data_dir);
                     }
                     self.updates.remove(id);
-                    if id == SIGN_IN_WINDOW_ADDON && std::mem::take(&mut self.new_soundcloud) {
+                    // A first install turns SoundCloud on Home on only when that release has Home. An older one leaves
+                    // it off, so a later update that brings Home shows Show SoundCloud on Home instead (PRIVACY.md).
+                    if id == SIGN_IN_WINDOW_ADDON
+                        && std::mem::take(&mut self.new_soundcloud)
+                        && self.found.iter().any(|one| {
+                            one.id == id
+                                && one.manifest.as_ref().is_ok_and(|manifest| {
+                                    manifest.provider.capabilities.contains(&Capability::Home)
+                                })
+                        })
+                    {
                         self.soundcloud_change = Some(true);
                     }
                     // Recorded only here, after the release passed every check and its files are in place, and for
@@ -2527,6 +2567,7 @@ impl Addons {
             sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
+            limited_until: None,
         })
     }
 
@@ -2738,6 +2779,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        shelf: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2756,6 +2798,12 @@ impl Addons {
                 Some(BrowseProblem::NotFound),
             )];
         };
+        // The service asked to slow down: a page Home asked for by itself is answered as the add-on would, without asking
+        // it. One the listener opens, or Home's Try again, still goes: the add-on keeps the time the service gave.
+        if shelf && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_artist(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_artist(source, query_id, None)];
         }
@@ -2772,6 +2820,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        cover_only: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2791,11 +2840,20 @@ impl Addons {
             let why = Some(BrowseProblem::NotFound);
             return vec![failed_collection(source, query_id, why)];
         };
+        // A cover read waits out a slow-down, as the add-on would answer it; an album or playlist opened still asks.
+        if cover_only && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_collection(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_collection(source, query_id, None)];
         }
         let message = |id| HostMessage::Collection { id, target };
-        if running.send(Request::Collection(query_id), message, now) {
+        let request = Request::Collection {
+            query_id,
+            cover_only,
+        };
+        if running.send(request, message, now) {
             Vec::new()
         } else {
             vec![failed_collection(source, query_id, None)]
@@ -2820,22 +2878,22 @@ impl Addons {
                     && running.capabilities.contains(&Capability::BrowseTracks)
             })
         }) else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         // An artist's songs, or those of an album or playlist.
         let Some(target) = browse_ref(source, BrowseKind::Artist, &target)
             .or_else(|| browse_ref(source, BrowseKind::Collection, &target))
         else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         if running.searches_out() >= MAX_IN_FLIGHT {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         }
         let message = |id| HostMessage::ArtistTracks { id, target, cursor };
         if running.send(Request::ArtistTracks(query_id), message, now) {
             Vec::new()
         } else {
-            vec![failed_artist_tracks(source, query_id)]
+            vec![failed_artist_tracks(source, query_id, None)]
         }
     }
 
@@ -3000,7 +3058,7 @@ impl Addons {
         // The page may be a private playlist of an account that has signed out since.
         let stale = account.is_some() && running.library_epoch() != account;
         let reply = match (asked, reply) {
-            (Request::Collection(_), Reply::Collection { .. })
+            (Request::Collection { .. }, Reply::Collection { .. })
             | (Request::ArtistTracks(_), Reply::ArtistTracks { .. })
                 if stale =>
             {
@@ -3008,6 +3066,9 @@ impl Addons {
             }
             (_, reply) => reply,
         };
+        if matches!(reply, Reply::Error(ErrorCode::RateLimited)) {
+            running.limited(now);
+        }
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
@@ -3145,8 +3206,9 @@ impl Addons {
                     &self.sink,
                 ));
             }
-            (Request::ArtistTracks(query_id), Reply::Error(_)) => {
-                out.push(failed_artist_tracks(&source, query_id));
+            (Request::ArtistTracks(query_id), Reply::Error(code)) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_artist_tracks(&source, query_id, problem));
             }
             (Request::Related(query_id), Reply::Tracks(tracks)) => {
                 let tracks = listed::from_addon(&source, tracks, plays);
@@ -3251,13 +3313,24 @@ impl Addons {
                 let problem = running.browse_problem(code);
                 out.push(failed_home(&source, query_id, shelf, problem));
             }
-            (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
+            (
+                Request::Collection {
+                    query_id,
+                    cover_only,
+                },
+                Reply::Collection { collection, tracks },
+            ) => {
                 if let Some(view) = to_collection_view(&source, collection) {
-                    let tracks = listed::from_addon(&source, tracks, plays);
+                    let mut tracks = listed::from_addon(&source, tracks, plays);
                     let picture = collection
                         .artwork_url
                         .clone()
                         .or_else(|| tracks.iter().find_map(|one| one.picture.clone()));
+                    // Only the picture is wanted: the tracks would each get a cover, and push others out of the songs the
+                    // host remembers.
+                    if cover_only {
+                        tracks.clear();
+                    }
                     let page = fit_collection(source.clone(), query_id, view, &tracks);
                     let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new());
                     out.push(page);
@@ -3272,7 +3345,7 @@ impl Addons {
                     out.push(failed_collection(&source, query_id, None));
                 }
             }
-            (Request::Collection(query_id), Reply::Error(code)) => {
+            (Request::Collection { query_id, .. }, Reply::Error(code)) => {
                 let problem = running.browse_problem(code);
                 out.push(failed_collection(&source, query_id, problem));
             }
@@ -3660,6 +3733,7 @@ fn fit_artist_tracks(
             next,
             partial,
             failed: false,
+            problem: None,
         }
     };
     let fits = |count: usize, next: Option<String>| {
@@ -3681,7 +3755,7 @@ fn fit_artist_tracks(
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {
-        failed_artist_tracks(&source, query_id)
+        failed_artist_tracks(&source, query_id, None)
     }
 }
 
@@ -3745,11 +3819,15 @@ fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outb
             Request::Artist(query_id) => {
                 Some(failed_artist(&source, query_id, Some(BrowseProblem::Off)))
             }
-            Request::Collection(query_id) => {
+            Request::Collection { query_id, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_collection(&source, query_id, why))
             }
-            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(
+                &source,
+                query_id,
+                Some(BrowseProblem::Off),
+            )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
             Request::Lookup(lookup) => {
                 looked.push((lookup, Looked::NoService));

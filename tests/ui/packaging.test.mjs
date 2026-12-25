@@ -94,3 +94,19 @@ test('the installer stays out of the data folder and knows the names Banana uses
   assert.match(script, /#define AppName "Banana"/);
   assert.match(code, /RegDeleteValue\(HKCU, RunKey, '\{#AppName\}'\)/);
 });
+
+test('the uninstaller removes the banana-music link entry only while it opens this Banana', () => {
+  const code = read('tools/windows/banana.iss').replace(/^\s*(;|\/\/).*$/gm, '');
+  assert.match(code, /LinkKey = 'Software\\Classes\\banana-music';/);
+  // The same command Banana writes: "<exe>" "%1".
+  assert.match(code, /RegQueryStringValue\(HKCU, LinkKey \+ '\\shell\\open\\command', '', Command\)\s+and \(CompareText\(Trim\(Command\), '"' \+ ExpandConstant\('\{app\}\\\{#Program\}'\) \+ '" "%1"'\) = 0\) then/);
+  assert.match(code, /RegDeleteKeyIncludingSubkeys\(HKCU, LinkKey\)/);
+  assert.match(code, /RemoveStartupEntry;\s+RemoveLinkScheme;\s+end;/);
+});
+
+test('the installer build refuses a program built with Banana accounts or Listen together', () => {
+  const script = read('tools/windows/package.ps1');
+  assert.match(script, /foreach \(\$marker in 'Banana\.Account\.v1', 'listenTogether'\)/);
+  assert.match(read('crates/banana-desktop/src/account.rs'), /"Banana\.Account\.v1"/, 'the accounts marker still exists');
+  assert.match(read('crates/banana-desktop/src/listen.rs'), /listenTogether/, 'the Listen together marker still exists');
+});

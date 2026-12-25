@@ -37,7 +37,7 @@ const bridge = globalThis.window.banana;
 for (const op of ['providerLibrary', 'providerCollection', 'providerArtist', 'providerArtistTracks']) bridge[op] = p => { env.calls.push([op, p]); return ++nextRequest; };
 
 function start(chosen = true, list = [spotify()]) {
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  settings(chosen);
@@ -70,13 +70,35 @@ test('the playlists come a page at a time, one after another, up to 300, as side
  const [first, second] = rows();
  assert.deepEqual([first.id, first.source, first.ref, first.trackCount], ['spl:' + id22(1), 'spotify', id22(1), 11]);
  assert.equal(second.title, 'Playlist 2');
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  renderPlaylists();
  const html = env.el('#pllist').innerHTML;
  assert.match(html, new RegExp('data-act="go" data-route="spotifyPlaylist" data-id="' + id22(1) + '"'));
+ assert.match(html, /Showing the first 300 of your Spotify playlists\./, 'the cut is said');
+ assert.doesNotMatch(html, /didn&#39;t sync|spSidebarRetry/, 'and it is no failure');
  // The rows are the account's: they stay out of the saved order and out of listener.json.
  assert.deepEqual(persistentOrder([first.id, 'pl1']), ['pl1']);
  assert.ok(accountId(first.id));
+});
+
+test('a list the add-on could not read all of says some playlists are missing, and a whole one says nothing', () => {
+ start();
+ list(nextRequest, [playlist(1), playlist(2)], {partial: true});
+ setRoute({name: 'search'});
+ renderPlaylists();
+ assert.match(env.el('#pllist').innerHTML, /Some of your Spotify playlists are missing\./);
+ // Not while the sidebar shows another connected service only.
+ const sc = SIDEBAR.soundcloud;
+ SIDEBAR.soundcloud = {...sc, on: true, state: 'done', problem: null, rows: []};
+ store.plService = 'soundcloud';
+ renderPlaylists();
+ assert.doesNotMatch(env.el('#pllist').innerHTML, /Spotify playlists are missing/);
+ store.plService = 'all';
+ SIDEBAR.soundcloud = sc;
+ start();
+ list(nextRequest, [playlist(1), playlist(2)]);
+ renderPlaylists();
+ assert.doesNotMatch(env.el('#pllist').innerHTML, /playlists are missing|Showing the first/);
 });
 
 test('turning the choice off, another account or a sign-out drops the rows and the playlist pages at once', () => {
@@ -101,7 +123,7 @@ test('turning the choice off, another account or a sign-out drops the rows and t
  assert.deepEqual(rows(), []);
  addons([spotify({account: {state: 'signedOut'}})]);
  assert.equal(SIDEBAR.spotify.on, false);
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
 
 test('a failure shows a card with Retry, and a lost place starts the list again once', () => {
@@ -175,6 +197,133 @@ test('a playlist page comes with its first songs; more are read only after Show 
  assert.match(html, /Showing 100 of 120 songs\./);
  assert.equal(ctxs.get('spotifyPlaylist:' + id22(1)).ids.length, 100);
  assert.deepEqual(ops('providerArtistTracks'), [], 'and no further page without a click');
+ setRoute({name: 'search'});
+});
+
+test('a playlist whose place the add-on lost reads from the top again, once, and a failed page says why', () => {
+ start();
+ list(nextRequest, [playlist(2, {trackCount: 200})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(2);
+ const page = (from, extra = {}) => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(from + i)), failed: false, ...extra}});
+ const failed = problem => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem}});
+ setRoute({name: 'spotifyPlaylist', id: id22(2)});
+ viewSpotifyPlaylist(id22(2));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(2), trackCount: 200}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ env.take();
+ requestProviderArtistTracks('spotify', ref);
+ page(1, {next: 'p2'});
+ viewSpotifyPlaylist(id22(2));
+ page(51, {next: 'p3'});
+ assert.match(viewSpotifyPlaylist(id22(2)), /Showing 100 of 200 songs\./);
+ env.take();
+ // The add-on forgot the place of page 3: the list is read from its first page, the two that are here are passed over, and
+ // page 3 comes without a click.
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'p3'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ page(51, {next: 'q3'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q3'}]);
+ page(101, {next: 'q4'});
+ let html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Showing 150 of 200 songs\./);
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(2)).ids.length, 150, 'each song once');
+ // Each failure says why: a slow-down and a sign-out have their own line.
+ requestProviderArtistTracks('spotify', ref);
+ failed('rateLimited');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Spotify is busy\. Wait a minute, then try again\./);
+ assert.match(html, /data-act="spotifyPlaylistSongs"/, 'with Retry');
+ requestProviderArtistTracks('spotify', ref);
+ failed('signedOut');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Connect a Spotify Premium account in Settings/);
+ assert.doesNotMatch(html, /data-act="spotifyPlaylistSongs"/);
+ // A place lost again during that read from the top is not read again on its own.
+ requestProviderArtistTracks('spotify', ref);
+ env.take();
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'from the top');
+ page(1, {next: 'r2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'r2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [], 'not again');
+ html = viewSpotifyPlaylist(id22(2));
+ assert.match(html, /Couldn&#39;t load more songs\./);
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(2)).ids.length, 150, 'the songs that came stay');
+ setRoute({name: 'home'});
+});
+
+test('Retry after a failed read from the top asks again, and a place lost twice starts the list again on the next click', () => {
+ start();
+ list(nextRequest, [playlist(4, {trackCount: 200})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(4);
+ const page = (from, extra = {}) => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(from + i)), failed: false, ...extra}});
+ const failed = problem => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem}});
+ setRoute({name: 'spotifyPlaylist', id: id22(4)});
+ viewSpotifyPlaylist(id22(4));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(4), trackCount: 200}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ requestProviderArtistTracks('spotify', ref);
+ page(1, {next: 'p2'});
+ viewSpotifyPlaylist(id22(4));
+ page(51, {next: 'p3'});
+ env.take();
+ // Lost, and the first page of the read from the top fails: Retry asks for that first page again.
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'p3'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ failed('rateLimited');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Spotify is busy/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'Retry asks again');
+ // After that click a lost place starts the list once more on its own; lost again in the same read, the list says so,
+ // and the next click starts it again from the top.
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [], 'nothing on its own');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Couldn&#39;t load more songs/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'from the top again');
+ page(1, {next: 's2'});
+ page(51, {next: 's3'});
+ page(101);
+ const html = viewSpotifyPlaylist(id22(4));
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(4)).ids.length, 150);
+ assert.doesNotMatch(html, /Couldn&#39;t load more songs/);
+ setRoute({name: 'home'});
+});
+
+test('once the last page is in, a playlist counts the songs that came, not the episodes and songs that can\'t play here', () => {
+ start();
+ list(nextRequest, [playlist(3, {trackCount: 120})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(3);
+ setRoute({name: 'spotifyPlaylist', id: id22(3)});
+ viewSpotifyPlaylist(id22(3));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(3), trackCount: 120}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ let html = viewSpotifyPlaylist(id22(3));
+ assert.match(html, /120 songs/, 'Spotify\'s count until the list is in');
+ requestProviderArtistTracks('spotify', ref);
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), next: 'p2', failed: false}});
+ viewSpotifyPlaylist(id22(3));
+ // The last page: 40 songs, where Spotify counted 70 more items.
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 40}, (_, i) => track(i + 51)), failed: false}});
+ html = viewSpotifyPlaylist(id22(3));
+ assert.match(html, /<span class="chip">90 songs<\/span>/);
+ assert.doesNotMatch(html, /Showing \d+ of/);
+ assert.doesNotMatch(html, /data-act="spotifyPlaylistSongs"/, 'no Show more that brings nothing');
  setRoute({name: 'home'});
 });
 
@@ -193,7 +342,7 @@ test('a followed playlist names its owner, and one without a picture shows four 
  html = viewSpotifyPlaylist(id22(2));
  assert.match(html, /class="art quad cover"/);
  assert.equal(rows()[0].quad.length, 4, 'the sidebar row shows them too');
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
 
 test('playing a playlist saves nothing of it', () => {
@@ -213,5 +362,5 @@ test('playing a playlist saves nothing of it', () => {
  assert.doesNotMatch(doc, new RegExp(id22(1)));
  assert.doesNotMatch(doc, /Playlist 1/);
  assert.equal(SPP.pages.length, 1);
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });

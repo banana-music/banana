@@ -1,6 +1,7 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
 import {PLAYLIST_SORTS, SERVICES, SERVICE_NAMES, applyShownOrder, filterByService, groupPlaylists, joinWords, playlistMatch, playlistServices, playlistSource, rowSrLabel, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
 import {SPOTIFY_LIKES_LINES, scLibraryWhy} from '../logic/appleText.js';
+import {wantSpotifyCovers} from '../spotifyCovers.js';
 import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, liveSoundCloudRows, liveSpotifyRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
@@ -56,6 +57,7 @@ const scLoading = () => SIDEBAR.soundcloud.on && SIDEBAR.soundcloud.state === 'l
 const scFailed = () => SIDEBAR.soundcloud.on && SIDEBAR.soundcloud.state === 'failed';
 const spLoading = () => SIDEBAR.spotify.on && SIDEBAR.spotify.state === 'loading' && !SIDEBAR.spotify.rows.length;
 const spFailed = () => SIDEBAR.spotify.on && SIDEBAR.spotify.state === 'failed';
+const spMissing = () => SIDEBAR.spotify.on && SIDEBAR.spotify.state === 'done' && !!SIDEBAR.spotify.missing;
 const lookup = id => Lib.songs.get(id);
 
 export function effectiveServiceFilter() {
@@ -204,6 +206,13 @@ function spFailedCard() {
  const line = (rows.length ? 'Some of your ' + name + ' playlists are missing. ' : '') + why;
  return '<div class="plsync" role="status"><div class="plsynchead">' + serviceIcon('spotify', 'lg muted') + '<span class="plsynctitle">' + esc(name + ' didn\'t sync') + '</span></div><p>' + esc(line) + '</p><div class="plsyncacts"><button class="plsyncbtn primary" data-act="' + (expired ? 'appleSettings' : 'spSidebarRetry') + '" data-fk="pl:sp:retry">' + (expired ? 'Open Settings' : 'Retry') + '</button></div></div>';
 }
+/* Spotify's playlists all came that Banana reads, yet not all of the account's: a quiet line, no Retry, since asking again
+   brings the same. */
+function spMissingCard() {
+ const {missing, rows} = SIDEBAR.spotify, name = SERVICE_NAMES.spotify;
+ const line = missing === 'capped' ? 'Showing the first ' + rows.length + ' of your ' + name + ' playlists.' : 'Some of your ' + name + ' playlists are missing.';
+ return '<div class="plsync" role="status"><p>' + esc(line) + '</p></div>';
+}
 /* Rows that hold the list's shape while a service's playlists load: static, hidden from assistive tech. */
 const appleSkeleton = (n = 4) => '<div class="plskelrows" aria-hidden="true">' + Array.from({length: n}, () => '<div class="plskelrow"><span class="art"></span><span class="ln"><span class="t"></span><span class="s"></span></span></div>').join('') + '</div>';
 
@@ -226,6 +235,7 @@ export function renderPlaylists(opts) {
  const appleFail = appleFailed() && (chosen === 'all' || chosen === 'apple');
  const scFail = scFailed() && (chosen === 'all' || chosen === 'soundcloud');
  const spFail = spFailed() && (chosen === 'all' || chosen === 'spotify');
+ const spMiss = spMissing() && (chosen === 'all' || chosen === 'spotify');
  const failed = failedServices().filter(s => !(s === 'apple' && appleFail));
  let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
@@ -255,7 +265,7 @@ export function renderPlaylists(opts) {
    const collapsed = store.plCollapsed[g.id] === true;
    const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : g.id === 'banana' ? '<span class="plgroup-ic">' + icon('library') + '</span>' : serviceIcon(g.id, 'lg muted');
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
-   const card = g.id === 'apple' && appleFail ? appleFailedCard() : g.id === 'soundcloud' && scFail ? scFailedCard() : g.id === 'spotify' && spFail ? spFailedCard() : fail ? syncFailedCard(g.id) : '';
+   const card = g.id === 'apple' && appleFail ? appleFailedCard() : g.id === 'soundcloud' && scFail ? scFailedCard() : g.id === 'spotify' && spFail ? spFailedCard() : g.id === 'spotify' && spMiss ? spMissingCard() : fail ? syncFailedCard(g.id) : '';
    const wait = (g.id === 'apple' && appleWait) || (g.id === 'soundcloud' && scWait) || (g.id === 'spotify' && spWait);
    const rows = g.playlists.map(p => playlistRow(p, {...rowOpts, showLogo: g.id === 'mixed'})).join('') + (wait ? appleSkeleton(3) : '');
    const hits = hasQuery ? g.playlists.filter(p => marks.has(p.id)).length : g.playlists.length;
@@ -268,6 +278,7 @@ export function renderPlaylists(opts) {
   if (appleFail) html += appleFailedCard();
   if (scFail) html += scFailedCard();
   if (spFail) html += spFailedCard();
+  else if (spMiss) html += spMissingCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
   const folderList = !grouped && !hasQuery && Array.isArray(store.plFolders) ? store.plFolders : [];
   const folderRows = folderList.map(f => ({folder: f, rows: list.filter(p => p.local && p.folderId === f.id)})).filter(x => x.rows.length);
@@ -292,6 +303,7 @@ export function renderPlaylists(opts) {
  }
  drawList(html, appleWait || scWait || spWait, !!(opts && opts.flip));
  markListEdges();
+ wantSpotifyCovers();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
  scheduleSyncRetries();
@@ -306,7 +318,7 @@ export function markListEdges() {
 }
 export function watchListEdges() {
  const el = $('#pllist');
- el.addEventListener('scroll', markListEdges, {passive: true});
+ el.addEventListener('scroll', () => { markListEdges(); wantSpotifyCovers(); }, {passive: true});
  if (typeof ResizeObserver === 'function') new ResizeObserver(markListEdges).observe(el);
 }
 /* Draws the list only when its markup changed, and keeps the list's scroll position and a focused row or button across

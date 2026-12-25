@@ -34,8 +34,11 @@ const INDEX_SCHEMA: u64 = 1;
 const MAX_INDEX_BYTES: usize = 512 * 1024;
 const MAX_LISTED: usize = 100;
 const MAX_REDIRECTS: usize = 3;
-/// Kept beside an installed theme: what the gallery wrote, so a theme changed since then is left alone.
+/// Kept beside an installed theme: what the gallery wrote, so a theme changed since then is left alone. It is written before
+/// the theme and deleted after it, so a theme of the gallery is never without it.
 const MARK_FILE: &str = "gallery.json";
+/// What can be left of an install or a removal that stopped halfway, besides the theme.
+const LEFTOVERS: [&str; 3] = [MARK_FILE, ".gallery.json.part", ".theme.json.part"];
 const MAX_MARK_BYTES: usize = 1024;
 
 /// One theme of the downloaded list.
@@ -149,9 +152,10 @@ fn parse_index(bytes: &[u8]) -> Fetched {
 
 /// What is in the themes folder under one id.
 enum Local {
+    /// No theme, at most [`LEFTOVERS`].
     Nothing,
-    /// As the gallery wrote it.
-    Installed(Box<Theme>),
+    /// As the gallery wrote it. `None` when this Banana refuses the file, which is still the gallery's to change or remove.
+    Installed(Option<Box<Theme>>),
     /// Made or changed by the listener, or not something this can read.
     Own,
 }
@@ -177,6 +181,18 @@ fn small_file(path: &Path, max: usize) -> Option<Vec<u8>> {
     (bytes.len() <= max).then_some(bytes)
 }
 
+fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn only_leftovers(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut inside| {
+        inside.all(|entry| {
+            entry.is_ok_and(|entry| LEFTOVERS.iter().any(|name| entry.file_name() == *name))
+        })
+    })
+}
+
 fn local(themes_dir: &Path, id: &str) -> Local {
     let folder = themes_dir.join(id);
     match fs::symlink_metadata(&folder) {
@@ -185,18 +201,24 @@ fn local(themes_dir: &Path, id: &str) -> Local {
         // A link or a file: not ours to write through.
         _ => return Local::Own,
     }
-    if fs::read_dir(&folder).is_ok_and(|mut inside| inside.next().is_none()) {
+    if only_leftovers(&folder) {
         return Local::Nothing;
     }
-    let written = small_file(&folder.join(MARK_FILE), MAX_MARK_BYTES)
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|mark| mark.get("sha256")?.as_str().map(str::to_owned));
+    let mark = small_file(&folder.join(MARK_FILE), MAX_MARK_BYTES)
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let file = small_file(&folder.join(themes::THEME_FILE), themes::MAX_THEME_BYTES);
-    match (written, file) {
-        (Some(written), Some(file)) if written == sha(&file) => {
-            themes::parse(&file, id).map_or(Local::Own, |theme| Local::Installed(Box::new(theme)))
-        }
-        _ => Local::Own,
+    let (Some(mark), Some(file)) = (mark, file) else {
+        return Local::Own;
+    };
+    // `before` is the theme that an update replaces. It is still there when the update stopped between its two files.
+    let found = sha(&file);
+    let ours = ["sha256", "before"]
+        .iter()
+        .any(|key| mark.get(key).and_then(Value::as_str) == Some(found.as_str()));
+    if ours {
+        Local::Installed(themes::parse(&file, id).ok().map(Box::new))
+    } else {
+        Local::Own
     }
 }
 
@@ -269,19 +291,22 @@ impl Gallery {
         };
         let new = match local(&self.themes_dir, id) {
             Local::Nothing => true,
-            Local::Installed(installed) if is_later_version(&theme.version, &installed.version) => {
-                false
-            }
+            Local::Installed(installed) if is_update(theme, installed.as_deref()) => false,
             _ => return Ok(()),
         };
         if new && self.folders() >= themes::MAX_THEMES {
             return Err(GalleryProblem::Full);
         }
         let folder = self.themes_dir.join(id);
-        let mark = json!({ "sha256": sha(&entry.bytes) }).to_string();
+        let mut mark = json!({ "sha256": sha(&entry.bytes) });
+        if !new {
+            let before = small_file(&folder.join(themes::THEME_FILE), themes::MAX_THEME_BYTES)
+                .ok_or(GalleryProblem::NotWritten)?;
+            mark["before"] = json!(sha(&before));
+        }
         let written = fs::create_dir_all(&folder)
-            .and_then(|()| put(&folder, themes::THEME_FILE, &entry.bytes))
-            .and_then(|()| put(&folder, MARK_FILE, mark.as_bytes()));
+            .and_then(|()| put(&folder, MARK_FILE, mark.to_string().as_bytes()))
+            .and_then(|()| put(&folder, themes::THEME_FILE, &entry.bytes));
         written.map_err(|_| {
             if new {
                 delete(&folder);
@@ -296,7 +321,7 @@ impl Gallery {
         }
         let folder = self.themes_dir.join(id);
         delete(&folder);
-        if folder.join(themes::THEME_FILE).exists() {
+        if !is_gone(&folder.join(themes::THEME_FILE)) {
             return Err(GalleryProblem::NotWritten);
         }
         Ok(())
@@ -322,7 +347,7 @@ impl Gallery {
                 let (state, theme) = match (local(&self.themes_dir, &entry.id), &entry.theme) {
                     (Local::Own, theme) => (GalleryState::Own, theme.as_ref().ok()),
                     (Local::Installed(installed), Ok(theme))
-                        if is_later_version(&theme.version, &installed.version) =>
+                        if is_update(theme, installed.as_deref()) =>
                     {
                         (GalleryState::Update, Some(theme))
                     }
@@ -352,10 +377,14 @@ impl Gallery {
         others.sort();
         for id in others.into_iter().take(themes::MAX_THEMES) {
             if let Local::Installed(theme) = local(&self.themes_dir, &id) {
+                let (preview, name, author) = match theme {
+                    Some(theme) => (themes::preview(&theme), theme.name, theme.author),
+                    None => (None, id.clone(), String::new()),
+                };
                 listed.push(GalleryTheme {
-                    preview: themes::preview(&theme),
-                    name: theme.name,
-                    author: theme.author,
+                    preview,
+                    name,
+                    author,
                     state: GalleryState::Installed,
                     id,
                 });
@@ -369,10 +398,19 @@ impl Gallery {
     }
 }
 
+/// Whether the gallery's `theme` is newer than the installed one, or can take the place of one that Banana refuses.
+fn is_update(theme: &Theme, installed: Option<&Theme>) -> bool {
+    installed.is_none_or(|installed| is_later_version(&theme.version, &installed.version))
+}
+
 /// Deletes the two files the gallery writes, and the folder when nothing else is in it.
 fn delete(folder: &Path) {
-    let _ = fs::remove_file(folder.join(themes::THEME_FILE));
-    let _ = fs::remove_file(folder.join(MARK_FILE));
+    let theme = folder.join(themes::THEME_FILE);
+    let _ = fs::remove_file(&theme);
+    // A theme that would not go keeps its mark, or it would pass for one of the listener's own.
+    if is_gone(&theme) {
+        let _ = fs::remove_file(folder.join(MARK_FILE));
+    }
     let _ = fs::remove_dir(folder);
 }
 

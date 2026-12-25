@@ -7,6 +7,7 @@ import {cleanListSort, persistentListSort} from './logic/listTools.js';
 import {cleanPlaylistFolders} from './logic/playlistEditing.js';
 import {cleanPlaylistGenres} from './logic/playlistGenres.js';
 import {PLAYLIST_SORTS, SERVICES} from './logic/playlists.js';
+import {RECENT_SONGS, readRecentSongs, recentEntry} from './logic/recentSongs.js';
 import {field, hashHue} from './logic/util.js';
 import {SAVED} from './saved.js';
 import {RESIZE} from './shellResize.js';
@@ -39,6 +40,11 @@ export const totalMs = ids => songsOf(ids).reduce((a, s) => a + (s.durationMs ||
 /* A song only an add-on can play. Its id means something to that add-on alone, so Banana keeps no likes or playlist
    entries for it. */
 export const addonSong = s => !!(s && s.identity && typeof s.identity === 'object' && s.identity.addon);
+/* A song a service plays (Apple Music, SoundCloud, an add-on such as Spotify), not one on this PC. */
+export const serviceSong = s => !!(s && (s.sc || s.apple || s.service || addonSong(s)));
+/* One song however the page came to hold it: a SoundCloud song by its link, any other by its identity. Recently played
+   keeps each song once with this. */
+export const sameSongKey = s => s.sc ? 'sc:' + (scTrackLink(s) || s.id) : s.identity ? identKey(s.identity) : 'id:' + s.id;
 export function songFromMeta(tr) {
  tr = tr || {};
  const k = identKey(tr.identity);
@@ -194,25 +200,85 @@ export function trimAppleLikes(list = store.appleLikes) {
   delete list[key];
  }
 }
-export function ensureAppleLikeSongs() {
- for (const cat of Object.keys(store.appleLikes)) {
-  const rec = store.appleLikes[cat];
-  const k = identKey({catalog: cat});
-  if (Lib.byIdent.has(k)) continue;
-  const id = 'appleLike:' + cat;
-  if (!Lib.songs.has(id)) {
-   const s = {id, title: rec.title, artistName: rec.artist || '', albumName: rec.album || '', durationMs: rec.durationMs || 0, identity: {catalog: cat}, transient: true, apple: true};
-   Lib.songs.set(id, s);
-  }
-  Lib.byIdent.set(k, id);
+/* An Apple Music or SoundCloud song Banana keeps on this PC by its catalog id or link (a like, or a recent play), as the
+   page holds it. Returns its page id. */
+function keptAppleSong(cat, rec) {
+ const k = identKey({catalog: cat});
+ if (Lib.byIdent.has(k)) return Lib.byIdent.get(k);
+ const id = 'appleLike:' + cat;
+ if (!Lib.songs.has(id)) {
+  const s = {id, title: rec.title, artistName: rec.artist || '', albumName: rec.album || '', durationMs: rec.durationMs || 0, identity: {catalog: cat}, transient: true, apple: true};
+  Lib.songs.set(id, s);
  }
+ Lib.byIdent.set(k, id);
+ return id;
 }
 const scLikeId = link => 'scLike:' + link;
+function keptScSong(link, rec) {
+ const id = scLikeId(link);
+ if (!Lib.songs.has(id)) Lib.songs.set(id, {id, title: rec.title, artistName: rec.artist, albumName: '', durationMs: rec.durationMs, identity: {soundCloud: link}, transient: true, sc: {link, sound: null}});
+ return id;
+}
+export function ensureAppleLikeSongs() {
+ for (const cat of Object.keys(store.appleLikes)) keptAppleSong(cat, store.appleLikes[cat]);
+}
 export function ensureScLikeSongs() {
- for (const [link, rec] of Object.entries(store.scLikes)) {
-  const id = scLikeId(link);
-  if (!Lib.songs.has(id)) Lib.songs.set(id, {id, title: rec.title, artistName: rec.artist, albumName: '', durationMs: rec.durationMs, identity: {soundCloud: link}, transient: true, sc: {link, sound: null}});
+ for (const [link, rec] of Object.entries(store.scLikes)) keptScSong(link, rec);
+}
+/* The saved recently played list as page ids, newest first. A Spotify song gets an id for this run, as when it plays. It is
+   marked as played on an earlier day until it plays again, because Home's More from shelves follow only the songs played
+   since Banana started (views/spotifyHome.js). */
+function restoreRecent(list) {
+ if (!list) return null;
+ return list.map(e => {
+  if (typeof e === 'string') return e;
+  if (e.apple) return keptAppleSong(e.apple, e);
+  if (e.soundcloud) return keptScSong(e.soundcloud, e);
+  const id = songFromMeta({identity: {addon: {source: 'spotify', id: e.spotify}}, title: e.title, artist: e.artist, album: e.album, durationMs: e.durationMs});
+  Lib.songs.get(id).playedBefore = true;
+  return id;
+ });
+}
+/* A recently played id saved as a local song: `keep` takes it, and it is a song on this PC. A page id made for a service
+   song whose song is gone (appleLike:, scLike:, sc.) is not one, even though no run made it up. */
+const localRecent = (id, keep) => keep(id) && (song(id) ? !serviceSong(song(id)) : LOCAL_ID.test(id));
+/* Recently played as it is saved: a local song by its id, a service song as recentEntry keeps it. */
+function recentDocument(keep) {
+ const out = [];
+ for (const id of store.recent) {
+  const s = song(id);
+  if (serviceSong(s)) {
+   // Until the listener said Yes, a service song shows for this run only.
+   const e = store.settings.keepRecent === true ? recentEntry({...s, artist: artistName(s), album: albumTitle(s)}, scTrackLink(s)) : null;
+   if (e) out.push(e);
+  } else if (localRecent(id, keep)) out.push(id);
  }
+ return out;
+}
+/* Songs of a service that stopped (a sign-out, Turn off, Uninstall) leave recently played. `gone` is asked of each song.
+   They are saved out too while recently played from every source is on. True when there were any. */
+let forgottenSinceClear = null;
+export function forgetRecentSongs(gone) {
+ if (forgottenSinceClear) forgottenSinceClear.push(gone);
+ const kept = store.recent.filter(id => !gone(song(id)));
+ const changed = kept.length !== store.recent.length;
+ store.recent = kept;
+ if (changed && RECENT_SONGS.on) save();
+ return changed;
+}
+/* Settings, Playback: Clear. Empties Jump back in, songs from every source. Returns the undo, which puts the cleared songs
+   back after anything played since, leaving out songs that are gone since and those of a service that stopped since. */
+export function clearRecent() {
+ const was = store.recent, stopped = [];
+ forgottenSinceClear = stopped;
+ store.recent = [];
+ save();
+ return () => {
+  const back = was.filter(id => !store.recent.includes(id) && song(id) && !stopped.some(gone => gone(song(id))));
+  store.recent = store.recent.concat(back);
+  save();
+  if (forgottenSinceClear === stopped) forgottenSinceClear = null;
+ };
 }
 /* A like made before the host knew the song's length is kept with 0. The first length known for its link corrects it. */
 export function learnScLength(link, ms) {
@@ -256,6 +322,14 @@ export const DEFAULT_SETTINGS = {
 };
 // Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.
 export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];
+/* Songs from Apple Music, SoundCloud and Spotify are kept in recently played from the start only for someone whose first
+   version of Banana this is: the host found nothing of an earlier run in the data folder, and there is no saved document.
+   Anyone else is asked once on Home (views/home.js) and in Settings, and nothing of those services is saved until a Yes.
+   When that can't be told for sure, it counts as an earlier version. */
+const firstRun = () => !!SAVED && SAVED.earlier === false && SAVED.state === 'fresh';
+let recentDefaulted = false;
+/* The first save of a first start holds that choice, so the next start does not ask (host.js). */
+export const recentChoiceUnsaved = () => recentDefaulted;
 export const store = (() => {
  let s = null;
  if (SAVED) s = SAVED.data;
@@ -267,6 +341,12 @@ export const store = (() => {
  const counts = v => keepKeys(v, id => !madeUpId(id));
  const settings = {...DEFAULT_SETTINGS, ...(s.settings || {})};
  settings.zoom = cleanZoom(settings.zoom);
+ // Remember songs from Apple Music, SoundCloud and Spotify (Settings, Playback): true or false once answered. Anything else
+ // is not answered yet: a first start says Yes for the listener, any other start asks.
+ if (RECENT_SONGS.on && typeof settings.keepRecent !== 'boolean') {
+  delete settings.keepRecent;
+  if (firstRun()) { settings.keepRecent = true; recentDefaulted = true; }
+ }
  if (!PLAY_FROM.includes(settings.playFrom)) settings.playFrom = DEFAULT_SETTINGS.playFrom;
  const savedWidth = (v, lim) => typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(lim.max, Math.max(lim.min, v))) : null;
  return {
@@ -277,7 +357,7 @@ export const store = (() => {
   scLikes: readScLikes(s.scLikes),
   follows: new Set(Array.isArray(s.follows) ? s.follows : []),
   blocked: readBlocks(s.blocked),
-  recent: Array.isArray(s.recent) ? ids(s.recent) : seed.recent.slice(),
+  recent: (RECENT_SONGS.on && restoreRecent(readRecentSongs(s.recentSongs, id => typeof id === 'string' && !madeUpId(id)))) || (Array.isArray(s.recent) ? ids(s.recent) : seed.recent.slice()),
   plays: s.plays && typeof s.plays === 'object' ? s.plays : {...seed.plays},
   songPlays: s.songPlays && typeof s.songPlays === 'object' ? counts(s.songPlays) : {},
   plPlayed: s.plPlayed && typeof s.plPlayed === 'object' ? s.plPlayed : {...seed.plPlayed},
@@ -294,6 +374,9 @@ export const store = (() => {
   coverInSidebar: s.coverInSidebar === true,
   npLyrics: s.npLyrics === true,
   likedAppleList: s.likedAppleList === 'library' ? 'library' : 'favorites',
+  // Apple Music was connected here once. A sign-in that ended or expired leaves it on, so Home keeps Apple Music's own section.
+  // An older Banana did not save it: songs liked from Apple Music say the same.
+  appleUsed: s.appleUsed === true || Object.keys(readAppleLikes(s.appleLikes)).length > 0 || s.likedAppleList === 'library',
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -314,12 +397,14 @@ export function listenerDocument(keep) {
  return {
   settings: store.settings, library: [...store.library].filter(keep), likes: [...store.likes].filter(keep),
   appleLikes: store.appleLikes, scLikes: store.scLikes, follows: [...store.follows], blocked: store.blocked,
-  recent: store.recent.filter(keep).slice(0, 50), plays: store.plays, songPlays: keepKeys(store.songPlays, keep),
+  // `recent` keeps the local songs only, as before; `recentSongs` keeps the same list with the service songs in it.
+  recent: store.recent.filter(id => localRecent(id, keep)).slice(0, 50), ...(RECENT_SONGS.on ? {recentSongs: recentDocument(keep)} : {}),
+  plays: store.plays, songPlays: keepKeys(store.songPlays, keep),
   plPlayed: keepKeys(store.plPlayed, keep),
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, appleUsed: store.appleUsed, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {

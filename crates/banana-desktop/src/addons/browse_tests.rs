@@ -108,6 +108,7 @@ fn artist(query_id: u32, target: &str) -> AddonRequest {
         query_id,
         source: "spotify".into(),
         target: target.into(),
+        shelf: false,
     }
 }
 
@@ -116,6 +117,7 @@ fn collection(query_id: u32, target: &str) -> AddonRequest {
         query_id,
         source: "spotify".into(),
         target: target.into(),
+        cover_only: false,
     }
 }
 
@@ -296,6 +298,7 @@ fn a_soundcloud_page_message_has_no_new_fields() {
         query_id: 1,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     let out = harness.until(|out| out.iter().any(is_page));
     let sent = serde_json::to_value(&out[0]).unwrap();
