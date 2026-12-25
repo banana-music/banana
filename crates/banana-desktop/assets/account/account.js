@@ -369,6 +369,9 @@
         if (!fr.view) buildView();
         if (h.head.nextSibling !== fr.view) h.head.after(fr.view);
         if (h.title && h.title.textContent !== "Friends") h.title.textContent = "Friends";
+        // The drawer shows Friends, not Up next: its button isn't lit meanwhile.
+        const upNext = fr.where === "fs" && document.querySelector("#fsQueueBtn");
+        if (upNext && upNext.getAttribute("aria-pressed") !== "false") upNext.setAttribute("aria-pressed", "false");
     }
 
     function unplace() {
@@ -378,6 +381,8 @@
             if (t && t.textContent === "Friends") t.textContent = t.id === "fsqh" ? "Up next" : (document.querySelector("#np.lyrics-on") ? "Lyrics" : "Now playing");
         }
         fr.view?.remove();
+        const upNext = document.querySelector("#fsQueueBtn"), drawer = document.querySelector("#fsQueue");
+        if (upNext && drawer) upNext.setAttribute("aria-pressed", String(!drawer.hidden));
     }
 
     async function openFriends() {
@@ -674,6 +679,8 @@
             status = next;
             // Only test builds send it.
             if (Array.isArray(next.testHeard)) document.documentElement.dataset.accountHeard = next.testHeard.join(",");
+            if (typeof next.testNow === "boolean") document.documentElement.dataset.accountNow = String(next.testNow);
+            if (typeof next.testOpened === "string") document.documentElement.dataset.accountOpened = next.testOpened;
             drawGroup();
             drawFriends();
             if (Array.isArray(next.likesIn)) applyIncoming(next.likesIn);
