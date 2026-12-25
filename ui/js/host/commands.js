@@ -17,6 +17,7 @@ import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
+import {lookUpFirst} from '../keptSongs.js';
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
 /* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
@@ -281,6 +282,8 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
+  // A song kept from an earlier run, pressed on its own, plays once its service gave it again.
+  if (live && !(ctx && ctx.ids) && lookUpFirst(id, found => A.playSong(found))) return;
   // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
   if (ctx && ctx.ids && !ctx.solo) {
    const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);

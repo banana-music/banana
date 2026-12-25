@@ -139,6 +139,10 @@ function settle(entry, state, error = null) {
  retire(entry);
  entry.state = state; entry.error = error;
  repaintSearch();
+ // A search for a song kept from an earlier run hears how it ended (findAppleSong).
+ const then = entry.then;
+ entry.then = null;
+ if (then) then(state === 'done' ? entry.ids : null);
 }
 function remember(entry) {
  AP.cache.delete(entry.key);
@@ -167,6 +171,20 @@ export function appleSearch(term) {
  entry.id = id; entry.state = 'searching'; entry.error = null;
  AP.pending.set(id, entry);
  entry.timer = setTimeout(() => { if (AP.pending.get(id) === entry) settle(entry, 'failed', 'timeout'); }, SEARCH_TIMEOUT_MS);
+}
+
+/* One Apple search for the title and artist of song `s`, kept in recently played from an earlier run (keptSongs.js): Apple
+   search results are what lets the host play an Apple song. `done` gets the ids found, or null when the search failed.
+   False when nothing was asked. */
+export function findAppleSong(s, done) {
+ if (!live || !appleConnected() || !s) return false;
+ const q = clipQuery(searchTerm([s.title, s.artistName].filter(Boolean).join(' ')));
+ if (!q) return false;
+ appleSearch(q);
+ const entry = AP.cache.get(q);
+ if (!entry || entry.state !== 'searching') return false;
+ entry.then = done;
+ return true;
 }
 
 /* Called when the search page is drawn. A query with no entry (never asked while the account was connected, or pushed out of
