@@ -96,7 +96,7 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
           # Listen together is off in normal builds; this keeps its desktop part compiling and tested.
           cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
