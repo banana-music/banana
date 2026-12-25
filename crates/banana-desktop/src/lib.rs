@@ -16,6 +16,7 @@ pub mod addons;
 #[cfg(windows)]
 pub mod app_icon;
 pub mod art;
+pub mod artist_look;
 pub mod bridge;
 pub mod config;
 pub mod core_thread;
