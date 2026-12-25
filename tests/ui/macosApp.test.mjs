@@ -191,7 +191,9 @@ if (process.platform === 'darwin' && process.arch === 'arm64') {
 
     // Now over an old app, with relative paths, and with legal files that only their owner can read.
     fs.writeFileSync(path.join(app, 'Contents/Resources/old.txt'), '');
-    const second = pack(['--binary', 'program', '--out', path.basename(out)], fake(dir, 'cp', 'umask 077; exec /bin/cp "$@"'), dir);
+    const strict = fake(dir, 'cp', 'umask 077; exec /bin/cp "$@"');
+    const spacing = fake(dir, 'lipo', 'names=$(/usr/bin/lipo "$@") && printf "%s \\n" "$names"', strict.PATH);
+    const second = pack(['--binary', 'program', '--out', path.basename(out)], spacing, dir);
     assert.equal(second.status, 0, second.stderr);
     assert.deepEqual(contents(out), files);
 

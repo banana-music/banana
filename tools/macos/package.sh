@@ -101,6 +101,8 @@ fi
 
 [ -f "$binary" ] || fail "There is no program at $binary."
 archs=$(lipo -archs "$binary" 2>/dev/null) || fail "$binary is not a macOS program, or this account can't read it."
+# LLVM's lipo puts a space after the last name.
+archs=${archs% }
 [ "$archs" = arm64 ] || fail "Banana.app is only for Macs with Apple silicon, so its program has to be arm64 and nothing else. $binary is $archs."
 otool -hv "$binary" | grep -q ' EXECUTE ' || fail "$binary is not a finished program. It looks like a library or an object file."
 # For a program made for macOS 10.13 or older, vtool writes "version" instead of "minos".
