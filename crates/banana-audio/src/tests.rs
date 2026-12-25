@@ -1125,10 +1125,17 @@ fn a_file_with_no_tags_is_measured_and_brought_to_the_reference_level() {
     let files = Fixtures::new();
     // A 997 Hz tone at -30 dBFS on both channels measures -30 LUFS and is raised to -18.
     let amplitude = 10.0_f64.powf(-30.0 / 20.0);
-    let path = files.write("quiet.wav", &wav(RATE, 4 * RATE, tone(997.0, amplitude)));
-    // The song starts at its own level and eases up to the measured one over a second or two.
-    let (out, harness) = play(&path, Some(normalization(Normalization::Track)), 3_200);
-    wait(|| harness.engine.loudness().source == LoudnessSource::Measured);
+    let path = files.write("quiet.wav", &wav(RATE, 12 * RATE, tone(997.0, amplitude)));
+    // The measurement takes real time and the song here does not, so it plays no faster than a real one until that is in.
+    let (_, mut harness) = play(&path, Some(normalization(Normalization::Track)), 100);
+    while harness.engine.loudness().source != LoudnessSource::Measured {
+        assert!(harness.elapsed_ms < 8_000, "never measured");
+        thread::sleep(Duration::from_millis(10));
+        harness.advance(10);
+    }
+    // The song started at its own level and eases up to the measured one over a second or two.
+    harness.advance(3_000);
+    let out = harness.clock.capture.lock().unwrap().0.clone();
     let expected = amplitude as f32 * 10.0_f32.powf(12.0 / 20.0);
     let tail = &out[out.len() - 2_000..];
     assert!(
