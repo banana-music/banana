@@ -151,7 +151,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.match(discordSw(), /aria-checked="true"/);
 });
 
-test('Integrations holds Discord and its choices, which the host owns, and a Last.fm row that does nothing', () => {
+test('Integrations holds Discord and its choices, which the host owns, and the Last.fm add-on\'s row', () => {
  const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
@@ -222,10 +222,22 @@ test('Integrations holds Discord and its choices, which the host owns, and a Las
  }
  env.take();
  press('discordCover');
- press('lastfm');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
- assert.match(controls('lastfm')[0], /aria-checked="false"[^>]* disabled data-locked="true"/);
- assert.match(page(), /Last\.fm[\s\S]*Not available yet/);
+ // Last.fm keeps Discord's row shape; without its add-on it says what it sends.
+ assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends your [^<]*Spotify songs, and the one playing now\./);
+ assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
+});
+
+test('every setting the host owns survives the page\'s check of the settings message', async () => {
+ const { HOST_KEYS } = await import('../../ui/js/state.js');
+ const { cleanSettings } = await import('../../ui/js/logic/settingsModel.js');
+ const base = { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false };
+ for (const value of [true, false]) {
+  const sent = { ...base, ...Object.fromEntries(HOST_KEYS.map(key => [key, value])) };
+  const kept = cleanSettings(sent);
+  // A switch whose key is dropped here always draws as off, whatever the host says.
+  for (const key of HOST_KEYS) assert.equal(kept[key], value, key);
+ }
 });
 
 test('Line order opens Banana\'s own menu from its button, checks the current choice and sends the same card value', () => {

@@ -1318,8 +1318,10 @@ impl Router {
                 }
                 return Vec::new();
             }
-            Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
-                self.addons.requests.push(AddonRequest::OpenSignIn { id });
+            Inbound::OpenAddonSignIn { id, auto } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::OpenSignIn { id, auto });
                 return Vec::new();
             }
             Inbound::CheckAddonUpdates if self.addons.enabled => {

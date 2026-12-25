@@ -44,7 +44,7 @@ For a release to be noticed, two things must agree. `version` in `[workspace.pac
 
 ## The program's name
 
-Cargo builds `target\release\banana.exe`, and the installer puts it in as `BananaMusic.exe`. Discord's public list of the games it detects has a game called Banana as `banana/banana.exe`, a folder and a file name, and Discord compares that with the end of a program's path. Installed as `Banana\banana.exe`, as 0.1.0 was, Banana showed up as that game whenever its own status was empty. A development build in `target\release` doesn't match, but `banana.exe` copied into a folder named Banana does.
+Cargo builds `target\release\banana.exe` with the features `accounts` and `listen-together`, and `package.ps1` refuses a program that lacks either one. The installer puts it in as `BananaMusic.exe`. Discord's public list of the games it detects has a game called Banana as `banana/banana.exe`, a folder and a file name, and Discord compares that with the end of a program's path. Installed as `Banana\banana.exe`, as 0.1.0 was, Banana showed up as that game whenever its own status was empty. A development build in `target\release` doesn't match, but `banana.exe` copied into a folder named Banana does.
 
 Setup over 0.1.0 closes the running copy, removes `banana.exe` and makes its shortcuts again. Whatever else opened `banana.exe` in the same folder now opens the new file: the **Open Banana when Windows starts** entry, a taskbar or Start pin, and shortcuts on the desktop or in the Start menu. The Windows Volume mixer saves volume and output device per program path, so Banana's go back to the defaults there once.
 
@@ -86,7 +86,7 @@ The script signs in a fixed order. The helper gets its name and icon first, then
 The README tells people to compare the download with `SHA256SUMS.txt`, and `package.ps1` doesn't make that file. Write it from the installer you are about to publish, then add both to the release:
 
 ```
-$setup = Get-Item target\installer\Banana-Setup-0.1.0.exe
+$setup = Get-Item target\installer\Banana-Setup-0.2.0.exe
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content "$($setup.DirectoryName)\SHA256SUMS.txt" "$hash  $($setup.Name)`n" -Encoding ascii -NoNewline
 ```

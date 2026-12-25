@@ -428,7 +428,9 @@ test('songs that left the queue are dropped after a while, not the queued, shown
     for (let n = 1000; n <= last; n++) snapshot(entry(n, link(n)), [], [entry(5000, link(5000))]);
     const held = id => Lib.songs.has('sc.' + id);
     assert.ok(held(last) && held(5000), 'queued');
-    assert.ok(held(1001) && held(1002), 'in recents and on the page');
+    assert.ok(held(1002), 'on the page');
+    // Recently played (on since 0.2.0) adds each SoundCloud song as it plays, so the list is no longer just sc.1001.
+    assert.ok(store.recent.length > 0 && store.recent.every(id => !id.startsWith('sc.') || Lib.songs.has(id)), 'every recent one stays');
     assert.ok(!held(1000) && !held(1003), 'the oldest are gone');
     assert.ok(held(last - 1) && held(last - 50), 'the last ones stay');
     // Undo or Previous sends a dropped entry again.

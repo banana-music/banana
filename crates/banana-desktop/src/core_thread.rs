@@ -9,8 +9,8 @@ use banana_core::{
 };
 use banana_host::{
     AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
-    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, StartupRegistration,
-    UpdateOutcome, resolve_link, resolve_playlist,
+    ListenId, Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources,
+    StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -1317,6 +1317,8 @@ fn run(
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
+    // The song tracker for listening add-ons, asked for once the add-ons run; nothing is collected before.
+    let mut addon_listen: Option<ListenId> = None;
     // Soloist and the choice between it and the Spotify add-on. Soloist is stopped when this thread ends.
     let mut spotify_route: Option<Box<SpotifyRoute>> = None;
     // A Soloist file dialog is open.
@@ -1777,8 +1779,20 @@ fn run(
                 .as_millis()
                 .try_into()
                 .unwrap_or(u64::MAX);
+            if addons.is_some() && addon_listen.is_none() {
+                let id = router.listen_to_songs(Sources::AddOns);
+                // A listening add-on also shows the song playing now, as other scrobblers do. Its own switch stops both.
+                router.set_listen_now_playing(id, true);
+                addon_listen = Some(id);
+            }
             let mut messages = router.tick(now_ms);
+            let heard = addon_listen
+                .map(|id| router.take_listen_events(id))
+                .unwrap_or_default();
             if let Some(supervisor) = addons.as_mut() {
+                for event in &heard {
+                    supervisor.listen(event);
+                }
                 messages.extend(supervisor.tick(now));
                 // A window sign-in that timed out closes its window.
                 if !sync_soundcloud_sign_in(supervisor, &mut sink) {

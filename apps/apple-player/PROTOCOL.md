@@ -150,7 +150,7 @@ The helper sends a write once and never repeats it. It answers with an `apiResul
 
 Ordering: `setQueue`, `play`, `pause`, `next`, `previous`, `seek` and `volume` run one at a time in the order they arrive. Each waits for the
 one before it to finish, so `seek` then `play` does not overlap and a `pause` sent during a slow `seek` takes effect after it. A command that
-has not answered 15 seconds after it started is given up on and the next one starts. The order is guaranteed between commands that complete
+has not answered 15 seconds after it started is given up on and the next one starts, a `seek` after 3 seconds. The order is guaranteed between commands that complete
 or fail. A command given up on may still finish in the background, because the player library cannot cancel a call, so its effect can land
 after the next command has started. At most 32 of these commands wait at once: the 33rd is answered at once with `error{code:"busy"}` and its
 `replyTo`, and is not run. `authorize`, `signOut`, `apiRequest`, `browseRequest`, `songLyrics`, `stationTracks`, the writes, `getState`, `configure` and `retryCdm` are not queued behind them.
@@ -165,7 +165,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
-| `time` | `{s, durationS?}`, at most 4 per second |
+| `time` | `{s, durationS?}`, at most 4 per second. `s` is to the millisecond, from the element that plays the song, while it is within a second of MusicKit's whole seconds |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |

@@ -32,14 +32,14 @@ Banana brings your own music files, Apple Music and SoundCloud links into one fa
 
 ## Get Banana
 
-Download `Banana-Setup-0.1.0.exe` from the [latest release](https://github.com/banana-music/banana/releases/latest) and open it. Banana runs on 64-bit Windows 10 (version 1809 or later) and Windows 11. It installs for your account only and doesn't need administrator rights.
+Download `Banana-Setup-0.2.0.exe` from the [latest release](https://github.com/banana-music/banana/releases/latest) and open it. Banana runs on 64-bit Windows 10 (version 1809 or later) and Windows 11. It installs for your account only and doesn't need administrator rights.
 
 **Windows will probably warn you.** Banana has no paid signing certificate, so Windows may say "Windows protected your PC" and call the publisher unknown. If you downloaded the file from this repository's release page, choose **More info**, then **Run anyway**. Smart App Control in Windows 11 can block Banana without offering that choice. Please don't turn off your protection for Banana.
 
 To check the file, run this in PowerShell and compare the result with `SHA256SUMS.txt` in the release. Capital and small letters make no difference:
 
 ```powershell
-Get-FileHash .\Banana-Setup-0.1.0.exe
+Get-FileHash .\Banana-Setup-0.2.0.exe
 ```
 
 By installing or using Banana, you agree to the [Terms of Service](TERMS.md). The [Privacy Policy](PRIVACY.md) says what Banana stores and which services it contacts.
@@ -81,4 +81,4 @@ npm test
 
 See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the released version and the main branch at their dates.
 
-See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes).
+See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes). Announced on December 25, 2026: a new rule for optional features.

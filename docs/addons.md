@@ -29,8 +29,9 @@ Banana has a built-in list of the add-ons it can install:
 |---|---|---|
 | `soundcloud-web` | `banana-music/banana-soundcloud` | `soundcloud` |
 | `spotify-librespot` | `banana-music/banana-spotify` | `spotify` |
+| `lastfm` | `banana-music/banana-lastfm` | `lastfm` |
 
-The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts. The only other network use is the update check described below. One install runs at a time, on its own thread:
+The page names an add-on by id only. No repository or address comes from the page. An install or update runs only when the user clicks Install or Update on the Spotify or SoundCloud row of Settings > Accounts, or the Last.fm row of Settings > Integrations. The only other network use is the update check described below. One install runs at a time, on its own thread:
 
 1. Banana asks `github.com/<repo>/releases/latest` where the newest release is, and takes the tag from the redirect. It does not use GitHub's API, which answers only 60 anonymous requests an hour from one IP address. It says nothing about itself beyond the user agent `Banana`. A repository without a release shows `notPublished`, which is a normal state.
 2. It downloads the file list `banana-addon.json` and its signature, and checks the signature with the key built into Banana before it reads the list.
@@ -49,7 +50,7 @@ An official id in Banana's list does not prove that a folder is the official add
 
 Every time the add-on starts, before its process exists, Banana reads every file in its folder again. It counts as installed from a signed release (`Addons::is_verified`) only if that folder held exactly those files, none changed, missing or added, and the pinned hash is the recorded executable's. A library put beside the program is enough to fail, because Windows would load it with the program. So are a file the add-on or anything else wrote into its folder later (the sandbox only lets the add-on read it), a folder copied in by hand, and an add-on installed before Banana kept this record. Such an add-on still starts as long as its executable matches the pin. Files changed while it is running are checked at the next start.
 
-**Reinstall** is how an existing install gets the record; the row offers it for a working official add-on that has none. When the folder holds exactly the newest release's files, and no others, Banana records it without downloading them again and restarts the add-on. Otherwise it replaces the folder with a fresh download. A version on disk later than the newest release is left alone and gets no record. A copied official id keeps that service's row in Settings, because it takes the add-on's place, and the row says **Not from Banana** in every state, before it is turned on too. The one exception is an add-on Banana did install that can no longer be loaded, such as after a virus scanner took its program: it keeps the plain name, because it cannot start until its files are back, and they are checked again then. Anything reserved for the official add-on, such as being handed a sign-in session or having Banana open its Spotify sign-in address on its own, must ask `is_verified`, not the id.
+**Reinstall** is how an existing install gets the record; the row offers it for a working official add-on that has none. When the folder holds exactly the newest release's files, and no others, Banana records it without downloading them again and restarts the add-on. Otherwise it replaces the folder with a fresh download. A version on disk later than the newest release is left alone and gets no record. A copied official id keeps that service's row in Settings, because it takes the add-on's place, and the row says **Not from Banana** in every state, before it is turned on too. The one exception is an add-on Banana did install that can no longer be loaded, such as after a virus scanner took its program: it keeps the plain name, because it cannot start until its files are back, and they are checked again then. Anything reserved for the official add-on, such as being handed a sign-in session or having Banana open its Spotify or Last.fm sign-in address on its own, must ask `is_verified`, not the id.
 
 When there was nothing to do, the add-on gets the notice `upToDate`. A failed install leaves what was there before and puts the reason on the add-on. A request that gets no answer is `unreachable`, status 429 is `rateLimited`, status 403 is `refused`, and a download that breaks off is `downloadFailed`. Each request that gets no answer, or a status of 400 or more, adds one `github_request_failed` line to `webview.log` with `net=dns|connect|tls|timeout|proxy|other` or `status=<number>`, and `via=proxy` when a proxy is set.
 
@@ -99,7 +100,7 @@ Deleting the folder by hand does the same the next time Banana reads the add-on 
 | `homepage` | Optional `https://` link, at most 200 characters. |
 | `provider.source` | The source it serves, such as `soundcloud` or `spotify`: a lowercase letter, then 1 to 23 lowercase letters or digits. |
 | `provider.executable` | A path inside the add-on folder ending in `.exe`, at most 200 characters, with no `..`, drive or stream name. After links are followed it must still be a file inside the folder, at most 64 MiB. |
-| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `browseTracks`, `play`, `account`, `library`, `catalogSearch` and `related`. `related` names songs similar to one track (see `providerRelated` below); a Banana that does not know the word refuses the manifest, and its update check never offers such an add-on. `library` needs `account`: Banana then shows the signed-in account's own lists (see [The account's library](#the-accounts-library-library)). `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). `browseTracks` needs `browse` and lists artist, album or playlist tracks in pages. Banana uses all but `resolve` today. |
+| `provider.capabilities` | One or more of `search`, `resolve`, `browse`, `browseTracks`, `play`, `account`, `library`, `catalogSearch`, `related` and `listen`. `listen` needs `account` (see [Listening](#listening-listen)). `related` names songs similar to one track (see `providerRelated` below); a Banana that does not know the word refuses the manifest, and its update check never offers such an add-on. `library` needs `account`: Banana then shows the signed-in account's own lists (see [The account's library](#the-accounts-library-library)). `catalogSearch` needs `search`: Banana then also asks for the artists and albums of a search (see below). `browseTracks` needs `browse` and lists artist, album or playlist tracks in pages. Banana uses all but `resolve` today. |
 
 Banana cleans every text field before the page sees it, and the page draws it as plain text.
 
@@ -153,6 +154,9 @@ Banana to the add-on:
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
 | `volume` | `id`, `percent` (0 to 100) | none |
+| `listenStart` | `id`, `title`, `artist`, optional `album` and `durationMs`, `positionMs`, `startedAt` (seconds since 1970), `nowPlaying` | none |
+| `listenPause`, `listenResume`, `listenEnd` | `id`, `positionMs` | none |
+| `listenSeek` | `id`, `fromMs`, `positionMs` | none |
 | `shutdown` | none | none; exit |
 
 The `resolve` request is reserved for later add-ons.
@@ -169,6 +173,7 @@ The add-on to Banana:
 | `artist` | `id`, `artist`, `tracks` (at most 50), `collections` (at most 50, see below) |
 | `collection` | `id`, `collection`, `tracks` (at most 50) |
 | `account` | `id`, `signedIn`; optional `display` (the account's name), `needs: "premium"`, `authUrl` and `userCode`, or `signInWindow: true` |
+| `signedOut` | none. Only with `listen`: the service no longer takes the sign-in, so the row says to connect again |
 | `playback` | `id`, `state`: `playing`, `paused`, `ended` or `failed`; `positionMs`; optional `durationMs`; optional `reason` with `failed`, only when `playbackReason` is in `BANANA_ADDON_FEATURES` |
 | `error` | `id`, `code`: `offline`, `rateLimited`, `notFound`, `unsupported`, `failed`, or `signedOut` (only in answer to `library`, or to `collection` and `artistTracks` for a playlist that `library` listed); optional `retryAfterMs` |
 
@@ -276,7 +281,7 @@ A sign-in starts the service's own browser or device step, so the add-on never s
 
 1. The user clicks Connect and Banana sends `signIn`.
 2. The add-on answers at once, without waiting for the user, with `signedIn: false` and `authUrl`, plus `userCode` if the service shows one.
-3. Settings shows where to finish. For a sign-in that gives neither an address nor a code, the row says "Finish in the SoundCloud window." (or the service's name; an account with `window: true`, which waits in a window of Banana's own, reads the same) and shows no address or code; it offers only Cancel. Otherwise the row says "Finish in your browser." and shows the address and the code, with Open link. For the signed release of the official Spotify add-on (`spotify-librespot`, `Addons::is_verified`), Banana also opens the waiting address in the system browser on its own when the sign-in starts, if it is an HTTPS Spotify address. Other add-ons, and a `spotify-librespot` folder copied in by hand or changed after the install, open the browser only when the user clicks Open link. Banana 0.1.0 opened Spotify's address in a WebView2 window of its own instead, where Spotify's login could fail with "Something went wrong."; 0.1.1 dropped that window. At start Banana still deletes a leftover profile folder of that window, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin`.
+3. Settings shows where to finish. For a sign-in that gives neither an address nor a code, the row says "Finish in the SoundCloud window." (or the service's name; an account with `window: true`, which waits in a window of Banana's own, reads the same) and shows no address or code; it offers only Cancel. Otherwise the row says "Finish in your browser." and shows the address and the code, with Open link. For the signed release of the official Spotify add-on (`spotify-librespot`, `Addons::is_verified`), Banana also opens the waiting address in the system browser on its own when the sign-in starts, if it is an HTTPS Spotify address. Other add-ons, and a `spotify-librespot` folder copied in by hand or changed after the install, open the browser only when the user clicks Open link. The Last.fm row of Settings > Integrations has no Connect button: after the switch is pressed it opens the waiting address once on its own, with `openAddonSignIn { id, auto: true }`. Banana opens it only for the signed release of the official Last.fm add-on (`lastfm`, `Addons::is_verified`), and only when the address is `https://www.last.fm/api/auth` by host and path. A copied or changed `lastfm` folder, and any other address, wait for Open link. Banana 0.1.0 opened Spotify's address in a WebView2 window of its own instead, where Spotify's login could fail with "Something went wrong."; 0.1.1 dropped that window. At start Banana still deletes a leftover profile folder of that window, `%LOCALAPPDATA%\Banana\WebView2\spotify-signin`.
 4. Banana asks `status` every 3 seconds. While the sign-in still waits, the add-on answers with `authUrl` again. When it worked, `signedIn: true`. An answer with neither means it failed.
 5. After 10 minutes, or when the user clicks Cancel, Banana sends `signOut`, which must also drop a waiting sign-in.
 
@@ -336,6 +341,14 @@ An add-on with `play` plays its own tracks through the computer's audio. Banana 
 
 Only one add-on track plays at a time. The queue shows one that cannot play as unavailable, with Skip and Retry. Add-on tracks are not saved with the queue, liked or added to playlists, and Banana's equalizer, loudness and crossfade do not apply to them.
 
+### Listening (`listen`)
+
+An add-on with `listen` is told what plays from Apple Music and from the Spotify add-on, so that it can keep a listening history such as Last.fm's. It is told nothing about any other song: songs from the PC, songs the listener uploaded to their Apple library, SoundCloud and the demo are not sent, not even as skipped. No path, account or sign-in is sent.
+
+Only a signed release that Banana installed (`Addons::is_verified`) is told, and only while its account is signed in. A folder copied in by hand is told nothing. Test builds (`cdp-test`) also tell a copied folder under an official id, to try an add-on before it has a release.
+
+`listenStart` comes when the song is really heard, not when Play is pressed. Its `id` names this play, and the other messages carry it. A song that plays again with Repeat one is a new play. `listenPause` also comes when the position has not moved for 10 seconds. `listenSeek` says the part between `fromMs` and `positionMs` was not heard. An add-on that signs in halfway through a song hears of the next one. What counts as a listen is up to the add-on. Banana never waits for it.
+
 ### Tracks
 
 A track:
@@ -362,7 +375,7 @@ A SoundCloud track becomes the same song as a pasted SoundCloud link. It plays t
 - `checkAddonUpdates {}` asks for a check for newer releases now.
 - `uninstallAddon { id }` removes an installed add-on.
 - `addonAccount { id, action }` with `signIn` or `signOut`. `signOut` also cancels a waiting sign-in.
-- `openAddonSignIn { id }` opens that add-on's waiting sign-in address in the default browser, at most once a second. The page names only the add-on, never the address. For a sign-in in Banana's SoundCloud window (`account.window`), it brings that window to the front instead.
+- `openAddonSignIn { id, auto? }` opens that add-on's waiting sign-in address in the default browser, at most once a second. With `auto: true`, sent without a click, it opens only Last.fm's own sign-in page for the signed Last.fm add-on and otherwise does nothing (see Sign-in above). The page names only the add-on, never the address. For a sign-in in Banana's SoundCloud window (`account.window`), it brings that window to the front instead.
 - `providerSearch { source, query }` from the page searches a source an add-on serves. The answer is `providerSearchResults { source, query_id, tracks, credits, dates, failed }`, where `query_id` is the request's envelope id. `credits` has one list for each track, in the same order, of `{ id, name }` for its credited artists. It is left out when no track has any. `dates` has one entry for each track the same way: `null`, or `{ day, uploaded }`, with `uploaded: true` only when the day is that of the upload. With no add-on serving that source, `failed` is true at once.
 - `providerSearchCatalog { source, query }` asks an add-on with `catalogSearch` for the artists, albums and playlists of the same query, separately from the songs and only once typing has paused for 400 ms. The answer has the same name: `providerSearchCatalog { source, query_id, artists, collections, failed }`, with an envelope id of its own. An artist has `id`, `name`, `permalink` and optional `followersCount`, `trackCount`, `playlistCount` and `verified`. A collection has `id`, `title`, `kind`, `artist`, `permalink` and optional `releaseYear` and `trackCount`.
 - Search shows the tracks as soon as they are there, and SoundCloud's artists and albums as cards when they land. They are scored by the same rules as every other card and can become the top result. The page keeps still for them: the cards follow the ones from other sources in each section, a section that only they fill goes last, and no song row moves. An artist named exactly like an Apple Music or local artist in the results joins that card.

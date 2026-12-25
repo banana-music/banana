@@ -1,5 +1,5 @@
 // Listen together, called "Mash" in everything a person reads: the player bar button and its panel, only in builds with
-// the `listen-together` feature. Injected next to the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// the `listen-together` feature. Injected next to the bridge, so a build without it carries none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
 // surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
 // It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
 (() => {
@@ -67,10 +67,19 @@
 .mashcard{position:fixed;top:12px;left:50%;z-index:61;display:flex;align-items:center;gap:12px;width:max-content;max-width:min(460px,calc(100vw - 16px));padding:10px 10px 10px 12px;border-radius:14px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);transform:translateX(-50%);animation:ltCardIn var(--t) var(--ease)}
 .mashcard .mc-t{flex:1;min-width:0;font-size:14px;line-height:18px;color:var(--text)}
 .mashcard .btn{flex:none;height:32px;padding:0 14px;font-size:13px}
-html.mini-mode .mashcard{top:4px;gap:6px;padding:4px 4px 4px 8px;border-radius:10px}
+.mashcard .mc-t{display:flex;min-width:0;white-space:nowrap}
+.mashcard .mc-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.mashcard .mc-r{flex:none}
+.mashcard.short .mc-r{display:none}
+/* The mini player has no free place but the seek bar's row, as for Banana's own notice: the card takes it, and gives it
+   to a notice for the few seconds one shows, so neither hides the other's buttons. */
+html.mini-mode:has(.mashcard:not([hidden])) .mini .prog{visibility:hidden}
+html.mini-mode .mashcard{position-anchor:--mini-prog;position-visibility:always;top:calc(anchor(top) - 4px);left:anchor(left);right:anchor(right);bottom:auto;height:calc(anchor-size(height) + 8px);width:auto;max-width:none;box-sizing:border-box;gap:0;padding:0 0 0 10px;border-radius:8px;transform:none;animation:none}
+html.mini-mode:has(#toast:not([hidden])) .mashcard{visibility:hidden}
 html.mini-mode .mashcard .lt-pic{display:none}
-html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px}
-html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
+html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px;padding-right:6px}
+html.mini-mode .mashcard .btn{align-self:stretch;height:auto;padding:0 9px;font-size:12px;border-radius:0;border-width:0 0 0 1px}
+html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 @keyframes ltCardIn{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translateX(-50%)}}
 :root.reduce-motion .mashcard{animation:none}
 `;
@@ -287,11 +296,26 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
             if (!covered()) open();
         });
         const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
-        card.append(pic, el("span", "mc-t", text), join, later);
+        // Who invites matters most: without room for the whole line, the rest of it goes from view (it stays in the label
+        // and on hover), and only then is the name cut. Both buttons stay whole.
+        const line = el("span", "mc-t");
+        line.title = text;
+        line.append(el("span", "mc-n", invite.name), el("span", "mc-r", "\u00a0invites you to a Mash"));
+        card.append(pic, line, join, later);
         const message = document.querySelector("body > #toast");
         if (message) message.before(card); else document.body.append(card);
+        fitCard();
         said.textContent = "";
         setTimeout(() => { said.textContent = text; }, 50);
+    }
+
+    function fitCard() {
+        const line = card && card.querySelector(".mc-t");
+        if (!line) return;
+        card.classList.remove("short");
+        const name = line.querySelector(".mc-n");
+        // The name shrinks before the line overflows, so a cut name also means no room.
+        if (line.scrollWidth > line.clientWidth || name.scrollWidth > name.clientWidth) card.classList.add("short");
     }
 
     function songRow(m) {
@@ -547,7 +571,7 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
         document.addEventListener("pointerdown", (event) => {
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
-        addEventListener("resize", () => load().then(place).catch(() => {}));
+        addEventListener("resize", () => { fitCard(); load().then(place).catch(() => {}); });
         document.addEventListener("banana-mash", (event) => {
             mash = event.detail && typeof event.detail === "object" ? event.detail : null;
             drawCard();

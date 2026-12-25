@@ -136,6 +136,7 @@ pub fn soloist_page(page: banana_ipc::SoloistPage) -> &'static str {
 }
 
 /// Banana's terms and privacy policy, linked in Settings.
+const LASTFM_HOME: &str = "https://www.last.fm/";
 const BANANA_DOCUMENTS: [&str; 2] = [
     "https://github.com/banana-music/banana/blob/main/TERMS.md",
     "https://github.com/banana-music/banana/blob/main/PRIVACY.md",
@@ -147,7 +148,12 @@ const BANANA_DOCUMENTS: [&str; 2] = [
 /// Spotify song, artist or album, in the exact form the page builds, and
 /// Banana's own terms and privacy policy. Everything else returns `None`.
 pub fn external_link(uri: &str) -> Option<&str> {
-    if uri == SOUNDCLOUD_HOME || BANANA_DOCUMENTS.contains(&uri) || is_service_page(uri) {
+    // Last.fm's terms ask for a link back beside its credit.
+    if uri == LASTFM_HOME
+        || uri == SOUNDCLOUD_HOME
+        || BANANA_DOCUMENTS.contains(&uri)
+        || is_service_page(uri)
+    {
         return Some(uri);
     }
     if banana_addon::canonical_soundcloud_user(uri).as_deref() == Some(uri) {

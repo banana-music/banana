@@ -23,13 +23,14 @@ workspace = true
 [features]
 cdp-test = []
 apple-dev = []
-# Banana accounts: sign-in to the Banana website, plays and likes synced. Off in public builds: nothing of it is compiled,
-# served or sent without it.
+# Banana accounts: sign-in to the Banana website, plays and likes synced, and Friends. In every public build since 0.2.0
+# (tools/windows/package.ps1); nothing of it is compiled, served or sent without it.
 accounts = ["dep:banana-account"]
-# Listen together on one network, first step. Off in every normal build: nothing of it is compiled or shown without it.
+# Listen together, on one network and over the internet. In every public build since 0.2.0 (tools/windows/package.ps1);
+# nothing of it is compiled or shown without it.
 listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier"]
 # Listen together with Apple Music songs: the host shares an Apple Music song by its catalogue number, and the guest looks it
-# up with its own sign-in in its own country's catalogue. Off until it was tried with Apple Music on both sides.
+# up with its own sign-in in its own country's catalogue. In every public build since 0.2.0 (tools/windows/package.ps1).
 listen-apple = ["listen-together"]
 
 [dependencies]
