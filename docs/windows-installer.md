@@ -86,7 +86,7 @@ The script signs in a fixed order. The helper gets its name and icon first, then
 The README tells people to compare the download with `SHA256SUMS.txt`, and `package.ps1` doesn't make that file. Write it from the installer you are about to publish, then add both to the release:
 
 ```
-$setup = Get-Item target\installer\Banana-Setup-0.1.0.exe
+$setup = Get-Item target\installer\Banana-Setup-0.2.0.exe
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content "$($setup.DirectoryName)\SHA256SUMS.txt" "$hash  $($setup.Name)`n" -Encoding ascii -NoNewline
 ```
