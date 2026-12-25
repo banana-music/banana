@@ -5,11 +5,11 @@
 //! out first and the covers follow as they arrive, so a slow picture never holds up a search. Pictures stay in memory only.
 
 use super::{AddonEvent, EventKind, EventSink};
-use crate::art::{ArtKind, MemoryArt};
+use crate::art::MemoryArt;
 use banana_api::{
     ApiError,
-    covers::{HttpCovers, cover_url, large_cover_url},
-    soundcloud::{Artwork, ArtworkKind},
+    covers::{HttpCovers, banner_url, cover_url, large_cover_url},
+    soundcloud::Artwork,
 };
 use banana_ipc::{CoverOf, Outbound, ProviderCover};
 use std::{
@@ -25,7 +25,7 @@ use std::{
 const THREADS: usize = 4;
 /// The largest cover a result may have. A 300 px one is about 30 KB.
 const MAX_COVER_BYTES: usize = 256 * 1024;
-/// The largest picture that is drawn large on an artist or release page.
+/// The largest picture that is drawn large or as a banner on an artist or release page.
 const MAX_LARGE_BYTES: usize = 512 * 1024;
 /// After this many downloads without a connection the rest of the search keeps its placeholders.
 const MAX_OFFLINE: usize = THREADS;
@@ -55,8 +55,17 @@ pub struct Wanted {
     pub index: u32,
     /// The address the add-on gave.
     pub address: String,
-    /// The page draws it large.
-    pub large: bool,
+    pub size: Size,
+}
+
+/// How large the page draws a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Row,
+    /// The page's own picture and the releases.
+    Large,
+    /// The wide picture of an artist's page.
+    Banner,
 }
 
 /// Downloads the covers of the newest search and drops what is left of an older one.
@@ -143,13 +152,12 @@ impl Covers {
         sink: &EventSink,
     ) -> Option<Outbound> {
         let wanted = wanted.iter().filter_map(|one| {
-            Some(if one.large {
-                let url = large_cover_url(source, &one.address)?;
-                (None, one.index, url, MAX_LARGE_BYTES)
-            } else {
-                let url = cover_url(source, &one.address)?;
-                (None, one.index, url, MAX_COVER_BYTES)
-            })
+            let (url, max) = match one.size {
+                Size::Row => (cover_url(source, &one.address)?, MAX_COVER_BYTES),
+                Size::Large => (large_cover_url(source, &one.address)?, MAX_LARGE_BYTES),
+                Size::Banner => (banner_url(source, &one.address)?, MAX_LARGE_BYTES),
+            };
+            Some((None, one.index, url, max))
         });
         self.get(Page::Browse, source, query_id, wanted, sink)
     }
@@ -211,11 +219,7 @@ impl Covers {
                             }
                             _ => continue,
                         };
-                        let kind = match picture.kind {
-                            ArtworkKind::Jpeg => ArtKind::Jpeg,
-                            ArtworkKind::Png => ArtKind::Png,
-                        };
-                        let art_url = art.insert_cover(&url, kind, picture.bytes);
+                        let art_url = art.insert_cover(&url, picture.kind.into(), picture.bytes);
                         let told = sink(AddonEvent {
                             id: String::new(),
                             run: 0,

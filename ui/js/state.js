@@ -470,6 +470,6 @@ export const isLocal = () => !!((H.settings && H.settings.mode === 'local') || (
 /* Settings the host owns. They show the host's value, never a guess. openAtStartup is the system's own entry: the host reads it
    from Windows each time and lists it as locked where it cannot. */
 export const H = {settings: null};
-export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics', 'autoUpdate'];
+export const HOST_KEYS = ['keepInTray', 'mediaKeys', 'openAtStartup', 'preferEmbedded', 'watchFolders', 'discord', 'resume', 'onlineLyrics', 'autoUpdate', 'appleArtistLook'];
 export let seekDrag = false;
 export function setSeekDrag(v) { seekDrag = v; }

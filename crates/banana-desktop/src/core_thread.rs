@@ -1,4 +1,4 @@
-use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_api::soundcloud::{self, HttpOEmbed};
 use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
@@ -265,6 +265,8 @@ pub enum CoreMsg {
     },
     /// From the Apple worker.
     Apple(AppleEvent),
+    /// Apple Music's look for a Spotify or SoundCloud artist page, for the page.
+    ArtistLook(Box<Outbound>),
     /// A line for the local log from the Apple worker. It never reaches the page.
     AppleLog(String),
     /// The Apple worker's word on whether a sign out is still waiting for the player.
@@ -872,11 +874,7 @@ struct Startup {
 /// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
 fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
     let artwork = soundcloud::artwork(http, remote).ok()?;
-    let kind = match artwork.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some(art.insert(remote, kind, artwork.bytes))
+    Some(art.insert(remote, artwork.kind.into(), artwork.bytes))
 }
 
 /// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
@@ -888,11 +886,7 @@ fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
         return Some(held);
     }
     let artwork = soundcloud::artwork(&http, &remote).ok()?;
-    let kind = match artwork.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some(art.insert_cover(&remote, kind, artwork.bytes))
+    Some(art.insert_cover(&remote, artwork.kind.into(), artwork.bytes))
 }
 
 /// Resolves one link on its own worker: oEmbed metadata, then the artwork into
@@ -919,11 +913,7 @@ fn resolve_soundcloud_playlist(
 /// covers. `url` passed [`soundcloud::cover_url`].
 fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
     let picture = soundcloud::artwork(&HttpOEmbed::new(), url).ok()?;
-    let kind = match picture.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some((kind, picture.bytes))
+    Some((picture.kind.into(), picture.bytes))
 }
 
 /// Carries out what the page asked about Soloist. A step that fails shows in the view's `problem`, and the page gets
@@ -1275,6 +1265,19 @@ fn run(
     if soundcloud.is_some() {
         router.enable_soundcloud();
     }
+    // Asks Apple only for a listener who said yes; the router holds the requests back until then.
+    let artist_looks = soundcloud
+        .as_ref()
+        .filter(|_| banana_host::APPLE_ARTIST_LOOK)
+        .and_then(|(art, tx)| {
+            let tx = tx.clone();
+            crate::apple::artist_look::ArtistLooks::start(Arc::clone(art), move |message| {
+                tx.send(CoreMsg::ArtistLook(Box::new(message))).is_ok()
+            })
+        });
+    if artist_looks.is_some() {
+        router.enable_artist_look();
+    }
     // Decided once, here: the mode never follows the helper's status later.
     let mut apple =
         apple.map(|(start, tx)| start(tx, AppleLeft::from_preferences(router.preferences())));
@@ -1479,6 +1482,11 @@ fn run(
             }
             Ok(CoreMsg::PreviewPicture { address, path }) => {
                 preview.picture.arrived(&address, path);
+            }
+            Ok(CoreMsg::ArtistLook(message)) => {
+                if !deliver(&mut sink, vec![*message]) {
+                    break;
+                }
             }
             Ok(CoreMsg::SoundCloudReport(report)) => {
                 if !deliver(&mut sink, router.report_soundcloud(report)) {
@@ -2090,6 +2098,11 @@ fn run(
             && !sink(CoreEvent::OpenReleasePage(version))
         {
             break;
+        }
+        for request in router.take_artist_look_requests() {
+            if let Some(looks) = &artist_looks {
+                looks.request(request);
+            }
         }
         let requests = router.take_addon_requests();
         if let Some(supervisor) = addons.as_mut()

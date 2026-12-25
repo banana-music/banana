@@ -35,7 +35,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `trackDates`: `releaseDate` and `uploadDate` on a track.
 /// - `appearsOn`: `appearsOn` on a collection summary of an `artist` answer.
 /// - `playbackReason`: `reason` on a `failed` `playback` event.
-pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason";
+/// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.

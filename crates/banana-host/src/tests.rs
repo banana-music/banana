@@ -2818,6 +2818,94 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
     }
 }
 
+/// Apple's look for Spotify and SoundCloud artist pages reaches the desktop only after the listener's yes, and only when the
+/// desktop can ask. Everything else is answered with nothing at once.
+#[test]
+fn an_artist_look_is_asked_for_only_after_the_listener_s_yes() {
+    use banana_host::ArtistLookRequest;
+    let look = |id: u32| {
+        wire(
+            "ui",
+            id,
+            "artistLook",
+            r#"{"source":"spotify","artist":"spotify:artist:00FQb4jTyendYWaN8pK0wa","name":"Made Up","songs":[{"title":"Song"}]}"#,
+        )
+    };
+    let nothing = |reply: Vec<Outbound>, id: u32| matches!(reply.as_slice(), [Outbound::ArtistLook { request, banner: None, logo: None, motion: false }] if *request == id);
+    let set = |router: &mut Router, id, on: bool| {
+        let frame = wire(
+            "ui",
+            id,
+            "setSetting",
+            &format!(r#"{{"key":"appleArtistLook","value":{on}}}"#),
+        );
+        settings_of(&router.handle(Sender::Ui, &frame))
+    };
+    let mut router = Router::new(HostMode::Live);
+    assert!(nothing(router.handle(Sender::Ui, &look(1)), 1));
+    // A desktop that can ask still waits for the yes.
+    router.enable_artist_look();
+    assert!(nothing(router.handle(Sender::Ui, &look(2)), 2));
+    assert_eq!(set(&mut router, 3, true)["appleArtistLook"], true);
+    assert!(router.handle(Sender::Ui, &look(4)).is_empty());
+    let motion = wire("ui", 5, "artistLookMotion", r#"{"request":4,"wide":true}"#);
+    assert!(router.handle(Sender::Ui, &motion).is_empty());
+    let leave = wire("ui", 6, "artistLookMotion", "{}");
+    assert!(router.handle(Sender::Ui, &leave).is_empty());
+    let requests = router.take_artist_look_requests();
+    assert!(matches!(
+        requests.as_slice(),
+        [
+            ArtistLookRequest::Look { request: 4, ask },
+            ArtistLookRequest::Motion { request: 5, look: 4, wide: true, still_only: false },
+            ArtistLookRequest::CancelMotion,
+        ] if ask.name == "Made Up"
+    ));
+    // No: what was kept goes, and nothing more is asked.
+    assert_eq!(set(&mut router, 7, false)["appleArtistLook"], false);
+    assert_eq!(
+        router.take_artist_look_requests(),
+        [ArtistLookRequest::Forget]
+    );
+    assert!(nothing(router.handle(Sender::Ui, &look(8)), 8));
+    let motion = wire("ui", 9, "artistLookMotion", r#"{"request":4}"#);
+    assert!(matches!(
+        router.handle(Sender::Ui, &motion).as_slice(),
+        [Outbound::ArtistLookMotion {
+            request: 9,
+            still: None,
+            video: None
+        }]
+    ));
+}
+
+/// The page cannot fill the desktop's queue: past a few waiting looks, the next is answered with nothing.
+#[test]
+fn waiting_artist_looks_are_bounded() {
+    let mut router = Router::new(HostMode::Live);
+    router.enable_artist_look();
+    let yes = wire(
+        "ui",
+        1,
+        "setSetting",
+        r#"{"key":"appleArtistLook","value":true}"#,
+    );
+    router.handle(Sender::Ui, &yes);
+    let answered = (2..40)
+        .filter(|id| {
+            let frame = wire(
+                "ui",
+                *id,
+                "artistLook",
+                r#"{"source":"soundcloud","artist":"https://soundcloud.com/made-up","name":"Made Up"}"#,
+            );
+            !router.handle(Sender::Ui, &frame).is_empty()
+        })
+        .count();
+    assert_eq!(router.take_artist_look_requests().len() + answered, 38);
+    assert!(answered >= 30);
+}
+
 fn settings_of(reply: &[Outbound]) -> serde_json::Value {
     let [message @ Outbound::Settings(_)] = reply else {
         panic!("expected one settings message, got {reply:?}");
@@ -2855,6 +2943,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "spotifyLibrary": false,
                 "soundcloudHome": false,
                 "soundcloudHomeHidden": false,
+                "appleArtistLook": null,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],

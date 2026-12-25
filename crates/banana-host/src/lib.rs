@@ -28,6 +28,7 @@ const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
 
 mod addons;
 mod apple;
+mod artist_look;
 mod demo_library;
 mod listen;
 mod listener;
@@ -40,6 +41,7 @@ mod stream_fade;
 mod update;
 mod web_output;
 pub use addons::AddonRequest;
+pub use artist_look::{APPLE_ARTIST_LOOK, ArtistLookRequest};
 
 /// Something the page asked of the theme gallery. The desktop does it.
 #[derive(Debug, PartialEq, Eq)]
@@ -154,6 +156,8 @@ pub struct Router {
     /// True when the build supplies a public Discord application ID for local RPC.
     discord_available: bool,
     addons: addons::Addons,
+    /// Apple Music's look for Spotify and SoundCloud artist pages, queued for the desktop.
+    artist_looks: artist_look::ArtistLooks,
     /// Crossfade for the songs that Apple Music and SoundCloud play.
     stream_fade: StreamFade,
     /// Where a player other than the local engine (an add-on, SoundCloud or Apple Music) was last heard: the place its
@@ -286,6 +290,7 @@ impl Router {
             startup: None,
             discord_available: false,
             addons: addons::Addons::default(),
+            artist_looks: artist_look::ArtistLooks::default(),
             stream_fade: StreamFade::default(),
             heard: None,
             held: Held::default(),
@@ -707,6 +712,7 @@ impl Router {
             spotify_library: self.prefs.spotify_library,
             soundcloud_home: self.prefs.soundcloud_home,
             soundcloud_home_hidden: self.prefs.soundcloud_home_hidden,
+            apple_artist_look: self.artist_look_setting(),
             auto_update: self.update_check_enabled() && self.prefs.auto_update,
             volume: self.prefs.volume,
             muted: self.prefs.muted,
@@ -927,6 +933,7 @@ impl Router {
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
             SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
             SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
+            SettingKey::AppleArtistLook => return self.set_artist_look(value),
             SettingKey::AutoUpdate => {
                 if !self.update_check_enabled() {
                     return vec![Outbound::Settings(self.settings_snapshot())];
@@ -1029,6 +1036,9 @@ impl Router {
             self.cancel_artist_play();
         }
         if let Some(outbound) = self.apple_inbound(id, &message) {
+            return outbound;
+        }
+        if let Some(outbound) = self.artist_look_inbound(id, &message) {
             return outbound;
         }
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
@@ -1407,6 +1417,8 @@ impl Router {
             | Inbound::AppleArtist { .. }
             | Inbound::AppleArtistPlay { .. }
             | Inbound::AppleArtistMotion { .. }
+            | Inbound::ArtistLook(_)
+            | Inbound::ArtistLookMotion { .. }
             | Inbound::AppleMix { .. }
             | Inbound::AppleStation { .. }
             | Inbound::AppleFavorite { .. }

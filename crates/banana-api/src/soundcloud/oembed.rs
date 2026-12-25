@@ -98,11 +98,13 @@ impl OEmbedFetcher for HttpOEmbed {
 /// The largest artwork image the host downloads for the art route.
 pub const MAX_ARTWORK_BYTES: u64 = 512 * 1024;
 
-/// The two image types the art route can serve.
+/// The image types the art route can serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArtworkKind {
     Jpeg,
     Png,
+    /// Only a Spotify page's wide picture comes as one.
+    Webp,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,6 +257,17 @@ pub fn cover_url(listed: &str) -> Option<String> {
 /// [`cover_url`] at 500 px, for the large pictures of an artist or release page.
 pub fn large_cover_url(listed: &str) -> Option<String> {
     sized_url(listed, "t500x500")
+}
+
+/// The banner across a profile, 2480 by 520 px. The `-original` form SoundCloud lists is as large as it was uploaded.
+pub fn banner_url(listed: &str) -> Option<String> {
+    let url = thumbnail_url(listed)?;
+    Url::parse(&url).ok()?.path().strip_prefix("/visuals-")?;
+    let sized = ["jpg", "png"].into_iter().find_map(|extension| {
+        let name = url.strip_suffix(&format!("-original.{extension}"))?;
+        Some(format!("{name}-t2480x520.{extension}"))
+    });
+    Some(sized.unwrap_or(url))
 }
 
 fn sized_url(listed: &str, size: &str) -> Option<String> {
