@@ -28,6 +28,8 @@ $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 # Cargo builds banana.exe, and the installer puts it in as this name. Discord's list of games has "banana/banana.exe" for
 # another app, which an installed banana.exe in the folder Banana matched.
 $program = 'BananaMusic.exe'
+# The Cargo features of banana-desktop that a public build has. Nothing else: cdp-test and apple-dev are for test copies.
+$features = 'accounts,listen-together'
 
 function Step([string]$text) { Write-Host "==> $text" }
 function Invoke-Checked([string]$what, [scriptblock]$run) {
@@ -148,7 +150,9 @@ try {
     Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
     if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
-    Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana }
+    # The features every public build has since 0.2.0: Banana accounts with Friends, and Listen together. Apple Music songs in
+    # Listen together (`listen-apple`) stay out until they were tried with Apple Music on both sides.
+    Invoke-Checked 'The build' { cargo build --release --locked --target-dir target -p banana-desktop --bin banana --features $features }
     $exe = Join-Path $stage $program
     Copy-Item target\release\banana.exe $exe
 
@@ -165,10 +169,10 @@ try {
         }
     }
     if ($plain -match '(?i)(vcruntime|msvcp)140') { throw "$program needs $($Matches[0]).dll, which a clean Windows does not have." }
-    # Banana accounts and Listen together are off in public builds, and PRIVACY.md says so. Each leaves a name only its own
-    # code holds (account.rs, listen.rs and its panel script), so a program built with either feature is refused here.
+    # Banana accounts and Listen together are in every public build, and PRIVACY.md describes them. Each leaves a name only its
+    # own code holds (account.rs, listen.rs and its panel script), so a program built without either is refused here.
     foreach ($marker in 'Banana.Account.v1', 'listenTogether') {
-        if ($plain.Contains($marker) -or $plain.Replace("`0", '').Contains($marker)) { throw "$program was built with a feature that is off in public builds ($marker)." }
+        if (!$plain.Contains($marker) -and !$plain.Replace("`0", '').Contains($marker)) { throw "$program was built without a feature every public build has ($marker)." }
     }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
     if ($tokenServer -and !$plain.Contains($tokenServer)) { throw "$program does not contain the address of the backup token server." }

@@ -1,5 +1,5 @@
 // Listen together: the player bar button and its panel, only in builds with the `listen-together` feature. Injected next to
-// the bridge, so normal builds carry none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
+// the bridge, so a build without it carries none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
 // surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
 // It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
 (() => {

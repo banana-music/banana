@@ -1,6 +1,6 @@
 //! A Banana account in the app: sign-in through the listener's own browser, the songs they play and like going to the
-//! Banana website, and likes from the website coming back. Only in builds with the `accounts` feature, off in public
-//! builds, and only for a listener who signed in and left Sync on. Without that nothing here sends anything.
+//! Banana website, and likes from the website coming back. Only in builds with the `accounts` feature (every public
+//! build since 0.2.0), and only for a listener who signed in and left Sync on. Without that nothing here sends anything.
 //!
 //! The core thread owns [`Account`]. Network calls run one at a time on a worker thread ([`net`]) and come back as
 //! [`AccountMsg::Net`]. The device key lives only in Windows Credential Manager and in the request header to the site:

@@ -104,9 +104,13 @@ test('the uninstaller removes the banana-music link entry only while it opens th
   assert.match(code, /RemoveStartupEntry;\s+RemoveLinkScheme;\s+end;/);
 });
 
-test('the installer build refuses a program built with Banana accounts or Listen together', () => {
+test('the installer build has Banana accounts and Listen together, without Apple Music in Listen together, and refuses a program without them', () => {
   const script = read('tools/windows/package.ps1');
-  assert.match(script, /foreach \(\$marker in 'Banana\.Account\.v1', 'listenTogether'\)/);
+  assert.match(script, /^\$features = 'accounts,listen-together'$/m);
+  assert.match(script, /cargo build --release --locked --target-dir target -p banana-desktop --bin banana --features \$features \}/);
+  assert.equal((script.match(/cargo build /g) || []).length, 1, 'one build, with those features');
+  assert.ok(!/listen-apple'|listen-apple,|,listen-apple|cdp-test'|apple-dev'/.test(script.replace(/^\s*#.*$/gm, '')), 'no test or later feature in the public build');
+  assert.match(script, /foreach \(\$marker in 'Banana\.Account\.v1', 'listenTogether'\) \{\s+if \(!\$plain\.Contains\(\$marker\) -and !\$plain\.Replace\("`0", ''\)\.Contains\(\$marker\)\) \{ throw/);
   assert.match(read('crates/banana-desktop/src/account.rs'), /"Banana\.Account\.v1"/, 'the accounts marker still exists');
   assert.match(read('crates/banana-desktop/src/listen.rs'), /listenTogether/, 'the Listen together marker still exists');
 });
