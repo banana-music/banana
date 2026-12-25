@@ -251,7 +251,7 @@ pub fn request_id(text: &str) -> bool {
 }
 
 /// Text from the site for the page: control characters go, and it's cut to `max` characters.
-fn text(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
+pub fn text_of(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
     let text: String = value?
         .as_str()?
         .chars()
@@ -281,7 +281,7 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
             let handle = checked_handle(f)?;
             let song = f.get("song")?;
             Some(Friend {
-                name: text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
                 song: FriendSong {
                     id: song
@@ -289,8 +289,8 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
                         .and_then(serde_json::Value::as_str)
                         .filter(|id| super::site_id(id))
                         .map(str::to_owned),
-                    title: text(song.get("title"), 200)?,
-                    artist: text(song.get("artist"), 200)?,
+                    title: text_of(song.get("title"), 200)?,
+                    artist: text_of(song.get("artist"), 200)?,
                 },
             })
         })
@@ -308,7 +308,7 @@ pub fn parse_all(value: &serde_json::Value) -> Vec<(String, String)> {
         .filter_map(|f| {
             let handle = checked_handle(f)?;
             Some((
-                text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
             ))
         })
@@ -333,7 +333,7 @@ pub fn parse_requests(value: &serde_json::Value) -> Vec<Request> {
             let handle = checked_handle(r)?;
             Some(Request {
                 id,
-                name: text(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
             })
         })

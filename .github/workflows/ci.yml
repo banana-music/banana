@@ -49,6 +49,11 @@ jobs:
           cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features accounts --lib --locked account::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Mash invites need both: accounts for who is online, Listen together for the session.
+          cargo clippy -p banana-desktop --features "accounts listen-together" --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p banana-desktop --features "accounts listen-together" --lib --locked account::mash
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

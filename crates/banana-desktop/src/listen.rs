@@ -1644,6 +1644,56 @@ impl Listen {
     pub fn shut(&mut self) {
         self.close();
     }
+
+    /// This build reaches Banana's server, so a Mash can go over the internet and friends can be invited.
+    pub fn internet_able(&self) -> bool {
+        self.place.is_some()
+    }
+
+    /// A friend was invited: a Mash over the internet starts, unless one already waits for its guest.
+    pub fn mash_host(&mut self) {
+        let waiting = matches!(&self.role, Role::Leading(leading) if leading.over_internet && !leading.joined);
+        if !waiting && self.place.is_some() {
+            self.page(PageRequest::Host { internet: true });
+        }
+    }
+
+    /// Join on an invite card: the code came sealed to this Banana and never went through the page.
+    pub fn mash_join(&mut self, code: &str) {
+        if self.place.is_some() && relay::parse_code(code).is_some() {
+            self.page(PageRequest::Join(code.to_owned()));
+        }
+    }
+
+    /// Where a Mash stands, for invites.
+    pub fn mash_phase(&self) -> MashPhase<'_> {
+        match &self.role {
+            Role::Leading(leading) if !leading.joined => {
+                if !leading.over_internet {
+                    MashPhase::Off
+                } else if leading.host.code.is_empty() {
+                    MashPhase::Starting
+                } else {
+                    MashPhase::Waiting(&leading.host.code)
+                }
+            }
+            Role::Leading(_) | Role::Following(_) => MashPhase::Together,
+            Role::Off | Role::Ended(..) => MashPhase::Off,
+        }
+    }
+}
+
+/// Where a Mash stands, for the account's invites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MashPhase<'a> {
+    /// None runs, or one on this network only.
+    Off,
+    /// One over the internet waits for its code from Banana's server.
+    Starting,
+    /// It waits for a guest with this code.
+    Waiting(&'a str),
+    /// A guest is in, or this Banana is one.
+    Together,
 }
 
 /// One line of the measurement file: wall clock (µs since 1970), side, song, playing, position now (ms), age of the

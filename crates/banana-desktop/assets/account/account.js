@@ -359,6 +359,9 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .frreq .frbtn{width:100%}
 .frview .frbtn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
 .frview .frtop .frbtn{height:36px}
+.frview .pic{position:relative}
+.frview .pic.on::after{content:"";position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border-radius:50%;background:#4CC38A;box-shadow:0 0 0 2px var(--s2)}
+.frview .frrow.off .pic{opacity:.55}
 `;
     const FRIEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
     const NOTES = {
@@ -375,8 +378,26 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const frLoad = () => frMods || (frMods = Promise.all([
         import("/js/state.js"), import("/js/ui/toast.js"), import("/js/views/settings.js"), import("/js/player/nowplaying.js"),
         import("/js/player/fullscreen.js"), import("/js/ui/menu.js"), import("/js/host/commands.js"), import("/js/player/cover.js"),
-    ]).then(([state, toast, settings, np, fs, menu, commands, cover]) => ({ state, toast, settings, np, fs, menu, commands, cover })));
+        import("/js/ui/icons.js"),
+    ]).then(([state, toast, settings, np, fs, menu, commands, cover, icons]) => ({ state, toast, settings, np, fs, menu, commands, cover, icons })));
     const friendsData = () => (status.state === "signedIn" && status.sync && status.friends && typeof status.friends === "object" ? status.friends : null);
+    // Mash: who is online, and the invites that came. Only in builds that have Mash, while signed in with Sync on.
+    const mashData = () => (friendsData() && status.mash && typeof status.mash === "object" ? status.mash : null);
+    const onlineSet = () => new Set((Array.isArray(mashData()?.online) ? mashData().online : []).filter((h) => typeof h === "string"));
+    // For the Mash pop-up: friends online with their names, by name; who is invited; the invites that came.
+    function mashDetail() {
+        const mash = mashData();
+        if (!mash) return null;
+        const data = friendsData();
+        const names = new Map([...(Array.isArray(data.all) ? data.all : []), ...(Array.isArray(data.list) ? data.list : [])]
+            .filter((f) => f && typeof f.handle === "string" && typeof f.name === "string").map((f) => [f.handle, f.name]));
+        const online = [...onlineSet()].map((handle) => ({ handle, name: names.get(handle) || handle }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+        const invited = (Array.isArray(mash.invited) ? mash.invited : []).filter((h) => typeof h === "string");
+        const invites = (Array.isArray(mash.invites) ? mash.invites : [])
+            .filter((i) => i && typeof i.id === "string" && typeof i.handle === "string" && typeof i.name === "string");
+        return { online, invited, invites, loaded: !!data.loaded };
+    }
     const visibleRequests = () => (Array.isArray(friendsData()?.incoming) ? friendsData().incoming : []);
     const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width:1180px)").matches;
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
@@ -540,15 +561,18 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         row.title = line;
         row.dataset.i = String(i);
         row.dataset.handle = f.handle;
-        const pic = el("button", "pic " + colour(f.handle), initial(f.name));
+        if (mashData()) row.classList.toggle("off", !f.online);
+        const pic = el("button", "pic " + colour(f.handle) + (f.online ? " on" : ""), initial(f.name));
         pic.type = "button"; pic.tabIndex = -1; pic.dataset.fr = "profile";
         pic.setAttribute("aria-hidden", "true");
         const tx = el("div", "tx");
         const name = el("button", "nm ellipsis", f.name);
         name.type = "button"; name.dataset.fr = "profile";
         name.setAttribute("aria-label", "Open " + f.name + "'s profile");
+        const state = mashData() ? el("span", "sr", f.online ? "Online" : "Offline") : null;
         if (!f.song) {
             tx.append(name, el("span", "ar ellipsis", "@" + f.handle));
+            if (state) tx.append(state);
             row.append(pic, tx);
             return row;
         }
@@ -560,6 +584,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         top.append(eq, el("span", "ellipsis", song.title));
         play.append(top, el("span", "ar ellipsis", song.artist));
         tx.append(name, play);
+        if (state) tx.append(state);
         row.append(pic, tx);
         const here = m && onThisPc(m.state, song);
         if (here) {
@@ -586,9 +611,12 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const list = Array.isArray(data.list) ? data.list : [];
         const req = visibleRequests()[0];
         const listening = new Set(list.map((f) => f.handle));
+        const online = onlineSet();
+        // Those listening first, then the others online, then those offline at the bottom, each by name.
         const others = (Array.isArray(data.all) ? data.all : []).filter((f) => !listening.has(f.handle))
-            .sort((a, b) => a.name.localeCompare(b.name));
-        const rows = [...list, ...others];
+            .map((f) => ({ ...f, online: online.has(f.handle) }))
+            .sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+        const rows = [...list.map((f) => ({ ...f, online: true })), ...others];
         const key = JSON.stringify([data.loaded, data.offline, data.count, rows, req, m && m.state.Lib.songs.size]);
         if (key === fr.drawn) return;
         fr.drawn = key;
@@ -676,10 +704,19 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!m) return;
         const rect = event.target.getBoundingClientRect();
         const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
-        m.menu.openMenu(null, [{ id: "profile", label: "Open profile" }, { id: "remove", label: "Remove friend" }], {
+        const mash = mashData();
+        const items = [{ id: "profile", label: "Open profile" }, { id: "remove", label: "Remove friend" }];
+        // Only someone online can join; for the others it stays in the menu, greyed out.
+        if (mash) items.unshift({ id: "mash", label: "Start a Mash", icon: m.icons.icon("mash"), disabled: !onlineSet().has(f.handle) });
+        m.menu.openMenu(null, items, {
             at,
             onPick(id) {
-                if (id === "profile") send({ do: "open", handle: f.handle });
+                if (id === "mash") {
+                    send({ do: "mashInvite", handle: f.handle });
+                    // The Mash pop-up shows the code and that the friend is invited.
+                    if (typeof CustomEvent === "function") document.dispatchEvent(new CustomEvent("banana-mash-show"));
+                }
+                else if (id === "profile") send({ do: "open", handle: f.handle });
                 else if (id === "remove") {
                     setTimeout(() => m.menu.openMenu(null, [{ id: "remove", label: "Remove" }, { id: "keep", label: "Keep" }], {
                         at, title: "Remove " + f.name + " as a friend?",
@@ -770,6 +807,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             drawGroup();
             drawLeaving();
             drawFriends();
+            // Listen together's pop-up and invite card draw from this.
+            if (typeof CustomEvent === "function") document.dispatchEvent(new CustomEvent("banana-mash", { detail: mashDetail() }));
             if (Array.isArray(next.likesIn)) applyIncoming(next.likesIn);
         },
     });
