@@ -1246,6 +1246,16 @@ mod tests {
             .collect()
     }
 
+    /// The queue is filled for `format` and emptied for `config`. With other channels in one of them the sound would play at
+    /// another speed.
+    #[track_caller]
+    fn assert_same_layout(format: Format, config: &SupportedStreamConfig) {
+        assert_eq!(
+            (format.rate, format.channels),
+            (config.sample_rate(), usize::from(config.channels()))
+        );
+    }
+
     #[test]
     fn exclusive_formats_put_the_source_rate_first_and_the_smallest_exact_depth_before_wider_ones()
     {
@@ -1401,7 +1411,8 @@ mod tests {
         );
         let tried = |wanted: u32, takes: bool| {
             let mut rates = Vec::new();
-            let opened = open_configured(default, [range].into_iter(), wanted, |config, _| {
+            let opened = open_configured(default, [range].into_iter(), wanted, |config, format| {
+                assert_same_layout(format, &config);
                 rates.push(config.sample_rate());
                 takes.then_some(config.sample_rate())
             });
@@ -1471,7 +1482,8 @@ mod tests {
             SampleFormat::F32,
         );
         let mut channels = Vec::new();
-        let opened = open_configured(default, [wider].into_iter(), 48_000, |config, _| {
+        let opened = open_configured(default, [wider].into_iter(), 48_000, |config, format| {
+            assert_same_layout(format, &config);
             assert_eq!(config.sample_rate(), 48_000);
             channels.push(config.channels());
             takes(channels.len(), config.channels()).then_some(config)
@@ -1517,6 +1529,11 @@ mod tests {
                 layout.filter(|_| elsewhere)
             );
             assert_eq!(takes(Format::new(rate, 2)), layout.filter(|_| elsewhere));
+        }
+        // A frame has room for 32 channels, so a layout with more is skipped on every system.
+        for mac in [true, false] {
+            assert_eq!(takes(Format::shared(mac, 48_000, 32)), Some((48_000, 32)));
+            assert_eq!(takes(Format::shared(mac, 48_000, 33)), None);
         }
         // What opens the device follows the system it runs on.
         for rate in [705_600, 768_000] {
