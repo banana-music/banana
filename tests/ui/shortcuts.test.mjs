@@ -57,7 +57,8 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
 
  const all = ITEMS(win);
  assert.deepEqual(displays(win, 'placeSongs'), [['Ctrl', 'Shift', 'Enter']]);
- assert.equal(all.length, 28);
+ assert.deepEqual(displays(win, 'lyricsTiming'), [['['], [']']]);
+ assert.equal(all.length, 29);
  for (const it of all) {
   assert.ok(it.label, 'label for ' + it.id);
   assert.ok(it.keys.length >= 1 && it.keys.every(c => c.display.length >= 1 && c.spoken.length === c.display.length), 'keys for ' + it.id);

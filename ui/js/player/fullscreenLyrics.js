@@ -2,9 +2,10 @@ import {fslLayers} from '../logic/fullscreenLyricsMotion.js';
 import {focusLines} from '../logic/fullscreenLyricsLines.js';
 import {wordLayer} from '../logic/lyricWords.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {S, curSong, position} from '../state.js';
+import {S, curSong} from '../state.js';
 import {$} from '../ui/dom.js';
 import {lyricsNow, whenLyricsChange} from './lyrics.js';
+import {createLyricsTiming, lyricsTime, lyricsTimingKey} from './lyricsOffset.js';
 
 /* ---------- Full screen: lyrics only (design handoff "Banana fullscreen lyrics", 22 December) ----------
    For a song with timed lines the Lyrics button turns this mode on: the cover and the player column part and melt away
@@ -13,7 +14,9 @@ import {lyricsNow, whenLyricsChange} from './lyrics.js';
    Lyrics without times, or none, keep the view of lyrics.js beside the cover, because one line at a time needs times. So do
    SoundCloud songs, whose uploader and logo must stay in sight.
    While the next song's lyrics are on their way the view stays as it is for HOLD_MS, so two songs with timed lines follow each
-   other without the player showing in between. */
+   other without the player showing in between.
+   The song's clock is lyricsTime() (lyricsOffset.js). The mode has its own timing control in the bottom corner, under the
+   line's room, and it rests with the top bar. [ and ] move the timing while focus is anywhere in the view but Up next. */
 export const HOLD_MS = 1000, IDLE_MS = 2500;
 /* The cover and the column are gone this long after the switch (fullscreen-lyrics.css). */
 const AWAY_MS = 600;
@@ -32,6 +35,8 @@ export const BOARD = {width: 1920, height: 1080, side: 200, edge: 84, line: 1360
 /* view: 'player', 'list' (lyrics.js beside the cover) or 'line' (this mode). */
 const V = {root: null, box: null, wanted: false, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, frame: 0, painted: 0, look: 0, song: 0, read: 0};
 export const lineModeOn = () => !!V.root && V.view === 'line';
+/* The mode's timing control, made when full screen first opens. */
+let timing = null;
 
 const timer = (f, ms) => { const t = setTimeout(f, ms); if (t && typeof t.unref === 'function') t.unref(); return t; };
 const part = name => V.root && typeof V.root.querySelector === 'function' ? V.root.querySelector(name) : null;
@@ -42,12 +47,23 @@ const setClass = (name, on) => { if (V.root && V.root.classList) V.root.classLis
 export function syncLineMode(root, wanted) {
  const opened = V.root !== root;
  if (opened) { V.root = root; V.box = part('[data-fs="line"]'); }
+ // The view's markup is new each time full screen opens.
+ if (!timing) timing = createLyricsTiming('lyr-timing-fsl');
+ if (V.box && typeof V.box.appendChild === 'function' && timing.element.parentNode !== V.box) V.box.appendChild(timing.element);
  V.wanted = wanted;
  choose();
  if (opened) watchSize();
 }
 function choose() {
  if (!V.root) return;
+ choosing();
+ if (!timing) return;
+ const had = timing.focused();
+ timing.update(V.view === 'line');
+ // Leaving the mode hides the control: its focus goes to the Lyrics button, as the hidden player's does.
+ if (had && !timing.shown) { const b = part('[data-act="fsAction"][data-id="lyrics"]'); if (b) b.focus({preventScroll: true}); }
+}
+function choosing() {
  const {status, data, version} = lyricsNow(), song = curSong();
  if (!V.wanted) { release(); show('player'); return; }
  if (song && song.sc) { release(); show('list'); return; }
@@ -102,13 +118,13 @@ function leave() {
  const s = active();
  if (!s) return;
  // From where it was last drawn: the player may already be at another song.
- s.off = performance.now(); s.at = s.drawn ?? position() / 1000;
+ s.off = performance.now(); s.at = s.drawn ?? lyricsTime() / 1000;
  wake();
 }
 
 /* The song's place in seconds, moving evenly while it plays. */
 function songClock(now) {
- const told = position() / 1000, step = (now - V.read) / 1000, off = told - (V.song + step);
+ const told = lyricsTime() / 1000, step = (now - V.read) / 1000, off = told - (V.song + step);
  V.read = now;
  V.song = S.playing && step < JUMP_S && Math.abs(off) < JUMP_S ? V.song + step + off * (1 - Math.exp(-step / EASE_S)) : told;
  return V.song;
@@ -152,7 +168,7 @@ function tick() {
 }
 function rested() {
  clearTimeout(V.look);
- V.look = timer(() => { if (!V.root || V.frame || !V.scenes.length) return; if (S.playing || position() / 1000 !== V.song) wake(); else rested(); }, REST_MS);
+ V.look = timer(() => { if (!V.root || V.frame || !V.scenes.length) return; if (S.playing || lyricsTime() / 1000 !== V.song) wake(); else rested(); }, REST_MS);
 }
 
 /* ---------- Drawing a line ---------- */
@@ -247,7 +263,7 @@ function watchSize() {
    menu or a dialog. */
 function busy() {
  const top = part('.fs-top'), menu = $('#menu'), queue = part('[data-fs="queue"]');
- return !!(queue && !queue.hidden || menu && !menu.hidden || document.querySelector('dialog[open]') || top && typeof top.querySelector === 'function' && top.querySelector(':focus-visible'));
+ return !!(queue && !queue.hidden || menu && !menu.hidden || document.querySelector('dialog[open]') || top && typeof top.querySelector === 'function' && top.querySelector(':focus-visible') || timing && timing.focused());
 }
 function rest() {
  V.idle = 0;
@@ -271,12 +287,21 @@ document.addEventListener('pointermove', e => {
 document.addEventListener('pointerdown', stir, {passive: true, capture: true});
 document.addEventListener('keydown', stir, true);
 document.addEventListener('focusin', stir, true);
+/* [ and ] while the mode is on and focus is in the view. Up next, a dialog over the view and a text field keep the keys. */
+export function lineModeKeys(e) {
+ if (!lineModeOn() || !e || document.querySelector('dialog[open]')) return false;
+ const t = e.target, inside = t && typeof V.root.contains === 'function' && V.root.contains(t);
+ const kept = t && typeof t.closest === 'function' && t.closest('#fsQueue, input, textarea, select, [contenteditable]');
+ return !!inside && !kept && lyricsTimingKey(e);
+}
+document.addEventListener('keydown', lineModeKeys);
 
 /* Full screen is closing: everything stops as it is and fades out with the view. clearLineMode wipes it once it is gone. */
 export function stopLineMode() {
  if (V.frame) cancelAnimationFrame(V.frame);
  for (const t of [V.hold, V.away, V.idle, V.look]) clearTimeout(t);
  if (sizes) { sizes.disconnect(); sizes = null; }
+ if (timing) timing.update(false);
  Object.assign(V, {root: null, box: null, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, frame: 0, look: 0});
 }
 export function clearLineMode(root) { if (root.classList) root.classList.remove('lyr', 'fsl', 'fsl-idle', 'fsl-ready'); }

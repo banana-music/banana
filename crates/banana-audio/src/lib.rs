@@ -19,6 +19,8 @@ mod loudness;
 mod meter;
 mod opus;
 mod output;
+// Only exclusive mode writes a device's own sample format, and Banana has that mode only on Windows.
+#[cfg(any(windows, test))]
 mod pcm;
 mod worker;
 

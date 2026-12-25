@@ -33,6 +33,7 @@ import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
 import {followLyrics} from './player/lyrics.js';
+import {lyricSeekMs} from './player/lyricsOffset.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
@@ -241,8 +242,8 @@ document.addEventListener('click', e => {
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
   case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;
-  // A clicked line moves the song to where it starts.
-  case 'lyricSeek': if (S.cur) { A.seek(+b.dataset.ms); followLyrics(); } break;
+  // A clicked line moves the song to where it starts, as moved by the song's lyrics timing.
+  case 'lyricSeek': if (S.cur) { A.seek(lyricSeekMs(+b.dataset.ms)); followLyrics(); } break;
   case 'jump': A.jump(+b.dataset.key); break;
   case 'removeQ': A.remove(+b.dataset.key); break;
   case 'clearQ': askClearQ(); break;

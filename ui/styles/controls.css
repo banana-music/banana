@@ -44,7 +44,7 @@
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;height:44px;padding:0 22px;border-radius:22px;font-weight:600;font-size:15px;white-space:nowrap;transition:background var(--t-fast),border-color var(--t-fast),transform var(--t-fast)}
 .btn svg{width:14px;height:14px}
 .btn:has(>svg){padding-left:18px}
-.btn:disabled,.roundbtn:disabled{opacity:.45;filter:none}
+.btn:disabled,.btn[aria-disabled="true"],.roundbtn:disabled{opacity:.45;filter:none}
 .btn.primary{background:var(--accent);color:var(--on-accent)}
 .btn.primary:hover,.btn.primary.hv{filter:brightness(1.06)}
 .btn.ghost{border:1px solid var(--ghost-line);color:var(--text);background:var(--ghost-bg)}
