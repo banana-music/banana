@@ -222,6 +222,28 @@ impl Test {
     }
 }
 
+/// Listen together needs a playhead for a SoundCloud song too, though the local engine is there and gives its own.
+#[test]
+fn a_soundcloud_song_is_heard_where_its_widget_last_put_it() {
+    let mut t = Test::new(&["sc1", "sc2"]);
+    let (entry, ..) = t.current();
+    t.says(|entry| PlayerReport::Started { entry });
+    // The widget says play up to a second or more before its sound moves: no place until it does.
+    assert_eq!(t.router.playhead(), None, "no place before the sound moves");
+    t.says(|entry| PlayerReport::Position {
+        entry,
+        position_ms: 2500,
+    });
+    let head = t
+        .router
+        .playhead()
+        .expect("the widget's song has a playhead");
+    assert_eq!(
+        (head.entry, head.position_ms, head.playing),
+        (entry, 2500, true)
+    );
+}
+
 #[test]
 fn a_soundcloud_song_keeps_its_player_as_the_tail_while_the_next_one_starts_silent() {
     let mut t = Test::new(&["sc1", "sc2", "sc3"]);
