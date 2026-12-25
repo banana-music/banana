@@ -7,7 +7,7 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str], stdin: &[u8]) -> Output {
-    // The spawn rule (banana-desktop main.rs) covers tests too. banana-win32 is a Windows-only dependency.
+    // The spawn rule (banana-desktop main.rs) covers tests too. Off Windows there are no pipe ends to protect.
     #[cfg(windows)]
     let spawn_guard = banana_win32::spawn_guard();
     let mut child = Command::new(env!("CARGO_BIN_EXE_banana-musickit-token"))
