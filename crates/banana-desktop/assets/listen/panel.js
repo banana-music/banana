@@ -334,6 +334,9 @@
                     if (isOpen()) draw(true); else open();
                 } else draw(false);
                 notify();
+                // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
+                const following = next.state === "together" && next.role !== "host";
+                import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
             }
         },
     });
