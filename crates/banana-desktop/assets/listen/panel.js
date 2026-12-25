@@ -26,6 +26,7 @@
 .ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
 .ltpanel .lt-warn{color:var(--accent-text)}
 .ltpanel .lt-what{margin:-4px 0 12px}
+.ltpanel .lt-warn+.btn{margin-top:8px}
 .ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
 .ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
 .ltpanel .uprow .tl{font-size:15px;line-height:19px}

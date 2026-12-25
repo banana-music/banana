@@ -353,9 +353,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .cv .art,.frview .cv img{width:44px;height:44px;border-radius:7px}
 .frview .frnote{margin:auto 0;padding:0 12px 40px;text-align:center;color:var(--text2);font-size:14px;line-height:20px}
 .frview .frnote b{display:block;margin-bottom:6px;font:600 16px/22px var(--ui);color:var(--text)}
-.frview .frask{margin:auto 0;padding:0 12px 40px;display:flex;flex-direction:column;align-items:center;gap:16px}
-.frview .frask .frnote{margin:0;padding:0}
-.frview .frask .frnote b:last-child{margin:0}
+.frview .frask{margin:auto 0;padding:0 12px 40px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.frview .frask .frnote{margin:0;padding:0;text-wrap:balance}
 .frview .frreq{flex:none;display:flex;flex-direction:column;gap:12px;padding:14px;margin-bottom:12px;border-radius:14px;background:var(--hover2)}
 .frview .frreq .who{display:flex;align-items:center;gap:12px}
 .frview .frreq .acts{display:flex;flex-direction:column;gap:8px}
