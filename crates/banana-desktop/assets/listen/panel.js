@@ -17,6 +17,8 @@
 #ltBtn.live .dot{transform:scale(1)}
 .ltpanel{width:320px;padding:14px 16px 16px;cursor:default}
 .ltpanel:focus{outline:none}
+.ltpanel{anchor-name:--listen}
+@media (max-width:1440px){html:not(.mini-mode) body:has(.ltpanel:not([hidden]))>.toast{bottom:min(max(anchor(--listen top),anchor(--note top,0px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
 .ltpanel .mh{padding:0 0 8px}
 .ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
 .ltpanel .lt-code.long{font-size:25px;letter-spacing:.06em}
@@ -268,6 +270,9 @@
         else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
 
+    // Something the panel can't show above: the mini player, or a dialog.
+    const covered = () => document.documentElement.classList.contains("mini-mode") || !!document.querySelector("dialog[open]");
+
     async function open() {
         if (!panel) return;
         if (!heard) send({ do: "status" });
@@ -332,7 +337,8 @@
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
                     lastOffer = offer.n;
                     offered = offer.code;
-                    if (isOpen()) draw(true); else open();
+                    // Under the mini player or a dialog the code waits in the field for the next time the panel opens.
+                    if (isOpen()) draw(true); else if (!covered()) open();
                 } else draw(false);
                 notify();
                 // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
@@ -375,9 +381,13 @@
         panel.setAttribute("aria-label", "Listen together");
         said = el("div", "sr");
         said.setAttribute("aria-live", "polite");
-        document.body.append(panel, said);
+        // Before Banana's message, which stands above the open panel in a small window: it can only be placed by something
+        // that comes earlier in the page.
+        const message = document.querySelector("body > #toast");
+        if (message) message.before(panel, said); else document.body.append(panel, said);
         document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && isOpen()) {
+            // The mini player or a dialog over the panel takes its own Escape.
+            if (event.key === "Escape" && isOpen() && !covered()) {
                 event.stopPropagation();
                 close(true);
             }
@@ -386,6 +396,9 @@
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
         addEventListener("resize", () => load().then(place).catch(() => {}));
+        // The mini player has no room for the panel, so the panel goes when it comes.
+        new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
+            .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
         // The song in the panel follows the player while it is open.
         setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
         // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
