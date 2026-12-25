@@ -18,6 +18,7 @@ use banana_ipc::{ArtistLookAsk, LookSource, Outbound};
 use matching::{Candidate, pick, same_name};
 use std::collections::VecDeque;
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use token::{MAX_PAGE_BYTES, MAX_SCRIPT_BYTES, PAGE_URL, WEB_PLAYER_ORIGIN, WebToken};
@@ -34,9 +35,9 @@ const MAX_READ: usize = 3;
 const MAX_KEPT: usize = 64;
 /// Largest answer read from the catalog.
 const MAX_API_BYTES: u64 = 2 * 1024 * 1024;
-/// A look that takes longer is answered with nothing; the next visit asks again.
+/// A look that takes longer is answered with nothing. What it found by then is kept for the next visit.
 const LOOK_BUDGET: Duration = Duration::from_secs(8);
-/// After the token could not be had, Apple's page is left alone this long.
+/// After the token could not be had, or Apple refused one just read, Apple's page is left alone this long.
 const TOKEN_PAUSE: Duration = Duration::from_secs(10 * 60);
 const TIMEOUT: Duration = Duration::from_secs(6);
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -155,15 +156,21 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// What Apple has for one artist, once found.
-#[derive(Clone, Debug, Default)]
+/// What Apple has for one artist, once found. Its pictures are in [`MemoryArt`], which can drop them, so each answer
+/// looks for them there and downloads them again when they are gone.
+#[derive(Clone, Debug)]
 struct Look {
     banner: Option<ArtworkTemplate>,
     logo: Option<ArtworkTemplate>,
     motion: Option<AppleArtistMotion>,
-    /// The `/art/` paths once downloaded.
-    banner_path: Option<String>,
-    logo_path: Option<String>,
+}
+
+/// One answer for the page: the `/art/` paths of the pictures, and whether there is a video.
+#[derive(Default)]
+struct Answer {
+    banner: Option<String>,
+    logo: Option<String>,
+    motion: bool,
 }
 
 type Key = (LookSource, String);
@@ -173,10 +180,13 @@ type Key = (LookSource, String);
 struct Tokens {
     token: Option<WebToken>,
     paused_until: Option<Instant>,
+    /// How many times a token was read from Apple's page.
+    reads: u64,
 }
 
 impl Tokens {
-    fn get(&mut self, web: &dyn AppleWeb) -> Option<&WebToken> {
+    /// `go_on` is asked before each of Apple's scripts is read.
+    fn get(&mut self, web: &dyn AppleWeb, go_on: &dyn Fn() -> bool) -> Option<&WebToken> {
         let now = now_secs();
         if self.token.as_ref().is_some_and(|token| !token.fresh(now)) {
             self.token = None;
@@ -188,22 +198,32 @@ impl Tokens {
             {
                 return None;
             }
-            self.token = read_token(web, now);
+            self.reads += 1;
+            self.token = read_token(web, now, go_on);
             if self.token.is_none() {
-                self.paused_until = Some(Instant::now() + TOKEN_PAUSE);
+                self.pause();
             }
         }
         self.token.as_ref()
     }
+
+    /// Leaves Apple's page alone for a while: it is several megabytes, and its next token would do no better.
+    fn pause(&mut self) {
+        self.token = None;
+        self.paused_until = Some(Instant::now() + TOKEN_PAUSE);
+    }
 }
 
-/// The page of music.apple.com, then its scripts until one holds the token.
-fn read_token(web: &dyn AppleWeb, now: u64) -> Option<WebToken> {
+/// The page of music.apple.com, then its scripts until one holds the token or `go_on` says no.
+fn read_token(web: &dyn AppleWeb, now: u64, go_on: &dyn Fn() -> bool) -> Option<WebToken> {
     let html = web.get(PAGE_URL, None, MAX_PAGE_BYTES, TIMEOUT).ok()?;
-    token::script_urls(&html).into_iter().find_map(|url| {
-        let script = web.get(&url, None, MAX_SCRIPT_BYTES, SCRIPT_TIMEOUT).ok()?;
-        token::find_token(&script, now)
-    })
+    token::script_urls(&html)
+        .into_iter()
+        .take_while(|_| go_on())
+        .find_map(|url| {
+            let script = web.get(&url, None, MAX_SCRIPT_BYTES, SCRIPT_TIMEOUT).ok()?;
+            token::find_token(&script, now)
+        })
 }
 
 /// A term in an address: letters and digits as they are, everything else percent-encoded.
@@ -248,8 +268,8 @@ fn editorial(
         .and_then(|url| ArtworkUrl::parse(&url))
 }
 
-/// Downloads one picture into memory and gives its `/art/` path.
-fn picture(fetcher: &dyn ArtFetcher, art: &MemoryArt, url: &ArtworkUrl) -> Option<String> {
+/// Downloads one picture.
+fn download(fetcher: &dyn ArtFetcher, url: &ArtworkUrl) -> Option<(ArtKind, Vec<u8>)> {
     let bytes = fetcher.fetch(url).ok()?;
     if bytes.len() as u64 > MAX_ART_BYTES {
         return None;
@@ -258,8 +278,49 @@ fn picture(fetcher: &dyn ArtFetcher, art: &MemoryArt, url: &ArtworkUrl) -> Optio
         banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
         banana_apple::art::ArtKind::Png => ArtKind::Png,
     };
-    Some(art.insert_cover(url.as_str(), kind, bytes))
+    Some((kind, bytes))
 }
+
+/// The `/art/` path of the logo, downloaded when memory doesn't hold it.
+fn logo(
+    fetcher: &dyn ArtFetcher,
+    art: &MemoryArt,
+    template: Option<&ArtworkTemplate>,
+) -> Option<String> {
+    let url = editorial(template, LOGO_BOX, true)?;
+    art.find_source(url.as_str()).or_else(|| {
+        let (kind, bytes) = download(fetcher, &url)?;
+        Some(art.insert_cover(url.as_str(), kind, bytes))
+    })
+}
+
+/// The `/art/` path of the banner, downloaded when memory doesn't hold it. It goes with the high-resolution covers: a few
+/// of its size would push many small covers out of theirs.
+fn banner(
+    fetcher: &dyn ArtFetcher,
+    art: &MemoryArt,
+    template: Option<&ArtworkTemplate>,
+) -> Option<String> {
+    let url = editorial(template, BANNER_BOX, false)?;
+    art.find_hires(url.as_str()).or_else(|| {
+        let epoch = art.epoch();
+        let (kind, bytes) = download(fetcher, &url)?;
+        art.insert_hires(epoch, url.as_str(), kind, bytes)
+    })
+}
+
+fn nothing(request: u32) -> Outbound {
+    Outbound::ArtistLook {
+        request,
+        banner: None,
+        logo: None,
+        motion: false,
+    }
+}
+
+/// A request with the round it was sent in. [`ArtistLooks::request`] starts a new round the moment the listener turns the
+/// feature off, so whatever still waits or runs from the round before asks Apple for nothing more.
+pub type Asked = (u64, ArtistLookRequest);
 
 /// What the service thread works on.
 pub struct Worker {
@@ -274,6 +335,10 @@ pub struct Worker {
     answered: VecDeque<(u32, Key)>,
     /// The motion ticket of the video this service holds, so dropping it never drops one of Apple's own pages.
     motion_ticket: Option<u64>,
+    /// The round that counts now, shared with [`ArtistLooks`].
+    round: Arc<AtomicU64>,
+    /// The round of the request being worked on.
+    at: u64,
 }
 
 /// The token, answers and pictures stay out of `Debug`.
@@ -301,6 +366,45 @@ impl Worker {
             kept: VecDeque::new(),
             answered: VecDeque::new(),
             motion_ticket: None,
+            round: Arc::default(),
+            at: 0,
+        }
+    }
+
+    /// Whether the listener has not turned the feature off since the request being worked on was sent.
+    fn wanted(&self) -> bool {
+        self.round.load(Ordering::Acquire) == self.at
+    }
+
+    /// Does requests until the core thread is gone.
+    fn run(&mut self, rx: &mpsc::Receiver<Asked>) {
+        let mut waiting = VecDeque::new();
+        while let Ok(asked) = rx.recv() {
+            waiting.push_back(asked);
+            while !waiting.is_empty() {
+                waiting.extend(rx.try_iter());
+                if !self.step(&mut waiting) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Does the oldest of `waiting`. Of the looks only the newest is worth asking for: the page shows one artist, and the
+    /// others were closed. They are answered with nothing. False once the core thread is gone.
+    fn step(&mut self, waiting: &mut VecDeque<Asked>) -> bool {
+        let Some((round, request)) = waiting.pop_front() else {
+            return true;
+        };
+        self.at = round;
+        let newer = waiting
+            .iter()
+            .any(|(_, request)| matches!(request, ArtistLookRequest::Look { .. }));
+        match request {
+            ArtistLookRequest::Look { request, .. } if newer || !self.wanted() => {
+                (*self.out)(nothing(request))
+            }
+            request => self.handle(request),
         }
     }
 
@@ -308,32 +412,19 @@ impl Worker {
     pub fn handle(&mut self, request: ArtistLookRequest) -> bool {
         match request {
             ArtistLookRequest::Look { request, ask } => {
-                let look = self.look(&ask);
+                let answer = self.look(&ask);
                 let key = (ask.source, ask.artist.clone());
                 self.answered.retain(|(_, known)| *known != key);
                 self.answered.push_back((request, key));
                 while self.answered.len() > MAX_KEPT {
                     self.answered.pop_front();
                 }
-                let message = match look {
-                    Some(look) => Outbound::ArtistLook {
-                        request,
-                        banner: look
-                            .motion
-                            .is_none()
-                            .then(|| look.banner_path.clone())
-                            .flatten(),
-                        logo: look.logo_path.clone(),
-                        motion: look.motion.is_some(),
-                    },
-                    None => Outbound::ArtistLook {
-                        request,
-                        banner: None,
-                        logo: None,
-                        motion: false,
-                    },
-                };
-                (*self.out)(message)
+                (*self.out)(Outbound::ArtistLook {
+                    request,
+                    banner: answer.banner,
+                    logo: answer.logo,
+                    motion: answer.motion,
+                })
             }
             ArtistLookRequest::Motion {
                 request,
@@ -381,44 +472,44 @@ impl Worker {
     }
 
     /// Apple's look for the artist of `ask`, from memory or from Apple.
-    fn look(&mut self, ask: &ArtistLookAsk) -> Option<Look> {
+    fn look(&mut self, ask: &ArtistLookAsk) -> Answer {
         let key = (ask.source, ask.artist.clone());
-        if let Some(known) = self.kept(&key) {
-            return known.clone();
-        }
         let began = Instant::now();
-        let found = match self.find(ask, began) {
-            Ok(found) => found,
-            // Not known: asked again on the next visit.
-            Err(()) => return None,
+        let known = self.kept(&key).cloned();
+        let look = match known {
+            Some(known) => known,
+            None => {
+                // An error leaves it unknown: asked again on the next visit.
+                let Ok(found) = self.find(ask, began) else {
+                    return Answer::default();
+                };
+                // Nothing to show is kept too, so the next visit doesn't ask again. So is a look that came late.
+                let look = found.map(|artist| Look {
+                    banner: artist.banner,
+                    logo: artist.logo,
+                    motion: artist.motion,
+                });
+                self.keep(key, look.clone());
+                look
+            }
         };
-        let look = found.map(|artist| {
-            let mut look = Look {
-                banner: artist.banner,
-                logo: artist.logo,
-                motion: artist.motion,
-                ..Look::default()
-            };
-            if let Some(url) = editorial(look.logo.as_ref(), LOGO_BOX, true) {
-                look.logo_path = picture(&*self.fetcher, &self.art, &url);
-            }
-            if look.motion.is_none()
-                && let Some(url) = editorial(look.banner.as_ref(), BANNER_BOX, false)
-            {
-                look.banner_path = picture(&*self.fetcher, &self.art, &url);
-            }
-            look
-        });
-        if began.elapsed() > LOOK_BUDGET {
-            return None;
+        let Some(look) = look else {
+            return Answer::default();
+        };
+        let mut answer = Answer {
+            motion: look.motion.is_some(),
+            ..Answer::default()
+        };
+        if self.wanted() {
+            answer.logo = logo(&*self.fetcher, &self.art, look.logo.as_ref());
         }
-        // Nothing to show is kept too, so the next visit doesn't ask again.
-        let nothing = look
-            .as_ref()
-            .is_none_or(|l| l.motion.is_none() && l.banner_path.is_none() && l.logo_path.is_none());
-        let look = (!nothing).then_some(look).flatten();
-        self.keep(key, look.clone());
-        look
+        if self.wanted() && !answer.motion {
+            answer.banner = banner(&*self.fetcher, &self.art, look.banner.as_ref());
+        }
+        if !self.wanted() || began.elapsed() > LOOK_BUDGET {
+            return Answer::default();
+        }
+        answer
     }
 
     /// The Apple artist who is the page's, `Ok(None)` when no one clearly is, `Err` when Apple could not be asked.
@@ -430,20 +521,17 @@ impl Worker {
             "{API}/{STOREFRONT}/search?term={}&types=artists&limit={MAX_FOUND}",
             encode(&ask.name)
         );
-        let found = search_artists(&self.read(&search)?);
+        let found = search_artists(&self.read(&search, began)?);
         let mut artists: Vec<AppleArtist> = Vec::new();
         for (id, name) in found
             .iter()
             .filter(|(_, name)| same_name(&ask.name, name))
             .take(MAX_READ)
         {
-            if began.elapsed() > LOOK_BUDGET {
-                return Err(());
-            }
             let read = format!(
                 "{API}/{STOREFRONT}/artists/{id}?views=top-songs&extend=editorialArtwork,editorialVideo"
             );
-            let body = self.read(&read)?;
+            let body = self.read(&read, began)?;
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Ok(artist) = parse_artist_page(&value)
                 && same_name(artist.name.as_str(), name)
@@ -466,22 +554,39 @@ impl Worker {
         Ok(chosen.map(|at| artists.swap_remove(at)))
     }
 
-    /// One catalog read with the web player's token. A refused token is read once more from Apple's page.
-    fn read(&mut self, url: &str) -> Result<String, ()> {
-        for _ in 0..2 {
-            let Some(token) = self.tokens.get(&*self.web) else {
+    /// One catalog read with the web player's token, unless the look's time is up or it is no longer wanted. A refused
+    /// token is read once more from Apple's page. When Apple refuses one that was just read, the next one waits.
+    fn read(&mut self, url: &str, began: Instant) -> Result<String, ()> {
+        let (round, at) = (Arc::clone(&self.round), self.at);
+        let go_on = || round.load(Ordering::Acquire) == at && began.elapsed() <= LOOK_BUDGET;
+        loop {
+            if !go_on() {
+                return Err(());
+            }
+            let reads = self.tokens.reads;
+            let Some(token) = self.tokens.get(&*self.web, &go_on) else {
+                // Turned off while Apple's page was read: that says nothing about the next try.
+                if round.load(Ordering::Acquire) != at {
+                    self.tokens.paused_until = None;
+                }
                 return Err(());
             };
+            if !go_on() {
+                return Err(());
+            }
             match self
                 .web
                 .get(url, Some(token.expose()), MAX_API_BYTES, TIMEOUT)
             {
                 Ok(body) => return Ok(body),
+                Err(WebError::Refused) if self.tokens.reads != reads => {
+                    self.tokens.pause();
+                    return Err(());
+                }
                 Err(WebError::Refused) => self.tokens.token = None,
                 Err(WebError::Failed) => return Err(()),
             }
         }
-        Err(())
     }
 
     /// The video of an answered look: its still and then the clip, on a thread of its own. Without one, the banner.
@@ -505,32 +610,24 @@ impl Worker {
         let ticket = self.art.begin_motion();
         self.motion_ticket = Some(ticket);
         let (art, fetcher) = (Arc::clone(&self.art), Arc::clone(&self.fetcher));
+        let (round, at) = (Arc::clone(&self.round), self.at);
         let spawned = std::thread::Builder::new()
             .name("artist-look-motion".into())
             .spawn(move || {
+                let on = || round.load(Ordering::Acquire) == at;
                 let size = if wide { STILL_WIDE } else { STILL_NARROW };
-                let still = found.motion.as_ref().and_then(|motion| {
+                let still = found.motion.as_ref().filter(|_| on()).and_then(|motion| {
                     let url = editorial(Some(&motion.still), size, false)?;
-                    let bytes = fetcher
-                        .fetch(&url)
-                        .ok()
-                        .filter(|b| b.len() as u64 <= MAX_ART_BYTES)?;
-                    let kind = match sniff(&bytes)? {
-                        banana_apple::art::ArtKind::Jpeg => ArtKind::Jpeg,
-                        banana_apple::art::ArtKind::Png => ArtKind::Png,
-                    };
+                    let (kind, bytes) = download(&*fetcher, &url)?;
                     art.put_motion_still(ticket, kind, bytes)
                 });
                 let Some(still) = still else {
                     // No video to show: Apple's banner still wins over the service's own.
                     let banner = found
-                        .banner_path
-                        .clone()
-                        .filter(|path| art.holds(path))
-                        .or_else(|| {
-                            let url = editorial(found.banner.as_ref(), BANNER_BOX, false)?;
-                            picture(&*fetcher, &art, &url)
-                        });
+                        .banner
+                        .as_ref()
+                        .filter(|_| on())
+                        .and_then(|template| banner(&*fetcher, &art, Some(template)));
                     (*out)(Outbound::ArtistLookMotion {
                         request,
                         still: banner,
@@ -546,7 +643,7 @@ impl Worker {
                 if still_only {
                     return;
                 }
-                let wanted = || art.motion_wanted(ticket);
+                let wanted = || on() && art.motion_wanted(ticket);
                 let Some(motion) = found.motion.as_ref() else {
                     return;
                 };
@@ -573,7 +670,8 @@ impl Worker {
 /// The service the core thread hands requests to.
 #[derive(Debug)]
 pub struct ArtistLooks {
-    tx: mpsc::Sender<ArtistLookRequest>,
+    tx: mpsc::Sender<Asked>,
+    round: Arc<AtomicU64>,
 }
 
 impl ArtistLooks {
@@ -582,25 +680,28 @@ impl ArtistLooks {
         art: Arc<MemoryArt>,
         out: impl Fn(Outbound) -> bool + Send + Sync + 'static,
     ) -> Option<Self> {
-        let (tx, rx) = mpsc::channel::<ArtistLookRequest>();
+        let (tx, rx) = mpsc::channel::<Asked>();
+        let round = Arc::<AtomicU64>::default();
+        let shared = Arc::clone(&round);
         let fetcher: Arc<dyn ArtFetcher> = Arc::new(HttpFetcher::new());
         std::thread::Builder::new()
             .name("artist-look".into())
             .spawn(move || {
                 let mut worker =
                     Worker::new(Box::new(HttpAppleWeb::new()), fetcher, art, Arc::new(out));
-                while let Ok(request) = rx.recv() {
-                    if !worker.handle(request) {
-                        break;
-                    }
-                }
+                worker.round = shared;
+                worker.run(&rx);
             })
             .ok()?;
-        Some(Self { tx })
+        Some(Self { tx, round })
     }
 
     pub fn request(&self, request: ArtistLookRequest) {
-        let _ = self.tx.send(request);
+        // Turning it off counts at once, also for what the thread is doing and for what still waits before this one.
+        if matches!(request, ArtistLookRequest::Forget) {
+            self.round.fetch_add(1, Ordering::AcqRel);
+        }
+        let _ = self.tx.send((self.round.load(Ordering::Acquire), request));
     }
 }
 

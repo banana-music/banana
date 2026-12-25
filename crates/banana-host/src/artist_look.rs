@@ -8,7 +8,8 @@ use banana_ipc::{ArtistLookAsk, Inbound, Outbound};
 /// Turns the whole feature off: no setting, no question on the page and no request to Apple. For the day Apple asks
 /// Banana to stop (docs/FEASIBILITY-AND-RIGHTS.md).
 pub const APPLE_ARTIST_LOOK: bool = true;
-/// Looks the desktop has not taken yet. One more is answered with nothing at once.
+/// Requests the desktop has not taken yet, which it does at every step. One more is answered with nothing at once. The
+/// desktop itself asks only for the newest of the looks that wait there.
 const MAX_WAITING: usize = 8;
 
 /// What the desktop is asked to do, taken with [`Router::take_artist_look_requests`].
@@ -25,7 +26,8 @@ pub enum ArtistLookRequest {
     },
     /// The page shows no video any more: drop the clip.
     CancelMotion,
-    /// The listener turned it off: drop every answer and picture kept.
+    /// The listener turned it off: ask for nothing more, and drop every answer kept and the video. The pictures leave
+    /// memory like any other cover.
     Forget,
 }
 
