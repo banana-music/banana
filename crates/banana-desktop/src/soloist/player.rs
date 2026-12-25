@@ -602,6 +602,7 @@ impl SoloistPlayer {
         if std::mem::replace(&mut play.ended, true) {
             return;
         }
+        play.pausing = None;
         play.started = false;
         play.position_ms = 0;
         play.answer_by = None;
