@@ -250,13 +250,15 @@ test('a cover the host gives a queued song shows on it', () => {
  assert.deepEqual(S.up.map(e => song(e.song).art), [art, undefined]);
 });
 
-test('the artist page offers Play and Shuffle, also when it has releases and a song list but no top songs', () => {
+test('the artist page offers Play and Shuffle once it has a song to play, also when it has no top songs', () => {
  const {answer} = setup({tracks: []});
  let html = viewScArtist(REF);
+ assert.doesNotMatch(html, /data-act="scRun"/, 'no song is known yet');
+ answer({tracks: range(1, 3)});
+ html = viewScArtist(REF);
  assert.match(html, /aria-label="Shuffle Uploader"/);
  assert.match(html, /aria-label="Play Uploader"/);
  assert.match(html, /data-act="scRun" data-kind="artist"[^>]*data-shuffle="1"/);
- answer({tracks: range(1, 3)});
  assert.equal(playPage('artist', REF, false), true);
  settleHost();
  playToTheEnd();
@@ -419,6 +421,49 @@ test('a press that waits for the first page is dropped when the listener plays s
  assert.equal(SC.run, null);
  assert.deepEqual(env.take(), []);
  assert.match(document.querySelector('#toast').innerHTML, /Couldn&#39;t load the songs\.|Couldn't load the songs\./, 'the press is answered');
+});
+
+test('a run over pages of held back songs asks for one a second after the first few, and says when none can play', t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e6});
+ const {answer} = setup({tracks: []});
+ setRoute({name: 'home'});
+ playPage('artist', REF, false);
+ for (let page = 1; page <= 6; page++) {
+  const before = asked.length;
+  answer({tracks: [], next: 'p' + (page + 1)});
+  if (page > 3) {
+   t.mock.timers.tick(999);
+   assert.equal(asked.length, before, 'page ' + (page + 1) + ' waits');
+   t.mock.timers.tick(1);
+  }
+  assert.equal(asked.length, before + 1);
+ }
+ answer({tracks: []});
+ assert.equal(SC.run, null);
+ assert.deepEqual(env.take(), []);
+ assert.match(document.querySelector('#toast').innerHTML, /No songs here can play\./);
+});
+
+test('songs that play are followed by later ones past held back pages, without a burst', t => {
+ t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e6});
+ const {answer} = setup({tracks: range(1, 3)});
+ setRoute({name: 'home'});
+ playPage('artist', REF, false);
+ settleHost();
+ for (let page = 1; page <= 8; page++) {
+  const before = asked.length;
+  answer({tracks: [], next: 'p' + (page + 1)});
+  if (page > 3) {
+   t.mock.timers.tick(999);
+   assert.equal(asked.length, before, 'page ' + (page + 1) + ' waits');
+   t.mock.timers.tick(1);
+  }
+  assert.equal(asked.length, before + 1);
+ }
+ answer({tracks: range(4, 6)});
+ settleHost();
+ playToTheEnd();
+ assert.deepEqual(played, linksOf(range(1, 6)));
 });
 
 test('Undo of Add to queue also stops the songs still loading', () => {

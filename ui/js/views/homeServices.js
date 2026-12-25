@@ -30,9 +30,9 @@ export function serviceSectionHtml(id, body, {busy = false, tag = 'src'} = {}) {
  return '<section class="' + tag + ' svcsrc ' + id + 'src" aria-labelledby="src-' + id + '"' + (busy ? ' aria-busy="true"' : '') + '><div class="srchead">' + serviceLockupHtml(id) + '</div>' + body + '</section>';
 }
 
-/* A one-line state inside a section (failed, Connect again): the line and one button. */
-export function serviceLineHtml(text, act, label, fk = act) {
- return '<div class="amsg"><p>' + esc(text) + '</p>' + (act ? '<button class="btn ghost" data-act="' + esc(act) + '" data-fk="' + esc(fk) + '">' + esc(label) + '</button>' : '') + '</div>';
+/* A one-line state inside a section (failed, Connect again): the line and one button. `more` is a second button's HTML. */
+export function serviceLineHtml(text, act, label, fk = act, more = '') {
+ return '<div class="amsg"><p>' + esc(text) + '</p>' + (act ? '<button class="btn ghost" data-act="' + esc(act) + '" data-fk="' + esc(fk) + '">' + esc(label) + '</button>' : '') + more + '</div>';
 }
 
 /* ---------- One shelf of a service section ----------

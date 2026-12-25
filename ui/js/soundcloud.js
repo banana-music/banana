@@ -264,8 +264,11 @@ export function onLinkQueued(entries) {
    far, in order: state is wait (a page is on its way and wakes the run), more (there is more, asked for only with `wantMore`),
    failed, or end. */
 export const RUN_AHEAD = 100;
+/* How many pages without a new song are read on at once; after them a list waits a second for each one. */
+const EMPTY_PAGES_AT_ONCE = 3;
 const PAGE_PACE_MS = 1000;
 const START_FAILED = 'Couldn\'t load the songs. Try again in a moment.';
+const NONE_PLAY = 'No songs here can play.';
 const PAGE_FAILED = 'Couldn\'t load the rest of the songs. The ones already added will still play.';
 const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
 const entryLink = e => (e && song(e.song) && song(e.song).sc && song(e.song).sc.link) || null;
@@ -285,6 +288,7 @@ function freshSongs(run, wantMore) {
  const res = run.source(wantMore) || {tracks: [], state: 'end'};
  run.loading = res.state === 'wait';
  if (res.state === 'end' || res.state === 'failed') run.source = null;
+ if (res.state === 'end' && run.wantStart && !res.tracks.length) toast(NONE_PLAY);
  if (res.state === 'failed') toast(run.wantStart && !res.tracks.length ? START_FAILED : PAGE_FAILED);
  const tracks = res.tracks || [];
  return (run.from && !run.list ? fromRow(tracks, run.from, run.place) : tracks).filter(track => {
@@ -297,7 +301,7 @@ function takeSongs(run, wantMore = true) {
  const tracks = freshSongs(run, false);
  return !tracks.length && wantMore && run.source && !run.loading ? freshSongs(run, true) : tracks;
 }
-const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, chosen: songStarts.chosen, ...rest});
+const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, empty: 0, chosen: songStarts.chosen, ...rest});
 function startRun(run, tracks) {
  const at = run.shuffle ? Math.floor(SC.random() * tracks.length) : 0;
  run.wantStart = false;
@@ -344,10 +348,10 @@ export function runPump(woken = false) {
   // Play was pressed before any song was known: it starts with the first page that brings one, unless the listener chose
   // something else meanwhile.
   if (songStarts.n !== run.starts) { cancelRun(); return; }
-  if (!woken) return;
-  const tracks = takeSongs(run);
+  if (run.loading && !woken) return;
+  const tracks = takeSongs(run, mayAsk(run, true, woken));
   if (tracks.length) startRun(run, tracks);
-  else if (!run.loading) cancelRun();
+  else if (!run.source) cancelRun();
   return;
  }
  // The listener started something else, or took this list back with Undo.
@@ -357,13 +361,20 @@ export function runPump(woken = false) {
  run.seen = true;
  if (run.loading && !woken) return;
  const waiting = S.up.filter(e => run.links.has(entryLink(e))).length;
- const tracks = takeSongs(run, waiting < RUN_AHEAD || nextPageDue(run));
- if (tracks.length) A.extendTracks(run.list, tracks);
+ const tracks = takeSongs(run, mayAsk(run, waiting < RUN_AHEAD, woken));
+ if (tracks.length) { run.empty = 0; A.extendTracks(run.list, tracks); }
  if (!run.source) cancelRun();
 }
-/* Whether a list that is read to its end may ask for its next page yet. When not, the run looks again a second later. */
+/* Whether the run may ask for its next page now. One that is `short` of songs asks at once, until a few pages in a row brought none
+   (`woken` is a page that arrived): SoundCloud holds some artists' songs back, page after page. */
+function mayAsk(run, short, woken) {
+ if (woken) run.empty++;
+ if (short && run.empty <= EMPTY_PAGES_AT_ONCE) { run.asked = Date.now(); return true; }
+ return (short || run.whole) && nextPageDue(run);
+}
+/* Whether a list that is read one page a second may ask for its next one. When not, the run looks again a second later. */
 function nextPageDue(run) {
- if (!run.whole || run.timer) return false;
+ if (run.timer) return false;
  if (Date.now() - run.asked >= PAGE_PACE_MS) { run.asked = Date.now(); return true; }
  run.timer = setTimeout(() => { run.timer = 0; if (SC.run === run) runPump(); }, PAGE_PACE_MS);
  run.timer.unref?.();

@@ -5,6 +5,7 @@ import {
   SERVICE_PATHS, W, BAD, read, view, browses, ALL, status, ref, track, row, card, plCard, shelf, page,
   failed, h3s, el, act, connect, REC, ESCAPED
 } from './fixture.mjs';
+import { store } from '../../../ui/js/state.js';
 
 // ---------- the wire ----------
 
@@ -67,8 +68,9 @@ test('without Apple Music, Home is the local page and nothing is asked', () => {
   assert.deepEqual(browses(), []);
 });
 
-test('signed out, Home shows local music first, then the way to connect in Settings', () => {
+test('signed out again, Home shows local music first, then Apple Music under its own logo', () => {
   setRoute({ name: 'home' });
+  store.appleUsed = true;
   status('signedOut');
   renderView({ keepFocus: true });
   const html = view();
