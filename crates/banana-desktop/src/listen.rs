@@ -1757,6 +1757,10 @@ impl Listen {
                 for person in &mut people {
                     person.pic = following.pics.keep(person.pic.take());
                 }
+                // Somebody came: the code this guest showed is used, and the next one is asked for anew.
+                if people.len() > following.people.len() && !following.people.is_empty() {
+                    following.more = None;
+                }
                 following.people = people;
                 return Vec::new();
             }
@@ -3971,6 +3975,41 @@ mod tests {
         let status: serde_json::Value =
             serde_json::from_str(&listen.take_status().unwrap_or_else(|| "{}".into())).unwrap();
         assert!(status.get("offer").is_none(), "{status}");
+    }
+
+    #[test]
+    fn a_guest_whose_invited_person_came_can_invite_again() {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join("K7MQ4-XP2RT9".into()));
+        let now = listen.session;
+        let person = |place, host| Person::bounded(place, "Ana", None, None, host).unwrap();
+        let people = |n: u16| ToGuest::People {
+            people: (0..n).map(|place| person(place, place == 0)).collect(),
+        };
+        for event in [
+            Event::Joined,
+            Event::Message(people(2)),
+            Event::Message(ToGuest::Code {
+                code: "K7MQ4-XP2RT9".into(),
+            }),
+        ] {
+            listen.handle(ListenMsg::Guest(now, event), &mut router);
+        }
+        assert_eq!(listen.status().more.as_deref(), Some("K7MQ4-XP2RT9"));
+        // The same list again keeps the code on screen.
+        listen.handle(
+            ListenMsg::Guest(now, Event::Message(people(2))),
+            &mut router,
+        );
+        assert!(listen.status().more.is_some());
+        // The invited person came: the code is used up, and asking again gets a new one.
+        listen.handle(
+            ListenMsg::Guest(now, Event::Message(people(3))),
+            &mut router,
+        );
+        assert_eq!(listen.status().more, None);
     }
 
     #[test]
