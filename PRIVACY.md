@@ -12,7 +12,7 @@ Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. I
 
 - **Banana account:** the Banana website gets the songs you play, like and unlike. Sync is on once you sign in, and you can turn it off. Unless your page there is "Only you", your plays can count in its charts, without your name.
 - **Friends:** friends you accept, or everyone if you choose that, can see the song you're playing.
-- **Listen together:** one other person's Banana gets which song you play and where it is, never the sound. If it's a Spotify or SoundCloud song, their own add-on looks it up there, on Spotify with their account, and your Banana learns whether they can play it. Over the internet all this goes, sealed, through the Banana website.
+- **Listen together:** the two Bananas tell each other which song plays, where it is and whether the other side can play it, never the sound. Over the internet this goes, sealed, through the Banana website. If it's a Spotify or SoundCloud song, the add-on of the person who joined looks it up there, on Spotify with that person's account.
 - **Last.fm:** your Last.fm account gets the songs you play from Apple Music and Spotify.
 - **Apple Music artist art:** Apple gets the names of Spotify and SoundCloud artists you open, to show its pictures and videos of them.
 - **Spotify Soloist:** you add Spotify's own player, which talks to Spotify with your account.
