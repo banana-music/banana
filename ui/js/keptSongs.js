@@ -140,7 +140,7 @@ let soundCloudBusyUntil = 0;
 /* Commit each ordered part as soon as it is ready. Only one link is out at once, so a later answer cannot overtake it. */
 export function prepareSoundCloudList(rows, part, done, pickedFallback) {
  otherChoice();
- soundCloudList = {rows, part, done, pickedFallback, index: 0, results: new Map(), skipped: new Set(), started: false,
+ soundCloudList = {rows, part, done, pickedFallback, index: 0, results: new Map(), skipped: 0, skippedTitle: '', started: false,
   at: mark(), chosen: songStarts.chosen, retry: 0, hideLoading: null};
  resolveSoundCloudList();
 }
@@ -220,11 +220,17 @@ function resolveSoundCloudList() {
    // A failed lookup must never replace the clicked song with the next one.
    cancelSoundCloudList();
    return job.pickedFallback();
-  } else if (row.title) job.skipped.add(row.title);
+  } else if (row.title) {
+   job.skipped++;
+   job.skippedTitle = row.title;
+  }
  }
  emitSoundCloudPart(job, batch);
  cancelSoundCloudList();
- if (job.skipped.size) job.done('Could not play ' + [...job.skipped].join(', ') + ' on SoundCloud.');
+ if (job.skipped) {
+  const label = job.skipped === 1 ? job.skippedTitle : job.skipped + ' songs';
+  job.done('Could not play ' + label + ' on SoundCloud.');
+ }
 }
 
 /* The answer to `providerLookup`. The song in it is the add-on's own, so it may play. The pressed song keeps its mark

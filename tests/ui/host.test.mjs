@@ -357,7 +357,7 @@ test('a long saved list starts at the picked song and streams later parts in ord
   }
 });
 
-test('a missing lookup times out, the next ready song starts, and skipped tracks are named once at the end', t => {
+test('a missing lookup times out, the next ready song starts, and skips are counted once at the end', t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const f = savedSoundCloudFixture(['Missing', 'Later', 'Unavailable', 'Last']);
   t.after(f.clean);
@@ -394,8 +394,18 @@ test('a missing lookup times out, the next ready song starts, and skipped tracks
   const [last] = f.take();
   assert.equal(last[0], 'extendList');
   assert.equal(last[1].list, start[1].list);
-  assert.match(f.toast().innerHTML, /Could not play Missing, Unavailable on SoundCloud/);
+  assert.match(f.toast().innerHTML, /Could not play 2 songs on SoundCloud/);
   assert.match(f.toast().innerHTML, /Undo/);
+});
+
+test('with the add-on off, many skipped songs fit in one short message', t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const f = savedSoundCloudFixture(Array.from({length: 80}, (_, i) => 'Song-' + i));
+  t.after(f.clean);
+  ADDONS.list = [];
+  A.playList(f.ids, 0, f.src);
+  assert.deepEqual(f.take(), []);
+  assert.equal(f.toast().innerHTML, '<span>Could not play 80 songs on SoundCloud.</span>');
 });
 
 test('replacing, clearing, or undoing a list drops results still on the way', t => {
