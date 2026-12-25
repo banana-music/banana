@@ -306,7 +306,10 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
         AppleBrowseFailure::Busy
     );
     assert_eq!(rig.browse_sent().len(), 15);
-    rig.worker.clock -= cooldown;
+    // A short window from here on: a longer one than the policy asks for would refuse this too.
+    let (short, after) = (Duration::from_millis(80), Duration::from_millis(95));
+    rig.worker.browse.policy.load_more_cooldown = short;
+    rig.worker.clock -= after;
     rig.send(browse_msg(
         78,
         AppleBrowseRequest {
@@ -321,8 +324,8 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
     );
 
     // Refresh cooldown: a second refresh inside the window is Busy, and nothing is sent or retired.
-    rig.worker.browse.policy.refresh_cooldown = cooldown;
-    rig.worker.clock -= cooldown;
+    rig.worker.browse.policy.refresh_cooldown = short;
+    rig.worker.clock -= after;
     rig.send(browse_msg(
         79,
         AppleBrowseRequest {
@@ -332,6 +335,7 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
     ));
     let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 79));
     let scope = page_for(&out, 79).expect("refresh").2;
+    rig.worker.browse.policy.refresh_cooldown = cooldown;
     let sent_before = rig.browse_sent().len();
     let out = rig.browse(
         80,

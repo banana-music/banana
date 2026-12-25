@@ -297,11 +297,7 @@ fn a_playback_lookup_in_flight_at_sign_out_or_a_new_sign_in_tells_the_router_not
             rig.send(WorkerMsg::Requests(vec![AppleRequest::SignOut]));
         }
         release(&rig);
-        // Not much longer: after two seconds the songs of this window are asked for again.
-        let mut late = rig.until_rig(|rig| {
-            !(rig.worker.waiting.iter()).any(|w| matches!(w, Waiting::Lookup(..)))
-        });
-        late.extend(rig.drain(Duration::from_millis(50)));
+        let late = rig.drain(Duration::from_millis(300));
         assert_eq!(
             lookup_traffic(&late),
             0,

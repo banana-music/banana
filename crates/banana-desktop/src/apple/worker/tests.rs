@@ -561,15 +561,15 @@ impl Rig {
         std::thread::sleep(LOOK_PAUSE);
     }
 
-    /// Polls (and takes art results) for a while. On a slow or busy computer fewer polls fit in the same time, so it also
-    /// makes as many as fit on a free one.
+    /// Polls (and takes art results) for a while: as many polls as fit in `time` on a free computer. A slow or busy one
+    /// takes longer for them, but the worker's clock moves on by `time` only, so nothing falls due that would not on a
+    /// free one.
     fn drain(&mut self, time: Duration) -> Vec<WorkerOut> {
-        let end = Instant::now() + time;
-        let mut looks = time.as_millis() / LOOK_PAUSE.as_millis();
         let mut seen = Vec::new();
-        while looks > 0 || Instant::now() < end {
+        for _ in 0..time.as_millis().div_ceil(LOOK_PAUSE.as_millis()) {
+            let start = Instant::now();
             self.look(&mut seen);
-            looks = looks.saturating_sub(1);
+            self.worker.clock += start.elapsed().saturating_sub(LOOK_PAUSE);
         }
         seen
     }
