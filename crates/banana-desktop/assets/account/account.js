@@ -472,6 +472,7 @@
         const line = f.name + ", listening to " + song.title + " by " + song.artist;
         row.title = line;
         row.dataset.i = String(i);
+        row.dataset.handle = f.handle;
         const pic = el("button", "pic " + colour(f.handle), initial(f.name));
         pic.type = "button"; pic.tabIndex = -1; pic.dataset.fr = "profile";
         pic.setAttribute("aria-hidden", "true");
@@ -512,7 +513,7 @@
         const m = await frLoad().catch(() => null);
         const list = Array.isArray(data.list) ? data.list : [];
         const req = visibleRequests()[0];
-        const key = JSON.stringify([data.loaded, data.count, list, req, m && m.state.Lib.songs.size]);
+        const key = JSON.stringify([data.loaded, data.offline, data.count, list, req, m && m.state.Lib.songs.size]);
         if (key === fr.drawn) return;
         fr.drawn = key;
         const body = fr.view.querySelector(".frbody");
@@ -538,15 +539,25 @@
             scroll.setAttribute("aria-label", "Friends listening now");
             list.forEach((f, i) => scroll.append(friendRow(f, i, m)));
             parts.push(scroll);
+        } else if (data.offline) {
+            parts.push(note("Couldn't reach the website", "Friends show up again once Banana reaches it."));
         } else if (data.loaded && data.count === 0) {
             parts.push(note("No friends yet", "Add someone by their Banana username to see what they're listening to."));
         } else if (data.loaded) {
             parts.push(note("No one is listening right now", "Friends show up here while they play something."));
         }
         const keep = body.querySelector(".frscroll")?.scrollTop || 0;
+        // A keyboard user keeps their place: the same button of the same friend gets the focus back, else the field.
+        const active = document.activeElement;
+        const had = active && body.contains(active) ? { fr: active.dataset.fr, handle: active.closest(".frrow")?.dataset.handle } : null;
         body.replaceChildren(...parts);
         const scroll = body.querySelector(".frscroll");
         if (scroll) scroll.scrollTop = keep;
+        if (had) {
+            const again = [...body.querySelectorAll("[data-fr]")].find((b) => b.dataset.fr === had.fr && b.tabIndex !== -1
+                && (b.closest(".frrow")?.dataset.handle) === had.handle);
+            (again || fr.view.querySelector(".frtop input"))?.focus({ preventScroll: true });
+        }
     }
 
     function friendAt(target) {
@@ -651,7 +662,7 @@
                 m?.toast.toast(NOTES[n.what](typeof n.name === "string" ? n.name : "Someone"));
             }
             fr.note = n.n;
-        } else if (fr.note === null) fr.note = 0;
+        } else fr.note = 0; // a new account counts its notes from 1 again
         drawView();
     }
 

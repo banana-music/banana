@@ -14,6 +14,8 @@ pub const MAX_REQUESTS: usize = 50;
 pub const MAX_OPS: usize = 10;
 /// The site answers friends/now at most this often; more often from one device gets 429.
 pub const LIST_EVERY: Duration = Duration::from_secs(30);
+/// A list read longer ago than this isn't shown: the site itself forgets a song 3 minutes after its last renewal.
+pub const LIST_KEPT: Duration = Duration::from_secs(180);
 /// Requests and the list of friends while the view shows.
 pub const OPEN_EVERY: Duration = Duration::from_secs(300);
 
@@ -71,6 +73,9 @@ pub struct Friends {
     /// The list was read at least once, so an empty one means nobody listens.
     pub loaded: bool,
     pub etag: Option<String>,
+    /// When the list was last read, and whether the last try reached the site.
+    pub list_at: Option<Instant>,
+    pub offline: bool,
     pub incoming: Vec<Request>,
     /// How many friends there are, so the view can tell "No friends yet" from "No one is listening".
     pub count: Option<usize>,
@@ -93,6 +98,9 @@ pub struct Friends {
 #[serde(rename_all = "camelCase")]
 pub struct Status<'a> {
     loaded: bool,
+    /// The last read of the list didn't reach the site.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    offline: bool,
     list: &'a [Friend],
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
@@ -115,6 +123,40 @@ pub fn after(last: Option<Instant>, every: Duration, now: Instant) -> Instant {
 }
 
 impl Friends {
+    /// The answer to a read of the list: the list, unchanged (304), or a failure. After a failure the list stays for
+    /// as long as the site would keep its songs, and then goes, so nobody is shown listening long after they stopped.
+    pub fn take_now(
+        &mut self,
+        status: u16,
+        value: impl FnOnce() -> serde_json::Value,
+        etag: Option<String>,
+        now: Instant,
+    ) {
+        match status {
+            200 => {
+                self.list = parse_now(&value());
+                self.etag = etag;
+            }
+            304 => {}
+            // Asked too often: nothing is wrong with the connection.
+            429 => return,
+            _ => {
+                self.offline = true;
+                if self
+                    .list_at
+                    .is_none_or(|at| now.duration_since(at) >= LIST_KEPT)
+                {
+                    self.list.clear();
+                    self.etag = None;
+                }
+                return;
+            }
+        }
+        self.loaded = true;
+        self.offline = false;
+        self.list_at = Some(now);
+    }
+
     pub fn tell(&mut self, note: Note, name: Option<String>) {
         self.notes = self.notes.wrapping_add(1);
         self.note = Some((self.notes, note, name));
@@ -153,6 +195,7 @@ impl Friends {
     pub fn status<'a>(&'a self, hidden: &[String]) -> Status<'a> {
         Status {
             loaded: self.loaded,
+            offline: self.offline,
             list: &self.list,
             count: self.count,
             incoming: self
