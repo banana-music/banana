@@ -53,16 +53,19 @@ const tile = (cls, face) => '<span class="ktile ' + cls + '">' + face + '</span>
 function lastfmHtml() {
  const v = lastfmView(), data = {addon: v.id}, id = esc(v.id);
  const said = v.connected && v.sub.startsWith('Connected');
- const account = said ? '<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
+ // The name stays while the second line tells a problem with the connected account.
+ const account = v.connected && (v.account || said) ?'<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
  const tag = v.tag ? '<span class="kacct">Not from Banana</span>' : '';
- const again = v.link ? ' <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="' + id + '">' + (v.link === 'again' ? 'Open it again' : 'Open link') + '</button>' : '';
- const status = said || v.sub === lastfmSends() ? '' : '<span class="igstatus" role="status">' + esc(v.sub) + again + '</span>';
+ // The sign-in page is a round `external` button beside the switch, and a step under way a turning one (SPEC 5).
+ const link = v.link ? btnHtml('addonOpenSignIn', v.link === 'again' ? 'Open it again' : 'Open link', 'external', {data}) : '';
+ const working = v.busy ? btnHtml(null, v.sub, 'refresh-cw', {state: 'working'}) : '';
+ const status = said || v.sub === lastfmSends() ? '' : '<span class="igstatus" role="status">' + esc(v.sub) + '</span>';
  const credit = '<a class="iglink" href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a>';
  const control = v.confirm
   ? btnHtml('cancelUninstallAddon', 'Keep', 'x', {data}) + btnHtml('confirmUninstallAddon', 'Remove', 'trash-2', {data})
   : '<button type="button" class="ksw" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm" aria-describedby="dsc-lastfm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '><i></i></button>';
  return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}], lineHtml: status + credit, tile: true,
-  attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
+  attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.ask || '') + link + working + (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
 }
 
 /* ---------- The preview's song: what the host last sent, and the state shown ---------- */
