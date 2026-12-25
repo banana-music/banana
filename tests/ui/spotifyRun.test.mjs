@@ -138,6 +138,28 @@ test('a filtered list plays what it shows, and nothing more is read without a pr
  assert.equal(RUN.run, null);
 });
 
+test('a playlist filtered or sorted through its table plays what it shows, and reads no more', async () => {
+ const {setListQuery} = await import('../../ui/js/logic/listTools.js');
+ for (const change of [
+  () => setListQuery('spotifyPlaylist:' + PID, 'Song 1'),
+  () => { store.listSort = {...store.listSort, ['spotifyPlaylist:' + PID]: {key: 'title', dir: 'desc'}}; }
+ ]) {
+  open();
+  change();
+  setRoute({name: 'spotifyPlaylist', id: PID});
+  viewSpotifyPlaylist(PID);
+  const ctx = ctxs.get('spotifyPlaylist:' + PID);
+  assert.equal(ctx.all.length, 50);
+  A.playList(ctx.ids, 0, ctx.src);
+  tick();
+  assert.deepEqual(sent('providerArtistTracks'), [], 'nothing of the rest is read');
+  assert.equal(RUN.run, null);
+  setListQuery('spotifyPlaylist:' + PID, '');
+  store.listSort = {};
+  setRoute({name: 'home'});
+ }
+});
+
 test('a playlist longer than the limit says so, and nothing of the longer queue is saved', () => {
  open(5000);
  setRoute({name: 'spotifyPlaylist', id: PID});
