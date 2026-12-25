@@ -21,6 +21,7 @@ const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsMod
 const { RECENT_SONGS } = await import('../../ui/js/logic/recentSongs.js');
 const { SOUND_NOTES, NEXT_SONG_NOTE } = await import('../../ui/js/logic/sound.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
+const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { barCache, nowHtml } = await import('../../ui/js/player/bar.js');
@@ -60,9 +61,10 @@ const results = (queryId, tracks) => onBridge({ op: 'appleSearchResults', payloa
 test('nothing about Apple Music shows until the host sends appleStatus', () => {
   assert.equal(apple.appleOn(), false);
   // Recently played's switch (on since 0.2.0) names the three services together, whether they are on or not.
-  const recentRow = /<div class="lt" id="lbl-keepRecent">Remember songs from Apple Music, SoundCloud and Spotify<\/div>/;
+  const recentRow = /<div class="krow[^"]*">(?:(?!<\/div>)[\s\S])*?id="lbl-keepRecent"(?:(?!<\/div>)[\s\S])*<\/div>/;
   const everySection = SECTIONS.map(([id]) => sectionHtml(id)).join('');
   assert.equal(recentRow.test(everySection), RECENT_SONGS.on);
+  assert.equal(/aria-label="Remember songs from Apple Music, SoundCloud and Spotify"/.test(everySection), RECENT_SONGS.on);
   assert.doesNotMatch(everySection.replace(recentRow, ''), /Apple|data-act="apple/);
   assert.doesNotMatch(viewSearch('anything'), /Apple|data-act="apple/);
   // An answer or an error for a feature that is off changes nothing.
@@ -128,7 +130,7 @@ test('the Apple Music card shows the plan\'s line and at most the plan\'s button
   status('connected');
   assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
   // With the route on, Resume says Apple Music songs do not come back after a restart.
-  assert.match(sectionHtml('playback'), /id="dsc-resume">Remembers only songs from your folders\./);
+  assert.match(sectionHtml('playback'), /id="dsc-resume">Only for songs from your folders\./);
 });
 
 test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {
@@ -1191,18 +1193,20 @@ test('local-only controls are locked while an Apple item plays, with the existin
   status('connected');
   snapshot(entry(80, '860'));
   assert.equal(song(S.cur.song).apple, true);
+  // The format choices are in a list that opens; with it open, every one is faded and says why.
+  setListOpen('fmt', true);
   const audio = sectionHtml('audio') + sectionHtml('playback');
+  setListOpen('fmt', false);
   for (const key of words.LOCAL_ONLY_KEYS) {
     const lock = lockOf(key);
     assert.deepEqual(lock && lock.note, words.APPLE_LOCK_NOTE, key);
     assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
   }
   assert.ok(audio.includes(esc(words.APPLE_LOCK_NOTE)));
-  // The equalizer is locked too, with its own sentence about Apple Music.
-  for (const key of ['eq', 'eqPreset', 'eqBands']) {
-    assert.ok(lockOf(key), key + ' is locked');
-    assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
-  }
+  // The equalizer is locked too, with its own sentence about Apple Music. Its preset and bands hide while it is off.
+  for (const key of ['eq', 'eqPreset', 'eqBands']) assert.ok(lockOf(key), key + ' is locked');
+  assert.match(audio, /data-set="eq"[^>]*(?: disabled data-locked="true")/, 'eq is disabled and marked locked');
+  assert.doesNotMatch(audio, /data-drop="eqPreset"|data-set="eqBands"/);
   assert.equal(lockOf('eq').note, SOUND_NOTES.apple);
   assert.ok(audio.includes(esc(SOUND_NOTES.apple)));
   assert.equal(lockOf('eq').value, false, 'the value shown is the real one');
@@ -1228,9 +1232,10 @@ test('an open Settings window follows the song: it locks when an Apple item star
   dialog.open = true;
   dialog.innerHTML = 'stale';
   snapshot(entry(92, '871'));
-  assert.ok(dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'the open window was redrawn for the Apple song');
+  const gapless = () => new RegExp('id="dsc-gapless">' + esc(NEXT_SONG_NOTE).replace(/[.]/g, '\\.')).test(dialog.innerHTML);
+  assert.ok(gapless(), 'the open window was redrawn for the Apple song');
   snapshot({ entry: { id: 93, track: { identity: { local: 'l.' + '2'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
-  assert.ok(!dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'and back to normal');
+  assert.ok(!gapless(), 'and back to normal');
   dialog.open = false;
 });
 

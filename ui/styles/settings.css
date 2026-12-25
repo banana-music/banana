@@ -348,7 +348,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 /* Segmented choice */
 .kseg{flex:none;display:flex;gap:2px;height:36px;padding:2px;border:1px solid var(--ctl-line);border-radius:12px;background:var(--s3)}
 .kseg .o{position:relative;display:flex;align-items:center;justify-content:center;height:30px;min-width:36px;border-radius:9px;font-size:14px;font-weight:500;color:var(--text2);transition:background var(--t-fast),color var(--t-fast);white-space:nowrap}
-.kseg .o.t{padding:0 10px}
+.kseg .o.t{min-width:52px;padding:0 10px}
 .kseg .o:hover:not(:disabled),.kseg .o.hv:not(:disabled){background:var(--set-hover);color:var(--text)}
 .kseg .o[aria-checked="true"]{background:var(--set-sel);color:var(--text);font-weight:600}
 .kseg .o:disabled{opacity:.5;cursor:default}
@@ -378,3 +378,13 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .ktip.wide{width:270px;white-space:normal;padding:9px 12px}
 .ktip[hidden]{display:none}
 @keyframes ktip{from{opacity:0}}
+.kunit{margin-left:4px;font-size:13px;font-weight:400;color:var(--text2)}
+/* The equalizer's ten bands: value above, a 118 slider, the frequency below. */
+.keqb{display:flex;justify-content:space-between;height:190px;padding:14px 34px 14px 52px}
+.keqb .eqband{width:32px;gap:6px}
+.keqb .eqband output,.keqb .eqband .hz{font-size:12px;line-height:16px}
+.setwin .keqb input.eqrange{height:118px}
+.keqb.off{opacity:.5}
+.ksld input[type=range]::-webkit-slider-thumb{opacity:1}
+/* The two titles are 24/31, as in the design. */
+.snav h2,.shead h2{line-height:31px}

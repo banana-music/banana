@@ -25,6 +25,7 @@ const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
+const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
@@ -99,8 +100,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, />Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-watchFolders">Not available on this PC\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-preferEmbedded">Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -373,7 +374,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
   const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
-  const control = () => /<button class="switch" role="switch" data-set="preferEmbedded"[^>]*>/.exec(sectionHtml('library'))[0];
+  const control = () => /<button type="button" class="ksw" role="switch" data-set="preferEmbedded"[^>]*>/.exec(sectionHtml('library'))[0];
   // A host that does not send the choice: the cover inside the file first, locked, with the reason.
   settings({});
   assert.match(control(), /aria-checked="true"[^>]* disabled data-locked="true"/);
@@ -385,8 +386,8 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
   settings({ preferEmbedded: true });
   assert.match(control(), /aria-checked="true"/);
   assert.doesNotMatch(control(), /disabled|data-locked/);
-  assert.match(sectionHtml('library'), /changing this rescans your library\.<\/div>/);
-  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
+  assert.match(sectionHtml('library'), /changing this rescans your library\.<\/span>/);
+  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded"/);
   // A click asks the host and the page does not move until the host answers.
   settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: false }]]);
@@ -454,27 +455,33 @@ test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is of
 });
 
 // R3 chrome: settings window, player bar, Now playing and motion.
-const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-(?:set|drop)="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
 
 test('settings the engine cannot honour are disabled and show what Banana really does', () => {
   // A saved value from an older build must not change what a locked control shows.
   Object.assign(store.settings, { crossfade: true, eq: true, exclusive: true, sampleRate: '96000', bitDepth: '16', resampler: 'fast', normalization: 'album', gapless: false });
+  // The format choices are in a list that opens; open here. Gapless never changes: a lock instead of a switch.
+  setListOpen('fmt', true);
   const html = SECTIONS.map(([id]) => sectionHtml(id)).join('');
+  setListOpen('fmt', false);
+  assert.match(html, /id="lbl-gapless">Gapless playback<\/span>[^]*?class="klock" role="img" tabindex="0" aria-label="Always on"/);
   for (const [key, lock] of Object.entries(ENGINE_LOCKS)) {
+    if (key === 'gapless') { assert.equal(controls(html, key).length, 0); assert.ok(lockOf(key) === lock && lock.note); continue; }
     const found = controls(html, key);
     assert.ok(found.length >= 1, key + ' has a control');
     for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     assert.ok(lockOf(key) === lock && lock.note, key + ' has a note');
   }
   // The equalizer and normalization belong to a host that plays the audio. Without its word they are locked and show nothing applied.
-  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+  for (const key of ['eq', 'normalization']) {
     const found = controls(html, key);
     assert.ok(found.length >= 1, key + ' has a control');
     for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
   }
   assert.equal(lockOf('eq').note, LATER_NOTE);
-  assert.equal(controls(html, 'eqBands').length, 10, 'one slider for each band');
-  assert.match(controls(html, 'gapless')[0], /aria-checked="true"/, 'gapless shows the engine\'s real behaviour');
+  // The preset and the bands hide while the equalizer is off.
+  assert.equal(controls(html, 'eqBands').length + controls(html, 'eqPreset').length, 0);
+  for (const key of ['eqPreset', 'eqBands']) assert.ok(lockOf(key), key + ' is locked');
   // Crossfade belongs to the host as well: without its word it is locked off, like the equalizer.
   for (const key of ['crossfade', 'crossfadeSec']) {
     for (const c of controls(html, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
@@ -493,7 +500,7 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.ok(html.includes('id="dsc-gapless">' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
   assert.notEqual(GAPLESS_NOTE, ALWAYS_ON_NOTE);
-  assert.match(html, /<output id="xfOut">6 s<\/output>/);
+  assert.doesNotMatch(html, /id="xfOut"/, 'the length shows only while crossfade is on');
   assert.equal(lockOf('resume') !== null, live, 'resume is real only where the page restores the last song');
 });
 
@@ -531,7 +538,7 @@ test('every settings section renders labelled, inline-style-free controls', () =
     assert.ok(html.length > 100, id + ' has content');
     // Attribute values are dropped first: an escaped hostile folder name may contain "onerror=" as plain text.
     assert.doesNotMatch(html.replace(/="[^"]*"/g, '=""'), /<[^>]*\s(?:style|on[a-z]+)=|<script/i, id);
-    for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' labels a control');
+    for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) for (const one of m[1].split(' ')) assert.ok(html.includes('id="' + one + '"'), id + ': ' + one + ' labels a control');
     for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' describes a control');
     // A control is labelled by its row, by an aria-label, or by its own text (the folder buttons).
     for (const m of html.matchAll(/<(button|select|input)\b([^>]*)>([^<]*)/g)) assert.ok(/aria-label|aria-labelledby/.test(m[2]) || m[3].trim(), id + ': ' + m[0] + ' is labelled');

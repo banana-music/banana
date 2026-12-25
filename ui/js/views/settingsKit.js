@@ -64,6 +64,8 @@ export function segHtml(k, options, o = {}) {
 }
 /* A dropdown: its button opens Banana's own menu with the choices given to `dropChoices`. */
 const drops = new Map();
+/* The choices a dropdown last drew, for its menu (and for tests). */
+export const dropChoices = k => drops.get(k) || [];
 export function dropHtml(k, choices, o = {}) {
  drops.set(k, choices);
  const cur = choices.find(c => String(c.v) === String(o.value)) || choices[0] || {label: ''};
@@ -94,6 +96,8 @@ export const moreHtml = (act, name, data) => btnHtml(act, name, 'more', {kind: '
 let asking = null;
 const askId = (act, data) => act + '|' + JSON.stringify(data || {});
 export const isAsking = () => asking !== null;
+/* The question that is open now: one button's word, or none. */
+export function setAsking(act, data) { asking = act === null ? null : askId(act, data); }
 export function askHtml(act, name, word, iconName, data = {}, o = {}) {
  if (asking === askId(act, data)) {
   const attrs = Object.entries(data).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
@@ -120,6 +124,17 @@ export function flashDone(key, redraw) {
  done.set(key, setTimeout(() => { done.delete(key); redraw(); }, 1600));
 }
 
+/* ---------- Focus ---------- */
+/* Focus that the window moves itself shows its ring only after a key: never after a click, also not when Settings was opened
+   with the mouse. */
+let byKeys = false;
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+ document.addEventListener('keydown', e => { if (!['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) byKeys = true; }, true);
+ document.addEventListener('pointerdown', () => { byKeys = false; }, true);
+}
+export const focusOpts = (o = {}) => ({...o, focusVisible: byKeys});
+export const focusQuiet = (el, o) => { if (el && typeof el.focus === 'function') el.focus(focusOpts(o)); };
+
 /* ---------- Wiring ---------- */
 /* Once, for the Settings dialog. `redraw` draws the window again and puts focus back; `choose(k, v)` saves a dropdown's pick;
    `alone(id)` says whether opening list `id` closes the others. */
@@ -133,7 +148,7 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
    asking = askBtn.dataset.ask;
    tip.hide();
    redraw();
-   dialog.querySelector('.kask .go')?.focus();
+   focusQuiet(dialog.querySelector('.kask .go'));
    return;
   }
   if (t.closest('[data-kit="keep"]')) { e.stopPropagation(); takeBack(); return; }
@@ -163,7 +178,7 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
   const was = asking;
   asking = null;
   redraw();
-  [...dialog.querySelectorAll('[data-ask]')].find(b => b.dataset.ask === was)?.focus();
+  focusQuiet([...dialog.querySelectorAll('[data-ask]')].find(b => b.dataset.ask === was));
  }
 }
 

@@ -787,7 +787,8 @@ test('refreshing Settings restores panel or control focus without scrolling or s
    refreshSettings();
    assert.notEqual(focused(), previous);
    assert.equal(document.activeElement, focused());
-   assert.deepEqual(focused().focusOptions, {preventScroll: true});
+   // The ring shows only after a key (no key was pressed here).
+   assert.deepEqual(focused().focusOptions, {preventScroll: true, focusVisible: false});
    assert.equal(panel.scrollTop, 37);
   }
   document.activeElement = outside;
