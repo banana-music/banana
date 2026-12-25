@@ -192,6 +192,14 @@ export function findAppleSong(s, done) {
  return true;
 }
 
+/* The search that looked up song `s` for its cover only (recentCovers.js) leaves the kept answers, so it takes no place from
+   what the listener searched for. */
+export function forgetFoundSong(s) {
+ const entry = s && route.name !== 'search' ? searchOf([s.title, s.artistName].filter(Boolean).join(' ')) : null;
+ if (!entry || entry.then) return;
+ retire(entry); AP.cache.delete(entry.key);
+}
+
 /* Called when the search page is drawn. A query with no entry (never asked while the account was connected, or pushed out of
    the cache) is asked now, and so is a failed one when the page got here by navigating, so Back never shows a stale failure or
    rows of another query. A page redrawn for any other reason leaves entries as they are. */

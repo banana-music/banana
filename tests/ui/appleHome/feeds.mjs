@@ -98,7 +98,7 @@ test('a confirmed account puts Apple Music first, asks each feed once and shows 
   renderView({ keepFocus: true });
   assert.equal(browses().length, 3, 'a redraw never asks again');
   const html = view();
-  assert.match(html, /^<h1 class="sr">Home<\/h1><section class="src svcsrc applesrc" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple" class="svclock applelock" aria-label="Apple Music"><svg class="svcmark applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="svcword amword" aria-hidden="true">music<\/span><\/h2><\/div>/);
+  assert.match(html, /^<h1 class="sr">Home<\/h1><div class="homebar">[^]*?<\/div><section class="src svcsrc applesrc" aria-labelledby="src-apple" aria-busy="true"><div class="srchead"><h2 id="src-apple" class="svclock applelock" aria-label="Apple Music"><svg class="svcmark applemark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">[^]*?<\/svg><span class="svcword amword" aria-hidden="true">music<\/span><\/h2><\/div>/);
   assert.ok(html.indexOf('src-apple') < html.indexOf('src-local'), 'Apple Music before On this PC');
   assert.equal((html.match(/class="card pick skel"/g) || []).length, 5, 'five tall placeholders for Top picks');
   assert.equal((html.match(/class="card skel"/g) || []).length, 6, 'six square ones for Recently played');

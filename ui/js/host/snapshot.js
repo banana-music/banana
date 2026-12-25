@@ -2,7 +2,6 @@ import {field} from '../logic/util.js';
 import {tickProgress} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {syncBlend} from '../player/crossfadeBlend.js';
-import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, knownSongOf, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
@@ -72,8 +71,6 @@ export function applyPosition(p) {
  const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), 1000);
  setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now() - age);
  tickProgress();
- // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
- tickSleep();
  // A cover that fades with the sound follows the same clock.
  syncBlend();
 }
@@ -134,8 +131,6 @@ export function applySnapshot(p) {
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();
- // End of track is judged as soon as the host says the track changed: a minimised page's own timer can be a minute late.
- tickSleep();
  if (artChanged) refreshSearchArt();
  askAppleEqualizer();
 }

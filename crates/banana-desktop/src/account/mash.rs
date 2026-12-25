@@ -11,7 +11,7 @@ use banana_listen::invite::{self, InviteKey};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::friends::{exact_handle, text_of};
+use super::friends::{Picture, exact_handle, text_of};
 
 /// The "open" signal goes this often while Banana runs signed in with Sync on. The site answers with the invites.
 pub const OPEN_EVERY: Duration = Duration::from_secs(10);
@@ -39,6 +39,7 @@ struct Came {
     id: String,
     handle: String,
     name: String,
+    picture: Picture,
     code: Zeroizing<String>,
     until: Instant,
 }
@@ -49,6 +50,8 @@ pub struct CameStatus<'a> {
     id: &'a str,
     handle: &'a str,
     name: &'a str,
+    #[serde(flatten)]
+    picture: &'a Picture,
 }
 
 /// The Mash part of the page's status.
@@ -221,6 +224,7 @@ impl Mash {
                 handle: handle.to_owned(),
                 name: text_of(from.and_then(|f| f.get("name")), 80)
                     .unwrap_or_else(|| handle.to_owned()),
+                picture: Picture::of(from),
                 code,
                 until: now + SHOWN_FOR,
             });
@@ -339,6 +343,11 @@ impl Mash {
         }
     }
 
+    /// The pictures of the friends whose invites show, to fill in for the page.
+    pub fn pictures(&mut self) -> impl Iterator<Item = &mut Picture> {
+        self.came.iter_mut().map(|c| &mut c.picture)
+    }
+
     /// Not now on an invite card: the site hears nothing; that friend's invites stay away for a while.
     pub fn not_now(&mut self, id: &str, now: Instant) {
         if let Some(at) = self.came.iter().position(|c| c.id == id) {
@@ -382,6 +391,7 @@ impl Mash {
                     id: &c.id,
                     handle: &c.handle,
                     name: &c.name,
+                    picture: &c.picture,
                 })
                 .collect(),
         }
