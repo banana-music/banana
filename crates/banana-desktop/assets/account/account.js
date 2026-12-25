@@ -191,11 +191,12 @@ body:has(#acctLeave) #updateNotice{display:none}
         return r;
     }
     // Somebody asked the website to delete this account. The same words as on the website.
-    // With Sync off Banana doesn't ask the website again, so one it showed before ends with its day.
+    // With Sync off Banana doesn't ask the website again. Once the day is over the card goes, but Settings says that Banana
+    // can't know: the website may have started the days again.
     const over = (d) => !status.sync && !d.keep && d.from > 0 && d.from < Date.now();
-    const leaving = () => (status.state === "signedIn" && status.deletion && typeof status.deletion === "object" && !over(status.deletion) ? status.deletion : null);
+    const leaving = () => (status.state === "signedIn" && status.deletion && typeof status.deletion === "object" ? status.deletion : null);
     const leavesOn = (d) => (Number.isFinite(d.from) && d.from > 0 ? "on " + new Date(d.from).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "soon");
-    const leaveText = (d) => ({
+    const leaveText = (d) => (over(d) ? "That day has passed. With Sync off, Banana can't check whether your account is still waiting to be deleted. Look at bananatunes.com, or press \"Keep my account\"." : {
         sending: "Telling the website that you want to keep it...",
         waiting: "Couldn't tell the website yet, so your account isn't safe. Banana keeps trying. Press again to try now.",
         tooOld: "This Banana is too old to tell the website, so your account isn't safe. Update Banana, or sign in at bananatunes.com and press \"Keep my account\" there before that day.",
@@ -209,7 +210,7 @@ body:has(#acctLeave) #updateNotice{display:none}
         const d = leaving();
         if (card.keeping && !d && status.state === "signedIn") import("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
         card.keeping = !!d && ["sending", "waiting", "tooOld"].includes(d.keep);
-        const draw = d && (card.hidden !== today() || card.keeping) ? JSON.stringify(d) : "";
+        const draw = d && !over(d) && (card.hidden !== today() || card.keeping) ? JSON.stringify(d) : "";
         if (draw === card.drawn) return;
         card.drawn = draw;
         const old = document.querySelector("#acctLeave");
@@ -251,7 +252,7 @@ body:has(#acctLeave) #updateNotice{display:none}
             const who = status.name ? "Signed in as " + status.name + (status.handle ? " (@" + status.handle + ")" : "") : "Signed in";
             rows.push(row("Banana account", who, [btn("Sign out", "signOut")], "main"));
             const d = leaving();
-            if (d) rows.push(row("Your account will be deleted " + leavesOn(d), leaveText(d), [keepBtn(d)], "leave"));
+            if (d) rows.push(row((over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), leaveText(d), [keepBtn(d)], "leave"));
             const s = el("button", "switch");
             s.setAttribute("role", "switch");
             s.setAttribute("aria-checked", String(!!status.sync));

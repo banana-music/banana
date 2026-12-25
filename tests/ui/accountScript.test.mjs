@@ -39,9 +39,12 @@ function page() {
   return n;
  };
  const listeners = [];
+ /* Settings, open on Accounts. */
+ let group = null;
+ const settings = { '#tab-accounts': { getAttribute: () => 'true' }, '#settings #setPanel': { querySelector: () => null, prepend: x => { group = x; } } };
  const context = {
   __modules: [state, actions],
-  document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
+  document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
@@ -55,6 +58,7 @@ function page() {
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
+  settings: () => group.text(),
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
@@ -149,7 +153,7 @@ test('"Not now" puts the card away until the next day', async () => {
  assert.equal(p.sent.some(m => m.do === 'keep'), false);
 });
 
-test('with Sync off, a deletion shown before goes once its day is over, unless a no still waits', async () => {
+test('with Sync off, the card goes once its day is over, and Settings says that Banana cannot know', async () => {
  const p = page(), from = new Date(2027, 0, 7, 12).getTime();
  p.day(from - 3600000);
  p.status({ sync: false, deletion: { from, keep: '' } });
@@ -157,8 +161,11 @@ test('with Sync off, a deletion shown before goes once its day is over, unless a
  p.day(from + 60000);
  p.everyMinute();
  assert.equal(p.card(), null);
+ p.status({ sync: false, waitingPlays: 1, deletion: { from, keep: '' } });
+ assert.match(p.settings(), /was to be deleted on January 7, 2027 That day has passed\. .*can't check.*bananatunes\.com, or press "Keep my account"\. Keep my account/);
  p.status({ sync: false, deletion: { from, keep: 'waiting' } });
- assert.ok(p.card());
+ assert.ok(p.card(), 'a no still waits to be sent');
+ assert.match(p.settings(), /will be deleted on January 7, 2027/);
  p.status({ sync: true, deletion: { from, keep: '' } });
  assert.ok(p.card(), 'with Sync on the website says when it is over');
 });
