@@ -58,7 +58,7 @@ Banana is early software, so the app and these terms may change. Material change
 
 ### Coming changes
 
-Announced on December 26, 2026, for the next version, Banana 0.2.0, which has no release date yet. Three optional parts come with terms of their own: a Banana account with the [terms](https://bananatunes.com/terms) of the Banana website, the Last.fm add-on with Last.fm's, and Spotify Soloist with Spotify's. None of them does anything until you set it up. The [Privacy Policy](PRIVACY.md#coming-changes) lists everything new and what goes where.
+Announced on December 26, 2026, for the next version, Banana 0.2.0, which has no release date yet. Three optional parts come with terms of their own: a Banana account with the [terms](https://bananatunes.com/terms) of the Banana website, the Last.fm add-on with Last.fm's, and Spotify Soloist with Spotify's. The [Privacy Policy](PRIVACY.md#coming-changes) lists everything new and what goes where.
 
 The rule above for new optional features applies from January 25, 2027. Until then, the [rule in version 0.1.1](https://github.com/banana-music/banana/blob/v0.1.1/TERMS.md#changes-to-banana-and-these-terms) applies.
 

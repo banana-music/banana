@@ -6,13 +6,13 @@ This policy explains what the Banana app does with information. It describes Ban
 
 ## Coming changes
 
-Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. It has no release date yet, and version 0.1.1 stays as it is. The details come into this file with 0.2.0.
+Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. It has no release date yet. The details come into this file with 0.2.0.
 
 **Off until you sign in, set it up, open it or say yes:**
 
 - **Banana account:** the Banana website gets the songs you play, like and unlike. Sync is on once you sign in, and you can turn it off. Unless your page there is "Only you", your plays can count in its charts, without your name. With a page open to everyone, its lists, such as Top listeners, can show your name.
 - **Friends:** friends you accept, or everyone if you choose that, can see the song you're playing.
-- **Listen together:** the two Bananas tell each other which song plays, where it is and whether the other side can play it, never the sound. Over the internet this goes, sealed, through the Banana website. If it's a Spotify or SoundCloud song, the add-on of the person who joined looks it up there, on Spotify with that person's account.
+- **Listen together:** the two Bananas tell each other which song plays, where it is and whether the other side can play it. Over the internet this goes, sealed, through the Banana website. If it's a Spotify or SoundCloud song, the add-on of the person who joined looks it up there, on Spotify with that person's account.
 - **Last.fm:** your Last.fm account gets the songs you play from Apple Music and Spotify.
 - **Apple Music artist art:** Apple gets the names of Spotify and SoundCloud artists you open, to show its pictures and videos of them.
 - **Spotify Soloist:** you add Spotify's own player, which talks to Spotify with your account.
@@ -22,7 +22,7 @@ Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. I
 
 - **Spotify library:** Spotify is asked for your liked songs, your playlists and artists you play. On if you connect Spotify with 0.2.0.
 - **SoundCloud on Home:** SoundCloud is asked for trending songs and, if you're signed in, your own library. On if you install its add-on with 0.2.0.
-- **Recently played:** Banana saves the last 50 songs you played from Apple Music, SoundCloud and Spotify, on your PC only. On if 0.2.0 is your first version.
+- **Recently played:** Banana saves the last 50 songs you played from Apple Music, SoundCloud and Spotify. On if 0.2.0 is your first version.
 
 **Changes without a question:**
 
