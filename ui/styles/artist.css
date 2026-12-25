@@ -30,6 +30,12 @@
 .motionslot{position:absolute;inset:0}
 .heromedia .art{position:absolute;inset:0;width:100%;height:100%;background:none}
 .heromedia img,.heromedia video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 20%}
+/* The header rarely ends on a whole pixel of the screen, and there the picture and its shade are blended one by one, which leaves a
+   line lighter than both. So the picture ends a pixel before the shade. On a light page that pixel would be
+   the line, and so would the header's dark ground, which ends a pixel early there instead. */
+:root:not(.light) .heromedia>*{inset:0 auto auto 0;width:calc(100% - 1px);height:calc(100% - 1px)}
+:root.light .arthead.wide{background:none}
+:root.light .arthead.wide::before{content:"";position:absolute;inset:0 1px 1px 0;background:#12110F}
 .heromedia::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(to top,rgba(10,9,8,.8),rgba(10,9,8,0) 60%),linear-gradient(to bottom,rgba(10,9,8,.4),rgba(10,9,8,0) 110px)}
 .heroline{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;max-width:100%}
 .arthead.wide h1{min-width:0;margin:0;font-size:61px;text-align:left;text-shadow:0 2px 24px rgba(0,0,0,.35)}
@@ -37,6 +43,33 @@
 .arthead.wide .wordmark .art img{width:auto;height:auto;max-width:min(442px,calc(100cqi - 2 * var(--pad)));max-height:94px}
 .arthead.wide .roundbtn:not(.play),.arthead.wide .btn.ghost{border-color:rgba(245,241,230,.28);color:#F5F1E6;background:rgba(14,13,11,.35)}
 .arthead.wide>[role=status]{margin-top:12px}
+/* The header is dark in every theme, so SoundCloud's logo is the white one. */
+:root.light .arthead.wide .sclogo .logo-dark{display:block}
+:root.light .arthead.wide .sclogo .logo-light{display:none}
+.arthead.wide>.artmeta{justify-content:flex-start;margin:14px 0 0;color:rgba(245,241,230,.82);text-align:left}
+/* A header that waits for its picture, or that may give way to one, takes the wide header's place from the start, so nothing
+   under it moves: the wide one's height without the 81px it reaches up. Its round picture gives way first, and has a layer
+   of its own: Edge draws a small mark at the top of a round picture that starts between two pixels, as a centred one may. */
+.arthead.roomy{--room:calc(clamp(360px,56.25cqi,62vh) - 81px);min-height:var(--room);justify-content:center}
+.arthead.roomy .avatar{width:clamp(104px,calc(var(--room) - 230px),232px);height:auto;aspect-ratio:1;will-change:transform}
+.arthead.roomy{padding-top:clamp(4px,calc(var(--room) * .04 - 4px),16px)}
+.arthead.roomy h1:not(.sr){margin-block:clamp(12px,calc(var(--room) * .05),22px)}
+/* One header fades over another (views/artistHeader.js). */
+.arthead.leaving{position:absolute;inset:0;z-index:2;min-height:0;pointer-events:none;animation:head-out .42s var(--ease) var(--since,0ms) both}
+.arthead.wide>.arthead.leaving:not(.wide){inset:81px var(--pad) 0;color:var(--text);animation-duration:.18s}
+.arthead.swapping,:root.light .arthead.swapping::before{animation:head-ground .42s var(--ease) var(--since,0ms) both}
+.arthead.swapping>.heromedia{animation:veil .42s var(--ease) var(--since,0ms) both}
+.arthead.swapping>:is(.heroline,.artmeta){animation:veil .24s var(--ease) calc(var(--since,0ms) + .18s) both}
+@keyframes head-ground{from{background-color:transparent}}
+.arthead.wide>.arthead.leaving.wide{margin:0}
+.arthead.arriving{animation:veil .42s var(--ease) var(--since,0ms) both}
+@keyframes head-out{to{opacity:0}}
+.reduce-motion .arthead.leaving{display:none}
+/* The question about Apple's pictures: one quiet line under the header, never a window over the page. */
+.lookask{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:24px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s4)}
+.lookask p{flex:1 1 320px;margin:0;font-size:14px;color:var(--text2)}
+.lookacts{display:flex;gap:8px}
+.lookask .btn{height:36px;padding:0 16px;font-size:14px}
 .main:has(.arthead.wide) .topbar:not(.stuck){border-bottom-color:transparent}
 .arthead .roundbtn.play{width:64px;height:64px}
 .arthead .roundbtn.play svg{width:24px;height:24px}

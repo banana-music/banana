@@ -142,6 +142,7 @@
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
 - View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
+- See an artist's own SoundCloud banner across the top of their page, when they have one and Apple's is not shown. Needs an add-on release that sends it.
 - See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
@@ -154,6 +155,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Get Spotify shelves on Home while Banana shows your Spotify library: your newest liked songs with See all, your playlists, and More from shelves of up to three artists you played since Banana started or like, each with the artist's own albums, newest first.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
+- See an artist's own Spotify header picture across the top of their page, when they have one and Apple's is not shown. Needs an add-on release that sends it.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them, all of them up to 1,200, not only those shown. Needs an add-on release that reads them.
 - See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle the whole playlist, up to 2,000 songs. Needs an add-on release that reads them.
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.

@@ -1,4 +1,4 @@
-use banana_api::soundcloud::{self, ArtworkKind, HttpOEmbed};
+use banana_api::soundcloud::{self, HttpOEmbed};
 use banana_audio::PathResolver;
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
@@ -874,11 +874,7 @@ struct Startup {
 /// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
 fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
     let artwork = soundcloud::artwork(http, remote).ok()?;
-    let kind = match artwork.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some(art.insert(remote, kind, artwork.bytes))
+    Some(art.insert(remote, artwork.kind.into(), artwork.bytes))
 }
 
 /// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
@@ -890,11 +886,7 @@ fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
         return Some(held);
     }
     let artwork = soundcloud::artwork(&http, &remote).ok()?;
-    let kind = match artwork.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some(art.insert_cover(&remote, kind, artwork.bytes))
+    Some(art.insert_cover(&remote, artwork.kind.into(), artwork.bytes))
 }
 
 /// Resolves one link on its own worker: oEmbed metadata, then the artwork into
@@ -921,11 +913,7 @@ fn resolve_soundcloud_playlist(
 /// covers. `url` passed [`soundcloud::cover_url`].
 fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
     let picture = soundcloud::artwork(&HttpOEmbed::new(), url).ok()?;
-    let kind = match picture.kind {
-        ArtworkKind::Jpeg => ArtKind::Jpeg,
-        ArtworkKind::Png => ArtKind::Png,
-    };
-    Some((kind, picture.bytes))
+    Some((picture.kind.into(), picture.bytes))
 }
 
 /// Carries out what the page asked about Soloist. A step that fails shows in the view's `problem`, and the page gets

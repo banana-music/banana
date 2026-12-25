@@ -1025,7 +1025,8 @@ pub enum Outbound {
     },
     /// Pictures of a `providerArtist` or `providerCollection` sent before, as they arrive. A cover's `index` names what it
     /// is for: 0 is the page's own picture (the avatar, or the release's cover), then come the `tracks` in order, then an
-    /// artist's `collections` in order.
+    /// artist's `collections` in order, and last the wide picture of an `artist` with `banner`, the only one that may be
+    /// a `.webp`.
     ProviderBrowseArt {
         source: String,
         query_id: u32,
@@ -1542,7 +1543,7 @@ pub enum BrowseProblem {
 pub struct ProviderCover {
     /// The result's place in its list: `tracks`, unless `of` names another.
     pub index: u32,
-    /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
+    /// A local art route path (`/art/<32 hex>.jpg|png|webp`), never a remote address.
     pub art_url: String,
     /// Left out for a track's cover.
     #[serde(skip_serializing_if = "Option::is_none")]
