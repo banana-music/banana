@@ -56,6 +56,11 @@ pub struct Request {
 pub enum Op {
     Add(String),
     Remove(String),
+    /// The first half of a block: the friends are read again. The site says ok to any username, so without this a friend
+    /// who was renamed since the last read would be called blocked and wouldn't be.
+    CheckBlock(String),
+    /// Also ends the friendship. Undone only on the site.
+    Block(String),
 }
 
 /// What the page tells the listener after a change, as a toast.
@@ -66,6 +71,9 @@ pub enum Note {
     /// Not a username at all. Anyone who is one gets [`Note::Sent`], blocked or not.
     NoOne,
     NewFriend,
+    Blocked,
+    /// The friends changed since the page drew them: nothing was sent.
+    NotBlocked,
     SlowDown,
     NewAccount,
     TooManyFriends,
@@ -204,6 +212,28 @@ impl Friends {
             .into_iter()
             .map(|(handle, name)| Buddy { handle, name })
             .collect();
+    }
+
+    /// Somebody who is no friend any more, until the site's own list is read again.
+    pub fn gone(&mut self, handle: &str, now: Instant) {
+        self.list.retain(|f| f.handle != handle);
+        self.all.retain(|f| f.handle != handle);
+        if let Some(known) = &mut self.known {
+            known.remove(handle);
+        }
+        self.count = self.count.map(|n| n.saturating_sub(1));
+        self.etag = None;
+        self.next_all = self.open.then_some(now);
+    }
+
+    /// The name of a friend, or the handle when the lists don't have them.
+    pub fn name_of(&self, handle: &str) -> String {
+        self.all
+            .iter()
+            .map(|f| (&f.handle, &f.name))
+            .chain(self.list.iter().map(|f| (&f.handle, &f.name)))
+            .find(|(h, _)| *h == handle)
+            .map_or_else(|| handle.to_owned(), |(_, name)| name.clone())
     }
 
     pub fn status<'a>(&'a self, hidden: &[String]) -> Status<'a> {

@@ -211,3 +211,31 @@ test('Friends ended by the window puts back what it opened, as its button does',
   assert.match(watch, /if \(gone\) closeFriends\(true\);/);
   assert.doesNotMatch(watch, /closeFriends\(false\)/);
 });
+
+test('Friends says why there is no list: signed out, waiting for the browser, or Sync off', () => {
+  const problems = /const PROBLEMS = .*;/.exec(source)[0];
+  const ask = source.slice(source.indexOf('const friendsAsk ='), source.indexOf('const visibleRequests ='));
+  const asks = status => vm.runInNewContext(`${problems} const friendsData = () => (status.state === 'signedIn' && status.sync ? {} : null); ${ask} friendsAsk()`, { status });
+  const plain = status => { const a = asks(status); return a && [...a]; };
+  assert.deepEqual(plain({ state: 'signedOut' }), ["You're not signed in to a Banana account", '', 'signIn', 'Sign in']);
+  assert.equal(plain({ state: 'signedOut', problem: 'signInFailed' })[1], "Couldn't sign in. Try again.");
+  assert.deepEqual(plain({ state: 'waiting' }), ['Finish in your browser', '', 'cancel', 'Cancel']);
+  assert.deepEqual(plain({ state: 'signedIn', sync: false }), ['Friends needs Sync', '', 'syncOn', 'Turn on Sync']);
+  assert.equal(plain({ state: 'signedIn', sync: true }), null, 'only while something is missing');
+});
+
+test('Block asks once before it is sent', () => {
+  const menu = source.slice(source.indexOf('async function onViewMenu'), source.indexOf('// Switching the panel or the drawer'));
+  assert.match(menu, /label: "Open profile", icon: icon\("external"\) \},\s+\{ id: "remove", label: "Remove friend", icon: icon\("minus"\) \},\s+\{ id: "block", label: "Block", icon: icon\("noPick"\) \}/);
+  assert.match(menu, /else if \(id === "block"\) \{\s+setTimeout\(\(\) => m\.menu\.openMenu/, 'the first press opens a question');
+  assert.equal(menu.match(/friendBlock/g).length, 1);
+  assert.match(menu, /if \(pick === "block"\) send\(\{ do: "friendBlock", handle: f\.handle \}\)/);
+});
+
+test('a person reads "Mash", never the older name or "session"', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const code = panel.split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n');
+  const said = [...code.matchAll(/"([^"\n]*)"|`([^`]*)`/g)].map(m => m[1] ?? m[2]);
+  assert.ok(said.includes('Start a Mash') && said.includes('Listen to the same songs with a friend'));
+  for (const text of said) assert.doesNotMatch(text, /listen together|\bsession\b/i, text);
+});

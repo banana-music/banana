@@ -163,6 +163,8 @@ pub enum PageRequest {
     /// A friend request to what the listener typed. The host checks it.
     FriendAdd(String),
     FriendRemove(String),
+    /// The page asked "sure?" first.
+    FriendBlock(String),
     /// "Not now" on a request: hidden in the app, still on the site.
     FriendHide(String),
     /// The site in the browser: a person's page, or the friends page without one.
@@ -278,6 +280,9 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
             ("friendRemove", None, Some(handle), None) if friends::exact_handle(&handle) => {
                 Some(PageRequest::FriendRemove(handle))
             }
+            ("friendBlock", None, Some(handle), None) if friends::exact_handle(&handle) => {
+                Some(PageRequest::FriendBlock(handle))
+            }
             ("friendHide", None, None, Some(id)) if friends::request_id(&id) => {
                 Some(PageRequest::FriendHide(id))
             }
@@ -387,6 +392,8 @@ pub enum Kind {
     FriendRequests,
     FriendAdd,
     FriendRemove,
+    /// `PUT /me/blocks/{handle}`.
+    FriendBlock,
     /// `PUT /me/open`: this Banana is open, with its invite key; the answer brings invites.
     MashOpen,
     /// `DELETE /me/open`.
@@ -842,20 +849,18 @@ impl Account {
             PageRequest::FriendAdd(text) if self.signed_in() && self.saved.sync => {
                 match friends::handle(&text) {
                     None => self.friends.tell(Note::NoOne, None),
-                    Some(_) if self.friends.ops.len() >= friends::MAX_OPS => {
-                        self.friends.tell(Note::SlowDown, None);
-                    }
-                    Some(handle) => self.friends.ops.push_back(Op::Add(handle)),
+                    Some(handle) => self.friend_op(Op::Add(handle)),
                 }
             }
             PageRequest::FriendRemove(handle) if self.signed_in() && self.saved.sync => {
-                if self.friends.ops.len() < friends::MAX_OPS {
-                    self.friends.ops.push_back(Op::Remove(handle));
-                } else {
-                    self.friends.tell(Note::SlowDown, None);
-                }
+                self.friend_op(Op::Remove(handle));
             }
-            PageRequest::FriendAdd(_) | PageRequest::FriendRemove(_) => {}
+            PageRequest::FriendBlock(handle) if self.signed_in() && self.saved.sync => {
+                self.friend_op(Op::CheckBlock(handle));
+            }
+            PageRequest::FriendAdd(_)
+            | PageRequest::FriendRemove(_)
+            | PageRequest::FriendBlock(_) => {}
             PageRequest::FriendHide(id) if self.signed_in() => {
                 let hidden = &mut self.saved.hidden_requests;
                 if !hidden.contains(&id) {
@@ -882,6 +887,14 @@ impl Account {
                 }
             }
             PageRequest::Open(_) => {}
+        }
+    }
+
+    fn friend_op(&mut self, op: Op) {
+        if self.friends.ops.len() < friends::MAX_OPS {
+            self.friends.ops.push_back(op);
+        } else {
+            self.friends.tell(Note::SlowDown, None);
         }
     }
 
@@ -1109,6 +1122,12 @@ impl Account {
         if !self.signed_in() {
             return;
         }
+        if kind == Kind::FriendBlock && status == 401 {
+            // A site from before the app could block says this to any key. The state call tells whether this one still
+            // counts, so nobody is signed out by asking to block.
+            self.next_state = Some(now);
+            return self.friend_answer(kind, status, body, etag, now);
+        }
         if !matches!(status, 401 | 426)
             && matches!(
                 kind,
@@ -1119,6 +1138,7 @@ impl Account {
                     | Kind::FriendRequests
                     | Kind::FriendAdd
                     | Kind::FriendRemove
+                    | Kind::FriendBlock
                     | Kind::MashOpen
                     | Kind::MashClose
                     | Kind::MashInvite
@@ -1205,6 +1225,7 @@ impl Account {
             | Kind::FriendRequests
             | Kind::FriendAdd
             | Kind::FriendRemove
+            | Kind::FriendBlock
             | Kind::MashOpen
             | Kind::MashClose
             | Kind::MashInvite
@@ -1348,8 +1369,22 @@ impl Account {
                 friends.next_list = friends.open.then_some(now + wait);
             }
             Kind::FriendsAll => {
+                let block = match friends.ops.front() {
+                    Some(Op::CheckBlock(handle)) => Some((handle.clone(), friends.name_of(handle))),
+                    _ => None,
+                };
                 if status == 200 {
                     friends.take_all(&value());
+                }
+                if let Some((handle, name)) = block {
+                    friends.ops.pop_front();
+                    if status != 200 {
+                        friends.tell(friends::note_for(status, body), None);
+                    } else if friends.all.iter().any(|f| f.handle == handle) {
+                        friends.ops.push_front(Op::Block(handle));
+                    } else {
+                        friends.tell(Note::NotBlocked, Some(name));
+                    }
                 }
                 friends.next_all = friends.open.then_some(now + friends::OPEN_EVERY);
             }
@@ -1373,19 +1408,15 @@ impl Account {
                     },
                 );
             }
-            Kind::FriendAdd | Kind::FriendRemove => {
+            Kind::FriendAdd | Kind::FriendRemove | Kind::FriendBlock => {
                 let op = friends.ops.pop_front();
                 match (op, ok) {
                     (Some(Op::Add(_)), true) => friends.tell(Note::Sent, None),
-                    (Some(Op::Remove(handle)), true) => {
-                        friends.list.retain(|f| f.handle != handle);
-                        friends.all.retain(|f| f.handle != handle);
-                        if let Some(known) = &mut friends.known {
-                            known.remove(&handle);
-                        }
-                        friends.count = friends.count.map(|n| n.saturating_sub(1));
-                        friends.etag = None;
-                        friends.next_all = friends.open.then_some(now);
+                    (Some(Op::Remove(handle)), true) => friends.gone(&handle, now),
+                    (Some(Op::Block(handle)), true) => {
+                        let name = friends.name_of(&handle);
+                        friends.gone(&handle, now);
+                        friends.tell(Note::Blocked, Some(name));
                     }
                     (_, true) => {}
                     (_, false) => friends.tell(friends::note_for(status, body), None),
@@ -1652,6 +1683,17 @@ impl Account {
                     Kind::FriendRemove,
                     "DELETE",
                     &format!("/api/v1/me/friends/{handle}"),
+                    None,
+                    token,
+                ),
+                Op::CheckBlock(_) => {
+                    self.friends.last_all = Some(now);
+                    net::Job::call(Kind::FriendsAll, "GET", "/api/v1/me/friends", None, token)
+                }
+                Op::Block(handle) => net::Job::call(
+                    Kind::FriendBlock,
+                    "PUT",
+                    &format!("/api/v1/me/blocks/{handle}"),
                     None,
                     token,
                 ),
