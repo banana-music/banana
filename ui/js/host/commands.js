@@ -73,6 +73,7 @@ const LIST_PART_SONGS = 200;
 const LIST_PART_BYTES = 60000;
 const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', spotifyPlaylist: 'playlist', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist', scLiked: 'liked'};
 let listNumber = 0;
+let savedSoundCloudList = null;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
  let part = null, bytes = 0;
@@ -88,11 +89,11 @@ function listSource(src) {
  const id = String(src?.id ?? '');
  return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
 }
-function startList(tracks, src, earlier = [], picked = false, notice = '') {
+function startList(tracks, src, earlier = [], picked = false, startedNotice = null) {
  const list = listNumber = listNumber % 0xffffffff + 1;
  const [first, ...rest] = listParts(tracks);
- // A mix or a selection has no name to put in "Started ...".
- if (!src?.title || notice) quiet(1, 'started', notice);
+ // A selection has no name to show. Saved SoundCloud lists coordinate this with their loading and skip messages.
+ if (!src?.title || startedNotice) quiet(1, 'started', '').startedNotice = startedNotice;
  send('startList', {list, source: listSource(src), tracks: first, ...(picked && {picked})});
  queueListParts(list, rest);
  queueListParts(list, listParts(earlier), true);
@@ -137,6 +138,7 @@ function pumpQueueJobs() {
    and Undo are never swallowed by it. */
 function cancelQueueJobs() {
  cancelSoundCloudList();
+ savedSoundCloudList = null;
  if (artistPlay) {
   const {artist} = artistPlay;
   artistPlay = null;
@@ -154,6 +156,13 @@ function cancelQueueJobs() {
  if (Q && !quietGroups.includes(Q)) Q = quietGroups[quietGroups.length - 1] || null;
  queueJobs.length = 0;
  if (queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
+}
+function stopSavedSoundCloudList() {
+ cancelSoundCloudList();
+ if (savedSoundCloudList === null) return;
+ for (let i = queueJobs.length - 1; i >= 0; i--) if (queueJobs[i].list === savedSoundCloudList) queueJobs.splice(i, 1);
+ if (!queueJobs.length && queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
+ savedSoundCloudList = null;
 }
 // How long a dropped action keeps folding the notices of the songs it already sent.
 const CANCELLED_QUIET_MS = 1500;
@@ -195,25 +204,31 @@ export const A = {
    cancelRun();
    cancelAdds();
    cancelStation();
-   const rows = ids.map(id => {
-    const s = song(id);
-    if (!s.sc) return {track: metaOf(id)};
+   const mixed = shuffle || S.shuffle;
+   const rows = ids.map((id, index) => {
+    const s = song(id), earlier = index < at && !mixed, picked = pick && index === at;
+    if (!s.sc) return {track: metaOf(id), earlier, picked};
     const link = scTrackLink(s);
-    return {link, title: s.title, track: link && s.providerSource === 'soundcloud'
+    return {link, title: s.title, earlier, picked, track: link && s.providerSource === 'soundcloud'
      ? {identity: {soundCloud: link}, title: s.title, artist: artistName(s), album: null, durationMs: s.durationMs || null}
      : null};
    });
    // One saved link can still play directly without the add-on.
    if (rows.length === 1 && rows[0].link && !rows[0].track) return playLink(rows[0].link);
-   prepareSoundCloudList(rows, (resolved, notice) => {
-    const mixed = shuffle || S.shuffle;
-    const before = resolved.slice(0, at).filter(Boolean);
-    const tracks = resolved.slice(at).filter(Boolean).concat(mixed ? before : []);
-    if (!tracks.length) { if (notice) toast(notice); return; }
-    if (shuffle && !S.shuffle) send('setShuffle', {on: true});
-    if (notice) toast(notice);
-    startList(tracks, src, mixed ? [] : before, pick && !!resolved[at], notice);
-   });
+   let list = null, skipped = false, undo = null;
+   prepareSoundCloudList(rows.slice(at).concat(rows.slice(0, at)), (tracks, earlier, picked) => {
+    if (list === null) {
+     if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+     list = savedSoundCloudList = startList(tracks, src, [], picked, (p, k) => {
+      if (savedSoundCloudList !== list) return;
+      if (p.undo != null) undo = () => {
+       if (savedSoundCloudList === list) stopSavedSoundCloudList();
+       send('undo', {scope: {kind: 'notice', token: p.undo}});
+      };
+      if (!skipped && src?.title) toast(NOTICE.started(k), undo);
+     });
+    } else queueListParts(list, listParts(tracks), earlier);
+   }, text => { skipped = true; toast(text, undo); });
    return;
   }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
@@ -300,7 +315,7 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
-  cancelSoundCloudList();
+  stopSavedSoundCloudList();
   // A song kept from an earlier run, pressed on its own, plays once its service gave it again (keptSongs.js).
   if (live && !(ctx && ctx.ids) && lookUpFirst(id, found => A.playSong(found))) return;
   // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
@@ -359,7 +374,12 @@ export const A = {
  },
  // The same for songs an add-on named (radio.js), which the host takes only from its own copy of that answer.
  appendRelated(tracks, related = false) { for (const track of tracks) send('appendAutoplay', related ? {track, related: true} : {track}); },
- toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
+ toggle() {
+  // Play/Pause is Banana's stop control. Leave the parts already queued, and drop any still loading or waiting to send.
+  stopSavedSoundCloudList();
+  if (S.cur && S.playing) cancelAutoplay();
+  if (live) send('togglePlay'); else Sim.toggle();
+ },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
  prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
@@ -436,7 +456,7 @@ export const A = {
   return true;
  },
  // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelSoundCloudList(); cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ clear() { stopSavedSoundCloudList(); cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -489,7 +509,8 @@ export function onNotice(p) {
   if (p.undo != null) q.undo = p.undo;
   if (--q.left <= 0) {
    quietGroups.splice(i, 1); Q = quietGroups[quietGroups.length - 1] || null;
-   if (q.text) toast(q.text);
+   if (q.startedNotice) q.startedNotice(p, k);
+   else if (q.text) toast(q.text);
   }
   return;
  }

@@ -128,39 +128,99 @@ export function lookUpCover(id, done) {
    that is still waiting gives way to it. */
 export function otherChoice() {
  choices++;
+ cancelSoundCloudList();
 }
 
-/* Saved SoundCloud links need the add-on to name the track before the host accepts it in a list.
-   Look up one link at a time, keeping each result at the original row so a pick or shuffle starts in the right place. */
-export function prepareSoundCloudList(rows, done) {
+const SOUND_CLOUD_WAIT_MS = 4000;
+// The host may still be looking up the skipped link until its own 15-second deadline.
+const SOUND_CLOUD_HOST_WAIT_MS = 15000;
+const SOUND_CLOUD_RETRY_MS = 500;
+let soundCloudBusyUntil = 0;
+
+/* Commit each ordered part as soon as it is ready. Only one link is out at once, so a later answer cannot overtake it. */
+export function prepareSoundCloudList(rows, part, done) {
  otherChoice();
- soundCloudList = {rows, done, at: mark(), index: 0, results: new Map()};
+ soundCloudList = {rows, part, done, index: 0, results: new Map(), skipped: new Set(), started: false,
+  at: mark(), chosen: songStarts.chosen, retry: 0, hideLoading: null};
  resolveSoundCloudList();
 }
 
-export function cancelSoundCloudList() { soundCloudList = null; }
+export function cancelSoundCloudList() {
+ if (!soundCloudList) return;
+ clearTimeout(soundCloudList.retry);
+ soundCloudList.hideLoading?.();
+ soundCloudList = null;
+}
+
+function soundCloudListIsCurrent(job) {
+ return job && (job.started ? job.chosen === songStarts.chosen : job.at === mark());
+}
+
+function announceSoundCloudLookup(job, row) {
+ if (!job.started && !job.hideLoading) {
+  job.hideLoading = toast('Looking up ' + row.title + ' on SoundCloud…', null, null, '', SOUND_CLOUD_HOST_WAIT_MS);
+ }
+}
+
+function finishSoundCloudLookup(lookup, track, problem) {
+ if (soundCloudLookup !== lookup) return;
+ clearTimeout(lookup.timer);
+ soundCloudLookup = null;
+ const {job, link, sentAt} = lookup;
+ if (problem === 'noAnswer') soundCloudBusyUntil = sentAt + SOUND_CLOUD_HOST_WAIT_MS;
+ if (problem === 'timedOut' && soundCloudList === job && Date.now() < soundCloudBusyUntil) {
+  // The host refuses overlapping resolve requests. Retry this row while its prior slot clears.
+  job.retry = setTimeout(() => { job.retry = 0; resolveSoundCloudList(); }, SOUND_CLOUD_RETRY_MS);
+  return;
+ }
+ if (problem !== 'noAnswer') soundCloudBusyUntil = 0;
+ job.results.set(link, track?.identity?.soundCloud === link ? track : null);
+ job.hideLoading?.();
+ job.hideLoading = null;
+ resolveSoundCloudList();
+}
+
+function requestSoundCloudRow(job, row) {
+ announceSoundCloudLookup(job, row);
+ if (soundCloudLookup) return true;
+ const queryId = send('providerLookup', {source: 'soundcloud', ref: row.link});
+ if (!Number.isSafeInteger(queryId)) return false;
+ const lookup = soundCloudLookup = {queryId, link: row.link, job, sentAt: Date.now(), timer: 0};
+ lookup.timer = setTimeout(() => finishSoundCloudLookup(lookup, null, 'noAnswer'), SOUND_CLOUD_WAIT_MS);
+ return true;
+}
+
+function emitSoundCloudPart(job, batch) {
+ if (!batch.length) return;
+ job.hideLoading?.();
+ job.hideLoading = null;
+ job.part(batch.map(row => row.track), batch[0].earlier, batch[0].picked);
+ job.started = true;
+ job.chosen = songStarts.chosen;
+}
 
 function resolveSoundCloudList() {
  const job = soundCloudList;
- if (!job || job.at !== mark()) { cancelSoundCloudList(); return; }
+ if (!soundCloudListIsCurrent(job)) { cancelSoundCloudList(); return; }
  const canResolve = hasOp('providerLookup') && ADDONS.list.some(a => a.source === 'soundcloud' && a.state === 'on' && a.capabilities.includes('resolve'));
+ let batch = [];
  for (; job.index < job.rows.length; job.index++) {
-  const {link, track} = job.rows[job.index];
-  if (track || !link || job.results.has(link)) continue;
-  if (soundCloudLookup) return;
-  const queryId = canResolve && send('providerLookup', {source: 'soundcloud', ref: link});
-  if (Number.isSafeInteger(queryId)) {
-   soundCloudLookup = {queryId, link, job};
-   return;
+  const row = job.rows[job.index];
+  if (batch.length && batch[0].earlier !== row.earlier) { emitSoundCloudPart(job, batch); batch = []; }
+  // Earlier rows are for Repeat all, so they cannot start an otherwise unplayable list.
+  if (row.earlier && !job.started) break;
+  if (canResolve && row.link && !row.track && !job.results.has(row.link)) {
+   emitSoundCloudPart(job, batch);
+   batch = [];
+   if (requestSoundCloudRow(job, row)) return;
   }
-  job.results.set(link, null);
+  const track = row.track || job.results.get(row.link);
+  if (track) batch.push({...row, track});
+  else if (row.title) job.skipped.add(row.title);
  }
+ emitSoundCloudPart(job, batch);
  cancelSoundCloudList();
- const resolved = job.rows.map(row => row.track || job.results.get(row.link) || null);
- const skipped = job.rows.filter((row, i) => row.title && !resolved[i]);
- const alert = !skipped.length ? '' : skipped.length === 1 ? 'Could not play ' + skipped[0].title + ' on SoundCloud.'
-  : 'Could not play ' + skipped.length + ' SoundCloud songs.';
- job.done(resolved, alert);
+ if (job.skipped.size) job.done('Could not play ' + [...job.skipped].join(', ') + ' on SoundCloud.');
 }
 
 /* The answer to `providerLookup`. The song in it is the add-on's own, so it may play. The pressed song keeps its mark
@@ -168,11 +228,7 @@ function resolveSoundCloudList() {
 export function onProviderLookup(payload) {
  if (!payload || typeof payload !== 'object') return;
  if (payload.source === 'soundcloud' && soundCloudLookup?.queryId === payload.query_id) {
-  const {link, job} = soundCloudLookup;
-  soundCloudLookup = null;
-  // Only the matching track can stand in for the saved link.
-  job.results.set(link, payload.track?.identity?.soundCloud === link ? payload.track : null);
-  resolveSoundCloudList();
+  finishSoundCloudLookup(soundCloudLookup, payload.track, payload.problem);
   return;
  }
  if (!out || payload.query_id !== out.queryId) return;
@@ -195,6 +251,8 @@ export function resetKeptLookups() {
  wants = [];
  out = null;
  appleOut.clear();
- soundCloudList = null;
+ cancelSoundCloudList();
+ clearTimeout(soundCloudLookup?.timer);
  soundCloudLookup = null;
+ soundCloudBusyUntil = 0;
 }
