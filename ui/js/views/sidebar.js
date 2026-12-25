@@ -235,6 +235,7 @@ export function renderPlaylists(opts) {
  const appleFail = appleFailed() && (chosen === 'all' || chosen === 'apple');
  const scFail = scFailed() && (chosen === 'all' || chosen === 'soundcloud');
  const spFail = spFailed() && (chosen === 'all' || chosen === 'spotify');
+ const spMiss = spMissing() && (chosen === 'all' || chosen === 'spotify');
  const failed = failedServices().filter(s => !(s === 'apple' && appleFail));
  let list = sidebarPlaylists().filter(providerVisible);
  list = filterByService(list, chosen, lookup);
@@ -264,7 +265,7 @@ export function renderPlaylists(opts) {
    const collapsed = store.plCollapsed[g.id] === true;
    const mark = g.id === 'mixed' ? serviceStack(g.services, 'lg') : g.id === 'banana' ? '<span class="plgroup-ic">' + icon('library') + '</span>' : serviceIcon(g.id, 'lg muted');
    const fail = g.id !== 'mixed' && g.id !== 'banana' && failed.includes(g.id);
-   const card = g.id === 'apple' && appleFail ? appleFailedCard() : g.id === 'soundcloud' && scFail ? scFailedCard() : g.id === 'spotify' && spFail ? spFailedCard() : g.id === 'spotify' && spMissing() ? spMissingCard() : fail ? syncFailedCard(g.id) : '';
+   const card = g.id === 'apple' && appleFail ? appleFailedCard() : g.id === 'soundcloud' && scFail ? scFailedCard() : g.id === 'spotify' && spFail ? spFailedCard() : g.id === 'spotify' && spMiss ? spMissingCard() : fail ? syncFailedCard(g.id) : '';
    const wait = (g.id === 'apple' && appleWait) || (g.id === 'soundcloud' && scWait) || (g.id === 'spotify' && spWait);
    const rows = g.playlists.map(p => playlistRow(p, {...rowOpts, showLogo: g.id === 'mixed'})).join('') + (wait ? appleSkeleton(3) : '');
    const hits = hasQuery ? g.playlists.filter(p => marks.has(p.id)).length : g.playlists.length;
@@ -277,7 +278,7 @@ export function renderPlaylists(opts) {
   if (appleFail) html += appleFailedCard();
   if (scFail) html += scFailedCard();
   if (spFail) html += spFailedCard();
-  else if (spMissing()) html += spMissingCard();
+  else if (spMiss) html += spMissingCard();
   if (failed.length) html += failed.map(syncFailedCard).join('');
   const folderList = !grouped && !hasQuery && Array.isArray(store.plFolders) ? store.plFolders : [];
   const folderRows = folderList.map(f => ({folder: f, rows: list.filter(p => p.local && p.folderId === f.id)})).filter(x => x.rows.length);

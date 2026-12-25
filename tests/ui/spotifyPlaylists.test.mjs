@@ -87,6 +87,14 @@ test('a list the add-on could not read all of says some playlists are missing, a
  setRoute({name: 'search'});
  renderPlaylists();
  assert.match(env.el('#pllist').innerHTML, /Some of your Spotify playlists are missing\./);
+ // Not while the sidebar shows another connected service only.
+ const sc = SIDEBAR.soundcloud;
+ SIDEBAR.soundcloud = {...sc, on: true, state: 'done', problem: null, rows: []};
+ store.plService = 'soundcloud';
+ renderPlaylists();
+ assert.doesNotMatch(env.el('#pllist').innerHTML, /Spotify playlists are missing/);
+ store.plService = 'all';
+ SIDEBAR.soundcloud = sc;
  start();
  list(nextRequest, [playlist(1), playlist(2)]);
  renderPlaylists();
