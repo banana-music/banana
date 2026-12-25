@@ -257,16 +257,26 @@ test('on a Mac a click with Control is the right button and only the menu acts; 
  const item = { dataset: { mi: 'next' }, closest: sel => sel === '#menu' || sel === '#menu [data-mi]' ? item : null };
  // WebKit sends the contextmenu event when the button goes down, and the click when it comes up.
  const press = target => { fire('contextmenu', { target, clientX: 100, clientY: 200, ctrlKey: true }); return !menu.hidden; };
- const opened = how => { fire('click', { target: button, detail: 1, ...how }); return menu.hidden && router.route.name === 'playlist'; };
+ const opened = how => { fire('pointerdown', { target: button, ...how }); fire('click', { target: button, detail: 1, ...how }); return menu.hidden && router.route.name === 'playlist'; };
  onMac(() => {
   assert.equal(press(row), true);
   const res = fire('click', { target: button, ctrlKey: true, detail: 1 });
   assert.deepEqual([res.prevented, res.heard], [true, 0], 'nothing in the page hears the release');
   assert.equal(menu.hidden, false, 'the menu stays open');
   assert.deepEqual(router.route, { name: 'home' });
+  // So does the second of two quick clicks, one with Shift too, and one whose key is let go before the button.
+  for (const how of [{ ctrlKey: true, detail: 2 }, { ctrlKey: true, shiftKey: true }, {}]) {
+   fire('pointerdown', { target: button, shiftKey: !!how.shiftKey, ctrlKey: true });
+   assert.equal(fire('click', { target: button, detail: 1, ...how }).heard, 0, JSON.stringify(how));
+  }
+  assert.equal(press({ ...row, dataset: {}, closest: () => null }), false, 'with the menu open, a press elsewhere is heard');
+  press(row);
   // Whoever still holds Control can choose from the menu.
   env.take();
   assert.equal(press(item), true, 'the menu waits for the click');
+  assert.equal(fire('contextmenu', { target: item, ctrlKey: true }).prevented, true, 'and the native one stays away');
+  assert.equal(fire('click', { target: item, ctrlKey: true, detail: 2 }).heard, 0, 'the second of two quick clicks is no choice');
+  assert.equal(menu.hidden, false);
   fire('click', { target: item, ctrlKey: true, detail: 1 });
   assert.equal(menu.hidden, true);
   assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['playNext', metaOf('d101').identity]]);

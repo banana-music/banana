@@ -118,8 +118,12 @@ document.addEventListener('focusin', e => {
    it. Two clicks with Control stay: one from the keyboard, which has no `detail`, and one on the menu, a choice made with the
    key still down. */
 const macRightButton = e => e.ctrlKey && isMacPlatform();
+let pressedRight = false; // The key may be let go before the button, so the press counts too.
+addEventListener('pointerdown', e => { pressedRight = macRightButton(e); }, true);
 addEventListener('click', e => {
- if (!macRightButton(e) || !e.detail || e.target.closest('#menu')) return;
+ if (!(pressedRight || macRightButton(e)) || !e.detail) return;
+ // The second of two quick clicks lands on the menu that the first one opened: that is no choice.
+ if (e.target.closest('#menu') && e.detail < 2) return;
  e.preventDefault();
  e.stopImmediatePropagation();
 }, true);
