@@ -697,6 +697,36 @@ fn the_page_gets_the_color_themes_of_the_data_folder() {
     worker.join().unwrap();
 }
 
+#[test]
+fn the_page_can_ask_for_the_themes_folder_but_never_name_one() {
+    let scratch = Scratch::new("themes-folder");
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let opens = |window| {
+        let end = Instant::now() + window;
+        let mut count = 0;
+        while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            count += usize::from(matches!(event, CoreEvent::OpenThemesFolder));
+        }
+        count
+    };
+    core.send(ui_frame("openThemesFolder", json!({"path": "C:\\Windows"})))
+        .unwrap();
+    assert_eq!(opens(Duration::from_millis(400)), 0);
+    core.send(ui_frame("openThemesFolder", json!({}))).unwrap();
+    assert_eq!(opens(Duration::from_millis(400)), 1);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+
+    // The desktop makes its own folder when it isn't there, and leaves what is in it alone.
+    let dir = scratch.0.join(crate::themes::THEMES_DIR);
+    assert!(!dir.exists());
+    assert_eq!(crate::themes::folder(&scratch.0).unwrap(), dir);
+    fs::write(dir.join("mine.txt"), "x").unwrap();
+    assert_eq!(crate::themes::folder(&scratch.0).unwrap(), dir);
+    assert!(dir.join("mine.txt").exists());
+}
+
 fn count_picks(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> usize {
     let deadline = Instant::now() + window;
     let mut picks = 0;

@@ -19,7 +19,7 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
-import {lookForThemes} from './themes.js';
+import {lookForThemes, openThemesFolder} from './themes.js';
 import {clearArtCache} from './artCache.js';
 import {installTheme, openGallery, removeTheme, toggleGallery} from './themeGallery.js';
 import {DEMO} from './demo.js';
@@ -268,6 +268,7 @@ document.addEventListener('click', e => {
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
+  case 'openThemesFolder': openThemesFolder(); break;
   case 'themeGallery': toggleGallery(); break;
   case 'retryThemeGallery': openGallery(); break;
   case 'installTheme': installTheme(b.dataset.gid); break;

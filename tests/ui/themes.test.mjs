@@ -11,7 +11,7 @@ document.documentElement.style = { setProperty: (k, v) => vars.set(k, v), remove
 const { cleanThemes, themeChoices, themesNote } = await import('../../ui/js/logic/themes.js');
 const { BLACKOUT, BLACKOUT_FILE } = await import('../../ui/js/logic/blackout.js');
 const { CHRISTMAS, CHRISTMAS_FILE } = await import('../../ui/js/logic/christmas.js');
-const { activeTheme, lookForThemes, themeKey, themeOptions } = await import('../../ui/js/themes.js');
+const { activeTheme, lookForThemes, openThemesFolder, themeKey, themeOptions } = await import('../../ui/js/themes.js');
 const { applySettings } = await import('../../ui/js/appearance.js');
 const { onBridge } = await import('../../ui/js/host.js');
 const { sectionHtml, setSetting } = await import('../../ui/js/views/settings.js');
@@ -118,8 +118,9 @@ test('the picker names every theme once and tells about folders that cannot be u
   refused: ['1', '2', '3', '4', '5'].map(folder => ({ folder, problem: folder === '1' ? 'somethingNew' : 'badId' })), more: true });
  assert.deepEqual(themeChoices(found, ''), [['', 'Banana'], ['banana:blackout', 'Blackout'], ['banana:christmas', 'Christmas'], ['a', 'Sea (a)'], ['b', 'Sea (b)'], ['c', 'Banana (c)'], ['d', '<b>']]);
  const note = themesNote(found, '');
- assert.equal(note[1], 'Can\'t use "1": Banana can\'t use it.');
+ assert.equal(note[0], 'Can\'t use "1": Banana can\'t use it.');
  assert.deepEqual(note.slice(-2), ['And 2 more that can\'t be used.', 'Only the first 24 folders are read.']);
+ assert.deepEqual(themesNote(cleanThemes({}), ''), [], 'nothing wrong, nothing said');
  arrive([theme('d', {}, { name: '<b>' })], [{ folder: '<i>', problem: 'badId' }]);
  const html = sectionHtml('appearance');
  assert.ok(themeOptions().some(([id, name]) => id === 'd' && name === '<b>'));
@@ -128,7 +129,7 @@ test('the picker names every theme once and tells about folders that cannot be u
  const rust = read('crates/banana-ipc/src/themes.rs'), body = rust.slice(rust.indexOf('pub enum ThemeProblem {')).split('\n}')[0];
  const names = [...body.matchAll(/^    ([A-Z]\w+),/gm)].map(m => m[1][0].toLowerCase() + m[1].slice(1));
  assert.equal(names.length, 9);
- for (const problem of names) assert.notEqual(themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '')[1], note[1].replace('"1"', '"x"'), problem);
+ for (const problem of names) assert.notEqual(themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '')[0], note[0].replace('"1"', '"x"'), problem);
 });
 
 test('Blackout is there without a folder, blackens the frame and leaves nothing behind', () => {
@@ -217,7 +218,7 @@ test('a theme from the folder cannot pass for Blackout or get more than colors',
 test('a reason the page does not know gets the plain answer, whatever it is called', () => {
  for (const problem of ['__proto__', 'constructor', 'toString', 'new', '']) {
   const note = themesNote(cleanThemes({ refused: [{ folder: 'x', problem }] }), '');
-  assert.equal(note[1], 'Can\'t use "x": Banana can\'t use it.', problem);
+  assert.equal(note[0], 'Can\'t use "x": Banana can\'t use it.', problem);
  }
 });
 
@@ -238,4 +239,15 @@ test('the built-in themes are untouched: every rule for color themes needs .them
  assert.ok(selectors.length > 30);
  for (const s of selectors) assert.match(s, /^:root\.themed(?![\w-])/, s);
  assert.ok(read('ui/index.html').indexOf('/styles/themes.css') > read('ui/index.html').indexOf('/styles/responsive.css'), 'last in the cascade');
+});
+
+test('the folder button stands before the shop button and only asks the app to open its own folder', () => {
+ arrive([]);
+ setSetting('themePack', '');
+ const html = sectionHtml('appearance');
+ assert.match(html, /class="kib bare" data-act="openThemesFolder" aria-label="Open your themes folder" data-tip><svg/);
+ assert.doesNotMatch(html, /LOCALAPPDATA/, 'no path on the page any more');
+ env.take();
+ assert.equal(openThemesFolder(), true);
+ assert.deepEqual(env.take(), [['openThemesFolder', undefined]]);
 });

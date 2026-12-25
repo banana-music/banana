@@ -36,7 +36,7 @@ export function paintTheme(root) {
  return true;
 }
 
-/* How to add a theme, then why one can't be used. */
+/* Why a theme can't be used. */
 export const themeLines = () => themesNote(found, chosen());
 /* The accent a theme in the picker has, if it sets one. */
 export const themeSwatch = id => allThemes(found).find(t => t.id === id)?.colors.find(([k]) => k === '--accent')?.[1] || null;
@@ -48,6 +48,13 @@ export function onThemes(p) {
  found = next;
  applySettings();
  if ($('#settings').open) refreshSettings();
+}
+/* The folder is the app's own; the page only asks for it. */
+export const canOpenThemesFolder = () => hasOp('openThemesFolder');
+export function openThemesFolder() {
+ if (!canOpenThemesFolder()) return false;
+ send('openThemesFolder');
+ return true;
 }
 /* A theme is added, changed or removed in another window, so coming back to Banana is the time to look. */
 const LOOK_GAP_MS = 1000;
