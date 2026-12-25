@@ -1297,7 +1297,6 @@ fn missing_name(why: Missing) -> &'static str {
     }
 }
 
-/// Counts a lookup at `now` when fewer than [`LOOKUP_CAP`] went out in the last [`LOOKUP_WINDOW`].
 /// How many lookups went out in the last [`LOOKUP_WINDOW`]. Older ones are forgotten.
 fn in_window(recent: &mut VecDeque<Instant>, now: Instant) -> usize {
     while recent
@@ -1309,6 +1308,7 @@ fn in_window(recent: &mut VecDeque<Instant>, now: Instant) -> usize {
     recent.len()
 }
 
+/// Counts a lookup at `now` when fewer than [`LOOKUP_CAP`] went out in the last [`LOOKUP_WINDOW`].
 fn under_cap(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
     if in_window(recent, now) >= LOOKUP_CAP {
         return false;
