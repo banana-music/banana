@@ -105,11 +105,14 @@ pub fn unix_now() -> u64 {
 }
 
 impl Mash {
-    /// The site has this Banana's state wrong after a sign-out: everything goes except the key, which stays for the run.
+    /// After a sign-out everything goes except the key, which stays for the run, and the invites already shown: the site
+    /// may still hold one sealed to this key, and its Mash is over.
     pub fn reset(&mut self) {
         let key = self.key.take();
+        let seen = std::mem::take(&mut self.seen);
         *self = Self {
             key,
+            seen,
             ..Self::default()
         };
     }
@@ -290,11 +293,12 @@ impl Mash {
         }
     }
 
-    /// The Mash that waited for a guest is over, or the guest came: invites still out are taken back.
-    pub fn mash_over(&mut self, joined: bool) {
+    /// The Mash that waited for a guest is over, or the guest came: the invites are taken back, so the site doesn't hand
+    /// one out again with a code that is used up.
+    pub fn mash_over(&mut self) {
         self.wanted.clear();
         for handle in std::mem::take(&mut self.invited) {
-            if !joined && self.out.len() < MAX_OUT {
+            if self.out.len() < MAX_OUT {
                 self.out.push_back(Call::TakeBack(handle));
             }
         }

@@ -2043,14 +2043,14 @@ impl Account {
             }
             MashPhase::Together => {
                 if self.mash.waiting() {
-                    self.mash.mash_over(true);
+                    self.mash.mash_over();
                 }
                 self.mash.busy();
                 self.mash_busy = true;
             }
             MashPhase::Off => {
                 if self.mash.waiting() {
-                    self.mash.mash_over(false);
+                    self.mash.mash_over();
                 }
                 self.mash_busy = false;
             }

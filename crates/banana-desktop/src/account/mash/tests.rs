@@ -144,18 +144,30 @@ fn only_online_friends_can_be_invited_and_a_mash_that_ends_takes_its_invites_bac
         serde_json::to_value(robin.status(true, Instant::now())).unwrap()["invited"],
         serde_json::json!(["ana"])
     );
-    robin.mash_over(false);
+    robin.mash_over();
     assert!(
         matches!(robin.next_call("robin", Instant::now()), Some(Call::TakeBack(h)) if h == "ana")
     );
-    // A guest who came needs nothing taken back.
-    let (mut robin, _) = two();
-    let _ = invite(&mut robin);
-    robin.mash_over(true);
-    assert!(!matches!(
-        robin.next_call("robin", Instant::now()),
-        Some(Call::TakeBack(_))
-    ));
+    assert!(robin.want("ana".to_owned()), "a new Mash may invite again");
+}
+
+#[test]
+fn an_invite_already_shown_stays_shown_after_signing_out_and_in() {
+    let (mut robin, mut ana) = two();
+    let answer = invite(&mut robin).to_string();
+    let now = Instant::now();
+    ana.opened(200, &answer, "ana", false, now);
+    ana.join("i_1", now);
+    assert!(ana.take_join().is_some());
+    // The site may still hand out the same invite, sealed to this run's key, with a code that is used up.
+    ana.reset();
+    ana.opened(200, &answer, "ana", false, now);
+    assert!(
+        serde_json::to_value(ana.status(true, now)).unwrap()["invites"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
