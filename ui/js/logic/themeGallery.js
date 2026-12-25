@@ -1,3 +1,6 @@
+import {esc} from '../ui/dom.js';
+import {askHtml, btnHtml, ic, row} from '../views/settingsKit.js';
+
 /* What the theme gallery shows. The host has checked every theme; the page still takes only what it can draw safely. */
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/, COLOR = /^#[0-9a-f]{6}$/;
 const PARTS = ['bg', 'side', 'bar', 'card', 'text', 'text2', 'accent'];
@@ -36,29 +39,28 @@ const TROUBLE = {
 const NOTES = {own: 'In your themes folder', broken: 'Can\'t be used', newer: 'Needs a newer Banana'};
 const PROBLEMS = {full: 'Your themes folder is full.', notWritten: 'Windows would not change the themes folder.'};
 
-export function galleryGroup(g, busy, esc) {
- const wrap = rows => '<section class="sgroup" aria-label="Theme gallery" tabindex="-1"><h3>Theme gallery</h3><div class="scard">' + rows + '</div></section>';
- const line = (label, control) => '<div class="srow"><div class="l"><div class="lt">' + label + '</div></div>' + control + '</div>';
- const button = (act, id, label, name, cls = 'ghost') => '<button class="btn ' + cls + '" data-act="' + act + '"' + (id ? ' data-gid="' + esc(id) + '"' : '') + (name ? ' aria-label="' + esc(label + ' ' + name) + '"' : '') + (busy ? ' disabled' : '') + '>' + label + '</button>';
- // The button that was pressed stays while its work runs, so the keyboard keeps its place.
- const working = (act, id, label, name) => '<button class="btn ghost" data-act="' + act + '"' + (id ? ' data-gid="' + esc(id) + '"' : '') + (name ? ' aria-label="' + esc(label + ' ' + name) + '"' : '') + ' aria-disabled="true">' + label + '</button>';
- if (!g) return wrap(line('More color themes', button('themeGallery', '', 'Browse')));
+/* One row per theme: its picture, its name, who made it, and what can be done with it. */
+export function galleryGroup(g, busy) {
+ const wrap = rows => '<div class="ksub kgal" role="group" aria-label="Theme gallery" tabindex="-1">' + rows + '</div>';
+ const line = (name, control = '') => '<div class="krow tall gline"><span class="ktx"><span class="klb" role="status">' + esc(name) + '</span></span><span class="ksp"></span>' + control + '</div>';
+ const working = (act, id, name) => btnHtml(act, name, 'download', {state: 'working', keep: true, data: {gid: id}});
 
- const row = t => {
-  const doing = busy?.id === t.id ? busy.op : '';
-  const remove = () => button('removeTheme', t.id, 'Remove', t.name);
-  const controls = doing ? working(doing, t.id, doing === 'removeTheme' ? 'Removing…' : t.state === 'update' ? 'Updating…' : 'Installing…', t.name)
-   : t.state === 'available' ? button('installTheme', t.id, 'Install', t.name)
-   : t.state === 'update' ? button('installTheme', t.id, 'Update', t.name, 'primary') + remove()
-   : t.state === 'installed' ? '<span class="val">Installed</span>' + remove()
+ const theme = t => {
+  const doing = busy?.id === t.id ? busy.op : '', off = !!busy, data = {gid: t.id};
+  const remove = () => askHtml('removeTheme', 'Remove ' + t.name, 'Remove', 'trash-2', data, {data, disabled: off});
+  const install = (word, dot) => btnHtml('installTheme', word + ' ' + t.name, 'download', {data, dot, disabled: off});
+  const controls = doing ? working(doing, t.id, (doing === 'removeTheme' ? 'Removing' : t.state === 'update' ? 'Updating' : 'Installing') + ' ' + t.name)
+   : t.state === 'available' ? install('Install', false)
+   : t.state === 'update' ? install('Update', true) + remove()
+   : t.state === 'installed' ? remove()
    : '';
   const note = g.answered?.id === t.id && Object.hasOwn(PROBLEMS, g.answered.problem) ? PROBLEMS[g.answered.problem] : NOTES[t.state];
-  const under = [t.author ? 'by ' + esc(t.author) : '', note || ''].filter(Boolean).join(' · ');
-  return '<div class="srow gtheme">' + previewSvg(t.preview) + '<div class="l"><div class="lt ellipsis">' + esc(t.name) + '</div>' + (under ? '<div class="ld">' + under + '</div>' : '') + '</div><div class="gctl">' + controls + '</div></div>';
+  const under = [t.author ? 'by ' + t.author : '', note || ''].filter(Boolean).join(' · ');
+  return row({k: 'theme-' + t.id, leadHtml: previewSvg(t.preview), name: t.name, line: under, tile: true, cls: 'gtheme', marks: t.state === 'installed' ? [{kind: 'ok', text: 'Installed'}] : [], control: controls});
  };
 
- const head = g.status === 'loading' ? line('More color themes', working('themeGallery', '', 'Loading…'))
-  : TROUBLE[g.status] ? line(TROUBLE[g.status], g.status === 'newer' ? '' : button('themeGallery', '', 'Try again'))
-  : g.themes.length ? '' : line('No themes yet', '');
- return wrap(head + g.themes.map(row).join(''));
+ const head = g.status === 'loading' ? (g.themes.length ? '' : '<div class="krow gline"><span class="klead">' + ic('refresh-cw').replace('<svg', '<svg class="spin"') + '</span><span class="ksm" role="status">Loading…</span></div>')
+  : TROUBLE[g.status] ? line(TROUBLE[g.status], g.status === 'newer' ? '' : btnHtml('retryThemeGallery', 'Try again', 'rotate-cw'))
+  : g.themes.length ? '' : line('No themes yet');
+ return wrap(head + g.themes.map(theme).join(''));
 }

@@ -4,6 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { installEnv } from './env.mjs';
+
+installEnv();
+const kit = await import('../../ui/js/views/settingsKit.js');
+const { esc } = await import('../../ui/js/ui/dom.js');
+const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
 const LOAD = 'import("/js/state.js"), import("/js/actions.js"),';
@@ -40,8 +46,7 @@ function page() {
  };
  const listeners = [];
  /* Settings, open on Accounts. */
- let group = null;
- const settings = { '#tab-accounts': { getAttribute: () => 'true' }, '#settings #setPanel': { querySelector: () => null, prepend: x => { group = x; } } };
+ const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
   __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
@@ -58,9 +63,10 @@ function page() {
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
-  settings: () => group.text(),
+  settingsHtml: () => context.window.__bananaTopCard(PARTS),
+  settings: () => context.window.__bananaTopCard(PARTS).replace(/<[^>]*>/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim(),
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
-  async pressInSettings(what) { await listeners[0]({ target: group.find(what), stopPropagation() {} }); await tick(); },
+  async pressInSettings(what) { assert.match(this.settingsHtml(), new RegExp('data-acct="' + what + '"')); const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
@@ -285,4 +291,51 @@ test('friends coming online redraw only their own part of the Mash pop-up, so a 
   assert.match(redraw, /\.lt-fslot/);
   assert.match(redraw, /scrollTop = top/);
   assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
+});
+
+test('a friend has the face or the picture from the website, and their initial without one or when it does not load', () => {
+ const part = source.slice(source.indexOf('const initial ='), source.indexOf('function sendOpen'));
+ const box = () => {
+  const classes = new Set(), b = { innerHTML: '', kids: [], classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) }, replaceChildren(...k) { b.kids = k; b.innerHTML = ''; } };
+  Object.defineProperty(b, 'textContent', { get: () => b.letter, set(v) { b.letter = v; b.kids = []; b.innerHTML = ''; } });
+  return b;
+ };
+ const document = { createElement: () => ({ on: {}, addEventListener(type, f) { this.on[type] = f; } }) };
+ const put = person => { const b = box(); vm.runInNewContext(`const text = v => typeof v === 'string' ? v : ''; ${part} putPic(b, person);`, { b, person, document }); return b; };
+ const face = put({ name: 'Ana', pic: 'face:3' });
+ assert.match(face.innerHTML, /^<svg .*#58B59F/);
+ assert.ok(face.classList.has('has-pic'));
+ const path = `/art/${'0123456789abcdef'.repeat(2)}.jpg`;
+ const photo = put({ name: 'Bo', pic: path });
+ assert.equal(photo.kids[0].src, path);
+ photo.kids[0].on.error();
+ assert.deepEqual([photo.letter, photo.kids.length, photo.classList.has('has-pic')], ['B', 0, false]);
+ for (const pic of [undefined, null, 'face:7', '/media/p/abcdefghijklmnopqrstuv.jpg', 'https://evil.example/a.jpg', path + '?x']) {
+  const none = put({ name: 'cy', pic });
+  assert.deepEqual([none.letter, none.kids.length, none.innerHTML], ['C', 0, ''], String(pic));
+ }
+});
+
+test('the account card in Settings: who is signed in, Sync, the question about old likes, and what can be pressed', () => {
+ const p = page(), label = html => [...html.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map(m => m[1]);
+ p.status({ available: false });
+ assert.equal(p.settingsHtml(), '', 'a build without accounts shows no card');
+ p.status({ state: 'signedOut' });
+ assert.equal(p.settings(), 'Banana account See your plays and likes on the Banana website. Banana sends the songs you play and like.', 'the words only a screen reader hears');
+ assert.match(p.settingsHtml(), /class="kib yes" data-act="acct-signIn" data-acct="signIn" aria-label="Sign in"/);
+ p.status({ state: 'waiting', connectUrl: 'http://127.0.0.1:1/x' });
+ assert.match(p.settings(), /Finish in your browser\./);
+ assert.match(p.settingsHtml(), /data-connect-url="http:\/\/127\.0\.0\.1:1\/x"/);
+ assert.match(p.settingsHtml(), /data-acct="cancel" aria-label="Cancel"/);
+ p.status({ name: 'Zoë <b>', handle: 'zoe', askOld: true });
+ const html = p.settingsHtml();
+ assert.match(html, /Zoë &lt;b&gt;/);
+ assert.match(p.settings(), /^Z Zoë <b> @zoe|^Z Zoë &lt;b&gt; @zoe/);
+ assert.deepEqual(label(html), ['Sign out of Banana', 'Banana sends the songs you play and like.', 'Not now', 'Add them']);
+ assert.match(html, /role="switch" data-act="acct-sync" data-acct="sync" aria-checked="true"/);
+ // Sign out asks: at rest nothing on the page would sign out.
+ assert.doesNotMatch(html, /data-acct="signOut"/);
+ assert.match(html, /data-ask="acct-signOut\|/);
+ p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
+ assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
 });

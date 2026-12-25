@@ -59,6 +59,21 @@ const PING_FIRST: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(2);
 /// The guest's own copy may end a little earlier: it does not start the song again in its last seconds.
 const END_SLACK_MS: i64 = 2_000;
+/// A guest's copy that stands at its end starts again only when the host went this far back in the song.
+const BACK_FROM_END_MS: i64 = 15_000;
+
+/// Whether the guest leaves its copy alone at the end of the song: the host is in its last seconds and the guest's copy
+/// isn't playing, or the copy already ended. A Play on a copy that ended starts it again from the beginning, so a copy
+/// that ended sooner than the host's song (another version, a few seconds ahead) would play the same song again and again.
+fn leave_at_end(expected: i64, duration_ms: Option<u32>, local: &LocalState) -> bool {
+    let Some(ms) = duration_ms.map(i64::from) else {
+        return false;
+    };
+    let host_ending = expected > ms - END_SLACK_MS;
+    let copy_ended = local.on_song && !local.playing && i64::from(local.pos_ms) > ms - END_SLACK_MS;
+    (host_ending && (!local.on_song || !local.playing))
+        || (copy_ended && expected > ms - BACK_FROM_END_MS)
+}
 /// The guest looks a song up at most this often, and tells the host whether it has it once the song held this long.
 const MATCH_EVERY: Duration = Duration::from_secs(1);
 /// A Spotify or SoundCloud lookup that failed for a passing reason is tried this many times in all, this far apart.
@@ -1730,11 +1745,12 @@ impl Listen {
         // Near its end the host's song is about to change: the guest does not start its copy again, nor wake a copy that
         // stopped at its end.
         let expected = state.expected_ms(now_us, offset);
-        let ending = matched
-            .as_ref()
-            .and_then(|track| track.duration_ms)
-            .is_some_and(|ms| expected > i64::from(ms) - END_SLACK_MS);
-        let decision = if ending && (!on_song || !local.playing) {
+        let ending = leave_at_end(
+            expected,
+            matched.as_ref().and_then(|track| track.duration_ms),
+            &local,
+        );
+        let decision = if ending {
             banana_listen::clock::Decision {
                 action: None,
                 error_ms: None,
@@ -2270,6 +2286,49 @@ mod tests {
             .expect("heard once it plays");
         assert!(head.playing);
         assert_eq!(head.heard_ms, 1000);
+    }
+
+    /// Nate, 25 Dec: a Mash "keeps repeating the same song again and again unless you skip". A guest's copy that ended
+    /// a few seconds before the host's song got a Play, which starts an ended song from its beginning.
+    #[test]
+    fn a_guests_copy_that_ended_before_the_hosts_song_is_not_started_again() {
+        let ended = LocalState {
+            on_song: true,
+            playing: false,
+            pos_ms: 200_000,
+            at_us: 0,
+        };
+        for host_at in [195_000, 190_000, 199_000, 230_000] {
+            assert!(
+                leave_at_end(host_at, Some(200_000), &ended),
+                "host at {host_at} ms: the copy that ended stays ended"
+            );
+        }
+        // The host went back in the song: the copy follows it there.
+        assert!(!leave_at_end(60_000, Some(200_000), &ended));
+        // Paused in the middle, or still playing near the end: the follower decides as always.
+        let paused = LocalState {
+            pos_ms: 100_000,
+            ..ended
+        };
+        assert!(!leave_at_end(100_500, Some(200_000), &paused));
+        let playing = LocalState {
+            playing: true,
+            pos_ms: 199_000,
+            ..ended
+        };
+        assert!(!leave_at_end(199_000, Some(200_000), &playing));
+        // The host's last seconds, with the guest's copy not playing: left alone, as before.
+        let elsewhere = LocalState {
+            on_song: false,
+            pos_ms: 0,
+            ..ended
+        };
+        assert!(leave_at_end(199_000, Some(200_000), &elsewhere));
+        assert!(
+            !leave_at_end(195_000, None, &ended),
+            "no length: nothing known"
+        );
     }
 
     #[test]

@@ -20,9 +20,11 @@ import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
 import {lookForThemes} from './themes.js';
-import {installTheme, openGallery, removeTheme} from './themeGallery.js';
+import {clearArtCache} from './artCache.js';
+import {installTheme, openGallery, removeTheme, toggleGallery} from './themeGallery.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send, servesLibrary} from './host.js';
+import {homeEditAction, homeEditKeys, initHomeEdit} from './homeEdit.js';
 import {initHover} from './hover.js';
 import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -40,13 +42,12 @@ import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAc
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountGtaBrand, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
-import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
@@ -122,6 +123,7 @@ document.addEventListener('click', e => {
  if (updateAction(act)) return;
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
+ if (homeEditAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
   case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
@@ -256,7 +258,6 @@ document.addEventListener('click', e => {
   case 'closeInfo': closeSongInfo(); break;
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
-  case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;
   // A clicked line moves the song to where it starts, as moved by the song's lyrics timing.
   case 'lyricSeek': if (S.cur) { A.seek(lyricSeekMs(+b.dataset.ms)); followLyrics(); } break;
@@ -267,16 +268,15 @@ document.addEventListener('click', e => {
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
-  case 'themeGallery': openGallery(); break;
+  case 'themeGallery': toggleGallery(); break;
+  case 'retryThemeGallery': openGallery(); break;
   case 'installTheme': installTheme(b.dataset.gid); break;
   case 'removeTheme': removeTheme(b.dataset.gid); break;
   case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
-  case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;
+  case 'clearArtCache': clearArtCache(); break;
   case 'scAdd': addLink($('#q').value); break;
   // Sign in is sent only for a click the user made: e.isTrusted is false for any script-made event.
-  case 'appleSignIn': appleSignIn(e.isTrusted); break;
-  case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
@@ -453,6 +453,7 @@ document.addEventListener('keydown', e => {
    t.blur();
    return;
   }
+  if (!document.querySelector('dialog[open]') && homeEditKeys(e)) return;
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);
@@ -531,6 +532,8 @@ $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid =
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
 initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: true}); });
+// The same for the places and rows in Edit mode on Home (homeEdit.js).
+initHomeEdit();
 // Multi-select and its count bar (batch.js), drag to reorder Up next and a local playlist's tracks (reorder.js), and dragging
 // songs onto playlists and the queue (dragdrop.js).
 // initReorder first: its click guard (no click after a real drag) must run before the selection's click handler.
@@ -591,7 +594,8 @@ mountSonicBrand();
 mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
+// A sleep timer that an earlier version left running is forgotten.
+try { localStorage.removeItem('banana.sleepTimer.v1'); } catch { /* storage blocked */ }
 onPlayerChange();
 if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
@@ -602,7 +606,6 @@ if (live) {
  setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
-setInterval(() => tickSleep(), 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 } finally {
  // The shell stays hidden until now (layout.css), so the first painted frame is the built page.

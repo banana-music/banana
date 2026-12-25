@@ -239,3 +239,18 @@ test('an answer about a newer Banana that was lost while the page loaded is aske
  assert.equal(asked(), 0, 'only once');
  assert.equal(start(), 0, 'not when the answer came');
 });
+
+test('the update notice is written once while downloading, and goes away after a failed update', () => {
+ onBridge(settingsMsg({autoUpdate: true}));
+ const box = env.el('#updateNotice');
+ onBridge({op: 'updateStatus', payload: {state: 'downloading', version: '9.0.0', dismissed: false, percent: 10}});
+ const first = box.innerHTML;
+ assert.match(first, /Downloading 10%/);
+ assert.match(first, /aria-live="off"/);
+ onBridge({op: 'updateStatus', payload: {state: 'downloading', version: '9.0.0', dismissed: false, percent: 40}});
+ assert.equal(box.innerHTML, first, 'only the button text changes, not the whole notice');
+ onBridge({op: 'updateStatus', payload: {state: 'updateFailed', version: '9.0.0', dismissed: false, reason: 'download'}});
+ assert.match(box.innerHTML, /Couldn't update/);
+ onBridge({op: 'updateStatus', payload: {state: 'available', version: '9.0.0', dismissed: true}});
+ assert.equal(box.hidden, true);
+});

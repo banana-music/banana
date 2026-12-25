@@ -559,8 +559,8 @@ test('Settings is darker neutral near-black with yellow kept for switches and fo
   assert.equal(find('.switch[aria-checked="true"]', 'background'), 'var(--accent)');
   assert.equal(find('.setwin :focus-visible', 'outline-color'), 'var(--accent-text)');
   assert.equal(find('.setwin input[type=range]', '--fill'), 'var(--text2)');
-  assert.equal(find('.stepbtn', 'width'), '28px');
-  assert.equal(find('.srow .zoomctl', 'width'), '300px');
+  assert.equal(find('.kib', 'width'), '36px');
+  assert.equal(find('.ksld.w160 input[type=range]', 'width'), '160px');
   // Both themes get every colour from tokens (no raw settings-only hex values).
   assert.doesNotMatch(css['settings.css'], /#[0-9A-Fa-f]{3,8}\b/, 'Settings colours come from the theme tokens');
 });

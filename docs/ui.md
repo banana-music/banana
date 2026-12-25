@@ -8,7 +8,7 @@ The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`,
 
 | Folder in `ui/js/` | What it holds |
 |---|---|
-| top level | `main.js`, `state.js` (shared state), `router.js` (the current view), `host.js` (the only link to the app), feature modules such as `actions.js`, `radio.js`, `shortcuts.js` and `sleepTimer.js` |
+| top level | `main.js`, `state.js` (shared state), `router.js` (the current view), `host.js` (the only link to the app), feature modules such as `actions.js`, `radio.js` and `shortcuts.js` |
 | `host/` | `commands.js` sends commands, `snapshot.js` applies the app's queue snapshots, `preview.js` simulates playback when there is no app |
 | `views/` | One module per screen, such as `home.js`, `library.js`, `album.js`, `artist.js`, `playlist.js`, `search.js`, `settings.js` and `sidebar.js`, plus the Apple, SoundCloud and Spotify pages. `views/index.js` picks the view for the route and draws it |
 | `player/` | The player bar, Now playing, the mini and fullscreen players, sliders and the song change animation |

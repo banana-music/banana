@@ -6,6 +6,7 @@ installEnv();
 const {
  ADDONS,
  addonRowsHtml,
+ openAddonMore,
  addonSignOut,
  canCatalogSearch,
  canProviderBrowse,
@@ -1209,6 +1210,15 @@ test('typing quickly sends no request for artists and albums until it pauses', a
  }
 });
 
+// What the ··· menu of an add-on's row holds, read from the menu the page opens.
+function moreMenu(id) {
+ const menu = document.querySelector('#menu');
+ globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
+ menu._items = null;
+ openAddonMore({getAttribute: () => null, setAttribute() {}, focus() {}, getBoundingClientRect: () => ({left: 0, right: 0, top: 0, bottom: 0})}, id);
+ return menu._items || [];
+}
+
 test('Settings can forget a SoundCloud session that failed to restore', async () => {
  resetAddons();
  const sent = [];
@@ -1217,11 +1227,11 @@ test('Settings can forget a SoundCloud session that failed to restore', async ()
  await withBridge({addonAccount: payload => sent.push(payload)}, () => {
   for (const problem of ['sessionRestoreFailed', 'signOutFailed']) {
    onAddons({addons: [{...addon, account: {state: 'signedOut', problem}}]});
-   assert.match(sectionHtml('accounts'), /Forget saved sign-in/);
+   assert.deepEqual(moreMenu(addon.id).filter(i => i.id === 'disconnect').map(i => i.label), ['Forget saved sign-in']);
    assert.equal(addonSignOut(addon.id), true);
   }
   onAddons({addons: [{...addon, account: {state: 'signedOut'}}]});
-  assert.doesNotMatch(sectionHtml('accounts'), /Forget saved sign-in/);
+  assert.deepEqual(moreMenu(addon.id).filter(i => i.id === 'disconnect'), []);
   assert.equal(addonSignOut(addon.id), false);
  });
  assert.deepEqual(sent, Array(2).fill({id: addon.id, action: 'signOut'}));

@@ -1,0 +1,122 @@
+// The Mash in the interface: the host's queue in a guest's Up next, and the pop-up's own parts (Sync, the door, the host's
+// controls, the split cover). All data here is made up; the pixels were looked at in a real browser.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { installEnv } from './env.mjs';
+
+installEnv();
+const mq = await import('../../ui/js/player/mashQueue.js');
+const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+const people = [{ id: 'p0', name: 'Nate', handle: 'nate', host: true }, { id: 'p1', name: 'Ana <b>', handle: 'ana' }];
+
+test('outside a Mash there is no host queue, so the own Up next shows', () => {
+  mq.setMashQueue(null, people);
+  assert.equal(mq.mashQueueHtml(), null);
+  assert.equal(mq.mashQueueOn(), false);
+  assert.equal(mq.mashQueueKey(), '');
+});
+
+test("a guest's Up next is the host's queue, with a small picture of the guest who added a song", () => {
+  mq.setMashQueue([{ id: 'q1', title: 'Midnight City', artist: 'M83' }, { id: 'q2', title: 'Neon <i>', artist: 'Robin', by: 'p1' }], people);
+  const html = mq.mashQueueHtml();
+  assert.equal((html.match(/class="uprow mashrow"/g) || []).length, 2);
+  assert.equal((html.match(/data-mash-person=/g) || []).length, 1, 'only the song a guest added has a picture');
+  assert.match(html, /Added by Ana &lt;b&gt;/);
+  assert.doesNotMatch(html, /<i>|<b>/, 'titles and names are escaped');
+  assert.doesNotMatch(html, /data-act=/, 'the host plays these songs; the rows have no buttons of their own');
+  assert.notEqual(mq.mashQueueKey(), '');
+});
+
+test('an empty host queue reads as empty, and at most 50 songs come in', () => {
+  mq.setMashQueue([], people);
+  assert.match(mq.mashQueueHtml(), /Nothing queued\./);
+  mq.setMashQueue(Array.from({ length: 80 }, (_, i) => ({ id: 'q' + i, title: 'T' + i, artist: 'A' })), people);
+  assert.equal((mq.mashQueueHtml().match(/mashrow/g) || []).length, 50);
+  mq.setMashQueue(null, []);
+});
+
+test('Sync shows only while the guest plays a song of their own, and sends sync', () => {
+  const together = panel.slice(panel.indexOf('case "together"'), panel.indexOf('default: {'));
+  assert.match(together, /const own = !host && status\.own === true/);
+  assert.match(together, /if \(own && status\.hostSong\) parts\.push\(hostRow\(m\)\)/);
+  // Sync sits at the end of the host's song row, sized to its word, not as a full-width button.
+  const host = panel.slice(panel.indexOf('function hostRow'), panel.indexOf('function content'));
+  assert.match(host, /row\.append\(tx, btn\("Sync", "primary lt-sync", \(\) => send\(\{ do: "sync" \}\)\)\)/);
+  assert.doesNotMatch(panel, /"primary wide lt-sync"/);
+});
+
+test('Leave is the door icon, named Leave for a guest and End for the host', () => {
+  assert.match(panel, /iconBtn\(DOOR, host \? "End" : "Leave", \(\) => send\(\{ do: "leave" \}\)\)/);
+  assert.doesNotMatch(panel, /btn\(host \? "End" : "Leave"/);
+});
+
+test("the host's controls and Add people show only to whom they belong", () => {
+  const together = panel.slice(panel.indexOf('case "together"'), panel.indexOf('default: {'));
+  assert.match(together, /if \(can\.invite\) buttons\.push\(iconBtn\(INVITE, "Add people"/);
+  assert.match(together, /if \(host && \["add", "invite"\]\.some\(.*\)\) buttons\.push\(iconBtn\(SLIDERS, "Host controls"/, 'no host controls without a rule the core sends');
+  assert.match(together, /if \(host && rulesOpen\) parts\.push\(rulesMenu\(\)\)/);
+  const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
+  assert.match(menu, /"Add songs"/);
+  assert.match(menu, /"Invite people"/);
+  assert.match(menu, /filter\(\(\[key\]\) => now\[key\] === "host" \|\| now\[key\] === "all"\)/, 'a rule the core does not send is not offered');
+  assert.match(menu, /const next = \{ do: "rules" \}/);
+});
+
+test('the split cover is only for a guest with a song of their own, and only on the big covers', () => {
+  const split = panel.slice(panel.indexOf('function syncSplit'), panel.indexOf('function queueSplit'));
+  assert.match(split, /status\.role !== "host" && status\.own === true && status\.hostSong/);
+  assert.match(split, /#np \.bigart/);
+  assert.doesNotMatch(split, /barcover|\.mini /, 'the bar and mini player keep the own cover');
+  assert.match(split, /filter\(\(t\) => !t\.closest\("\.lt-split"\)\)/, 'a half is never split again');
+});
+
+test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {
+  const fs = await import('../../ui/js/player/fullscreen.js');
+  mq.setMashQueue([{ id: 'q1', title: 'Host Song', artist: 'Nate' }, { id: 'q2', title: 'Guest Pick', artist: 'Ana', by: 'p1' }], people);
+  const html = fs.queueHtml();
+  assert.equal((html.match(/class="uprow mashrow"/g) || []).length, 2);
+  assert.equal((html.match(/data-mash-person=/g) || []).length, 1);
+  assert.doesNotMatch(html, /data-act="clearQ"/);
+  mq.setMashQueue(null, []);
+  assert.doesNotMatch(fs.queueHtml(), /mashrow/);
+  const src = readFileSync(new URL('../../ui/js/player/fullscreen.js', import.meta.url), 'utf8');
+  assert.match(src, /mashQueueKey\(\)\]\);/, 'a change of the host queue draws full screen again');
+  assert.match(src, /q\.innerHTML = queueHtml\(\); fillMashPics\(q\);/);
+});
+
+test('each Copy copies the code beside it', () => {
+  assert.match(panel, /function codeRow\(code\)[\s\S]*?writeText\(code \|\| ""\)[\s\S]*?row\.append\(el\("div", "lt-code[^\n]*code\), copy\)/);
+  const more = panel.slice(panel.indexOf('function morePart'), panel.indexOf("// Banana's own modules"));
+  assert.match(more, /codeRow\(status\.more\)/);
+  assert.match(panel, /parts\.push\(el\("div", "mh", "Your code"\), codeRow\(status\.code\)\)/);
+  assert.doesNotMatch(panel, /copyBtn|codeRow\(\)/);
+});
+
+test("the host's controls: \"Guests can\", two rows with the switch of Settings, on is every guest, off is only the host", () => {
+  const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
+  assert.match(menu, /el\("div", "mh", "Guests can"\)/);
+  assert.match(menu, /\[\["add", "Add songs", ADD_SONGS\], \["invite", "Invite people", INVITE\]\]/);
+  assert.match(menu, /kit\.switchHtml\(/, 'the one switch builder of Settings, no second copy');
+  assert.match(menu, /on: now\[key\] === "all"/);
+  assert.match(menu, /label: "Guests can " \+ head\.toLowerCase\(\)/, 'named "Guests can add songs" for screen readers');
+  assert.match(menu, /row\.addEventListener\("click", flip\)/, 'a click anywhere on the row flips it');
+  assert.match(menu, /on \? "all" : "host"/);
+  assert.match(panel, /import\("\/js\/views\/settingsKit\.js"\)/);
+  assert.doesNotMatch(panel, /kseg|Only me|Everyone|Who can/);
+});
+
+test('the door is whole, its arrow leaves to the right, and it is not the Sign out icon of Settings', () => {
+  const door = /const DOOR = '([^']*)'/.exec(panel)[1];
+  assert.match(door, /M13 12h8\.5M18\.5 9l3 3-3 3/);
+  const icons = readFileSync(new URL('../../ui/js/ui/icons.js', import.meta.url), 'utf8');
+  const logOut = /"log-out": '([^']*)'/.exec(icons)[1];
+  assert.notEqual(door.replace(/<\/?svg[^>]*>/g, ''), logOut);
+});
+
+test('the split cover has a gap between its halves and names the host\'s song on hover; the online dot is not cut off', () => {
+  assert.match(panel, /\.lt-split::after\{[^}]*height:2px;background:var\(--lt-gap,var\(--bg\)\)\}/);
+  assert.match(panel, /bot\.title = \[hs\.title, hs\.artist\]\.filter\(Boolean\)\.join\(" \\u00b7 "\)/);
+  assert.doesNotMatch(panel, /\.lt-pic\{overflow:hidden\}/, 'the round picture does not clip its own dot');
+  assert.match(panel, /\.ltpanel \.lt-pic::after\{content:"";position:absolute;right:0;bottom:0;/);
+});

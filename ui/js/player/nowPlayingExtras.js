@@ -1,12 +1,10 @@
-import {sleepButtonLabel, sleepStatus} from '../sleepTimer.js';
 import {scCredit} from '../soundcloud.js';
 import {songInfo, openSongInfo} from '../songInfo.js';
 import {esc} from '../ui/dom.js';
 import {albumLinkHtml, artistLinkHtml} from '../ui/links.js';
 import {fsLyricsOpen, registerNowPlayingAction, registerNowPlayingSlot, toggleFsLyrics} from './fullscreen.js';
-import {toggleSleepMenu} from './nowplaying.js';
 
-/* ---------- What the full-screen view takes from Song info and the sleep timer ----------
+/* ---------- What the full-screen view takes from Song info and the lyrics ----------
    The full-screen view (fullscreen.js) knows nothing of either feature. They plug in through its two hooks, and this module is
    the only place that does it, so removing it leaves a working view with its plain built-in Credits card.
    - Credits card: replaces the built-in card with the real credits Song info holds. Artist, album, year, length and source always
@@ -14,9 +12,7 @@ import {toggleSleepMenu} from './nowplaying.js';
      for the rest; a card of blanks would only be noise). A link opens the full dialog with copy and share.
    - Lyrics button (top bar, first): shows only the line being sung (fullscreenLyrics.js), or the lyrics beside the cover when they
      have no times (lyrics.js), the same view as the panel's.
- - Song info button (top bar): opens the same dialog the panel's info button opens.
-   - Sleep timer button (top bar): the clock, with the countdown or End of track in place of the icon while a timer runs, and the
-     same menu as the panel's clock. It follows the panel's updates (nowplaying.js updateSleepButton). */
+ - Song info button (top bar): opens the same dialog the panel's info button opens. */
 
 export function realCreditsHtml(s) {
  const m = songInfo(s.id, s);
@@ -34,5 +30,4 @@ export function installNowPlayingExtras() {
  // Lyrics come first in the top bar.
  registerNowPlayingAction({id: 'lyrics', label: () => fsLyricsOpen() ? 'Hide lyrics' : 'Show lyrics', icon: 'lyrics', pressed: fsLyricsOpen, run: () => { toggleFsLyrics(); }});
  registerNowPlayingAction({id: 'songInfo', label: 'Song info and credits', icon: 'info', needsSong: true, run: s => { if (s) openSongInfo(s.id); }});
- registerNowPlayingAction({id: 'sleep', label: () => sleepButtonLabel(), icon: 'clock', menu: true, badge: () => sleepStatus().buttonText, run: (s, button) => toggleSleepMenu(button)});
 }

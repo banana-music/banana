@@ -1,0 +1,48 @@
+# Signs Banana's update file for one release. Run it on the release's tag (the release-sign environment takes only v*
+# tags and needs the owner's approval) after the draft release has its installer:
+#   gh workflow run sign-update.yml --ref v<version>
+# It takes the installer from that draft, writes banana-update.json from the file itself, signs it with the update key
+# and puts both files on the same draft. Nothing is typed in by hand, and nothing is built or installed here.
+name: Sign update
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release-sign
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Take the installer from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "Banana-Setup-${version}.exe" --dir dist
+          test -s "dist/Banana-Setup-${version}.exe"
+      - name: Sign and check the update file
+        env:
+          BANANA_UPDATE_SIGNING_KEY: ${{ secrets.BANANA_UPDATE_SIGNING_KEY }}
+          BANANA_UPDATE_PUBLIC_KEY: ${{ vars.BANANA_UPDATE_PUBLIC_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          node tools/sign-update.mjs "$version" "dist/Banana-Setup-${version}.exe" dist
+          test "$(stat -c %s dist/banana-update.json.sig)" = 64
+      - name: Put both files on the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" dist/banana-update.json dist/banana-update.json.sig --repo "$GITHUB_REPOSITORY" --clobber

@@ -1054,10 +1054,18 @@ mod desktop {
         }
 
         // Lets the core ask GitHub about newer releases: once at launch while the switch is on, and on Check now.
-        let _ = core.enable_update_check(Arc::new(
+        let check: Arc<dyn banana_desktop::addons::install::Releases> = Arc::new(
             banana_desktop::addons::install::GitHub::with_timeout(Duration::from_secs(20))
                 .logging_to(diag.clone()),
-        ));
+        );
+        // A test copy asks its stand-in release folder instead.
+        #[cfg(feature = "update-test")]
+        let check: Arc<dyn banana_desktop::addons::install::Releases> =
+            match banana_desktop::self_update::test_feed::from_env() {
+                Some(feed) => Arc::new(feed),
+                None => check,
+            };
+        let _ = core.enable_update_check(check);
 
         // The theme gallery, while it is switched on. It asks for nothing until the listener opens it.
         let gallery = gallery_source(&diag);

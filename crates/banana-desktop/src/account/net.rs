@@ -102,7 +102,7 @@ pub enum Done {
 
 /// The proxy rules of Banana's other requests: `HTTPS_PROXY` and its relatives, else the one set in Windows. A test
 /// server on this PC is reached directly.
-fn agent(site: &Site, longest: Duration) -> ureq::Agent {
+pub(super) fn agent(site: &Site, longest: Duration) -> ureq::Agent {
     agent_with(
         site,
         longest,

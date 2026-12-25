@@ -5,6 +5,9 @@
 :root.themed .side{--sf-bg:var(--s3);--sf-line:var(--b2);--lift-bg:var(--s5)}
 :root.themed .sf-box:focus-within{box-shadow:0 0 0 3px var(--accent-soft)}
 :root.themed{--lift-bg:var(--s5);--sel-bg:var(--accent-soft)}
+/* Settings' own colours are not theme variables (themes.rs leaves them out): they follow the theme's surfaces and lines. The
+   risk mark keeps its amber. */
+:root.themed{--set-sel:var(--ctl-sel);--set-hover:var(--hover2);--set-btn:var(--s3);--set-btn-line:var(--b3);--set-tip:var(--s5);--set-tip-line:var(--b3)}
 :root.themed .qsuggest,:root.themed .fmenu,:root.themed .findPills{--sg-line:var(--b2);--sg-open:var(--b3);--pill-set-bg:var(--accent-soft)}
 :root.themed .frm:hover{background:var(--accent-soft)}
 :root.themed .findArt>b{background:var(--s2);color:var(--accent-text)}

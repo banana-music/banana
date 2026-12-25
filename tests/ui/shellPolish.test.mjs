@@ -312,18 +312,18 @@ test('Appearance renders the zoom control, and steps it in 5% limits', () => {
   try {
    setSetting('zoom', 100);
    const html = sectionHtml('appearance');
-   assert.match(html, /id="lbl-zoom">Zoom<\/div>/);
-   assert.match(html, /class="stepbtn" data-act="zoomOut" aria-label="Zoom out">-<\/button>/);
-   assert.match(html, /<input type="range" id="zoomRange" min="90" max="120" step="5" data-set="zoom" value="100" aria-labelledby="lbl-zoom">/);
-   assert.match(html, /<output id="zoomOut" for="zoomRange">100%<\/output>/);
-   assert.match(html, /class="stepbtn" data-act="zoomIn" aria-label="Zoom in">\+<\/button>/);
+   assert.match(html, /id="lbl-zoom">Zoom<\/span>/);
+   assert.match(html, /class="kib" data-act="zoomOut" aria-label="Zoom out" data-tip><svg/);
+   assert.match(html, /<input type="range" data-set="zoom" min="90" max="120" step="5" value="100" id="zoomRange" aria-labelledby="lbl-zoom">/);
+   assert.match(html, /<output class="kval kzoom" id="zoomOut" for="zoomRange">100%<\/output>/);
+   assert.match(html, /class="kib" data-act="zoomIn" aria-label="Zoom in" data-tip><svg/);
    assert.equal(nudgeZoom(1), true); assert.equal(store.settings.zoom, 105);
-   assert.match(sectionHtml('appearance'), /data-set="zoom" value="105"/);
+   assert.match(sectionHtml('appearance'), /data-set="zoom"[^>]* value="105"/);
    setSetting('zoom', 125); assert.equal(store.settings.zoom, 120, 'writes clamp to 120');
-   assert.match(sectionHtml('appearance'), /data-act="zoomIn" aria-label="Zoom in" disabled>/);
+   assert.match(sectionHtml('appearance'), /data-act="zoomIn" aria-label="Zoom in" data-tip disabled>/);
    assert.equal(nudgeZoom(1), false); assert.equal(store.settings.zoom, 120);
    setSetting('zoom', 70); assert.equal(store.settings.zoom, 90, 'writes clamp to 90');
-   assert.match(sectionHtml('appearance'), /data-act="zoomOut" aria-label="Zoom out" disabled>/);
+   assert.match(sectionHtml('appearance'), /data-act="zoomOut" aria-label="Zoom out" data-tip disabled>/);
    assert.equal(nudgeZoom(-1), false); assert.equal(store.settings.zoom, 90);
 
    setSetting('zoom', 100);

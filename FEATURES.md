@@ -7,6 +7,7 @@
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.
+- Put Home in your own order with Edit: move the services, On this PC and Jump back in, open a logo and move its rows, or press Reset order.
 - See each music service's shelves on Home under its own logo, the one chosen under Play songs from first. Jump back in sits above them when it holds songs from a service.
 - Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
@@ -26,13 +27,13 @@
 - See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
 - Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
+- Hear the same songs at the same time as other people in a Mash: up to 8 people over the internet, or two on one network. With a code, it works without a Banana account.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
-- Set the sleep timer to stop after a delay or at the end of the current track.
 - Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Show a song's synced lyrics earlier or later with the small − and + buttons under them, in Now playing and full screen, or with [ and ] while lyrics have focus. Each press is a quarter second, up to 10 seconds. Press the time between the buttons to reset it. Banana keeps it for that song on this PC.
@@ -103,6 +104,7 @@
 ## Banana account
 - Add the songs you already like in Banana to your account when you sign in. Banana asks first.
 - Keep your likes the same in Banana and on the Banana website.
+- See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
 - Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
 - Turn Sync off in Settings under Accounts to stop sending plays and likes.
 
@@ -171,15 +173,15 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key. Once it is set up, your Spotify songs play through it.
 
 - Be warned when the copy of Soloist is about to stop working, and choose a newer one. Spotify ends each one after 90 days.
-- Set it up with a four-step guide that opens when Spotify refuses a song, or from Settings under Accounts.
-- Turn it off, pair it again or remove it in Settings under Accounts.
+- Set it up with a four-step guide that opens when Spotify refuses a song, or from the Soloist button on the Spotify row in Settings under Accounts.
+- Turn it off, pair it again or remove it in that button's menu.
 
 ## Add-ons
-- Connect or disconnect an account on its add-on card.
+- Connect or disconnect an account on the service's row in Settings under Accounts.
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for add-on updates looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
@@ -202,7 +204,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
+- Get a notice when a newer version of Banana is out. Update downloads and installs it and opens Banana again. If that fails, a button opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.

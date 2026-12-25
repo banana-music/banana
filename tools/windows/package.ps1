@@ -30,6 +30,8 @@ $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 $program = 'BananaMusic.exe'
 # The Cargo features of banana-desktop that a public build has. Nothing else: cdp-test and apple-dev are for test copies.
 $features = 'accounts,listen-together,listen-apple'
+# A test key and a stand-in release folder must never reach a public build.
+if (($features -split ',') -contains 'update-test') { throw 'update-test is for test copies only.' }
 
 function Step([string]$text) { Write-Host "==> $text" }
 function Invoke-Checked([string]$what, [scriptblock]$run) {
