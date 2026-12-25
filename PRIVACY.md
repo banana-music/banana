@@ -46,7 +46,7 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 | `WebView2\` | Browser profile folders for the interface, the SoundCloud widget and the temporary SoundCloud sign-in window. The interface and SoundCloud widget run WebView2 in InPrivate mode, except the SoundCloud widget while you have chosen an output device other than the Windows default (see SoundCloud below). |
 | `apple-player\` | Profile folder for the hidden Apple Music helper, created when the helper first starts. It holds Electron and MusicKit data, including cookies and local storage that can keep an Apple Music sign-in. Signing out clears both. If Banana closes before the helper has signed out, it does so at the next start; `prefs.json` holds only a yes or no for that. |
 
-`listener.json` holds no sign-in, token or account name, and no list that a connected account returned, except that songs you like on the Banana website join your likes there. Local songs are saved by their Banana ID, which is made from the file's path. The path itself is not in this file. For a song you liked from Apple Music it holds the catalogue ID, title, artist, album, duration and when you liked it. For a song you liked from SoundCloud it holds the public link, title, uploader, duration and when you liked it. Banana writes the file about a second after a change and when you quit, and never sends the file anywhere. With a Banana account and Sync on, your likes are sent as described in [Banana account](#banana-account).
+`listener.json` holds no sign-in, token or account name, and no list that a connected account returned, except that songs you like on the Banana website join your likes there. Local songs are saved by their Banana ID, which is made from the file's path. The path itself is not in this file. For a song you liked from Apple Music it holds the catalogue ID, title, artist, album, duration and when you liked it. For a song you liked from SoundCloud it holds the public link, title, uploader, duration and when you liked it. Banana writes the file about a second after a change and when you quit. With a Banana account and Sync on, your likes are sent as described in [Banana account](#banana-account).
 
 While the interface is open, the page also uses browser web storage. The interface runs WebView2 in InPrivate mode, so this storage is gone after you quit.
 
@@ -122,11 +122,11 @@ Without a Banana account, the Banana project has no copy of this information, so
 
 ### Banana account
 
-A Banana account is optional, and Banana works without one. Nothing in this section happens until you press **Sign in** under **Banana account** in Settings > Accounts.
+A Banana account is optional. Nothing in this section happens until you press **Sign in** under **Banana account** in Settings > Accounts.
 
 The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana maintainer. Requests to it pass through Cloudflare to Discloud, which hosts the website and its database. Your data may be stored outside Brazil. The website's [own privacy policy](https://bananatunes.com/privacy) says what it keeps, for how long, and how to download or delete it.
 
-**Signing in.** Banana opens the website in your browser and you sign in there, so Banana never sees that sign-in. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager. It never shows the key to the page or to add-ons, and never writes it to a log.
+**Signing in.** Banana opens the website in your browser and you sign in there. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager. It never shows the key to the page or to add-ons, and never writes it to a log.
 
 **What Banana sends.** Sync is on as soon as you sign in. While it's on, Banana sends:
 
@@ -157,14 +157,14 @@ If the website stops accepting the key, for example because you disconnected thi
 
 You and one other person can hear the same song at the same time. Nothing in this section happens until you start or join a session. It works without a Banana account.
 
-Banana never sends sound. The two Bananas tell each other which song plays, by its title, artist, album and length, whether it plays and where it is, and whether the other side has the song. For a song from Spotify or SoundCloud, the host's Banana also sends its Spotify track ID or its public SoundCloud link. They don't send file names, your name or an account, but a SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. These messages are sealed with a key made from the code you share, so only the two Bananas can open them.
+The two Bananas tell each other which song plays, by its title, artist, album and length, whether it plays and where it is, and whether the other side has the song. For a song from Spotify or SoundCloud, the host's Banana also sends its Spotify track ID or its public SoundCloud link. They don't send file names, your name or an account, but a SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. These messages are sealed with a key made from the code you share, so only the two Bananas can open them.
 
 When you join and don't have a Spotify or SoundCloud song on your PC, your own add-on for that service looks it up there to play it. It does this shortly after the host starts the song, and at most 10 times a minute. Spotify sees the song and your account. SoundCloud gets the link without your account, and sees your IP address. If the song can't play for you, the host's Banana learns that, but not why.
 
 - **On this network only:** the two PCs connect directly, so each one sees the other's address on your network. To find a session, the guest's Banana asks the PCs on the network, and the host's Banana answers while it waits. Nothing goes to the Banana website.
 - **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com, which can't read them. The other person doesn't see your IP address. While the session runs, the server knows both IP addresses and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud. When an HTTP proxy is set in Windows or in `HTTPS_PROXY`, the connection goes through it, and that proxy then sees that Banana contacts bananatunes.com. With another kind of proxy, the connection goes there directly.
 
-A session ends when either side leaves or quits Banana. Banana keeps no record of the session. The songs you hear in it count as songs you play, like any other.
+A session ends when either side leaves or quits Banana. The songs you hear in it count as songs you play, like any other.
 
 ### SoundCloud
 
@@ -290,7 +290,7 @@ In a build with an address, Banana asks the server for a short-lived Apple Music
 
 ### Certificate checks
 
-When Banana downloads something itself, such as a cover, online lyrics or an add-on, or connects to bananatunes.com to [listen together](#listen-together) over the internet, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for, not what you play or search.
+When Banana downloads something itself, such as a cover, online lyrics or an add-on, or connects to bananatunes.com to [listen together](#listen-together) over the internet, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for.
 
 ### Links you open
 
