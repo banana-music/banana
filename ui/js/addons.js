@@ -166,6 +166,7 @@ export function resetAddons() {
  pendingUninstall = null;
  installingFocusId = null;
  lastfmPending = null;
+ lastfmOpened = '';
  postUninstallFocusId = null;
  addonNotices.clear();
  resetProviderSearch();
@@ -777,6 +778,17 @@ const LASTFM_PENDING_MS = 120000;
    for the add-on (15 s), which itself waits up to 10 s for Last.fm. */
 const LASTFM_ASK_MS = 30000;
 let lastfmPending = null;
+// The sign-in page the row opened by itself, so that its link says "again" only then.
+let lastfmOpened = '';
+/* The row opens a page without a click on it only for Banana's own signed add-on, and only Last.fm's own sign-in page
+   (docs/addons.md, Sign-in). Anything else waits for the listener to press Open link. */
+function lastfmOpensItself(addon, url) {
+ if (addon.official !== true || addon.unverified === true) return false;
+ try {
+  const page = new URL(url);
+  return page.protocol === 'https:' && page.host === 'www.last.fm' && page.pathname === '/api/auth' && !page.username && !page.password;
+ } catch { return false; }
+}
 // While it is on, the song playing now shows on Last.fm too.
 const lastfmSends = () => 'Sends your ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs, and the one playing now.';
 
@@ -809,7 +821,8 @@ export function lastfmView() {
  const account = addon.account;
  if (!account || account.state === 'checking') return {...view, on: true, sub: 'Checking your account...'};
  if (account.state === 'signingIn') {
-  return {...view, on: true, sub: 'Waiting for you on Last.fm.', link: !!account.url && hasOp('openAddonSignIn')};
+  const link = !!account.url && hasOp('openAddonSignIn') && (lastfmOpened === account.url ? 'again' : 'open');
+  return {...view, on: true, sub: 'Waiting for you on Last.fm.', link};
  }
  if (account.state === 'signedIn') {
   view.menu = menu(hasOp('addonAccount') ? [{id: 'disconnect', label: 'Disconnect'}] : []);
@@ -844,7 +857,10 @@ function lastfmAdvance(heard) {
   return;
  }
  if (account?.state === 'signingIn' && account.url && hasOp('openAddonSignIn')) {
-  send('openAddonSignIn', {id: addon.id});
+  if (lastfmOpensItself(addon, account.url)) {
+   send('openAddonSignIn', {id: addon.id});
+   lastfmOpened = account.url;
+  }
   lastfmPending = null;
  }
 }

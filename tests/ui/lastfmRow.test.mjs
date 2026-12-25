@@ -89,6 +89,25 @@ test('an add-on that is off turns on and signs in; one that is on and signed out
  assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]]);
 });
 
+test('only Banana\'s own add-on opens a page by itself, and only Last.fm\'s sign-in page; else Open link waits for a click', () => {
+ for (const [addon, url] of [
+  // A folder copied in by hand ("Not from Banana") never opens a page by itself, Last.fm's own included.
+  [{unverified: true}, URL],
+  [{}, 'https://login.example.test/api/auth?token=x'],
+  [{}, 'https://www.last.fm.example.test/api/auth?token=x'],
+  [{}, 'https://www.last.fm/settings?token=x']
+ ]) {
+  resetAddons();
+  show(lastfm({...addon, account: {state: 'signedOut'}}));
+  env.take();
+  assert.equal(lastfmSwitch(true), true, JSON.stringify(addon));
+  assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]], JSON.stringify(addon));
+  show(lastfm({...addon, account: {state: 'signingIn', url}}));
+  assert.deepEqual(sent(), [], url);
+  assert.match(line(), /^Waiting for you on Last\.fm\. <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="lastfm">Open link<\/button>$/, url);
+ }
+});
+
 test('off stops sending and keeps the sign-in; Disconnect is in the small menu; off while waiting cancels', () => {
  resetAddons();
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));

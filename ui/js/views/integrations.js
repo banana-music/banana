@@ -53,7 +53,7 @@ function lastfmHtml() {
  const v = lastfmView();
  const id = esc(v.id);
  const tag = v.tag ? ' <span class="addonver">Not from Banana</span>' : '';
- const again = v.link ? ' <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="' + id + '">Open it again</button>' : '';
+ const again = v.link ? ' <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="' + id + '">' + (v.link === 'again' ? 'Open it again' : 'Open link') + '</button>' : '';
  const more = v.menu.length ? '<button class="btn ghost addonmore" data-act="addonMore" data-addon="' + id + '" aria-haspopup="menu" aria-expanded="false" aria-label="More for Last.fm">' + icon('more', 2).replace('<svg', '<svg width="18" height="18"') + '</button>' : '';
  const control = v.confirm
   ? '<button class="btn ghost acctbtn" data-act="cancelUninstallAddon" data-addon="' + id + '">Keep</button><button class="btn ghost acctbtn" data-act="confirmUninstallAddon" data-addon="' + id + '">Remove</button>'

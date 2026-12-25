@@ -1,5 +1,5 @@
 use super::*;
-use banana_core::ids::{AddonTrackRef, CatalogId, LocalId};
+use banana_core::ids::{AddonTrackRef, CatalogId, LibraryId, LocalId};
 use banana_core::queue::Origin;
 use banana_core::track::{PlainText, TrackMeta};
 
@@ -150,18 +150,22 @@ fn local() -> TrackIdentity {
 
 #[test]
 fn a_tracker_for_accounts_hears_songs_from_the_pc_and_add_ons_do_not() {
-    let song = entry(1, local());
-    let mut clock = 0;
-    let mut add_ons = Listen::new(Sources::AddOns);
-    play(&mut add_ons, &mut clock, &song, 0, 1_000);
-    assert!(taken(&mut add_ons).is_empty());
-    let mut accounts = Listen::new(Sources::AllButDemo);
-    play(&mut accounts, &mut clock, &song, 0, 1_000);
-    let told = taken(&mut accounts);
-    assert!(
-        matches!(told.as_slice(), [ListenEvent::Start { song, .. }] if song.identity == local()),
-        "{told:?}"
-    );
+    // Songs the listener uploaded to their Apple library are files from their PC too.
+    let upload = TrackIdentity::LibraryUpload(LibraryId::new("i.MadeUp1").unwrap());
+    for identity in [local(), upload] {
+        let song = entry(1, identity.clone());
+        let mut clock = 0;
+        let mut add_ons = Listen::new(Sources::AddOns);
+        play(&mut add_ons, &mut clock, &song, 0, 1_000);
+        assert!(taken(&mut add_ons).is_empty(), "{identity:?}");
+        let mut accounts = Listen::new(Sources::AllButDemo);
+        play(&mut accounts, &mut clock, &song, 0, 1_000);
+        let told = taken(&mut accounts);
+        assert!(
+            matches!(told.as_slice(), [ListenEvent::Start { song, .. }] if song.identity == identity),
+            "{told:?}"
+        );
+    }
 }
 
 #[test]
