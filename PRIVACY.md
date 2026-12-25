@@ -2,7 +2,7 @@
 
 Last updated: December 25, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.2.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
+This policy explains what the Banana app does with information. It describes Banana 0.2.1 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
 
 ## Coming changes
 
@@ -50,7 +50,6 @@ Banana keeps its files in `%LOCALAPPDATA%\Banana` unless you chose another data 
 
 While the interface is open, the page also uses browser web storage. The interface runs WebView2 in InPrivate mode, so this storage is gone after you quit.
 
-- `localStorage` key `banana.sleepTimer.v1` holds a sleep timer while one is active, so the page can restore it while its web storage remains. Banana removes it when the timer ends or is cancelled.
 - `sessionStorage` key `banana.appleSaved.v1` holds Apple playlists you saved for the current app window and is cleared when that window closes.
 
 The profile folders are removed when you delete `%LOCALAPPDATA%\Banana`; any data WebView2 or the Apple helper keeps there goes with it.
@@ -79,7 +78,7 @@ Words after `lyrics:` go to Apple Music but not to add-ons. The source you picke
 
 The last eight searches are kept only in memory, for the **Recent searches** list in Search. They are gone when you quit, and you can remove one or clear them all there.
 
-**Recently played.** Banana remembers the songs you play in it and shows them on Home, under **Jump back in**. It keeps the last 50 songs from your PC, and it can keep the last 50 from Apple Music, SoundCloud and Spotify together. If Banana 0.2.0 or later is your first version, the songs from these services are kept from the start. If you used an earlier version, Banana asks you once on Home. Until you press **Yes** there, it saves none of them, and they show only until you quit. For a song from a service it saves the title, artist, album and length, and the ID or public link that plays it again. The list is in `listener.json`. To delete the saved songs from these services and save no more, turn off **Remember songs from Apple Music, SoundCloud and Spotify** in Settings, under Playback. Songs from your PC stay in the list. To empty the whole list, press **Clear** there. The older copy in `listener.backup.json` can hold the songs until Banana next replaces it, at the latest the next time you start Banana. Spotify songs also leave the list when you sign out of Spotify, or turn off or uninstall its add-on, and Apple Music songs when you sign out of Apple Music.
+**Recently played.** Banana remembers the songs you play in it and shows them on Home, under **Jump back in**. It keeps the last 50 songs from your PC, and it can keep the last 50 from Apple Music, SoundCloud and Spotify together. If Banana 0.2.0 or later is your first version, the songs from these services are kept from the start. If you used an earlier version, Banana asks you once on Home. Until you press **Yes** there, it saves none of them, and they show only until you quit. For a song from a service it saves the title, artist, album and length, and the ID or public link that plays it again. When Home shows one of these songs without its cover, Banana searches Apple Music for its title and artist, or asks Spotify for it by its ID, with your account. The list is in `listener.json`. To delete the saved songs from these services and save no more, turn off **Remember songs from Apple Music, SoundCloud and Spotify** in Settings, under Playback. Songs from your PC stay in the list. To empty the whole list, press **Clear** there. The older copy in `listener.backup.json` can hold the songs until Banana next replaces it, at the latest the next time you start Banana. Spotify songs also leave the list when you sign out of Spotify, or turn off or uninstall its add-on, and Apple Music songs when you sign out of Apple Music.
 
 ### Windows media controls
 

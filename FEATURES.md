@@ -103,6 +103,7 @@
 ## Banana account
 - Add the songs you already like in Banana to your account when you sign in. Banana asks first.
 - Keep your likes the same in Banana and on the Banana website.
+- See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
 - Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
 - Turn Sync off in Settings under Accounts to stop sending plays and likes.
 
@@ -202,7 +203,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
+- Get a notice when a newer version of Banana is out. Update downloads and installs it and opens Banana again. If that fails, a button opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
