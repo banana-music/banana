@@ -38,6 +38,8 @@ pub const PANEL_SCRIPT: &str = include_str!("../assets/listen/panel.js");
 
 /// While a session is open the core loop looks at both players this often.
 const STEP: Duration = Duration::from_millis(50);
+/// Over the internet two states are at least this far apart.
+const INTERNET_STATE_GAP: Duration = Duration::from_millis(100);
 /// The host repeats where it is this often, even when nothing changed.
 const STATE_EVERY: Duration = Duration::from_secs(1);
 /// A host position further than this from where the last message put it is news (a seek, a stall).
@@ -64,8 +66,10 @@ const MEASURE_FILE: &str = "listen-measure.csv";
 #[derive(Debug)]
 pub enum ListenMsg {
     Page(PageRequest),
-    Host(Event<ToHost>),
-    Guest(Event<ToGuest>),
+    /// An event of session number `.0`. A session that was ended may still send one, seconds later over the internet:
+    /// only the current session's count.
+    Host(u32, Event<ToHost>),
+    Guest(u32, Event<ToGuest>),
 }
 
 #[derive(Debug)]
@@ -391,6 +395,8 @@ pub struct Listen {
     back: mpsc::Sender<CoreMsg>,
     /// Banana's server, for a session over the internet. None in a test build without a server on this PC.
     place: Option<internet::Place>,
+    /// The number of the current session; events of an earlier one are dropped.
+    session: u32,
     role: Role,
     epoch: Instant,
     shown: Option<Status>,
@@ -408,14 +414,15 @@ impl std::fmt::Debug for Listen {
 
 fn sink<M: Send + 'static>(
     back: &mpsc::Sender<CoreMsg>,
-    wrap: fn(Event<M>) -> ListenMsg,
+    session: u32,
+    wrap: fn(u32, Event<M>) -> ListenMsg,
 ) -> impl Fn(Event<M>) + Send + Sync + 'static {
     let back = Mutex::new(back.clone());
     move |event| {
         let _ = back
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .send(CoreMsg::Listen(wrap(event)));
+            .send(CoreMsg::Listen(wrap(session, event)));
     }
 }
 
@@ -490,6 +497,7 @@ impl Listen {
         Self {
             back,
             place: internet::Place::from_build(),
+            session: 0,
             role: Role::Off,
             epoch: Instant::now(),
             shown: None,
@@ -512,8 +520,13 @@ impl Listen {
     pub fn handle(&mut self, message: ListenMsg, router: &mut Router) -> Vec<Outbound> {
         match message {
             ListenMsg::Page(request) => self.page(request),
-            ListenMsg::Host(event) => self.host_event(event, router),
-            ListenMsg::Guest(event) => return self.guest_event(event, router),
+            ListenMsg::Host(session, event) if session == self.session => {
+                self.host_event(event, router);
+            }
+            ListenMsg::Guest(session, event) if session == self.session => {
+                return self.guest_event(event, router);
+            }
+            ListenMsg::Host(..) | ListenMsg::Guest(..) => {}
         }
         Vec::new()
     }
@@ -532,13 +545,15 @@ impl Listen {
             PageRequest::Leave => self.close(),
             PageRequest::Host { internet } => {
                 self.close();
+                self.session = self.session.wrapping_add(1);
+                let session = self.session;
                 let on_server = self.place.as_ref().filter(|_| internet);
                 let hosted = match on_server {
                     Some(place) => relay::host(
                         internet::introducer(place),
-                        sink(&self.back, ListenMsg::Host),
+                        sink(&self.back, session, ListenMsg::Host),
                     ),
-                    None => net::host(sink(&self.back, ListenMsg::Host)),
+                    None => net::host(sink(&self.back, session, ListenMsg::Host)),
                 };
                 self.role = match hosted {
                     Ok(host) => Role::Leading(Box::new(Leading {
@@ -560,6 +575,8 @@ impl Listen {
             }
             PageRequest::Join(typed) => {
                 self.close();
+                self.session = self.session.wrapping_add(1);
+                let session = self.session;
                 // An internet code is longer than one for this network, so the code alone says which it is.
                 let internet = self.place.as_ref().zip(relay::parse_code(&typed));
                 let over_internet = internet.is_some();
@@ -568,14 +585,14 @@ impl Listen {
                         internet::introducer(place),
                         room,
                         secret,
-                        sink(&self.back, ListenMsg::Guest),
+                        sink(&self.back, session, ListenMsg::Guest),
                     ),
                     None => {
                         let Some(code) = Code::parse(&typed) else {
                             self.role = Role::Ended("guest", End::WrongCode);
                             return;
                         };
-                        net::join(code, sink(&self.back, ListenMsg::Guest))
+                        net::join(code, sink(&self.back, session, ListenMsg::Guest))
                     }
                 };
                 self.role = match joined {
@@ -773,7 +790,13 @@ impl Listen {
                             || now.saturating_duration_since(when) >= STATE_EVERY
                     }
                 };
-                if news {
+                // The server ends a connection past 20 messages a second: over the internet a state goes at most every
+                // 100 ms. One held back isn't lost: the next step compares with what was sent and sends the newest.
+                let room = !leading.over_internet
+                    || leading.sent.is_none_or(|(_, _, when)| {
+                        now.saturating_duration_since(when) >= INTERNET_STATE_GAP
+                    });
+                if news && room {
                     leading.sent = Some((playing, pos, now));
                     leading.host.link.send(&ToGuest::State {
                         n: leading.n,
@@ -1421,6 +1444,28 @@ mod tests {
         listen.page(PageRequest::Status);
         assert!(listen.take_status().is_some());
         assert_eq!(listen.wake(Instant::now()), None);
+    }
+
+    #[test]
+    fn an_event_of_an_earlier_session_changes_nothing() {
+        let (tx, _rx) = mpsc::channel();
+        let mut listen = Listen::new(tx, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        // A server on this PC that isn't there: the join's own thread fails on its own, and says so on `_rx`.
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join("K7MQ4-XP2RT9".into()));
+        let now = listen.session;
+        listen.handle(
+            ListenMsg::Guest(now.wrapping_sub(1), Event::Ended(End::Lost)),
+            &mut router,
+        );
+        let status = listen.take_status().unwrap();
+        assert!(
+            status.contains(r#""state":"joining""#),
+            "the old session's end was ignored: {status}"
+        );
+        listen.handle(ListenMsg::Guest(now, Event::Ended(End::Lost)), &mut router);
+        assert!(listen.take_status().unwrap().contains(r#""reason":"lost""#));
     }
 
     #[test]

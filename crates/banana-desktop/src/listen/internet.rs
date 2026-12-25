@@ -6,7 +6,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use banana_listen::relay::{Connect, Introducer};
 use banana_listen::ws::Duplex;
@@ -16,8 +16,6 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::Verifier;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// The TLS handshake has this long, before the session's short reads begin.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The proxy's whole answer to `CONNECT` must fit in this.
 const MAX_PROXY_ANSWER: usize = 8 * 1024;
 
@@ -118,10 +116,19 @@ impl Duplex for Tls {
     }
 }
 
-fn tcp(addresses: impl ToSocketAddrs) -> io::Result<TcpStream> {
+/// What is left until `deadline`, or a timeout error once it passed. Every wait of the connect takes at most this, so a
+/// proxy or a path that drips bytes can't hold the session past one deadline.
+fn left(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| ErrorKind::TimedOut.into())
+}
+
+fn tcp(addresses: impl ToSocketAddrs, deadline: Instant) -> io::Result<TcpStream> {
     let mut last = io::Error::other("no address");
     for address in addresses.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT.min(left(deadline)?)) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
                 return Ok(stream);
@@ -141,10 +148,9 @@ fn proxy_for(host: &str) -> Option<ureq::Proxy> {
 }
 
 /// A tunnel to `host:port` through `proxy`. The answer is read one byte at a time, so nothing after it is taken.
-fn tunnel(proxy: &ureq::Proxy, host: &str, port: u16) -> io::Result<TcpStream> {
-    let mut sock = tcp((proxy.host(), proxy.port()))?;
-    sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    sock.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
+fn tunnel(proxy: &ureq::Proxy, host: &str, port: u16, deadline: Instant) -> io::Result<TcpStream> {
+    let mut sock = tcp((proxy.host(), proxy.port()), deadline)?;
+    sock.set_write_timeout(Some(left(deadline)?))?;
     let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
     if let Some(user) = proxy.username() {
         let pair = format!("{user}:{}", proxy.password().unwrap_or(""));
@@ -156,6 +162,7 @@ fn tunnel(proxy: &ureq::Proxy, host: &str, port: u16) -> io::Result<TcpStream> {
     let mut answer = Vec::new();
     let mut byte = [0u8; 1];
     while !answer.ends_with(b"\r\n\r\n") {
+        sock.set_read_timeout(Some(left(deadline)?))?;
         if answer.len() >= MAX_PROXY_ANSWER || sock.read(&mut byte)? == 0 {
             return Err(ErrorKind::InvalidData.into());
         }
@@ -169,7 +176,12 @@ fn tunnel(proxy: &ureq::Proxy, host: &str, port: u16) -> io::Result<TcpStream> {
     Ok(sock)
 }
 
-fn tls(host: &str, port: u16, test_root: Option<&[u8]>) -> io::Result<Box<dyn Duplex>> {
+fn tls(
+    host: &str,
+    port: u16,
+    test_root: Option<&[u8]>,
+    deadline: Instant,
+) -> io::Result<Box<dyn Duplex>> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = match test_root {
         Some(root) => Verifier::new_with_extra_roots(
@@ -188,12 +200,13 @@ fn tls(host: &str, port: u16, test_root: Option<&[u8]>) -> io::Result<Box<dyn Du
     let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
     let mut connection = ClientConnection::new(Arc::new(config), name).map_err(io::Error::other)?;
     let mut sock = match proxy_for(host) {
-        Some(proxy) => tunnel(&proxy, host, port)?,
-        None => tcp((host, port))?,
+        Some(proxy) => tunnel(&proxy, host, port, deadline)?,
+        None => tcp((host, port), deadline)?,
     };
-    sock.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
-    sock.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     while connection.is_handshaking() {
+        let wait = left(deadline)?;
+        sock.set_read_timeout(Some(wait))?;
+        sock.set_write_timeout(Some(wait))?;
         connection.complete_io(&mut sock)?;
     }
     Ok(Box::new(Tls(StreamOwned::new(connection, sock))))
@@ -206,9 +219,9 @@ pub fn introducer(place: &Place) -> Introducer {
             host,
             port,
             test_root,
-        } => Arc::new(move || tls(&host, port, test_root.as_deref())),
-        Place::ThisPc(port) => Arc::new(move || {
-            let stream = tcp(SocketAddr::from(([127, 0, 0, 1], port)))?;
+        } => Arc::new(move |deadline| tls(&host, port, test_root.as_deref(), deadline)),
+        Place::ThisPc(port) => Arc::new(move |deadline| {
+            let stream = tcp(SocketAddr::from(([127, 0, 0, 1], port)), deadline)?;
             Ok(Box::new(stream) as Box<dyn Duplex>)
         }),
     };
@@ -283,7 +296,8 @@ mod tests {
             String::from_utf8(got).unwrap()
         });
         let via = ureq::Proxy::new(&format!("http://user:pw@127.0.0.1:{port}")).unwrap();
-        let mut sock = tunnel(&via, "banana.invalid", 443).unwrap();
+        let soon = Instant::now() + Duration::from_secs(5);
+        let mut sock = tunnel(&via, "banana.invalid", 443, soon).unwrap();
         let mut first = [0u8; 3];
         sock.read_exact(&mut first).unwrap();
         assert_eq!(&first, b"TLS", "nothing after the proxy's answer is lost");
@@ -309,7 +323,49 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
         });
         let via = ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap();
-        assert!(tunnel(&via, "banana.invalid", 443).is_err());
+        assert!(
+            tunnel(
+                &via,
+                "banana.invalid",
+                443,
+                Instant::now() + Duration::from_secs(5)
+            )
+            .is_err()
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_proxy_that_drips_its_answer_can_t_hold_the_connect_past_its_deadline() {
+        let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = proxy.accept().unwrap();
+            let mut chunk = [0u8; 512];
+            let _ = stream.read(&mut chunk);
+            for byte in b"HTTP/1.1 200 slowly" {
+                if stream.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let via = ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let started = Instant::now();
+        assert!(
+            tunnel(
+                &via,
+                "banana.invalid",
+                443,
+                started + Duration::from_secs(1)
+            )
+            .is_err()
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         server.join().unwrap();
     }
 }

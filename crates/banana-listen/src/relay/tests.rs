@@ -103,3 +103,14 @@ fn every_way_the_server_ends_a_connection_has_an_end() {
     assert_eq!(end_of("full", false), End::Failed);
     assert_eq!(end_of("anything", false), End::Lost);
 }
+
+#[test]
+fn frames_keep_under_the_server_s_limit_a_second() {
+    let mut budget = Budget::default();
+    let sent = (0..40).filter(|_| budget.take()).count();
+    assert_eq!(sent, usize::try_from(FRAMES_PER_SECOND).unwrap());
+    budget.give_back();
+    assert!(budget.take(), "an unused turn is given back");
+    budget.since = Instant::now() - Duration::from_secs(1);
+    assert!(budget.take(), "a new second, a new budget");
+}

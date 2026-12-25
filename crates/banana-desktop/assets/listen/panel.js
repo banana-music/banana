@@ -59,6 +59,9 @@
 
     let nextId = 0x40000000;
     let status = { state: "off" };
+    // Whether the host's status came yet: one sent while the page was still loading is dropped, and then the panel asks
+    // again, or it would offer only this network.
+    let heard = false;
     let before = status;
     let button = null;
     let panel = null;
@@ -123,8 +126,9 @@
         const input = el("input");
         input.type = "text";
         input.placeholder = "Code";
-        // `ABC-DEF` on this network, `K7MQ4-XP2RT9` over the internet.
-        input.maxLength = 14;
+        // `ABC-DEF` on this network, `K7MQ4-XP2RT9` over the internet, or a pasted link with it after `#`; the host
+        // takes the code out of it.
+        input.maxLength = 64;
         input.autocomplete = "off";
         input.spellcheck = false;
         input.setAttribute("aria-label", "Code");
@@ -255,6 +259,7 @@
 
     async function open() {
         if (!panel) return;
+        if (!heard) send({ do: "status" });
         panel.hidden = false;
         button.setAttribute("aria-expanded", "true");
         await draw(true);
@@ -311,6 +316,7 @@
             if (next && typeof next === "object" && typeof next.state === "string") {
                 before = status;
                 status = next;
+                heard = true;
                 draw(false);
                 notify();
             }
@@ -367,6 +373,7 @@
         new MutationObserver(seat).observe(document.body, { childList: true, subtree: true });
         seat();
         send({ do: "status" });
+        setTimeout(() => { if (!heard) send({ do: "status" }); }, 2000);
     }
 
     if (document.readyState === "loading") {
