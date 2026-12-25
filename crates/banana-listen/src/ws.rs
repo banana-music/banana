@@ -249,7 +249,7 @@ mod tests {
         // RFC 6455 section 1.3.
         assert_eq!(
             accept_of("dGhlIHNhbXBsZSBub25jZQ=="),
-            "s3pPLMBiTxaQ9kYGzzZDEbPmo+0="
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
     }
 

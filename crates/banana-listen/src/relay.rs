@@ -68,13 +68,14 @@ impl std::fmt::Debug for Introducer {
 #[serde(deny_unknown_fields, rename_all = "camelCase", tag = "t")]
 enum FromServer {
     Room { room: String },
-    Joined,
-    NoRoom,
-    Peer,
+    // Empty braces, not unit variants: only these refuse a message with any other field.
+    Joined {},
+    NoRoom {},
+    Peer {},
     Frame { data: String },
-    Pong,
-    Gone,
-    SlowDown,
+    Pong {},
+    Gone {},
+    SlowDown {},
     Closed { why: String },
 }
 
@@ -204,8 +205,8 @@ impl Server {
             }
             self.keep_alive()?;
             match self.poll()? {
-                Some(FromServer::SlowDown) if slow => return Ok(Some(FromServer::SlowDown)),
-                Some(FromServer::Pong | FromServer::SlowDown) | None => {}
+                Some(FromServer::SlowDown {}) if slow => return Ok(Some(FromServer::SlowDown {})),
+                Some(FromServer::Pong {} | FromServer::SlowDown {}) | None => {}
                 Some(message) => return Ok(Some(message)),
             }
         }
@@ -225,7 +226,7 @@ impl Server {
     ) -> Result<Option<Vec<u8>>, End> {
         match self.wait(deadline, stop)? {
             Some(FromServer::Frame { data }) => decode(&data, limit).map(Some),
-            Some(FromServer::Gone) | None => Ok(None),
+            Some(FromServer::Gone {}) | None => Ok(None),
             Some(FromServer::Closed { why }) => Err(end_of(&why, false)),
             Some(_) => Err(End::Refused),
         }
@@ -302,8 +303,8 @@ fn run_host(
     loop {
         // Waiting for a guest.
         match server.wait(opened + CODE_LIFETIME, stop) {
-            Ok(Some(FromServer::Peer)) => {}
-            Ok(Some(FromServer::Gone)) => continue,
+            Ok(Some(FromServer::Peer {})) => {}
+            Ok(Some(FromServer::Gone {})) => continue,
             Ok(None) => {
                 server.bye();
                 return End::Expired;
@@ -450,12 +451,12 @@ fn run_guest(
     }
     let deadline = Instant::now() + ANSWER_DEADLINE;
     match server.wait_for(deadline, stop, true) {
-        Ok(Some(FromServer::Joined)) => {}
-        Ok(Some(FromServer::NoRoom)) => {
+        Ok(Some(FromServer::Joined {})) => {}
+        Ok(Some(FromServer::NoRoom {})) => {
             server.bye();
             return End::NotFound;
         }
-        Ok(Some(FromServer::SlowDown)) => {
+        Ok(Some(FromServer::SlowDown {})) => {
             server.bye();
             return End::Failed;
         }
@@ -466,7 +467,7 @@ fn run_guest(
     }
     // The host is told of the guest; both hear `peer`.
     match server.wait(deadline, stop) {
-        Ok(Some(FromServer::Peer)) => {}
+        Ok(Some(FromServer::Peer {})) => {}
         Ok(Some(FromServer::Closed { why })) => return end_of(&why, false),
         Ok(_) => return End::Lost,
         Err(end) => return end,
@@ -587,9 +588,9 @@ fn run_link<In>(
                 }
                 sink(Event::Message(message));
             }
-            Ok(Some(FromServer::Pong | FromServer::SlowDown | FromServer::Peer)) => {}
+            Ok(Some(FromServer::Pong {} | FromServer::SlowDown {} | FromServer::Peer {})) => {}
             // The other side left without a goodbye: its connection dropped.
-            Ok(Some(FromServer::Gone)) => return End::Lost,
+            Ok(Some(FromServer::Gone {})) => return End::Lost,
             Ok(Some(FromServer::Closed { why })) => return end_of(&why, false),
             Ok(Some(_)) => return End::Refused,
             Ok(None) => {
