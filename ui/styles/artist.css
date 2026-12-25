@@ -34,7 +34,8 @@
    line lighter than both. So the picture ends a pixel before the shade. On a light page that pixel would be
    the line, and so would the header's dark ground, which ends a pixel early there instead. */
 :root:not(.light) .heromedia>*{inset:0 auto auto 0;width:calc(100% - 1px);height:calc(100% - 1px)}
-:root.light .arthead.wide{background:linear-gradient(#12110F,#12110F) 0 0/calc(100% - 1px) calc(100% - 1px) no-repeat}
+:root.light .arthead.wide{background:none}
+:root.light .arthead.wide::before{content:"";position:absolute;inset:0 1px 1px 0;background:#12110F}
 .heromedia::after{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(to top,rgba(10,9,8,.8),rgba(10,9,8,0) 60%),linear-gradient(to bottom,rgba(10,9,8,.4),rgba(10,9,8,0) 110px)}
 .heroline{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;max-width:100%}
 .arthead.wide h1{min-width:0;margin:0;font-size:61px;text-align:left;text-shadow:0 2px 24px rgba(0,0,0,.35)}
@@ -56,7 +57,7 @@
 /* One header fades over another (views/artistHeader.js). */
 .arthead.leaving{position:absolute;inset:0;z-index:2;min-height:0;pointer-events:none;animation:head-out .42s var(--ease) var(--since,0ms) both}
 .arthead.wide>.arthead.leaving:not(.wide){inset:81px var(--pad) 0;color:var(--text);animation-duration:.18s}
-.arthead.swapping{animation:head-ground .42s var(--ease) var(--since,0ms) both}
+.arthead.swapping,:root.light .arthead.swapping::before{animation:head-ground .42s var(--ease) var(--since,0ms) both}
 .arthead.swapping>.heromedia{animation:veil .42s var(--ease) var(--since,0ms) both}
 .arthead.swapping>:is(.heroline,.artmeta){animation:veil .24s var(--ease) calc(var(--since,0ms) + .18s) both}
 @keyframes head-ground{from{background-color:transparent}}
