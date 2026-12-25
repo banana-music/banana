@@ -51,7 +51,7 @@ export const descAttr = (k, marks) => marks && marks.filter(Boolean).length ? ' 
    says only which of the two it is, a screen reader hears the service too. `plain`: a tile that can't be connected. */
 export function tileHtml(name, face, {on = false, plain = false, cls = ''} = {}) {
  const said = plain ? '' : ' role="img" aria-label="' + esc(name + (on ? ', connected' : ', not connected')) + '" data-tip data-say="' + (on ? 'Connected' : 'Not connected') + '"';
- return '<span class="ktile' + (on ? '' : ' no') + (cls ? ' ' + cls : '') + '"' + (said || ' aria-hidden="true"') + '>' + face + (on ? '<span class="kbdg" aria-hidden="true">' + ic('check', 11) + '</span>' : '') + '</span>';
+ return '<span class="ktile' + (on ? '' : ' no') + (cls ? ' ' + cls : '') + '"' + (said || ' aria-hidden="true"') + '>' + face + (on ? BADGE : '') + '</span>';
 }
 /* A card has no heading: its rows say what it is. The label stays for screen readers. */
 export const card = (label, rows) => '<section class="kcard" aria-label="' + esc(label) + '">' + rows.filter(Boolean).join('') + '</section>';
