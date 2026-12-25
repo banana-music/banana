@@ -8,8 +8,8 @@ use banana_ipc::{ArtistLookAsk, LookSource};
 
 /// Songs whose lengths differ by more than this are not the same recording.
 const SAME_LENGTH_MS: u32 = 4_000;
-/// At least this many songs of the page must be on Apple too; fewer when the page lists fewer.
-const MIN_SHARED: usize = 2;
+/// At least this many songs of the page must be on Apple too. A page that lists fewer never matches.
+pub const MIN_SHARED: usize = 2;
 /// With two Apple artists of the name, one must share this many more songs than the other.
 const CLEAR_LEAD: usize = 2;
 
@@ -21,8 +21,8 @@ pub struct Candidate<'a> {
     pub songs: Vec<(&'a str, Option<u32>)>,
 }
 
-/// Lower case, with marks, punctuation and anything after a bracket or a ` - ` (feat., Remastered, Live) left out, so
-/// that "Summertime Sadness (Remastered)" and "Summertime sadness" are the same.
+/// A song's title in lower case, with marks, punctuation and anything after a bracket or a ` - ` (feat., Remastered, Live)
+/// left out, so that "Summertime Sadness (Remastered)" and "Summertime sadness" are the same.
 pub fn plain(text: &str) -> String {
     let lower = text.to_lowercase();
     let cut = [" (", " [", " - ", " – ", " feat. ", " ft. ", " featuring "]
@@ -30,8 +30,13 @@ pub fn plain(text: &str) -> String {
         .filter_map(|mark| lower.find(mark))
         .min()
         .unwrap_or(lower.len());
-    let mut out = String::with_capacity(cut);
-    for c in lower[..cut].replace('&', " and ").chars() {
+    letters(&lower[..cut])
+}
+
+/// Letters and digits in lower case without accents, `&` as "and", and one space for everything between them.
+fn letters(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().replace('&', " and ").chars() {
         let c = fold(c);
         if c.is_alphanumeric() {
             out.push(c);
@@ -57,9 +62,10 @@ fn fold(c: char) -> char {
     }
 }
 
-/// The names are the same once [`plain`].
+/// The names are the same but for case, accents and punctuation. Nothing is cut off, unlike in a title: "Taylor Swift
+/// (Tribute)" is somebody else.
 pub fn same_name(a: &str, b: &str) -> bool {
-    let (a, b) = (plain(a), plain(b));
+    let (a, b) = (letters(a), letters(b));
     !a.is_empty() && a == b
 }
 
@@ -96,16 +102,12 @@ pub fn pick(ask: &ArtistLookAsk, candidates: &[Candidate<'_>]) -> Option<usize> 
     if ask.source == LookSource::SoundCloud && !ask.verified {
         return None;
     }
-    let need = MIN_SHARED.min(ask.songs.len());
-    if need == 0 {
-        return None;
-    }
     let mut scored: Vec<(usize, usize)> = candidates
         .iter()
         .enumerate()
         .filter(|(_, candidate)| same_name(&ask.name, candidate.name))
         .map(|(at, candidate)| (shared(ask, candidate), at))
-        .filter(|(count, _)| *count >= need)
+        .filter(|(count, _)| *count >= MIN_SHARED)
         .collect();
     scored.sort_by_key(|b| std::cmp::Reverse(b.0));
     match scored.as_slice() {
@@ -156,6 +158,16 @@ mod tests {
         assert!(same_name("Marina Sena", "MARINA SENA"));
         assert!(!same_name("Anitta", "Anittaa"));
         assert!(!same_name("", ""));
+        assert!(same_name("Beyoncé", "Beyonce"));
+        assert!(same_name("Simon & Garfunkel", "Simon and Garfunkel"));
+        for other in [
+            "Taylor Swift (Tribute)",
+            "Taylor Swift - Covers",
+            "Taylor Swift feat. Somebody",
+            "Taylor Swift [Karaoke]",
+        ] {
+            assert!(!same_name(other, "Taylor Swift"), "{other}");
+        }
     }
 
     #[test]
@@ -194,6 +206,36 @@ mod tests {
             songs: vec![("Summertime Sadness", Some(180_000)), ("Video Games", None)],
         };
         assert_eq!(pick(&spotify, &[cover]), None);
+    }
+
+    #[test]
+    fn a_page_with_one_song_never_matches() {
+        let page = ask(
+            LookSource::Spotify,
+            false,
+            "Taylor Swift",
+            &[("Love Story", Some(235_000))],
+        );
+        let real = Candidate {
+            name: "Taylor Swift",
+            songs: vec![
+                ("Love Story", Some(235_000)),
+                ("Blank Space", Some(231_000)),
+            ],
+        };
+        assert_eq!(pick(&page, &[real]), None);
+        // The same title twice is still one song.
+        let twice = ask(
+            LookSource::Spotify,
+            false,
+            "Taylor Swift",
+            &[("Love Story", None), ("Love Story (Live)", None)],
+        );
+        let real = Candidate {
+            name: "Taylor Swift",
+            songs: vec![("Love Story", None), ("Blank Space", None)],
+        };
+        assert_eq!(pick(&twice, &[real]), None);
     }
 
     #[test]

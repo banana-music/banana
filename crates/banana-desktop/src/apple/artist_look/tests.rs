@@ -56,6 +56,8 @@ struct Apple {
     asked: Arc<Mutex<Vec<(String, bool)>>>,
     /// How many catalog reads are refused first, as for a token Apple just withdrew.
     refuse: Arc<Mutex<u32>>,
+    /// The listener turns the feature off during the next read.
+    off: Arc<Mutex<Option<Arc<AtomicU64>>>>,
 }
 
 impl AppleWeb for Apple {
@@ -64,6 +66,9 @@ impl AppleWeb for Apple {
             .lock()
             .unwrap()
             .push((url.to_owned(), token.is_some()));
+        if let Some(round) = self.off.lock().unwrap().take() {
+            round.fetch_add(1, Ordering::AcqRel);
+        }
         if url.starts_with(API) {
             let mut refuse = self.refuse.lock().unwrap();
             if token != Some(token_text().as_str()) || *refuse > 0 {
@@ -149,6 +154,7 @@ fn ask(
 
 struct Run {
     worker: Worker,
+    art: Arc<MemoryArt>,
     sent: Arc<Mutex<Vec<Outbound>>>,
     asked: Arc<Mutex<Vec<(String, bool)>>>,
 }
@@ -156,6 +162,7 @@ struct Run {
 fn run(apple: Apple) -> Run {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let asked = Arc::clone(&apple.asked);
+    let art = Arc::new(MemoryArt::default());
     let out = {
         let sent = Arc::clone(&sent);
         Arc::new(move |message: Outbound| {
@@ -164,12 +171,8 @@ fn run(apple: Apple) -> Run {
         })
     };
     Run {
-        worker: Worker::new(
-            Box::new(apple),
-            Arc::new(Pictures),
-            Arc::new(MemoryArt::default()),
-            out,
-        ),
+        worker: Worker::new(Box::new(apple), Arc::new(Pictures), Arc::clone(&art), out),
+        art,
         sent,
         asked,
     }
@@ -354,6 +357,170 @@ fn a_refused_token_is_read_again_once_and_a_failed_look_is_asked_again_next_time
     assert!(run.look(2, look()).0.is_some());
     // The refused token was read again from Apple's page, once.
     assert_eq!(reads(&run), 2);
+}
+
+const NOTHING: (Option<String>, Option<String>, bool) = (None, None, false);
+
+fn band(name: &str) -> ArtistLookAsk {
+    ask(LookSource::Spotify, SPOTIFY, name, &SONGS, false)
+}
+
+/// Three made-up artists with a banner and a logo each, by id and name.
+fn three() -> Apple {
+    let page = |id: &str, name: &str| {
+        artist(
+            id,
+            name,
+            &SONGS,
+            json!({"editorialArtwork": {"bannerUber": {"url": BANNER}, "musicContentColorLogoTrimmed": {"url": LOGO}}}),
+        )
+    };
+    let names = [
+        ("101", "Made Up Band"),
+        ("102", "Second Band"),
+        ("103", "Third Band"),
+    ];
+    let artists: Vec<_> = names
+        .iter()
+        .map(|(id, name)| (*id, *name, page(id, name)))
+        .collect();
+    apple(&artists)
+}
+
+fn answers(run: &Run) -> Vec<(u32, bool)> {
+    run.sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|message| match message {
+            Outbound::ArtistLook {
+                request, banner, ..
+            } => (*request, banner.is_some()),
+            other => panic!("only looks, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn turning_it_off_stops_the_look_that_runs_and_the_one_that_waits() {
+    let apple = three();
+    let off = Arc::clone(&apple.off);
+    let mut run = run(apple);
+    let (tx, rx) = mpsc::channel();
+    let service = ArtistLooks {
+        tx,
+        round: Arc::clone(&run.worker.round),
+    };
+    // Off while Apple's page is read: nothing is asked after that.
+    *off.lock().unwrap() = Some(Arc::clone(&run.worker.round));
+    service.request(ArtistLookRequest::Look {
+        request: 1,
+        ask: band("Made Up Band"),
+    });
+    let mut waiting: VecDeque<Asked> = rx.try_iter().collect();
+    assert!(run.worker.step(&mut waiting));
+    assert_eq!(run.asked.lock().unwrap().len(), 1);
+    // Off while a look waits, before the thread has seen it.
+    service.request(ArtistLookRequest::Look {
+        request: 2,
+        ask: band("Second Band"),
+    });
+    service.request(ArtistLookRequest::Forget);
+    waiting.extend(rx.try_iter());
+    while !waiting.is_empty() {
+        assert!(run.worker.step(&mut waiting));
+    }
+    assert_eq!(run.asked.lock().unwrap().len(), 1, "Apple is not asked");
+    // On again: the same artist is asked for, as nothing was kept.
+    service.request(ArtistLookRequest::Look {
+        request: 3,
+        ask: band("Made Up Band"),
+    });
+    waiting.extend(rx.try_iter());
+    assert!(run.worker.step(&mut waiting));
+    assert_eq!(answers(&run), [(1, false), (2, false), (3, true)]);
+}
+
+#[test]
+fn of_the_looks_that_wait_only_the_newest_is_asked_for() {
+    let mut run = run(three());
+    let mut waiting: VecDeque<Asked> = [(1, "Made Up Band"), (2, "Second Band"), (3, "Third Band")]
+        .map(|(request, name)| {
+            let ask = band(name);
+            (0, ArtistLookRequest::Look { request, ask })
+        })
+        .into();
+    while !waiting.is_empty() {
+        assert!(run.worker.step(&mut waiting));
+    }
+    assert_eq!(answers(&run), [(1, false), (2, false), (3, true)]);
+    let asked = run.asked.lock().unwrap();
+    assert!(asked.iter().any(|(url, _)| url.contains("Third%20Band")));
+    assert!(
+        !asked
+            .iter()
+            .any(|(url, _)| url.contains("Made%20Up") || url.contains("Second"))
+    );
+}
+
+#[test]
+fn a_token_refused_right_after_it_was_read_is_not_read_again_for_a_while() {
+    let apple = three();
+    let refuse = Arc::clone(&apple.refuse);
+    *refuse.lock().unwrap() = 9;
+    let mut run = run(apple);
+    assert_eq!(run.look(1, band("Made Up Band")), NOTHING);
+    // Apple's page, its script and the one refused search.
+    assert_eq!(run.asked.lock().unwrap().len(), 3);
+    for (request, name) in [(2, "Second Band"), (3, "Made Up Band")] {
+        assert_eq!(run.look(request, band(name)), NOTHING);
+    }
+    assert_eq!(run.asked.lock().unwrap().len(), 3, "nothing more is read");
+    // After the pause it works again.
+    *refuse.lock().unwrap() = 0;
+    run.worker.tokens.paused_until = Some(Instant::now());
+    assert!(run.look(4, band("Made Up Band")).0.is_some());
+}
+
+#[test]
+fn pictures_that_left_memory_are_downloaded_again() {
+    let mut run = run(three());
+    let (banner, logo, _) = run.look(1, band("Made Up Band"));
+    let (banner, logo) = (banner.unwrap(), logo.unwrap());
+    let asked = run.asked.lock().unwrap().len();
+    // Held: the same pictures.
+    let again = run.look(2, band("Made Up Band"));
+    assert_eq!(again, (Some(banner), Some(logo.clone()), false));
+    // Other covers push both out.
+    for n in 0..crate::art::THUMB_ART_CAP {
+        let source = format!("https://covers.test/{n}.jpg");
+        run.art
+            .insert_cover(&source, ArtKind::Jpeg, vec![0xff, 0xd8, 0xff]);
+        run.art
+            .insert_hires(run.art.epoch(), &source, ArtKind::Jpeg, vec![0xff]);
+    }
+    assert!(!run.art.holds(&logo));
+    let (banner, logo, _) = run.look(3, band("Made Up Band"));
+    assert!(run.art.holds(&logo.unwrap()));
+    let url = BANNER.replace("{w}", "2400").replace("{h}", "1350");
+    assert_eq!(run.art.find_hires(&url), banner);
+    assert!(banner.is_some());
+    assert_eq!(
+        run.asked.lock().unwrap().len(),
+        asked,
+        "Apple's catalog is not asked again"
+    );
+}
+
+#[test]
+fn a_look_out_of_time_asks_for_nothing_more() {
+    let web = three();
+    assert!(read_token(&web, now_secs(), &|| false).is_none());
+    assert_eq!(web.asked.lock().unwrap().len(), 1, "the page, no script");
+    let mut run = run(three());
+    let began = Instant::now().checked_sub(LOOK_BUDGET * 2).unwrap();
+    assert!(run.worker.find(&band("Made Up Band"), began).is_err());
+    assert!(run.asked.lock().unwrap().is_empty());
 }
 
 #[test]
