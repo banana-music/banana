@@ -133,3 +133,48 @@ fn one_lookup_is_out_at_a_time_and_an_add_on_that_stops_answers_them() {
     harness.switch(ID, false);
     assert_eq!(answer_to(&mut harness, 3), Looked::NoService);
 }
+
+const SC_ID: &str = "soundcloud-look";
+const SC_SONG: &str = "https://soundcloud.com/some-one/a-song";
+
+/// A SoundCloud add-on as released: it resolves a public link with nobody signed in, and doesn't play, since Banana's own
+/// SoundCloud player does.
+fn soundcloud_looking(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "resolve"]})]
+        }
+        Some("resolve") => vec![json!({"type": "results", "id": message["id"], "tracks": [
+            {"id": "sc-1", "title": "A song", "artist": "Some One", "permalink": SC_SONG, "durationMs": 200000}]})],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_soundcloud_song_is_looked_up_with_nobody_signed_in_and_plays_in_bananas_own_player() {
+    let mut harness = Harness::new("listen-sc", &[(SC_ID, "soundcloud", soundcloud_looking)]);
+    let manifest = json!({
+        "schema": 1, "id": SC_ID, "name": "SoundCloud look", "version": "0.1.0", "kind": "provider",
+        "disclaimer": "Probably not allowed by the service. Use at your own risk.",
+        "provider": {"source": "soundcloud", "executable": "bin/addon.exe",
+            "capabilities": ["search", "resolve"]}
+    });
+    std::fs::write(
+        harness.folder(SC_ID).join(MANIFEST_FILE),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    harness.addons.start(harness.now);
+    harness.switch(SC_ID, true);
+    harness.until(has_state(SC_ID, AddonState::On));
+    harness
+        .addons
+        .look_up(1, "soundcloud", SC_SONG.into(), harness.now);
+    let Looked::Found(track) = answer_to(&mut harness, 1) else {
+        panic!("the song");
+    };
+    assert_eq!(
+        track.identity,
+        TrackIdentity::SoundCloud(banana_core::soundcloud::Permalink::parse(SC_SONG).unwrap())
+    );
+}
