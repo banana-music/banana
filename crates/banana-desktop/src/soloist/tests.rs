@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-const KEY: &str = "sk-Secret-Key-123";
+pub(crate) const KEY: &str = "sk-Secret-Key-123";
 /// What the fake programs start with: the fake launcher takes only these bytes as "signed by Spotify".
 const SIGNED: &[u8] = b"MZ signed by Spotify";
 
@@ -194,7 +194,21 @@ pub(crate) enum Out {
     Close,
 }
 
-/// A WebSocket server that answers like Soloist: `auth_state` on every connection, then whatever the test sends.
+/// How the fake Soloist signs in with its stored session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Login {
+    /// Before anyone connects.
+    Done,
+    /// This long after Banana connected. Spotify's documentation: clients connect and get `auth_state`, and get
+    /// another one with `logged_in: true` after the login.
+    After(Duration),
+    /// Never: the session is gone.
+    Never,
+}
+
+/// A WebSocket server that follows Spotify's documentation of Soloist's API: `auth_state` on every connection, with a
+/// `playback_state` snapshot after it once a user is signed in, and later an `auth_state` when that changes. Then
+/// whatever the test sends. One made with [`playing_soloist`] also answers commands.
 pub(crate) struct FakeSoloist {
     pub port: u16,
     pub commands: Arc<Mutex<Vec<String>>>,
@@ -202,12 +216,23 @@ pub(crate) struct FakeSoloist {
 }
 
 pub(crate) fn fake_soloist(logged_in: bool) -> FakeSoloist {
+    serve_soloist(if logged_in { Login::Done } else { Login::Never }, false)
+}
+
+/// A fake that carries out `activate`, `set_volume` and `play`: it says at once that it took the command, and what
+/// changed comes after that, as documented.
+pub(crate) fn playing_soloist(login: Login) -> FakeSoloist {
+    serve_soloist(login, true)
+}
+
+fn serve_soloist(login: Login, answers: bool) -> FakeSoloist {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let commands = Arc::new(Mutex::new(Vec::new()));
     let (out, from_test) = mpsc::channel::<Out>();
     let heard = Arc::clone(&commands);
-    thread::spawn(move || serve(&listener, logged_in, &heard, &from_test));
+    let answer = out.clone();
+    thread::spawn(move || serve(&listener, login, answers, &heard, &from_test, &answer));
     FakeSoloist {
         port,
         commands,
@@ -215,23 +240,78 @@ pub(crate) fn fake_soloist(logged_in: bool) -> FakeSoloist {
     }
 }
 
+pub(crate) fn auth_state(logged_in: bool) -> String {
+    format!(
+        r#"{{"type":"auth_state","logged_in":{logged_in},"is_active":false,"device_name":"Banana"}}"#
+    )
+}
+
+/// A `playback_state` snapshot. An empty `uri` is no song, as documented.
+pub(crate) fn snapshot(status: &str, uri: &str, is_active: bool) -> String {
+    let kind = if uri.is_empty() { "" } else { "track" };
+    format!(
+        r#"{{"type":"playback_state","status":"{status}","audio_quality":{{"tier":"unknown","source_bit_depth":null}},"item":{{"uri":"{uri}","entity_type":"{kind}","decorations":{{}}}},"position":{{"position_ms":0,"timestamp_ms":1800000000000,"speed":0.0}},"volume":40,"is_active":{is_active},"available_actions":{{}}}}"#
+    )
+}
+
+/// What Soloist sends for one command.
+fn answers_to(command: &str) -> Vec<String> {
+    let command: serde_json::Value = serde_json::from_str(command).unwrap();
+    let name = command["command"].as_str().unwrap();
+    let mut said = vec![format!(r#"{{"type":"command_result","command":"{name}"}}"#)];
+    match (name, command["uri"].as_str()) {
+        ("activate", _) => said.extend([
+            // Only dispatched so far: a snapshot in between still says how things were.
+            snapshot("idle", "", false),
+            r#"{"type":"device_changed","is_active":true,"device_name":"Banana"}"#.into(),
+        ]),
+        ("play", Some(uri)) => said.extend([
+            format!(
+                r#"{{"type":"track_changed","item":{{"uri":"{uri}","entity_type":"track","decorations":{{"playback":{{"duration_ms":200000}}}}}}}}"#
+            ),
+            snapshot("buffering", uri, true),
+            r#"{"type":"playback_changed","status":"playing"}"#.into(),
+            snapshot("playing", uri, true),
+        ]),
+        _ => {}
+    }
+    said
+}
+
 fn serve(
     listener: &TcpListener,
-    logged_in: bool,
+    login: Login,
+    answers: bool,
     heard: &Arc<Mutex<Vec<String>>>,
     from_test: &Receiver<Out>,
+    answer: &Sender<Out>,
 ) {
     while let Ok(mut stream) = server::accept(listener) {
-        let auth = format!(
-            r#"{{"type":"auth_state","logged_in":{logged_in},"is_active":false,"device_name":"Banana"}}"#
-        );
-        if server::write_text(&mut stream, &auth).is_err() {
+        let logged_in = login == Login::Done;
+        if server::write_text(&mut stream, &auth_state(logged_in)).is_err() {
             continue;
+        }
+        if logged_in {
+            let _ = server::write_text(&mut stream, &snapshot("idle", "", false));
+        }
+        if let Login::After(wait) = login {
+            let answer = answer.clone();
+            thread::spawn(move || {
+                thread::sleep(wait);
+                let _ = answer.send(Out::Text(auth_state(true)));
+                let _ = answer.send(Out::Text(snapshot("idle", "", false)));
+            });
         }
         let mut reader: TcpStream = stream.try_clone().unwrap();
         let heard = Arc::clone(heard);
+        let answer = answer.clone();
         thread::spawn(move || {
             while let Ok(Some(text)) = server::read_text(&mut reader) {
+                if answers {
+                    for said in answers_to(&text) {
+                        let _ = answer.send(Out::Text(said));
+                    }
+                }
                 heard.lock().unwrap().push(text);
             }
         });
@@ -527,24 +607,79 @@ fn a_started_soloist_becomes_ready_and_carries_commands_and_events() {
             r#"{"type":"playback_changed","status":"paused"}"#.into(),
         ))
         .unwrap();
-    poll_until(&mut soloist, |s| !s.events_is_empty_for_tests());
-    assert_eq!(
-        soloist.take_events(),
-        vec![Event::PlaybackChanged(Status::Paused)]
-    );
+    // The snapshot that comes with the connection is first.
+    let mut events = Vec::new();
+    while events.len() < 2 {
+        poll_until(&mut soloist, |s| !s.events_is_empty_for_tests());
+        events.extend(soloist.take_events());
+    }
+    assert!(matches!(
+        events[..],
+        [
+            Event::State {
+                status: Status::Idle,
+                item: None,
+                is_active: Some(false),
+                ..
+            },
+            Event::PlaybackChanged(Status::Paused)
+        ]
+    ));
     assert_eq!(heard(&fake, 1)[0], Command::Activate.to_json());
 }
 
 #[test]
-fn a_session_that_is_gone_asks_for_pairing_again() {
-    let setup = setup("logged-out");
+fn a_login_that_comes_after_the_connection_is_waited_for() {
+    let setup = setup("late-login");
     let mut soloist = paired(&setup);
-    let fake = fake_soloist(false);
+    let fake = playing_soloist(Login::After(Duration::from_millis(300)));
     soloist.start(Instant::now()).unwrap();
     write_port(&setup, fake.port);
-    poll_until(&mut soloist, |s| s.state() == State::NotPaired);
+    poll_until(&mut soloist, |s| s.state() != State::Starting);
+    assert_eq!(soloist.state(), State::Ready);
+    assert!(soloist.view().paired, "the pairing is kept");
+}
+
+#[test]
+fn a_session_that_is_gone_asks_for_pairing_again_after_two_starts() {
+    let setup = setup("logged-out");
+    let mut soloist = paired(&setup);
+    let starts_without_a_login = |soloist: &mut Soloist| {
+        let fake = fake_soloist(false);
+        let start = Instant::now();
+        soloist.start(start).unwrap();
+        write_port(&setup, fake.port);
+        poll_until(soloist, Soloist::signed_out_for_tests);
+        assert_eq!(soloist.state(), State::Starting, "it may still sign in");
+        soloist.poll(start + Duration::from_secs(31));
+        assert!(setup.runs.last().lock().unwrap().killed);
+    };
+    // Once can be a PC without internet.
+    starts_without_a_login(&mut soloist);
+    assert_eq!(soloist.state(), State::Stopped);
+    assert_eq!(soloist.view().problem, Some(Problem::StartFailed));
+    assert!(soloist.view().paired);
+    // Also counted when Banana was closed in between.
+    let mut soloist = self::soloist(&setup);
+    starts_without_a_login(&mut soloist);
+    assert_eq!(soloist.state(), State::NotPaired);
     assert!(!soloist.view().paired);
-    assert!(setup.runs.last().lock().unwrap().killed);
+}
+
+#[test]
+fn a_logout_while_it_runs_asks_for_pairing_and_a_replaced_session_does_not() {
+    let setup = setup("logout");
+    let (mut soloist, fake) = ready(&setup);
+    let say = |text: String| fake.out.send(Out::Text(text)).unwrap();
+    say(auth_state(false));
+    poll_until(&mut soloist, |s| s.state() == State::Starting);
+    say(auth_state(true));
+    poll_until(&mut soloist, |s| s.state() == State::Ready);
+    assert!(soloist.view().paired);
+    say(auth_state(false));
+    poll_until(&mut soloist, |s| s.state() == State::Starting);
+    soloist.poll(Instant::now() + Duration::from_secs(11));
+    assert_eq!(soloist.state(), State::NotPaired);
 }
 
 #[test]
