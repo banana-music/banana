@@ -2,7 +2,7 @@
 
 Last updated: December 25, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.2.1 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
+This policy explains what the Banana app does with information. It describes Banana 0.2.2 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
 
 ## Coming changes
 
