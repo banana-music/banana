@@ -27,7 +27,7 @@ apple-dev = []
 # served or sent without it.
 accounts = ["dep:banana-account", "dep:base64"]
 # Listen together on one network, first step. Off in every normal build: nothing of it is compiled or shown without it.
-listen-together = ["dep:banana-listen"]
+listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier"]
 
 [dependencies]
 banana-account = { workspace = true, optional = true }
@@ -49,6 +49,10 @@ banana-auth.workspace = true
 # Builds on every system. Outside Windows its stand-ins report that a call is not supported.
 banana-win32.workspace = true
 banana-listen = { workspace = true, optional = true }
+# Listen together over the internet: TLS to Banana's server for the WebSocket. The releases ureq already brings, with the
+# same crypto (aws-lc-rs) and Windows' own certificate check.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"], optional = true }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
 zeroize.workspace = true
 # Unpacks the Soloist zip the listener downloaded. The release already in the lock file.
 flate2 = "1.1.11"

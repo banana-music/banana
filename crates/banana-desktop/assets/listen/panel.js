@@ -19,6 +19,8 @@
 .ltpanel:focus{outline:none}
 .ltpanel .mh{padding:0 0 8px}
 .ltpanel .lt-code{margin:2px 0 4px;font:700 34px/1.15 var(--display);letter-spacing:.1em;color:var(--text);user-select:all;font-variant-numeric:tabular-nums}
+.ltpanel .lt-code.long{font-size:25px;letter-spacing:.06em}
+.ltpanel .btn.wide+.btn.wide{margin-top:8px}
 .ltpanel .lt-line{margin:0 0 4px;font-size:13px;line-height:18px;color:var(--text2)}
 .ltpanel .lt-warn{color:var(--accent-text)}
 .ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
@@ -45,7 +47,7 @@
         lost: "Lost the connection.",
         tooManyTries: "Too many wrong codes. Start again.",
         expired: "The code ran out. Start again.",
-        notFound: "No session found on this network.",
+        notFound: "No session found. Check the code.",
         wrongCode: "That code didn't work.",
         portBusy: "Another session is open on this PC.",
         failed: "Couldn't open a session.",
@@ -121,7 +123,8 @@
         const input = el("input");
         input.type = "text";
         input.placeholder = "Code";
-        input.maxLength = 7;
+        // `ABC-DEF` on this network, `K7MQ4-XP2RT9` over the internet.
+        input.maxLength = 14;
         input.autocomplete = "off";
         input.spellcheck = false;
         input.setAttribute("aria-label", "Code");
@@ -158,7 +161,12 @@
         const parts = [];
         switch (status.state) {
             case "waiting": {
-                parts.push(el("div", "mh", "Your code"), el("div", "lt-code", status.code || ""));
+                // Over the internet the code comes once Banana's server gave the room.
+                if (!status.code) {
+                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
+                    break;
+                }
+                parts.push(el("div", "mh", "Your code"), el("div", "lt-code" + (status.code.length > 7 ? " long" : ""), status.code));
                 if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
                 const copy = btn("Copy", "ghost", async () => {
                     try {
@@ -184,14 +192,19 @@
             default: {
                 parts.push(el("div", "mh", "Listen together"));
                 if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
-                parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })), el("div", "lt-or"), joinForm());
+                // Over the internet when this build can, through Banana's server; this network stays one click away.
+                if (status.internet) {
+                    parts.push(btn("Start a session", "primary wide", () => send({ do: "host", over: "internet" })),
+                        btn("On this network only", "ghost wide", () => send({ do: "host" })));
+                } else parts.push(btn("Start a session", "primary wide", () => send({ do: "host" })));
+                parts.push(el("div", "lt-or"), joinForm());
             }
         }
         return parts;
     }
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
-    const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist,
+    const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
 
     function place(m) {

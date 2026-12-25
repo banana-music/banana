@@ -23,10 +23,13 @@ use banana_listen::clock::{Action, Follower, HostState, LocalState, Offset};
 use banana_listen::code::Code;
 use banana_listen::matching::{Candidate, best_match};
 use banana_listen::net::{self, End, Event};
+use banana_listen::relay;
 use banana_listen::wire::{Song, ToGuest, ToHost};
 use serde::{Deserialize, Serialize};
 
 use crate::core_thread::CoreMsg;
+
+mod internet;
 
 /// The panel and its styles, run in the main page next to the bridge.
 pub const PANEL_SCRIPT: &str = include_str!("../assets/listen/panel.js");
@@ -57,7 +60,11 @@ pub enum ListenMsg {
 
 #[derive(Debug)]
 pub enum PageRequest {
-    Host,
+    /// A session on this network, or over the internet through Banana's server.
+    Host {
+        internet: bool,
+    },
+    /// A code: `ABC-DEF` on this network, `ROOM-SECRET` over the internet.
     Join(String),
     Leave,
     Status,
@@ -80,6 +87,8 @@ struct Payload {
     what: String,
     #[serde(default)]
     code: Option<String>,
+    #[serde(default)]
+    over: Option<String>,
 }
 
 /// The page's listen together frame in `body`, if it is one.
@@ -95,12 +104,13 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
     {
         return None;
     }
-    let Payload { what, code } = envelope.payload;
-    match (what.as_str(), code) {
-        ("host", None) => Some(PageRequest::Host),
-        ("join", Some(code)) => Some(PageRequest::Join(code)),
-        ("leave", None) => Some(PageRequest::Leave),
-        ("status", None) => Some(PageRequest::Status),
+    let Payload { what, code, over } = envelope.payload;
+    match (what.as_str(), code, over.as_deref()) {
+        ("host", None, None) => Some(PageRequest::Host { internet: false }),
+        ("host", None, Some("internet")) => Some(PageRequest::Host { internet: true }),
+        ("join", Some(code), None) => Some(PageRequest::Join(code)),
+        ("leave", None, None) => Some(PageRequest::Leave),
+        ("status", None, None) => Some(PageRequest::Status),
         _ => None,
     }
 }
@@ -134,6 +144,12 @@ struct Status {
     off_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    /// This build can open a session over the internet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    internet: bool,
+    /// The session runs through Banana's server.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    over_internet: bool,
 }
 
 fn reason(end: End) -> &'static str {
@@ -153,6 +169,7 @@ fn reason(end: End) -> &'static str {
 /// The host's side of an open session.
 struct Leading {
     host: net::Host,
+    over_internet: bool,
     joined: bool,
     /// Song number and the queue entry it stands for.
     n: u32,
@@ -171,6 +188,7 @@ struct Leading {
 /// The guest's side.
 struct Following {
     guest: net::Guest,
+    over_internet: bool,
     joined: bool,
     offset: Offset,
     pings: Vec<(u32, u64)>,
@@ -200,6 +218,8 @@ enum Role {
 
 pub struct Listen {
     back: mpsc::Sender<CoreMsg>,
+    /// Banana's server, for a session over the internet. None in a test build without a server on this PC.
+    place: Option<internet::Place>,
     role: Role,
     epoch: Instant,
     shown: Option<Status>,
@@ -295,6 +315,7 @@ impl Listen {
             .and_then(|dir| File::create(dir.join(MEASURE_FILE)).ok());
         Self {
             back,
+            place: internet::Place::from_build(),
             role: Role::Off,
             epoch: Instant::now(),
             shown: None,
@@ -333,11 +354,20 @@ impl Listen {
         match request {
             PageRequest::Status => self.shown = None,
             PageRequest::Leave => self.close(),
-            PageRequest::Host => {
+            PageRequest::Host { internet } => {
                 self.close();
-                self.role = match net::host(sink(&self.back, ListenMsg::Host)) {
+                let on_server = self.place.as_ref().filter(|_| internet);
+                let hosted = match on_server {
+                    Some(place) => relay::host(
+                        internet::introducer(place),
+                        sink(&self.back, ListenMsg::Host),
+                    ),
+                    None => net::host(sink(&self.back, ListenMsg::Host)),
+                };
+                self.role = match hosted {
                     Ok(host) => Role::Leading(Box::new(Leading {
                         host,
+                        over_internet: on_server.is_some(),
                         joined: false,
                         n: 0,
                         entry: None,
@@ -354,13 +384,28 @@ impl Listen {
             }
             PageRequest::Join(typed) => {
                 self.close();
-                let Some(code) = Code::parse(&typed) else {
-                    self.role = Role::Ended("guest", End::WrongCode);
-                    return;
+                // An internet code is longer than one for this network, so the code alone says which it is.
+                let internet = self.place.as_ref().zip(relay::parse_code(&typed));
+                let over_internet = internet.is_some();
+                let joined = match internet {
+                    Some((place, (room, secret))) => relay::join(
+                        internet::introducer(place),
+                        room,
+                        secret,
+                        sink(&self.back, ListenMsg::Guest),
+                    ),
+                    None => {
+                        let Some(code) = Code::parse(&typed) else {
+                            self.role = Role::Ended("guest", End::WrongCode);
+                            return;
+                        };
+                        net::join(code, sink(&self.back, ListenMsg::Guest))
+                    }
                 };
-                self.role = match net::join(code, sink(&self.back, ListenMsg::Guest)) {
+                self.role = match joined {
                     Ok(guest) => Role::Following(Box::new(Following {
                         guest,
+                        over_internet,
                         joined: false,
                         offset: Offset::default(),
                         pings: Vec::new(),
@@ -396,6 +441,7 @@ impl Listen {
                 leading.announced = false;
                 self.lead(router, Instant::now());
             }
+            Event::Code(code) => leading.host.code = code,
             Event::WrongTry { left } => leading.wrong_left = Some(left),
             Event::Message(ToHost::Ping { id }) => {
                 let at = self.micros(Instant::now());
@@ -421,7 +467,9 @@ impl Listen {
         };
         match event {
             Event::Joined => following.joined = true,
-            Event::WrongTry { .. } | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
+            Event::Code(_)
+            | Event::WrongTry { .. }
+            | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
             Event::Message(ToGuest::Pong { id, at }) => {
                 if let Some(place) = following.pings.iter().position(|(sent, _)| *sent == id) {
                     let (_, sent) = following.pings.swap_remove(place);
@@ -752,6 +800,17 @@ impl Listen {
     }
 
     fn status(&self) -> Status {
+        let mut status = self.role_status();
+        status.internet = self.place.is_some();
+        status.over_internet = match &self.role {
+            Role::Leading(leading) => leading.over_internet,
+            Role::Following(following) => following.over_internet,
+            Role::Off | Role::Ended(..) => false,
+        };
+        status
+    }
+
+    fn role_status(&self) -> Status {
         match &self.role {
             Role::Off => Status {
                 state: "off",
@@ -854,7 +913,11 @@ mod tests {
         };
         assert!(matches!(
             page_request(&frame(r#"{"do":"host"}"#)),
-            Some(PageRequest::Host)
+            Some(PageRequest::Host { internet: false })
+        ));
+        assert!(matches!(
+            page_request(&frame(r#"{"do":"host","over":"internet"}"#)),
+            Some(PageRequest::Host { internet: true })
         ));
         assert!(matches!(
             page_request(&frame(r#"{"do":"join","code":"ABC-DEF"}"#)),
@@ -867,6 +930,8 @@ mod tests {
         for bad in [
             frame(r#"{"do":"seek"}"#),
             frame(r#"{"do":"host","port":1}"#),
+            frame(r#"{"do":"host","over":"lan"}"#),
+            frame(r#"{"do":"join","code":"ABC-DEF","over":"internet"}"#),
             frame(r#"{"do":"join"}"#),
             r#"{"v":1,"id":3,"sender":"shell","op":"listenTogether","payload":{"do":"host"}}"#
                 .to_owned(),
@@ -901,10 +966,10 @@ mod tests {
     fn a_new_listen_is_off_and_says_so_once() {
         let (tx, _rx) = mpsc::channel();
         let mut listen = Listen::new(tx, None);
-        assert_eq!(
-            listen.take_status().as_deref(),
-            Some(r#"{"state":"off","missing":false,"unshared":false}"#)
-        );
+        let first: serde_json::Value =
+            serde_json::from_str(&listen.take_status().unwrap()).unwrap();
+        assert_eq!(first["state"], "off");
+        assert_eq!(first.get("code"), None);
         assert_eq!(listen.take_status(), None);
         listen.page(PageRequest::Status);
         assert!(listen.take_status().is_some());

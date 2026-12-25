@@ -70,8 +70,21 @@ impl std::fmt::Debug for Pairing {
 impl Pairing {
     /// Starts the pairing and returns the plain message to send.
     pub fn start(role: Role, code: &Code) -> (Self, Vec<u8>) {
+        Self::start_in(role, code, None)
+    }
+
+    /// The same, for a room on Banana's server: the room id is part of both sides' names, so a server that put a guest
+    /// in with another room's host would make the pairing fail.
+    pub fn start_in(role: Role, code: &Code, room: Option<&str>) -> (Self, Vec<u8>) {
         let password = Password::new(code.secret());
-        let (guest, host) = (Identity::new(GUEST_ID), Identity::new(HOST_ID));
+        let named = |id: &[u8]| match room {
+            Some(room) => [id, b" in room ", room.as_bytes()].concat(),
+            None => id.to_vec(),
+        };
+        let (guest, host) = (
+            Identity::new(&named(GUEST_ID)),
+            Identity::new(&named(HOST_ID)),
+        );
         let (spake, message) = match role {
             Role::Guest => Spake2::<Ed25519Group>::start_a(&password, &guest, &host),
             Role::Host => Spake2::<Ed25519Group>::start_b(&password, &guest, &host),
