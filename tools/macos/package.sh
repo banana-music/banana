@@ -76,9 +76,10 @@ if [ -z "$binary" ]; then
   rm -f "$binary"
   unset CARGO_BUILD_TARGET
   export MACOSX_DEPLOYMENT_TARGET="$minimum"
-  # Rust 1.97.1 also strips the parts that run inside the compiler. For a recent macOS its tool writes them misaligned, and macOS 27
-  # refuses to load those (llvm/llvm-project#203680). This leaves only them unstripped, not Banana.
-  export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none
+  # For a recent macOS, the tool Rust 1.97.1 strips with writes the symbol names misaligned (llvm/llvm-project#203680). macOS 27 then
+  # refuses to load the parts that run inside the compiler. So Rust strips nothing here. Apple's tool strips Banana below: it keeps
+  # the names aligned, but doesn't repair misaligned ones.
+  export CARGO_PROFILE_RELEASE_STRIP=none
   # Error messages in the program name its source files. These flags keep this Mac's folders out of them. CPPFLAGS is for the
   # C libraries, which all come from Cargo's folder.
   crates=${CARGO_HOME:-$HOME/.cargo}
@@ -102,16 +103,26 @@ needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" || $1 == 
 [ -n "$needs" ] || fail "Can't tell which macOS $binary needs."
 [ "$(printf '%s\n' "$minimum" "$needs" | sort -V | tail -n 1)" = "$minimum" ] ||
   fail "$binary needs macOS $needs, but Banana.app has to open on macOS $minimum. Build it with MACOSX_DEPLOYMENT_TARGET=$minimum."
+
+contents=$work/Banana.app/Contents
+program=$contents/MacOS/Banana
+mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Banana.iconset"
+cp -X "$binary" "$program"
+# This takes out the names of Banana's inner functions, and with them this Mac's folder of Rust's standard library. xcrun finds
+# Apple's strip even when the PATH has another one.
+[ -z "$built" ] || xcrun strip -x "$program"
 # The name of any home folder gives away an account. /Users/Shared belongs to everyone.
-if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$binary" ||
-  LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$binary" | LC_ALL=C grep -qvxF /Users/Shared/; then
+if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$program" ||
+  LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$program" | LC_ALL=C grep -qvxF /Users/Shared/; then
   [ -z "$built" ] || fail 'The program contains folder names of the Mac that built it. Look for the crate that puts them there.'
   echo "Warning: $binary contains folder names of the Mac that built it. Don't share this app." >&2
 fi
+# The symbol names have to start at a multiple of 8. macOS 27 refuses a library where they don't, and still opens a program.
+if [ "$(otool -arch all -l "$program" | awk '$1 == "stroff" { print $2 % 8 }' | sort -u)" != 0 ]; then
+  [ -z "$built" ] || fail 'The symbol names in the program are misaligned, and a later macOS may refuse to open it. Look for the tool that writes them.'
+  echo "Warning: the symbol names in $binary are misaligned, and a later macOS may refuse to open it. If Cargo built it, use CARGO_PROFILE_RELEASE_STRIP=none." >&2
+fi
 
-contents=$work/Banana.app/Contents
-mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Banana.iconset"
-cp -X "$binary" "$contents/MacOS/Banana"
 cp -X LICENSE THIRD-PARTY-NOTICES.md PRIVACY.md TERMS.md "$contents/Resources/"
 if [ -n "$built" ]; then
   cargo metadata --format-version 1 --locked --filter-platform host-tuple >"$work/metadata.json"
@@ -181,7 +192,7 @@ EOF
 plutil -lint -s "$contents/Info.plist"
 
 chmod -R u=rwX,go=rX "$work/Banana.app"
-chmod 755 "$contents/MacOS/Banana"
+chmod 755 "$program"
 identity=${BANANA_SIGN_IDENTITY:--}
 if [ "$identity" = - ]; then
   codesign --force --sign - "$work/Banana.app"

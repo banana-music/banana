@@ -62,12 +62,30 @@ if (process.platform === 'darwin') {
   const run = (command, args, env = {}) => spawnSync(command, args, { encoding: 'utf8', env: { ...process.env, BANANA_SIGN_IDENTITY: '', ...env } });
   const pack = (args, env) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env);
   const native = run('uname', ['-m']).stdout.trim();
+  const otherKind = native === 'arm64' ? 'x86_64' : 'arm64';
+
+  /** C for a small program with a text in it, a name that only strip takes out and one name from macOS. */
+  const source = (text) => `extern int optind;\nconst char text[] = ${text};\n__attribute__((used)) static int local_name;\nint main(void) { return !optind; }\n`;
 
   /** Compiles a small C file that has the name of a `folder` in it. */
   function compile(file, { arch = native, folder = '/Users/Shared/', options = [] } = {}) {
-    fs.writeFileSync(`${file}.c`, `const char text[] = "${folder}main.rs";\nint main(void) { return 0; }\n`);
+    fs.writeFileSync(`${file}.c`, source(`"${folder}main.rs"`));
     const cc = run('cc', ['-arch', arch, '-mmacosx-version-min=15.0', ...options, '-o', file, `${file}.c`]);
     assert.equal(cc.status, 0, cc.stderr);
+    return file;
+  }
+
+  /** Moves the symbol names of a program from `compile` 4 bytes back, to where the tool that Rust strips with puts them. */
+  function misalign(file) {
+    const bytes = fs.readFileSync(file);
+    // The load commands follow a header of 32 bytes. LC_SYMTAB, number 2, has the place of the names at 16 and their size at 20.
+    let at = 32;
+    while (bytes.readUInt32LE(at) !== 2) at += bytes.readUInt32LE(at + 4);
+    const [start, size] = [bytes.readUInt32LE(at + 16), bytes.readUInt32LE(at + 20)];
+    bytes.copyWithin(start - 4, start, start + size);
+    bytes.writeUInt32LE(start - 4, at + 16);
+    bytes.writeUInt32LE(size + 4, at + 20);
+    fs.writeFileSync(file, bytes);
     return file;
   }
 
@@ -111,7 +129,7 @@ if (process.platform === 'darwin') {
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stdout, /^The signature is temporary/m);
     assert.match(first.stderr, /^Warning: the app has no THIRD-PARTY-LICENSES\.txt/m);
-    assert.doesNotMatch(first.stderr, /folder names/); // /Users/Shared belongs to everyone.
+    assert.doesNotMatch(first.stderr, /folder names|misaligned/); // /Users/Shared belongs to everyone.
     const files = contents(app);
     assert.equal(pack(['--binary', program, '--out', out]).status, 0);
     assert.deepEqual(contents(app), files);
@@ -122,7 +140,9 @@ if (process.platform === 'darwin') {
     assert.deepEqual([info.CFBundleShortVersionString, info.CFBundleVersion, info.LSMinimumSystemVersion], [version, version, '15.0']);
     assert.deepEqual([info.CFBundleIdentifier, info.CFBundlePackageType, info.LSApplicationCategoryType], [identifier, 'APPL', 'public.app-category.music']);
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
-    assert.equal(fs.statSync(path.join(app, 'Contents/MacOS', info.CFBundleExecutable)).mode & 0o777, 0o755);
+    const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);
+    assert.equal(fs.statSync(packed).mode & 0o777, 0o755);
+    assert.ok(fs.readFileSync(packed).includes('local_name')); // Someone else's program goes in as it is.
     const signature = run('codesign', ['--verify', '--strict', '--verbose=2', app]);
     assert.equal(signature.status, 0, signature.stderr);
 
@@ -163,15 +183,19 @@ if (process.platform === 'darwin') {
       ['--force', '--sign', certificate, '--options', 'runtime', '--timestamp', 'Banana.app', '--verify', '--strict', 'Banana.app']);
 
     // By the time this mv fails, the script has moved the old app away.
-    const foreign = compile(path.join(dir, 'foreign'), { folder: '/Users/someone/' });
-    assert.match(fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"'),
-      /^Warning: .*foreign contains folder names of the Mac that built it/m);
+    // It packs a program for both kinds of Mac. Only the part for the other kind has misaligned names.
+    const foreign = path.join(dir, 'foreign');
+    const parts = [compile(`${foreign}-1`, { folder: '/Users/someone/' }), misalign(compile(`${foreign}-2`, { arch: otherKind }))];
+    assert.equal(run('lipo', ['-create', '-output', foreign, ...parts]).status, 0);
+    const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"');
+    assert.match(warnings, /^Warning: .*foreign contains folder names of the Mac that built it/m);
+    assert.match(warnings, /^Warning: the symbol names in .*foreign are misaligned/m);
   });
 
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
     const { dir, program, out } = standIn(t);
     const [other, object, library, archive] = ['other', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
-    compile(other, { arch: native === 'arm64' ? 'x86_64' : 'arm64' });
+    compile(other, { arch: otherKind });
     compile(object, { options: ['-c'] });
     compile(library, { options: ['-dynamiclib'] });
     assert.equal(run('ar', ['rcs', archive, object]).status, 0);
@@ -208,25 +232,29 @@ if (process.platform === 'darwin') {
     const [target, library] = ['target', '.cargo/library.c'].map((name) => path.join(dir, name));
     fs.mkdirSync(path.dirname(library));
     fs.writeFileSync(path.join(dir, 'metadata.json'), metadata(dir));
-    // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus.
-    const cargo = fake(dir, 'cargo', `printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP" >"${dir}/asked-$1"
+    // Stands in for cargo: writes down what it was asked and compiles C from Cargo's folder, as the real one does for Opus. With -g, the
+    // linker puts the folder of library.o among the symbol names, as it does with the folder of Rust's standard library.
+    const cargo = fake(dir, 'cargo', `printf '%s\\n' "$*" "$CARGO_ENCODED_RUSTFLAGS" "$CARGO_PROFILE_RELEASE_STRIP" >"${dir}/asked-$1"
 [ "$1" != metadata ] || exec cat '${dir}/metadata.json'
 [ -z "$ELSEWHERE" ] || exit 0
 mkdir -p '${target}/release'
-cc $CPPFLAGS -o '${target}/release/banana' '${library}'`);
+cc -g $CPPFLAGS -c -o '${dir}/library.o' '${library}'
+cc -o '${target}/release/banana' '${dir}/library.o'`);
     const build = (text, env) => {
-      fs.writeFileSync(library, `const char text[] = ${text};\nint main(void) { return 0; }\n`);
+      fs.writeFileSync(library, source(text));
       return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo, ...env });
     };
 
     const built = build('__FILE__');
     assert.equal(built.status, 0, built.stderr);
-    assert.ok(fs.readFileSync(path.join(out, 'Banana.app/Contents/MacOS/Banana')).includes('/cargo/library.c'));
+    const names = (program) => ['/cargo/library.c', '_main', 'local_name', dir].filter((name) => fs.readFileSync(program).includes(name));
+    assert.deepEqual(names(path.join(target, 'release/banana')), ['/cargo/library.c', '_main', 'local_name', dir]);
+    assert.deepEqual(names(path.join(out, 'Banana.app/Contents/MacOS/Banana')), ['/cargo/library.c', '_main']);
     const [command, flags, strip] = fs.readFileSync(path.join(dir, 'asked-build'), 'utf8').split('\n');
     assert.equal(command, `build -p banana-desktop --release --locked --bin banana --target-dir ${target}`);
     assert.deepEqual(flags.split('\x1f'), [[path.dirname(library), '/cargo'], [fs.realpathSync(root), '/banana'], [target, '/banana/target']]
       .map(([from, to]) => `--remap-path-prefix=${from}=${to}`));
-    // Without this, macOS 27 refuses to load parts of the compiler, and the real build stops.
+    // Without this, macOS 27 refuses to load parts of the compiler and the real build stops. Banana's own symbol names would be misaligned too.
     assert.equal(strip, 'none');
     assert.match(fs.readFileSync(path.join(dir, 'asked-metadata'), 'utf8'), /^metadata --format-version 1 --locked --filter-platform host-tuple\n/);
     const resources = path.join(out, 'Banana.app/Contents/Resources');
@@ -247,10 +275,16 @@ cc $CPPFLAGS -o '${target}/release/banana' '${library}'`);
     assert.match(elsewhere.stderr, /There is no program at .*release\/banana/);
 
     fs.rmSync(out, { recursive: true });
-    for (const folder of [dir, '/Users/someone']) {
-      const leaking = build(`"${folder}/main.rs"`);
-      assert.equal(leaking.status, 1);
-      assert.match(leaking.stderr, /^package\.sh: The program contains folder names of the Mac that built it/m);
+    const misaligned = misalign(compile(path.join(dir, 'misaligned')));
+    for (const [text, message, env] of [
+      [`"${dir}/main.rs"`, /^package\.sh: The program contains folder names of the Mac that built it/m],
+      ['"/Users/someone/main.rs"', /^package\.sh: The program contains folder names of the Mac that built it/m],
+      ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'xcrun', `cp '${misaligned}' "$3"`, cargo.PATH)],
+      ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'otool', '[ "$1" = -hv ] && exec /usr/bin/otool "$@"', cargo.PATH)],
+    ]) {
+      const refused = build(text, env);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, message);
       assert.deepEqual(fs.readdirSync(out), []);
     }
   });
