@@ -44,8 +44,9 @@ const JOIN_AGAIN_AFTER: Duration = Duration::from_millis(2_300);
 /// One read waits at most this long, so what waits to be sent goes out within it.
 const READ_WAIT: Duration = Duration::from_millis(20);
 
-/// Opens the connection to the server: TCP for a test server on this PC, TLS over TCP for the site.
-pub type Connect = Arc<dyn Fn() -> io::Result<Box<dyn Duplex>> + Send + Sync>;
+/// Opens the connection to the server, by `deadline` in all (TCP, a proxy, TLS): TCP for a test server on this PC, TLS
+/// over TCP for the site.
+pub type Connect = Arc<dyn Fn(Instant) -> io::Result<Box<dyn Duplex>> + Send + Sync>;
 
 /// Where the introducer is and how Banana introduces itself.
 #[derive(Clone)]
@@ -139,19 +140,21 @@ struct Server {
 }
 
 impl Server {
-    fn open(intro: &Introducer) -> Result<Self, End> {
-        let stream = (intro.connect)().map_err(|_| End::Failed)?;
+    /// Connects and upgrades within one deadline. A session stopped meanwhile goes no further, so it opens no room.
+    fn open(intro: &Introducer, stop: &AtomicBool) -> Result<Self, End> {
+        let deadline = Instant::now() + ANSWER_DEADLINE;
+        let stream = (intro.connect)(deadline).map_err(|_| End::Failed)?;
+        if stop.load(Ordering::Acquire) {
+            return Err(End::Closed);
+        }
         stream
             .set_read_timeout(Some(READ_WAIT))
             .map_err(|_| End::Failed)?;
-        let ws = ws::connect(
-            stream,
-            &intro.host,
-            PATH,
-            &intro.client,
-            Instant::now() + ANSWER_DEADLINE,
-        )
-        .map_err(|_| End::Failed)?;
+        let ws = ws::connect(stream, &intro.host, PATH, &intro.client, deadline)
+            .map_err(|_| End::Failed)?;
+        if stop.load(Ordering::Acquire) {
+            return Err(End::Closed);
+        }
         Ok(Self {
             ws,
             last_sent: Instant::now(),
@@ -219,16 +222,17 @@ impl Server {
         self.wait_for(deadline, stop, false)
     }
 
-    /// The next frame's bytes, of at most `limit`. `None`: the other side left, or nothing came in time.
+    /// The next frame's bytes, of at most `limit`, or that the other side left or came too late.
     fn wait_frame(
         &mut self,
         deadline: Instant,
         limit: usize,
         stop: &AtomicBool,
-    ) -> Result<Option<Vec<u8>>, End> {
+    ) -> Result<Got, End> {
         match self.wait(deadline, stop)? {
-            Some(FromServer::Frame { data }) => decode(&data, limit).map(Some),
-            Some(FromServer::Gone {}) | None => Ok(None),
+            Some(FromServer::Frame { data }) => decode(&data, limit).map(Got::Frame),
+            Some(FromServer::Gone {}) => Ok(Got::Gone),
+            None => Ok(Got::Late),
             Some(FromServer::Closed { why }) => Err(end_of(&why, false)),
             Some(_) => Err(End::Refused),
         }
@@ -238,6 +242,14 @@ impl Server {
         let _ = self.send(&ToServer::Bye);
         self.ws.close();
     }
+}
+
+enum Got {
+    Frame(Vec<u8>),
+    /// The other side left.
+    Gone,
+    /// Nothing came in time.
+    Late,
 }
 
 fn decode(data: &str, limit: usize) -> Result<Vec<u8>, End> {
@@ -268,7 +280,7 @@ pub fn host(
     thread::Builder::new()
         .name("banana-listen-relay-host".into())
         .spawn(move || {
-            let end = match Server::open(&intro) {
+            let end = match Server::open(&intro, &stop) {
                 Ok(server) => run_host(server, &secret, &stop, &closing, outgoing, &sink),
                 Err(end) => end,
             };
@@ -306,7 +318,8 @@ fn run_host(
         // Waiting for a guest.
         match server.wait(opened + CODE_LIFETIME, stop) {
             Ok(Some(FromServer::Peer {})) => {}
-            Ok(Some(FromServer::Gone {})) => continue,
+            // A refused guest's frame may still be on its way; it is no guest's pairing.
+            Ok(Some(FromServer::Gone {} | FromServer::Frame { .. })) => continue,
             Ok(None) => {
                 server.bye();
                 return End::Expired;
@@ -379,18 +392,19 @@ fn pair_as_host(
 ) -> Result<Option<Keys>, Dropped> {
     let deadline = Instant::now() + PAIRING_DEADLINE;
     let theirs = match server.wait_frame(deadline, PAIRING_LEN, stop) {
-        Ok(Some(theirs)) => theirs,
-        Ok(None) => return Err(Dropped::Left),
-        Err(End::Refused) => return Err(Dropped::Guest),
+        Ok(Got::Frame(theirs)) => theirs,
+        Ok(Got::Gone) => return Err(Dropped::Left),
+        // Too slow is refused like anything else that isn't a pairing, so the server frees the room at once.
+        Ok(Got::Late) | Err(End::Refused) => return Err(Dropped::Guest),
         Err(end) => return Err(Dropped::Session(end)),
     };
     let (pairing, ours) = Pairing::start_in(Role::Host, secret, Some(room_id));
     server.frame(&ours).map_err(Dropped::Session)?;
     let mut keys = pairing.finish(&theirs).map_err(|_| Dropped::Guest)?;
     let hello = match server.wait_frame(deadline, HELLO_LIMIT, stop) {
-        Ok(Some(hello)) => hello,
-        Ok(None) => return Err(Dropped::Left),
-        Err(End::Refused) => return Err(Dropped::Guest),
+        Ok(Got::Frame(hello)) => hello,
+        Ok(Got::Gone) => return Err(Dropped::Left),
+        Ok(Got::Late) | Err(End::Refused) => return Err(Dropped::Guest),
         Err(end) => return Err(Dropped::Session(end)),
     };
     let Ok(plain) = keys.recv.open(&hello) else {
@@ -426,7 +440,7 @@ pub fn join(
     thread::Builder::new()
         .name("banana-listen-relay-guest".into())
         .spawn(move || {
-            let end = match Server::open(&intro) {
+            let end = match Server::open(&intro, &stop) {
                 Ok(server) => {
                     run_guest(server, &room_id, &secret, &stop, &closing, outgoing, &sink)
                 }
@@ -500,8 +514,8 @@ fn run_guest(
         return end;
     }
     let theirs = match server.wait_frame(pairing_until, PAIRING_LEN, stop) {
-        Ok(Some(theirs)) => theirs,
-        Ok(None) => return End::Lost,
+        Ok(Got::Frame(theirs)) => theirs,
+        Ok(Got::Gone | Got::Late) => return End::Lost,
         Err(end) => return end,
     };
     let Ok(mut keys) = pairing.finish(&theirs) else {
@@ -516,8 +530,8 @@ fn run_guest(
     }
     // A host that didn't take the code sends `wrong`, and the server drops this guest without a word from the host.
     let welcome = match server.wait_frame(pairing_until, HELLO_LIMIT, stop) {
-        Ok(Some(welcome)) => welcome,
-        Ok(None) | Err(End::Lost | End::TooManyTries) => return End::WrongCode,
+        Ok(Got::Frame(welcome)) => welcome,
+        Ok(Got::Gone | Got::Late) | Err(End::Lost | End::TooManyTries) => return End::WrongCode,
         Err(end) => return end,
     };
     let Ok(plain) = keys.recv.open(&welcome) else {
@@ -562,9 +576,11 @@ fn run_link<In>(
         recv: mut opener,
     } = keys;
     let mut heard = Instant::now();
+    let mut budget = Budget::default();
     loop {
-        // What waits goes first, so a goodbye queued just before the stop still leaves.
-        loop {
+        // What waits goes first, so a goodbye queued just before the stop still leaves. Within the server's limit of
+        // messages a second: the rest waits for the next round, in order.
+        while budget.take() {
             match outgoing.try_recv() {
                 Ok(plain) => {
                     let Ok(sealed) = sealer.seal(&plain) else {
@@ -578,7 +594,10 @@ fn run_link<In>(
                         };
                     }
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    budget.give_back();
+                    break;
+                }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     server.bye();
                     return End::Closed;
@@ -626,6 +645,42 @@ fn run_link<In>(
             }
             Err(end) => return end,
         }
+    }
+}
+
+/// The introducer ends a connection past 20 messages a second. Frames keep under [`FRAMES_PER_SECOND`], leaving room for
+/// pings and the rest.
+const FRAMES_PER_SECOND: u32 = 15;
+
+#[derive(Debug)]
+struct Budget {
+    since: Instant,
+    sent: u32,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            since: Instant::now(),
+            sent: 0,
+        }
+    }
+}
+
+impl Budget {
+    fn take(&mut self) -> bool {
+        if self.since.elapsed() >= Duration::from_secs(1) {
+            *self = Self::default();
+        }
+        if self.sent >= FRAMES_PER_SECOND {
+            return false;
+        }
+        self.sent += 1;
+        true
+    }
+
+    fn give_back(&mut self) {
+        self.sent = self.sent.saturating_sub(1);
     }
 }
 
