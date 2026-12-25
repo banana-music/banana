@@ -9,7 +9,7 @@ import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {RECENT_SONGS} from './logic/recentSongs.js';
-import {Lib, curSong, forgetRecentSongs, inPlayer, isLocal, song, songFromMeta} from './state.js';
+import {Lib, curSong, forgetRecentSongs, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
 import {setAppleStorefront} from './songInfo.js';
@@ -69,6 +69,7 @@ export function onAppleStatus(p) {
  AP.status = st;
  setAppleStorefront(st.storefront);
  clearWait();
+ if (!store.appleUsed && (st.state === 'connected' || st.reason === 'backupSignIn')) { store.appleUsed = true; save(); }
  // With recently played from every source on, its Apple Music songs go, saved ones too, once Apple Music is signed out or
  // not set up. Starting, recovering or a passing failure keeps them. This comes first, so the songs go with the lists below.
  if (RECENT_SONGS.on && APPLE_ENDED.has(st.state)) forgetRecentSongs(s => !!s?.apple);

@@ -354,6 +354,9 @@ export const store = (() => {
   coverInSidebar: s.coverInSidebar === true,
   npLyrics: s.npLyrics === true,
   likedAppleList: s.likedAppleList === 'library' ? 'library' : 'favorites',
+  // Apple Music was connected here once. A sign-in that ended or expired leaves it on, so Home keeps Apple Music's own section.
+  // An older Banana did not save it: songs liked from Apple Music say the same.
+  appleUsed: s.appleUsed === true || Object.keys(readAppleLikes(s.appleLikes)).length > 0 || s.likedAppleList === 'library',
   miniOnTop: s.miniOnTop !== false,
   appleSaved: readAppleSaved(),
   sidebarWidth: savedWidth(s.sidebarWidth, RESIZE.limits.left),
@@ -381,7 +384,7 @@ export function listenerDocument(keep) {
   playlists: store.playlists.map(p => Array.isArray(p.songIds) ? {...p, songIds: p.songIds.filter(id => !madeUpId(id))} : p),
   plSort: store.plSort, plOrder: persistentOrder(store.plOrder).filter(keep).slice(0, PL_ORDER_MAX), plFolders: store.plFolders,
   plService: store.plService, plGroup: store.plGroup, listSort: persistentListSort(store.listSort), plCollapsed: store.plCollapsed,
-  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
+  coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, appleUsed: store.appleUsed, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
 function write(urgent = false) {

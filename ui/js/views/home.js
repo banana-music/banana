@@ -8,6 +8,7 @@ import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
 import {appleConnectHtml} from './appleBrowse.js';
+import {connectMusicHtml, noMusicHtml} from './connectMusic.js';
 import {addHomeService, homeServiceSections} from './homeServices.js';
 import {spotifyHomeDraw} from './spotifyHome.js';
 import {localGenreRowHtml} from './genreTiles.js';
@@ -58,8 +59,9 @@ function localSections(h, noRecent) {
 }
 
 /* Home. When a music service has something for Home, its section comes first (homeServices.js orders them) and the local
-   music follows under "On this PC"; otherwise Home is the local page it always was, with one line about connecting Apple
-   Music where that is possible, and with the songs Spotify played in this run under Jump back in. */
+   music follows under "On this PC"; otherwise Home is the local page it always was, with one line about Apple
+   Music when its sign-in ended or, on the first setup, about connecting any service, and with the songs Spotify played in
+   this run under Jump back in. */
 export function viewHome() {
  setTint(null);
  const services = homeServiceSections();
@@ -73,10 +75,10 @@ export function viewHome() {
  }
  // The connect line follows the first local section (the featured playlist), so it shows on the first screen while the
  // local music still comes first.
- const connect = appleConnectHtml();
+ const connect = store.appleUsed ? appleConnectHtml() : connectMusicHtml();
  const html = localHomeHtml('h2', connect);
  if (html) return html;
  // With Spotify or SoundCloud ready, the way in is Search. What plays then shows under Jump back in.
  if (streamingReady()) return '<div class="empty"><h2>Nothing played yet</h2><div class="acts">' + SEARCH_BUTTON + '<button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button></div></div>' + connect;
- return '<div class="empty"><h2>Your library is empty</h2><p>Add a music folder in Settings to get started.</p></div>' + connect;
+ return store.appleUsed ? '<div class="empty"><h2>Your library is empty</h2><p>Add a music folder in Settings to get started.</p></div>' + connect : noMusicHtml();
 }
