@@ -27,7 +27,7 @@ apple-dev = []
 # served or sent without it.
 accounts = ["dep:banana-account", "dep:base64"]
 # Listen together on one network, first step. Off in every normal build: nothing of it is compiled or shown without it.
-listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier"]
+listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verifier", "dep:base64"]
 
 [dependencies]
 banana-account = { workspace = true, optional = true }
