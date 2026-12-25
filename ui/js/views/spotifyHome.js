@@ -6,9 +6,10 @@
    which Liked songs shows too, and then the artist pages. When Spotify asks Banana to wait, nothing more is asked for
    until the wait has run out (WAIT_MS) or the listener presses Try again. Once it refuses the sign-in, nothing more is asked
    for in the session until Try again or a new sign-in. An artist with no releases, or whose page failed,
-   has no shelf. Nothing of the library is read before the listener has chosen "Show my Spotify library"; until then the
-   section offers that button. With a library to read, the section always says something: placeholders, shelves, or one line
-   with a button. */
+   has no shelf. Nothing is asked for on its own before the listener has chosen "Show my Spotify library", the artist pages
+   included: these requests go with the listener's sign-in, and nobody who updated from a Banana without them was asked.
+   Until then the section only offers that button. With a library to read, the section always says something: placeholders,
+   shelves, or one line with a button. */
 import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist, spotifyBrowseRound} from '../addons.js';
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {SPL, ensureSpotifyLikes, retrySpotifyLikes, spotifyLibraryAsk, spotifyLibraryChosen, spotifyLikesOn} from '../spotifyLikes.js';
@@ -165,6 +166,8 @@ export function spotifyHomeDraw() {
  // The add-on starts, or checks its account: what was let in before is on its way.
  if (status === 'checking' && spotifyLibraryChosen()) return {body: skeletonShelf('spshl', 'Liked songs'), busy: true};
  if (status !== 'ready') return null;
+ // An add-on from before the library has nothing to choose, so it gets no section.
+ if (!spotifyLibraryChosen()) return spotifyLibraryAsk() ? {body: serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show), busy: false} : null;
  const key = spotifyBrowseRound();
  if (key !== SPH.key) Object.assign(SPH, {key, stopped: false, asked: new Set(), again: false});
  endWait();
@@ -174,7 +177,6 @@ export function spotifyHomeDraw() {
  const shelves = [waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf(), playlistsShelf(), ...artists.map(shelfOf)].filter(Boolean);
  let body = shelves.join('');
  body += failedLine(shelves.length > 0, artists);
- if (spotifyLibraryAsk()) body += serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show);
  // An add-on that lists no library: Home's own line points to Search then (home.js).
  if (!body && !spotifyLikesOn()) return null;
  // Nothing liked and nothing played: the way in is Search.
