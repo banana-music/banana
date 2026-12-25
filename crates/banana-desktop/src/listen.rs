@@ -65,8 +65,10 @@ const LOOKUP_AFTER: Duration = Duration::from_secs(5);
 const LOOKUP_CAP: usize = 10;
 const LOOKUP_WINDOW: Duration = Duration::from_secs(60);
 /// After a slow-down from the service no lookup goes out for this long. The add-on supervisor holds Home's reads of it as
-/// long, whichever read got the slow-down.
+/// long, whichever read got the slow-down. Each further slow-down in one session rests twice as long, up to
+/// [`LOOKUP_REST_MAX`], so a host that keeps bringing it back gets about one an hour.
 const LOOKUP_REST: Duration = Duration::from_secs(5 * 60);
+const LOOKUP_REST_MAX: Duration = Duration::from_secs(60 * 60);
 /// The file the measurements go to, when `BANANA_LISTEN_MEASURE` is set.
 const MEASURE_FILE: &str = "listen-measure.csv";
 
@@ -281,6 +283,8 @@ struct Lookups {
     stopped: Option<Missing>,
     /// After a slow-down from the service: no lookup until then.
     resting_until: Option<Instant>,
+    /// Slow-downs in this session, for the length of the next rest.
+    rests: u32,
 }
 
 /// What became of an answer to a lookup.
@@ -378,7 +382,11 @@ impl Lookups {
         match looked {
             Looked::SignedOut => self.stopped = Some(Missing::SignedOut),
             Looked::Limited => {
-                let until = now + LOOKUP_REST;
+                let rest = LOOKUP_REST
+                    .saturating_mul(1 << self.rests.min(4))
+                    .min(LOOKUP_REST_MAX);
+                self.rests = self.rests.saturating_add(1);
+                let until = now + rest;
                 self.resting_until = Some(self.resting_until.map_or(until, |was| was.max(until)));
             }
             _ => {}
@@ -1408,19 +1416,43 @@ mod tests {
             "said for the next song"
         );
         let rested = now + LOOKUP_REST;
-        assert!(
-            lookups
-                .step(
+        let (mut id, ..) = lookups
+            .step(
+                2,
+                Some(&spotify_song(2)),
+                false,
+                LOOKUP_AFTER,
+                rested,
+                &mut ids,
+            )
+            .expect("asked again once the rest is over");
+        // Each further slow-down in the session rests twice as long: 10, 20, 40, then 60 minutes, and no longer.
+        let mut at = rested;
+        for minutes in [10, 20, 40, 60, 60] {
+            assert_eq!(
+                lookups.answer(id, &Looked::Limited, at),
+                Settled::Done(Some(Missing::SlowDown))
+            );
+            let rest = Duration::from_secs(minutes * 60);
+            let almost = at + rest - Duration::from_secs(1);
+            assert_eq!(
+                lookups.step(
                     2,
                     Some(&spotify_song(2)),
                     false,
                     LOOKUP_AFTER,
-                    rested,
+                    almost,
                     &mut ids
-                )
-                .is_some(),
-            "asked again once the rest is over"
-        );
+                ),
+                None,
+                "{minutes} minutes"
+            );
+            at += rest;
+            id = lookups
+                .step(2, Some(&spotify_song(2)), false, LOOKUP_AFTER, at, &mut ids)
+                .expect("after the rest")
+                .0;
+        }
         // A slow-down that answers a song the host has already moved on from still holds.
         let mut lookups = Lookups::default();
         let (id, ..) = lookups
