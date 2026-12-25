@@ -309,7 +309,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 ## What Banana does not do
 
 - No contact with a server of the Banana project except the [backup token server](#backup-token-server) and the Banana website, if you sign in to a [Banana account](#banana-account) or [listen together](#listen-together) over the internet. No analytics, tracking pixels, advertising or crash uploads.
-- No upload of your music files or playlists to the Banana project. Songs you play and like go there only with a Banana account and Sync on.
+- No upload of your music files, library or playlists to the Banana project. Songs you play and like go there only with a Banana account and Sync on.
 - No online lookup for covers of your local files. Banana uses cover art inside your files or image files in your music folders, as shown in Settings.
 - No selling or renting of personal information.
 
