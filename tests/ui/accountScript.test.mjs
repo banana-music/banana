@@ -60,6 +60,7 @@ function page() {
   card: () => body[0] ?? null,
   settings: () => group.text(),
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
+  async pressInSettings(what) { await listeners[0]({ target: group.find(what), stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
@@ -125,7 +126,7 @@ test('a waiting deletion is a card over every page: its day, why, and one press 
  assert.deepEqual(p.sent.filter(m => m.do === 'keep'), [{ do: 'keep' }]);
  p.status({ deletion: { from, keep: 'sending' } });
  assert.equal(p.card().find('keep').disabled, true);
- assert.equal(p.card().find('notNow'), undefined, 'it can not be put away before the website knows');
+ assert.ok(p.card().find('notNow'), 'it can be put away in every state');
  p.status({ deletion: { from, keep: 'waiting' } });
  assert.match(p.card().text(), /isn't safe\. Banana keeps trying/);
  assert.equal(p.card().find('keep').disabled, false);
@@ -151,6 +152,40 @@ test('"Not now" puts the card away until the next day', async () => {
  p.everyMinute();
  assert.ok(p.card());
  assert.equal(p.sent.some(m => m.do === 'keep'), false);
+});
+
+test('"Not now" also works while the website is not told yet; the card comes back when the website can not be told', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime(), day = new Date(2026, 11, 28, 12).getTime();
+ p.day(day);
+ for (const keep of ['sending', 'waiting', 'tooOld', 'refused']) {
+  p.status({});
+  p.status({ deletion: { from, keep } });
+  await p.press('notNow');
+  assert.equal(p.card(), null, keep);
+  p.status({ deletion: { from, keep }, waitingPlays: 1 });
+  assert.equal(p.card(), null, keep + ' stays away the same day');
+  p.day(day + 24 * 3600000); p.everyMinute();
+  assert.ok(p.card(), keep + ' is back the next day');
+  assert.equal(p.card().dataset.keep, keep);
+  p.day(day);
+ }
+ p.status({ deletion: { from, keep: 'waiting' } });
+ await p.press('notNow');
+ p.status({ deletion: { from, keep: 'sending' } });
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.equal(p.card(), null, 'another try of its own is nothing new');
+ p.status({ deletion: { from, keep: 'refused' } });
+ assert.match(p.card().text(), /didn't accept that/);
+ assert.equal(p.sent.some(m => m.do === 'keep'), false);
+});
+
+test('"Keep my account" pressed in Settings shows the card again, so a failure is seen', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.status({ deletion: { from, keep: '' } });
+ await p.press('notNow');
+ await p.pressInSettings('keep');
+ p.status({ deletion: { from, keep: 'waiting' } });
+ assert.match(p.card().text(), /isn't safe/);
 });
 
 test('with Sync off, the card goes once its day is over, and Settings says that Banana cannot know', async () => {
