@@ -1460,6 +1460,7 @@ fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "an open file blocks a move only on Windows")]
 fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
     let mut harness = Harness::new("uninstall-in-use", &[("a", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
@@ -1476,6 +1477,7 @@ fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "an open file blocks a move only on Windows")]
 fn an_uninstall_that_cannot_move_the_folder_keeps_the_add_on_from_banana() {
     let mut harness = Harness::new(
         "uninstall-in-use-release",

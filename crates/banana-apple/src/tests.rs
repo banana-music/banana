@@ -2000,6 +2000,7 @@ fn eventually(f: impl FnMut() -> bool) {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn supervised_helper_reaches_ready_and_takes_commands() {
     let sb = Sandbox::new("normal");
     let tokens = Tokens::ok();
@@ -2053,6 +2054,7 @@ fn supervised_helper_reaches_ready_and_takes_commands() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn the_helper_gets_exactly_the_documented_arguments_and_environment() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -2114,6 +2116,7 @@ fn commands_before_ready_are_dropped_not_queued() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn exit_codes_4_and_5_become_final_statuses() {
     for (mode, reason) in [
         ("exit4", UnavailableReason::BadDataDir),
@@ -2129,6 +2132,7 @@ fn exit_codes_4_and_5_become_final_statuses() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
     let sb = Sandbox::new("never-ready");
     // The deadline is far above the time a helper needs to start, so the retry below cannot miss it on a loaded machine.
@@ -2152,6 +2156,7 @@ fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_crashing_helper_is_restarted_after_backoff_and_configured_again() {
     let sb = Sandbox::new("crash-exit 1");
     let tokens = Tokens::ok();
@@ -2167,6 +2172,7 @@ fn a_crashing_helper_is_restarted_after_backoff_and_configured_again() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn page_crash_is_recovered_with_configure_and_queue_restore() {
     let sb = Sandbox::new("page-crash");
     let tokens = Tokens::ok();
@@ -2194,6 +2200,7 @@ fn page_crash_is_recovered_with_configure_and_queue_restore() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn oversize_and_garbage_lines_do_not_stop_the_session() {
     for mode in ["oversize", "garbage"] {
         let sb = Sandbox::new(mode);
@@ -2205,6 +2212,7 @@ fn oversize_and_garbage_lines_do_not_stop_the_session() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
     let sb = Sandbox::new("stderr-crash");
     let policy = Policy {
@@ -2265,6 +2273,7 @@ fn an_installed_helper_with_the_right_files_starts_and_cannot_be_changed_while_i
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn an_altered_helper_is_never_started_and_starts_after_a_repair() {
     let (folder, config) = installed();
     let planted = folder.0.join("version.dll");
@@ -2299,6 +2308,7 @@ fn a_checked_helper_must_have_its_app_in_the_checked_folder() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_planned_shutdown_leaves_no_diagnostics() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -2308,6 +2318,7 @@ fn a_planned_shutdown_leaves_no_diagnostics() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_flood_of_garbage_replaces_the_process() {
     let sb = Sandbox::new("flood-malformed 100");
     let policy = Policy {
@@ -2324,6 +2335,7 @@ fn a_flood_of_garbage_replaces_the_process() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn musickit_unavailable_is_treated_as_a_failing_helper() {
     let sb = Sandbox::new("musickit-unavailable");
     let policy = Policy {
@@ -2340,6 +2352,7 @@ fn musickit_unavailable_is_treated_as_a_failing_helper() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn cdm_unavailable_waits_for_retry_and_then_recovers() {
     let sb = Sandbox::new("cdm-unavailable");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -2359,6 +2372,7 @@ fn cdm_unavailable_waits_for_retry_and_then_recovers() {
 
 /// Without a stored token the helper can still find the web player's, so the configure goes out without one.
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_failed_token_mint_still_configures_the_helper() {
     let sb = Sandbox::new("normal");
     let tokens = Tokens {
@@ -2372,6 +2386,7 @@ fn a_failed_token_mint_still_configures_the_helper() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_helper_with_no_token_at_all_is_final() {
     let sb = Sandbox::new("no-token");
     let tokens = Tokens {
@@ -2384,6 +2399,7 @@ fn a_helper_with_no_token_at_all_is_final() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn shutdown_closes_stdin_and_a_stubborn_helper_is_killed() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3163,6 +3179,7 @@ fn handle_log(sb: &Sandbox) -> Vec<String> {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_pause_inside_the_restore_window_keeps_the_position_and_does_not_play() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3187,6 +3204,7 @@ fn a_pause_inside_the_restore_window_keeps_the_position_and_does_not_play() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn without_a_user_command_the_same_restore_seeks_and_plays() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3208,6 +3226,7 @@ fn without_a_user_command_the_same_restore_seeks_and_plays() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_seek_inside_the_restore_window_keeps_the_music_playing_at_the_new_position() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3232,6 +3251,7 @@ fn a_seek_inside_the_restore_window_keeps_the_music_playing_at_the_new_position(
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_pause_dropped_before_ready_still_stops_the_next_restore_from_playing() {
     let sb = Sandbox::new("crash-on-seek");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3273,6 +3293,7 @@ fn a_pause_dropped_before_ready_still_stops_the_next_restore_from_playing() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_restart_restores_from_the_target_set_on_the_handle() {
     // The target says 12 s; the user's seek to 5 s moves it there before the page crashes on that seek.
     for (playing, expected) in [
@@ -3330,6 +3351,7 @@ fn an_invalid_restore_target_is_refused_on_the_handle() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3363,6 +3385,7 @@ fn the_ninth_transport_command_in_flight_is_dropped_as_busy() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn commands_from_two_threads_share_one_in_flight_count() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3406,6 +3429,7 @@ fn commands_from_two_threads_share_one_in_flight_count() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn pause_is_never_held_back_by_the_in_flight_limit() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3441,6 +3465,7 @@ fn pause_is_never_held_back_by_the_in_flight_limit() {
 /// The helper stops reading its stdin, so the host's write queue fills and a pause cannot be written. The restore after the
 /// helper fails still knows the user paused.
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_pause_that_cannot_be_written_stops_the_next_restore_from_playing() {
     let sb = Sandbox::new("stall-once");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3512,6 +3537,7 @@ fn a_pause_that_cannot_be_written_stops_the_next_restore_from_playing() {
 
 /// Sol (S4 finding 1): a seek then a pause before the page crashes restores the seek position, paused.
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_seek_then_a_pause_before_a_crash_restores_the_seek_position_paused() {
     let sb = Sandbox::new("crash-on-get-state");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3541,6 +3567,7 @@ fn a_seek_then_a_pause_before_a_crash_restores_the_seek_position_paused() {
 
 /// A command the host refuses as busy changes nothing for the next restore: the music is as it was.
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_busy_drop_leaves_the_restore_target_untouched() {
     let sb = Sandbox::new("crash-on-get-state");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3589,6 +3616,7 @@ fn a_busy_drop_leaves_the_restore_target_untouched() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
     let sb = Sandbox::new("busy-on-pause");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3616,6 +3644,7 @@ fn a_helper_busy_answer_becomes_a_dropped_command_and_is_not_retried() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn saved_volume_and_mute_are_sent_before_the_first_play() {
     for (name, level, expected) in [("unmuted", 0.25, "volume 0.25"), ("muted", 0.0, "volume 0")] {
         let sb = Sandbox::new("volume-state");
@@ -3644,6 +3673,7 @@ fn saved_volume_and_mute_are_sent_before_the_first_play() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn volume_edits_apply_in_order_and_unmuting_restores_the_previous_level() {
     let sb = Sandbox::new("volume-state");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3667,6 +3697,7 @@ fn volume_edits_apply_in_order_and_unmuting_restores_the_previous_level() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn volume_edits_during_configure_keep_the_newest_level() {
     let sb = Sandbox::new("slow-configure 500");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3687,6 +3718,7 @@ fn volume_edits_during_configure_keep_the_newest_level() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn page_recreation_resyncs_volume_before_the_restore_runs() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3712,6 +3744,7 @@ fn page_recreation_resyncs_volume_before_the_restore_runs() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_restarted_helper_process_resumes_and_resyncs_volume_first() {
     let sb = Sandbox::new("restart-once 1");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3739,6 +3772,7 @@ fn a_restarted_helper_process_resumes_and_resyncs_volume_first() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_busy_volume_write_is_retried_with_the_latest_level_until_applied() {
     let sb = Sandbox::new("busy-volume 1");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3771,6 +3805,7 @@ fn a_busy_volume_write_is_retried_with_the_latest_level_until_applied() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_busy_volume_retry_runs_before_the_first_play() {
     let sb = Sandbox::new("busy-volume 1");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3794,6 +3829,7 @@ fn a_busy_volume_retry_runs_before_the_first_play() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_non_busy_volume_failure_is_retried_before_the_first_play_and_never_fails_playback() {
     let sb = Sandbox::new("failing-volume 1");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3827,6 +3863,7 @@ fn a_non_busy_volume_failure_is_retried_before_the_first_play_and_never_fails_pl
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_user_volume_write_that_fails_playback_failed_is_retried_and_never_forwarded_as_a_playback_failure()
  {
     let sb = Sandbox::new("failing-volume 1");
@@ -3856,6 +3893,7 @@ fn a_user_volume_write_that_fails_playback_failed_is_retried_and_never_forwarded
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_volume_level_that_keeps_failing_is_given_up_after_three_tries_and_play_is_not_blocked() {
     let sb = Sandbox::new("failing-volume 99");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -3893,6 +3931,7 @@ fn a_volume_level_that_keeps_failing_is_given_up_after_three_tries_and_play_is_n
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_volume_write_that_never_confirms_expires_and_releases_the_held_play() {
     let mut sb = Sandbox::new("silent-volume");
     sb.expiry = Duration::from_millis(200);
@@ -3922,6 +3961,7 @@ fn a_volume_write_that_never_confirms_expires_and_releases_the_held_play() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_silent_volume_page_releases_the_held_play_within_the_production_budget() {
     // No expiry override: the supervisor uses the production timings here, so the unconfirmed volume write waits out
     // three real volume confirm timeouts before the held Play is released.
@@ -3964,6 +4004,7 @@ fn a_silent_volume_page_releases_the_held_play_within_the_production_budget() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn held_user_plays_count_toward_the_in_flight_limit() {
     let mut sb = Sandbox::new("silent-volume");
     sb.expiry = Duration::from_millis(300);
@@ -4014,6 +4055,7 @@ fn held_user_plays_count_toward_the_in_flight_limit() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_stopped_restore_target_cancels_a_held_play_before_the_volume_gate_settles() {
     let mut sb = Sandbox::new("silent-volume");
     sb.expiry = Duration::from_millis(200);
@@ -4050,6 +4092,7 @@ fn a_stopped_restore_target_cancels_a_held_play_before_the_volume_gate_settles()
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_restore_play_waits_for_its_busy_refused_volume_write() {
     let sb = Sandbox::new("page-crash-fast-playing-busy-volume");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -4090,6 +4133,7 @@ fn a_restore_play_waits_for_its_busy_refused_volume_write() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_clean_exit_for_a_planned_restart_leaves_no_diagnostics() {
     let sb = Sandbox::new("stderr-noise");
     // A hard margin longer than the token lifetime asks for a planned restart as soon as the helper is ready.
@@ -4108,6 +4152,7 @@ fn a_clean_exit_for_a_planned_restart_leaves_no_diagnostics() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_helper_that_ends_by_itself_with_code_zero_is_still_recorded() {
     let sb = Sandbox::new("stderr-exit0");
     let policy = Policy {
@@ -4464,6 +4509,7 @@ fn quick_to_ask() -> Policy {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_hung_helper_process_is_replaced_and_plays_on() {
     let sb = Sandbox::new("hang-once");
     let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
@@ -4483,6 +4529,7 @@ fn a_hung_helper_process_is_replaced_and_plays_on() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_helper_process_that_answers_is_kept() {
     let sb = Sandbox::new("answers-state");
     let handle = start_unchecked(sb.config(quick_to_ask()), Tokens::ok()).expect("start");
