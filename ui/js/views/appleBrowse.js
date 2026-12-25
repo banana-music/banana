@@ -13,7 +13,7 @@ import {S, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
-import {addHomeService, artistShelfHead, serviceSectionHtml, serviceShelfHtml} from './homeServices.js';
+import {addHomeService, artistShelfHead, serviceRows, serviceSectionHtml, serviceShelfHtml} from './homeServices.js';
 import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
@@ -303,30 +303,29 @@ addHomeService('apple', () => {
  const feeds = HOME_FEEDS.filter(viewOn).map(v => colOf(v) || ensureCol(v)).filter(Boolean);
  const loading = feeds.filter(e => e.state === 'loading' || e.state === 'idle');
  const failed = feeds.filter(e => e.state === 'failed');
- let body = '';
- const shelves = homeShelves();
+ const rows = [], shelves = homeShelves();
  // Each feed keeps its place: Top picks first, then Recently played, then the other recommendation groups. A feed still
  // loading reserves its shelf (Top picks stands for the groups that come with it); a failed one keeps its heading with the
  // reason and a Retry for that feed only. The same failure on every feed is said once.
  const same = failed.length > 1 && failed.length === feeds.length && failed.every(e => browseError(e.error) === browseError(failed[0].error));
- if (same) body += failureHtml(failed, W.shelfFailed);
+ const lead = same ? failureHtml(failed, W.shelfFailed) : '';
  let n = 0;
  const slot = (view, key, title) => {
   const e = feeds.find(x => x.view === view);
-  if (e && (e.state === 'loading' || e.state === 'idle')) { body += skeletonShelf('ashk' + view, title, key === 'tp'); return; }
-  if (e?.state === 'failed') { if (!same) body += '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'; return; }
+  if (e && (e.state === 'loading' || e.state === 'idle')) { rows.push({key, title, html: skeletonShelf('ashk' + view, title, key === 'tp')}); return; }
+  if (e?.state === 'failed') { if (!same) rows.push({key, title, html: '<section class="sec" aria-labelledby="ashf' + view + '"><div class="sechead"><h3 id="ashf' + view + '">' + esc(title) + '</h3></div>' + failureHtml([e], W.shelfFailed) + '</section>'}); return; }
   const s = shelves.find(x => x.key === key);
-  if (s) body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, s.line);
+  if (s) rows.push({key, title, html: shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, s.line)});
  };
  slot('recommendations', 'tp', W.topPicks);
  slot('recent', 'rp', W.recent);
  slot('charts', 'charts', W.mostPlayed);
- for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') body += shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, undefined, s.artist);
+ for (const s of shelves) if (s.key !== 'tp' && s.key !== 'rp' && s.key !== 'charts') rows.push({key: s.key, title: s.title, html: shelfHtml(n++, s.key, s.title, s.items, s.entry, s.see, undefined, s.artist)});
  const genreBrowse = appleGenreBrowseHtml('h3', 'home');
- body += genreBrowse;
+ rows.push({key: 'genres', title: W.genres, html: genreBrowse});
  if (loading.length) announceLoading('home');
- if (!shelves.length && !loading.length && !failed.length && !genreBrowse) body += '<p class="scmsg">' + esc(W.allEmpty) + '</p>';
- return {body, busy: loading.length > 0};
+ const tail = !shelves.length && !loading.length && !failed.length && !genreBrowse ? '<p class="scmsg">' + esc(W.allEmpty) + '</p>' : '';
+ return {...serviceRows('apple', rows, {lead, tail}), busy: loading.length > 0};
 });
 
 /* The signed-out line: one sentence and the way to the Settings card. */

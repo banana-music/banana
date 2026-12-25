@@ -23,6 +23,7 @@ import {lookForThemes} from './themes.js';
 import {installTheme, openGallery, removeTheme} from './themeGallery.js';
 import {DEMO} from './demo.js';
 import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
+import {homeEditAction, homeEditKeys, initHomeEdit} from './homeEdit.js';
 import {initHover} from './hover.js';
 import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
@@ -122,6 +123,7 @@ document.addEventListener('click', e => {
  if (updateAction(act)) return;
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
+ if (homeEditAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
   case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
@@ -453,6 +455,7 @@ document.addEventListener('keydown', e => {
    t.blur();
    return;
   }
+  if (!document.querySelector('dialog[open]') && homeEditKeys(e)) return;
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);
@@ -531,6 +534,8 @@ $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid =
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
 initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: true}); });
+// The same for the places and rows in Edit mode on Home (homeEdit.js).
+initHomeEdit();
 // Multi-select and its count bar (batch.js), drag to reorder Up next and a local playlist's tracks (reorder.js), and dragging
 // songs onto playlists and the queue (dragdrop.js).
 // initReorder first: its click guard (no click after a real drag) must run before the selection's click handler.
