@@ -1,6 +1,6 @@
 import {streamingReady} from '../addons.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
-import {RECENT_SONGS} from '../logic/recentSongs.js';
+import {RECENT_ASK, RECENT_SONGS} from '../logic/recentSongs.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {Lib, addonSong, artist, artistName, serviceSong, song, songsOf, store, totalMs} from '../state.js';
 import {artHtml} from '../ui/art.js';
@@ -27,13 +27,19 @@ export function localHomeHtml(h = 'h2', after = '', noRecent = false) {
 /* A song of Jump back in that is not on this PC: one Spotify played, or with recently played from every source switched on
    (logic/recentSongs.js) one from any service. */
 const awaySong = s => RECENT_SONGS.on ? serviceSong(s) : addonSong(s);
+/* Someone who used an earlier version is asked once whether songs from the services are kept too (state.js), when the row
+   shows one. A Yes or No takes the line away for good; Settings, Playback holds the same choice. */
+function recentAskHtml(ids) {
+ if (!RECENT_SONGS.on || typeof store.settings.keepRecent === 'boolean' || !ids.some(id => serviceSong(song(id)))) return '';
+ return '<div class="amsg" role="group" aria-labelledby="recentAsk"><p id="recentAsk">' + esc(RECENT_ASK) + '</p><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes</button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks</button></div>';
+}
 /* Jump back in. Under "On this PC" (h3) it keeps to the songs on this PC; on its own (h2) it holds what any service played
    too. */
 function recentShelfHtml(h) {
  const recent = store.recent.filter(id => song(id) && !song(id).unplayable && (h === 'h2' || !awaySong(song(id)))).slice(0, shelfCols);
  if (!recent.length) return '';
  const libLink = Lib.data?.songs?.length ? '<button class="linkbtn" data-act="go" data-route="library">Show library</button>' : '';
- return '<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '>' + libLink + '</div><div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>';
+ return '<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '>' + libLink + '</div>' + recentAskHtml(recent) + '<div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>';
 }
 function localSections(h, noRecent) {
  const hero = h === 'h2' ? 'h1' : 'h3';

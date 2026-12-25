@@ -236,12 +236,13 @@ function blockHtml() {
   })
  ]);
 }
-/* Recently played from every source (logic/recentSongs.js): a pause and Clear. Only while it is switched on. */
+/* Recently played from every source (logic/recentSongs.js): the same choice as the question on Home, and Clear. Only while
+   it is switched on. Songs on this PC are kept either way, as before. */
 function recentHtml() {
  if (!RECENT_SONGS.on) return '';
  const none = !store.recent.length;
  return group('Recently played', [
-  sw('keepRecent', 'Remember songs I play', 'Home shows them under Jump back in. Kept on this PC only.'),
+  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in. Kept on this PC only.'),
   row('clearRecent', 'Clear recently played', '', '<button class="btn ghost" data-act="clearRecent" aria-labelledby="lbl-clearRecent"' + (none ? ' disabled' : '') + '>Clear</button>')
  ]);
 }

@@ -63,21 +63,21 @@ export function persistResume() { if (!store.settings.resume || !S.cur) return; 
    RECENT_MAX, so a long Spotify session does not push local songs out of the saved list. A SoundCloud or Apple Music item
    lives only in its queue and is not added.
    With recently played from every source switched on (logic/recentSongs.js), songs from Apple Music, SoundCloud and Spotify
-   join too, each song once however the page holds it, and they are saved; local songs and service songs each keep
-   RECENT_MAX. While Remember songs I play is off, nothing joins. */
+   join too, each song once however the page holds it; local songs and service songs each keep RECENT_MAX. The service songs
+   are saved only once the listener said Yes (state.js); until then they show for this run only. */
 export const RECENT_MAX = 50;
 export function played(id) {
  const s = song(id); if (!s) return;
  const every = RECENT_SONGS.on;
  if (!every && (s.sc || s.apple)) return;
- if (!every || store.settings.keepRecent !== false) {
-  const kept = {saved: 0, run: 0}, same = every ? sameSongKey(s) : null;
-  const kind = x => every ? (serviceSong(song(x)) ? 'run' : 'saved') : madeUpId(x) ? 'run' : 'saved';
-  const other = x => x !== id && !(same && song(x) && sameSongKey(song(x)) === same);
-  store.recent = [id].concat(store.recent.filter(other)).filter(x => ++kept[kind(x)] <= RECENT_MAX);
- }
+ const kept = {saved: 0, run: 0}, same = every ? sameSongKey(s) : null;
+ const kind = x => every ? (serviceSong(song(x)) ? 'run' : 'saved') : madeUpId(x) ? 'run' : 'saved';
+ const other = x => x !== id && !(same && song(x) && sameSongKey(song(x)) === same);
+ store.recent = [id].concat(store.recent.filter(other)).filter(x => ++kept[kind(x)] <= RECENT_MAX);
+ // Played in this run now, so Home's More from may follow it (state.js restoreRecent).
+ delete s.playedBefore;
  // Play counts stay with local songs: nothing of an add-on song is saved.
- if (every ? serviceSong(s) : s.identity?.addon) { if (every) save(); return; }
+ if (every ? serviceSong(s) : s.identity?.addon) { if (every && store.settings.keepRecent === true) save(); return; }
  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
  store.songPlays[id] = songPlays(id) + 1;
  save();

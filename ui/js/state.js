@@ -225,13 +225,19 @@ export function ensureAppleLikeSongs() {
 export function ensureScLikeSongs() {
  for (const [link, rec] of Object.entries(store.scLikes)) keptScSong(link, rec);
 }
-/* The saved recently played list as page ids, newest first. A Spotify song gets an id for this run, as when it plays. */
+/* The saved recently played list as page ids, newest first. A Spotify song gets an id for this run, as when it plays. It is
+   marked as played on an earlier day until it plays again, because Home's More from shelves follow only the songs played
+   since Banana started (views/spotifyHome.js). */
 function restoreRecent(list) {
  if (!list) return null;
- return list.map(e => typeof e === 'string' ? e
-  : e.apple ? keptAppleSong(e.apple, e)
-  : e.soundcloud ? keptScSong(e.soundcloud, e)
-  : songFromMeta({identity: {addon: {source: 'spotify', id: e.spotify}}, title: e.title, artist: e.artist, album: e.album, durationMs: e.durationMs}));
+ return list.map(e => {
+  if (typeof e === 'string') return e;
+  if (e.apple) return keptAppleSong(e.apple, e);
+  if (e.soundcloud) return keptScSong(e.soundcloud, e);
+  const id = songFromMeta({identity: {addon: {source: 'spotify', id: e.spotify}}, title: e.title, artist: e.artist, album: e.album, durationMs: e.durationMs});
+  Lib.songs.get(id).playedBefore = true;
+  return id;
+ });
 }
 /* A recently played id saved as a local song: `keep` takes it, and it is a song on this PC. A page id made for a service
    song whose song is gone (appleLike:, scLike:, sc.) is not one, even though no run made it up. */
@@ -242,7 +248,8 @@ function recentDocument(keep) {
  for (const id of store.recent) {
   const s = song(id);
   if (serviceSong(s)) {
-   const e = recentEntry({...s, artist: artistName(s), album: albumTitle(s)}, scTrackLink(s));
+   // Until the listener said Yes, a service song shows for this run only.
+   const e = store.settings.keepRecent === true ? recentEntry({...s, artist: artistName(s), album: albumTitle(s)}, scTrackLink(s)) : null;
    if (e) out.push(e);
   } else if (localRecent(id, keep)) out.push(id);
  }
@@ -314,6 +321,14 @@ export const DEFAULT_SETTINGS = {
 };
 // Where a song found on several services plays from (Settings, Accounts). The same ids as the search sources.
 export const PLAY_FROM = ['apple', 'spotify', 'soundcloud', 'local'];
+/* Songs from Apple Music, SoundCloud and Spotify are kept in recently played from the start only for someone whose first
+   version of Banana this is: the host found nothing of an earlier run in the data folder, and there is no saved document.
+   Anyone else is asked once on Home (views/home.js) and in Settings, and nothing of those services is saved until a Yes.
+   When that can't be told for sure, it counts as an earlier version. */
+const firstRun = () => !!SAVED && SAVED.earlier === false && SAVED.state === 'fresh';
+let recentDefaulted = false;
+/* The first save of a first start holds that choice, so the next start does not ask (host.js). */
+export const recentChoiceUnsaved = () => recentDefaulted;
 export const store = (() => {
  let s = null;
  if (SAVED) s = SAVED.data;
@@ -325,8 +340,12 @@ export const store = (() => {
  const counts = v => keepKeys(v, id => !madeUpId(id));
  const settings = {...DEFAULT_SETTINGS, ...(s.settings || {})};
  settings.zoom = cleanZoom(settings.zoom);
- // Remember songs I play (Settings, Playback), on unless the listener turned it off.
- if (RECENT_SONGS.on && typeof settings.keepRecent !== 'boolean') settings.keepRecent = true;
+ // Remember songs from Apple Music, SoundCloud and Spotify (Settings, Playback): true or false once answered. Anything else
+ // is not answered yet: a first start says Yes for the listener, any other start asks.
+ if (RECENT_SONGS.on && typeof settings.keepRecent !== 'boolean') {
+  delete settings.keepRecent;
+  if (firstRun()) { settings.keepRecent = true; recentDefaulted = true; }
+ }
  if (!PLAY_FROM.includes(settings.playFrom)) settings.playFrom = DEFAULT_SETTINGS.playFrom;
  const savedWidth = (v, lim) => typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(lim.max, Math.max(lim.min, v))) : null;
  return {

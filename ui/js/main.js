@@ -135,6 +135,11 @@ document.addEventListener('click', e => {
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
   case 'unblock': if (unblock(b.dataset.id)) refreshSettings(); break;
+  case 'recentAsk':
+   store.settings.keepRecent = b.dataset.val === 'yes';
+   save();
+   renderView({keepFocus: true});
+   break;
   case 'clearRecent': {
    const undo = clearRecent();
    refreshSettings();

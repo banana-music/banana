@@ -22,7 +22,7 @@ registerHooks({
   return {format: 'module', shortCircuit: true, source: 'export const SAVED = ' + JSON.stringify(runs[+run[1]]) + ';'};
  }
 });
-const restart = data => { runs.push({state: 'loaded', data}); return import('../../ui/js/state.js?run=' + (runs.length - 1)); };
+const restart = (data, state = 'loaded', earlier = true) => { runs.push({state, data, earlier}); return import('../../ui/js/state.js?run=' + (runs.length - 1)); };
 
 const {onBridge, played} = await import('../../ui/js/host.js');
 const {resetAddons} = await import('../../ui/js/addons.js');
@@ -130,16 +130,17 @@ test('a broken or foreign saved list is read without harm', () => {
  assert.equal(recentEntry({title: 'Row', service: 'spotify', identity: {spotify: 'abc'}}), null, 'nor a song of an account\'s own list');
 });
 
-test('Remember songs I play off adds nothing; Clear empties the row and Undo brings it back', () => {
+test('with the service songs off, they show for this run only and local songs go on as before; Clear and Undo', () => {
  start();
  const sp = spotifySong(4);
  played(localId(1));
  played(sp);
  store.settings.keepRecent = false;
  played(localId(2));
- played(scSong('q4'));
- assert.deepEqual(store.recent, [sp, localId(1)], 'paused: nothing new joins, nothing goes');
+ assert.deepEqual(store.recent, [localId(2), sp, localId(1)]);
+ assert.deepEqual([saved().recent, saved().recentSongs], [[localId(2), localId(1)], [localId(2), localId(1)]], 'no service song saved');
  store.settings.keepRecent = true;
+ assert.equal(saved().recentSongs[1].spotify, spotifyId(4), 'a later Yes saves what played in this run');
  const settings = sectionHtml('playback');
  assert.match(settings, /<h3>Recently played<\/h3>/);
  assert.match(settings, /data-set="keepRecent" aria-checked="true"/);
@@ -150,7 +151,7 @@ test('Remember songs I play off adds nothing; Clear empties the row and Undo bri
  assert.match(sectionHtml('playback'), /data-act="clearRecent" aria-labelledby="lbl-clearRecent" disabled>/, 'nothing left to clear');
  played(localId(3));
  undo();
- assert.deepEqual(store.recent, [localId(3), sp, localId(1)]);
+ assert.deepEqual(store.recent, [localId(3), localId(2), sp, localId(1)]);
 });
 
 test('saved Spotify songs go when Spotify signs out, is off or gone, also when it is found so at the start', async () => {
@@ -229,5 +230,63 @@ test('Undo after Clear leaves out the songs of a service that stopped in between
  addons([spotify({state: 'signedOut'})]);
  undo();
  assert.deepEqual([store.recent, saved().recentSongs], [[localId(1)], [localId(1)]]);
+ resetAddons();
+});
+
+test('a first start keeps the service songs from the start; an update, a damaged file or a doubt asks first', async () => {
+ const first = await restart(null, 'fresh', false);
+ assert.equal(first.store.settings.keepRecent, true, 'nothing of an earlier run: on from the start');
+ assert.equal(first.recentChoiceUnsaved(), true, 'and the first save holds it');
+ const cases = [
+  ['an update from 0.1.1', {settings: {theme: 'dark'}, recent: [localId(1)]}, 'loaded', true],
+  ['no document, but an earlier run left its files', null, 'fresh', true],
+  ['a host that does not say', null, 'fresh', undefined],
+  ['a damaged document read from the backup', {settings: {}}, 'recovered', true],
+  ['a lost document', null, 'lost', false],
+  ['a choice that is not yes or no', {settings: {keepRecent: 'yes'}}, 'loaded', true]
+ ];
+ for (const [what, data, state, earlier] of cases) {
+  const run = await restart(data, state, earlier);
+  assert.equal(run.store.settings.keepRecent, undefined, what + ': asked, not kept');
+  assert.equal(run.recentChoiceUnsaved(), false, what);
+ }
+ assert.equal((await restart({settings: {keepRecent: false}})).store.settings.keepRecent, false, 'a No stays a No');
+ assert.equal((await restart({settings: {keepRecent: true}})).store.settings.keepRecent, true, 'a Yes stays a Yes');
+});
+
+test('the question on Home: only while unanswered and the row holds a service song; Yes saves, No never asks again', () => {
+ start();
+ delete store.settings.keepRecent;
+ played(localId(1));
+ assert.doesNotMatch(viewHome(), /recentAsk/, 'only songs on this PC: nothing to ask');
+ const sc = scSong('q12');
+ played(sc);
+ const home = viewHome();
+ assert.match(home, /<h2>Jump back in<\/h2>(?:<button class="linkbtn"[^<]*<\/button>)?<\/div><div class="amsg" role="group" aria-labelledby="recentAsk"><p id="recentAsk">Remember songs from Apple Music, SoundCloud and Spotify here too\? The list stays on this PC\.<\/p><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes<\/button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks<\/button><\/div><div class="shelf"/);
+ assert.deepEqual(saved().recentSongs, [localId(1)], 'unanswered: the SoundCloud song is not saved');
+ assert.match(sectionHtml('playback'), /data-set="keepRecent" aria-checked="false"/, 'Settings shows the same choice, not yet on');
+ store.settings.keepRecent = false;
+ assert.doesNotMatch(viewHome(), /recentAsk/, 'after No it never comes back');
+ assert.deepEqual(saved().recentSongs, [localId(1)]);
+ store.settings.keepRecent = true;
+ assert.doesNotMatch(viewHome(), /recentAsk/);
+ assert.equal(saved().recentSongs[0].soundcloud, LINK, 'after Yes it is saved');
+});
+
+test('a Spotify song kept from an earlier day does not choose Home\'s More from until it plays again', async () => {
+ const {homeArtists} = await import('../../ui/js/views/spotifyHome.js');
+ start();
+ addons([spotify()]);
+ const again = await restart({settings: {keepRecent: true}, recentSongs: [{spotify: spotifyId(20), title: 'Old', artist: 'Earlier'}]});
+ const old = again.store.recent[0];
+ assert.equal(again.song(old).playedBefore, true);
+ // In this page's own state: the same song, with its artist known.
+ const id = spotifySong(21);
+ song(id).addonArtists = [{id: 'spotify:artist:' + 'B'.repeat(22), name: 'Earlier'}];
+ song(id).playedBefore = true;
+ store.recent = [id];
+ assert.deepEqual(homeArtists(), [], 'played on an earlier day: not asked for');
+ played(id);
+ assert.equal(homeArtists()[0]?.name, 'Earlier', 'played again in this run: its artist is followed');
  resetAddons();
 });
