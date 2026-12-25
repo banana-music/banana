@@ -179,7 +179,8 @@ const VERSIONS: &[(&str, &str)] = &[
     ("rehearsal", "demo"),
 ];
 
-/// Words in a bracket or after a dash that name the same recording: a remaster, a mono or stereo cut, a release.
+/// Words in a bracket or after a dash that name the same recording: a remaster, a mono or stereo cut, a release, or what
+/// an upload says about itself ("NCS Release", "Official Audio", "Free Download").
 const SAME: &[&str] = &[
     "remaster",
     "remastered",
@@ -199,6 +200,15 @@ const SAME: &[&str] = &[
     "ft",
     "featuring",
     "with",
+    "release",
+    "official",
+    "audio",
+    "video",
+    "visualizer",
+    "lyric",
+    "lyrics",
+    "download",
+    "premiere",
 ];
 
 /// The head of a title, then its bracket parts and the " - " parts of what is outside them, in that order.
@@ -279,7 +289,15 @@ fn title_parts(title: &str) -> (String, Vec<&'static str>) {
     }
     versions.sort_unstable();
     versions.dedup();
-    (fold(&name), versions)
+    // A guest named outside a bracket: "Tone feat. X" and "Tone, ft. X" are "tone".
+    let name = fold(&name);
+    let words: Vec<&str> = name.split(' ').collect();
+    let cut = words
+        .iter()
+        .skip(1)
+        .position(|word| matches!(*word, "feat" | "ft" | "featuring"))
+        .map_or(words.len(), |at| at + 1);
+    (words[..cut].join(" "), versions)
 }
 
 /// "explicit" or "clean" when a bracket or dash part of the title says so.
@@ -552,6 +570,9 @@ mod tests {
             "Tone [Original Version]",
             "Tone (Original Mix)",
             "Tone (Explicit)",
+            "Tone [NCS Release]",
+            "Tone (Official Audio)",
+            "Tone Feat. Someone",
         ] {
             assert_eq!(
                 pick_recording(&wanted, [(1, found(same, "Test Artist", 201_500, None))]),
@@ -577,6 +598,8 @@ mod tests {
             ("Tone - Test Artist", "Some Channel"),
             ("Tone [Original Version] - Test Artist", "Some Channel"),
             ("Test Artist ft. Someone - Tone (Remastered)", "Some Label"),
+            ("Test Artist - Tone [NCS Release]", "NCS"),
+            ("Test Artist - Tone, ft. Someone", "Some Label"),
         ] {
             assert_eq!(
                 pick_recording(&studio, [(1, found(title, uploader, 201_000, None))]),
