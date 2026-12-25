@@ -60,9 +60,13 @@ const PAGES_IN_A_ROW: u8 = 5;
 /// The most site songs whose Banana key is remembered.
 const MAX_SITE_KEYS: usize = 20_000;
 
-/// Where the site is. Fixed when Banana is built (`BANANA_ACCOUNT_SITE`, https only). A `cdp-test` build may point it
-/// at a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) through the environment; that build
-/// opens no browser and shows the connect address to the test instead.
+/// The Banana website. A build may name another with `BANANA_ACCOUNT_SITE` (https only), and this is the only place
+/// the address is written.
+const SITE: &str = "https://bananatunes.com";
+
+/// Where the site is. Fixed when Banana is built: [`SITE`], or `BANANA_ACCOUNT_SITE` at build time. A `cdp-test` build
+/// talks only to a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) named in the environment,
+/// and to no site without one; it opens no browser and shows the connect address to the test instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
     pub base: String,
@@ -71,14 +75,12 @@ pub struct Site {
 
 impl Site {
     pub fn from_build() -> Option<Self> {
-        if cfg!(feature = "cdp-test")
-            && let Some(local) = std::env::var("BANANA_ACCOUNT_SITE")
+        if cfg!(feature = "cdp-test") {
+            return std::env::var("BANANA_ACCOUNT_SITE")
                 .ok()
-                .and_then(|v| Self::local(&v))
-        {
-            return Some(local);
+                .and_then(|v| Self::local(&v));
         }
-        Self::public(option_env!("BANANA_ACCOUNT_SITE")?)
+        Self::public(option_env!("BANANA_ACCOUNT_SITE").unwrap_or(SITE))
     }
 
     fn public(text: &str) -> Option<Self> {
@@ -423,7 +425,9 @@ pub fn song_of(song: &ListenSong) -> Option<Song> {
     let (source, reference) = match &song.identity {
         TrackIdentity::Local(_) => (Source::Pc, None),
         TrackIdentity::Catalog(id) => (Source::Apple, Some(id.as_str().to_owned())),
-        TrackIdentity::LibraryUpload(_) => (Source::Apple, None),
+        // A song uploaded to the listener's own Apple Music library has whatever title Apple shows, which for an
+        // untagged file is its name. It is never sent.
+        TrackIdentity::LibraryUpload(_) => return None,
         TrackIdentity::SoundCloud(link) => (Source::Soundcloud, Some(link.as_str().to_owned())),
         TrackIdentity::Addon(track) if track.source() == "spotify" => (
             Source::Spotify,
@@ -617,7 +621,8 @@ impl Account {
             PageRequest::Sync(on) if self.signed_in() => {
                 self.saved.sync = on;
                 if !on {
-                    // Nothing that waits may go later.
+                    // Plays that wait go: they were heard for a site that may not hear of them now. Like changes made
+                    // before stay and go when Sync is on again; none are made while it is off.
                     self.saved.outbox.clear_plays();
                     self.following = None;
                 }
