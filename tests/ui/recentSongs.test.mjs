@@ -297,3 +297,16 @@ test('a Spotify song kept from an earlier day does not choose Home\'s More from 
  assert.equal(homeArtists()[0]?.name, 'Earlier', 'played again in this run: its artist is followed');
  resetAddons();
 });
+
+test('two services that stop in one message both leave recently played', () => {
+ start();
+ const sc = {id: 'soundcloud-web', name: 'SoundCloud', version: '0.4.2', kind: 'provider', source: 'soundcloud', official: true, capabilities: ['search', 'browse', 'play'], state: 'on', account: {state: 'signedIn', display: 'b'}};
+ const other = {...spotify(), id: 'other-addon', source: 'othersource', name: 'Other'};
+ addons([spotify(), other, sc]);
+ const sp = spotifySong(30);
+ const ot = songFromMeta({identity: {addon: {source: 'othersource', id: 'o:1'}}, title: 'Other 1', artist: 'O', durationMs: 1000});
+ played(sp); played(ot); played(localId(1));
+ addons([spotify({state: 'signedOut'}), {...other, account: {state: 'signedOut'}}, sc]);
+ assert.deepEqual(store.recent, [localId(1)]);
+ resetAddons();
+});

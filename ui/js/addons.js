@@ -268,7 +268,8 @@ export function onAddons(payload) {
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
- let recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // Every stopped source, not only the first: `some` would stop at the first that had songs.
+ let recentGone = playedWas.filter(stopped).map(forgetRecentOf).some(Boolean);
  // Spotify songs saved by an earlier run (logic/recentSongs.js) also go when Spotify is found stopped at the start, or stops
  // before anything played in this run: Spotify refused the sign-in, or the add-on is off or gone.
  if (RECENT_SONGS.on && stopped('spotify') && (!listedWas || !spotifyStoppedWas) && forgetRecentOf('spotify')) recentGone = true;
