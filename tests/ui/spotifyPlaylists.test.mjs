@@ -178,6 +178,28 @@ test('a playlist page comes with its first songs; more are read only after Show 
  setRoute({name: 'home'});
 });
 
+test('once the last page is in, a playlist counts the songs that came, not the episodes and songs that can\'t play here', () => {
+ start();
+ list(nextRequest, [playlist(3, {trackCount: 120})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(3);
+ setRoute({name: 'spotifyPlaylist', id: id22(3)});
+ viewSpotifyPlaylist(id22(3));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(3), trackCount: 120}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ let html = viewSpotifyPlaylist(id22(3));
+ assert.match(html, /120 songs/, 'Spotify\'s count until the list is in');
+ requestProviderArtistTracks('spotify', ref);
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), next: 'p2', failed: false}});
+ viewSpotifyPlaylist(id22(3));
+ // The last page: 40 songs, where Spotify counted 70 more items.
+ onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 40}, (_, i) => track(i + 51)), failed: false}});
+ html = viewSpotifyPlaylist(id22(3));
+ assert.match(html, /<span class="chip">90 songs<\/span>/);
+ assert.doesNotMatch(html, /Showing \d+ of/);
+ assert.doesNotMatch(html, /data-act="spotifyPlaylistSongs"/, 'no Show more that brings nothing');
+ setRoute({name: 'home'});
+});
+
 test('a followed playlist names its owner, and one without a picture shows four of its songs\' covers', () => {
  start();
  list(nextRequest, [playlist(2)]);
