@@ -247,9 +247,12 @@ pub struct Ready {
 impl Ready {
     /// Starts the installer while the checked file is still held, then lets go of it. The installer closes Banana.
     pub fn start(self) -> Result<(), Failed> {
+        // Every process start holds this, so the installer can't inherit the helper's pipe ends.
+        let spawn_guard = banana_win32::spawn_guard();
         let started = std::process::Command::new(&self.path)
             .args(SETUP_ARGS)
             .spawn();
+        drop(spawn_guard);
         drop(self.held);
         match started {
             Ok(_) => Ok(()),

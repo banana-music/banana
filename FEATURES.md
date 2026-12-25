@@ -27,6 +27,7 @@
 - See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
 - Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu.
+- Hear the same songs at the same time as other people in a Mash: up to 8 people over the internet, or two on one network. With a code, it works without a Banana account.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
