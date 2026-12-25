@@ -125,6 +125,9 @@ pub enum OpName {
     AppleArtMiss,
     ProviderSearch,
     ProviderSearchCatalog,
+    /// One song of an add-on by its reference, when the listener presses a song kept from an earlier run. Answered by
+    /// `providerLookup`.
+    ProviderLookup,
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
@@ -412,10 +415,18 @@ pub enum Inbound {
         source: String,
         query: String,
     },
-    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`.
+    /// One song of an add-on by its reference (`target`, such as a `spotify:track:` reference), for a song recently played
+    /// on an earlier day that the listener pressed. Answered by `providerLookup`.
+    ProviderLookup {
+        source: String,
+        target: String,
+    },
+    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`. `shelf` marks one that
+    /// Home asked for by itself, for a shelf, never one the listener opened or a Try again.
     ProviderArtist {
         source: String,
         target: String,
+        shelf: bool,
     },
     /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`. With
     /// `cover_only` the answer leaves out the tracks, and only the page's own picture follows.
@@ -609,10 +620,20 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
-            Self::ProviderArtist { source, target } => f
+            Self::ProviderLookup { source, target } => f
+                .debug_struct("ProviderLookup")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .finish(),
+            Self::ProviderArtist {
+                source,
+                target,
+                shelf,
+            } => f
                 .debug_struct("ProviderArtist")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("shelf", shelf)
                 .finish(),
             Self::ProviderCollection {
                 source,
@@ -988,6 +1009,13 @@ pub enum Outbound {
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
     },
+    /// The answer to `providerLookup`: the song the add-on gave, which may play from now on, or why there is none.
+    ProviderLookup {
+        source: String,
+        query_id: u32,
+        track: Option<banana_core::track::TrackMeta>,
+        problem: Option<BrowseProblem>,
+    },
     /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
     /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
     ProviderSearchArt {
@@ -1039,7 +1067,8 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`, `problem` as in
+    /// `providerArtist`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
@@ -1051,6 +1080,8 @@ pub enum Outbound {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
@@ -2355,6 +2386,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtMiss
                 | ProviderSearch
                 | ProviderSearchCatalog
+                | ProviderLookup
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
@@ -2599,6 +2631,16 @@ struct ProviderBrowsePayload {
     source: String,
     #[serde(rename = "ref")]
     target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderArtistPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default)]
+    shelf: bool,
 }
 
 #[derive(Deserialize)]
@@ -2894,13 +2936,31 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderSearchCatalog { source, query }
             }
         }
-        ProviderArtist => {
+        ProviderLookup => {
             let ProviderBrowsePayload { source, target } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
+            Inbound::ProviderLookup {
+                source,
+                target: target.trim().to_owned(),
+            }
+        }
+        ProviderArtist => {
+            let ProviderArtistPayload {
+                source,
+                target,
+                shelf,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
             let target = target.trim().to_owned();
-            Inbound::ProviderArtist { source, target }
+            Inbound::ProviderArtist {
+                source,
+                target,
+                shelf,
+            }
         }
         ProviderCollection => {
             let ProviderCollectionPayload {

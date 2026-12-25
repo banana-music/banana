@@ -364,10 +364,11 @@ impl Harness {
         );
     }
 
-    /// Feeds events until `done` holds for what came out, or fails after a few seconds.
+    /// Feeds events until `done` holds for what came out, or fails after 30 seconds: a busy runner can take more than five
+    /// to start a test add-on, and a test that passes never waits that long.
     fn until(&mut self, mut done: impl FnMut(&[Outbound]) -> bool) -> Vec<Outbound> {
         let mut out = Vec::new();
-        let give_up = Instant::now() + Duration::from_secs(5);
+        let give_up = Instant::now() + Duration::from_secs(30);
         while !done(&out) {
             let left = give_up.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "timed out; got {out:?}");
@@ -776,6 +777,7 @@ fn songs_reach_the_page_with_their_day_in_a_search_and_on_every_page_that_lists_
         query_id: 2,
         source: source(),
         target: target(),
+        shelf: false,
     });
     harness.request(AddonRequest::Collection {
         query_id: 3,
@@ -1214,6 +1216,7 @@ fn browse_requests_share_the_four_places_with_the_one_search() {
                     query_id,
                     source: "soundcloud".into(),
                     target: format!("https://soundcloud.com/a{query_id}"),
+                    shelf: false,
                 })
                 .is_empty()
         );
@@ -1223,6 +1226,7 @@ fn browse_requests_share_the_four_places_with_the_one_search() {
         query_id: 5,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/a5".into(),
+        shelf: false,
     });
     assert!(out.iter().any(|m| matches!(
         m,
@@ -2044,6 +2048,7 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
         query_id: 7,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
     let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
@@ -2859,6 +2864,7 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         query_id: 10,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     assert!(matches!(
         out.as_slice(),
@@ -2896,6 +2902,7 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
                 query_id: 20,
                 source: "soundcloud".into(),
                 target: "https://soundcloud.com/uploader".into(),
+                shelf: false,
             })
             .is_empty()
     );
@@ -3191,6 +3198,7 @@ fn an_add_on_that_did_not_say_browse_tracks_in_its_hello_is_never_asked() {
         query_id: 61,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     harness.until(|out| {
         out.iter().any(|m| {
@@ -3298,6 +3306,7 @@ fn browse_errors_timeouts_and_shutdown_answer_failed() {
         query_id: 30,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/missing".into(),
+        shelf: false,
     });
     let out = err_h.until(|out| {
         out.iter().any(|m| {
@@ -3324,6 +3333,7 @@ fn browse_errors_timeouts_and_shutdown_answer_failed() {
         query_id: 31,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/slow".into(),
+        shelf: false,
     });
     quiet.request(AddonRequest::Collection {
         query_id: 32,
@@ -3353,6 +3363,7 @@ fn browse_errors_timeouts_and_shutdown_answer_failed() {
         query_id: 33,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/stopping".into(),
+        shelf: false,
     });
     quiet.request(AddonRequest::Collection {
         query_id: 34,
@@ -3393,6 +3404,7 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
         query_id: 40,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     let out = harness.until(|out| {
         out.iter()

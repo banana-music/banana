@@ -7,12 +7,13 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
-import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
+import {onSpotifyCover, onSpotifyCoverArt, wantSpotifyCovers} from './spotifyCovers.js';
 import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
-import {onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {H, Lib, store} from './state.js';
+import {H, Lib, forgetRecentSongs, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -166,6 +167,8 @@ export function resetAddons() {
  listed = false;
  removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
+ SPOTIFY_BROWSE.following = false;
+ SPOTIFY_BROWSE.home = [];
  ADDONS.canCheck = false;
  ADDONS.checking = false;
  pendingUninstall = null;
@@ -263,11 +266,15 @@ export function onAddons(payload) {
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), noneWas = !addonsPending() && !addonSetUp(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
- const spotifyStoppedWas = stopped('spotify');
+ const spotifyStoppedWas = stopped('spotify'), listedWas = listed;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
- const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // Every stopped source, not only the first: `some` would stop at the first that had songs.
+ let recentGone = playedWas.filter(stopped).map(forgetRecentOf).some(Boolean);
+ // Spotify songs saved by an earlier run (logic/recentSongs.js) also go when Spotify is found stopped at the start, or stops
+ // before anything played in this run: Spotify refused the sign-in, or the add-on is off or gone.
+ if (RECENT_SONGS.on && stopped('spotify') && (!listedWas || !spotifyStoppedWas) && forgetRecentOf('spotify')) recentGone = true;
  // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
  // round for Home's Spotify shelves (views/spotifyHome.js).
  if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
@@ -439,13 +446,9 @@ function stopped(source) {
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available');
  return own.every(a => a.state === 'off' || (a.state === 'on' && a.account?.state === 'signedOut'));
 }
-/* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
-function forgetRecentOf(source) {
- const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
- const gone = kept.length !== store.recent.length;
- store.recent = kept;
- return gone;
-}
+/* Takes the songs of `source` out of recently played. They were never saved (state.js), unless recently played from every
+   source is switched on: then the saved list loses them too. True when there were any. */
+const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.source === source);
 
 /* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
 export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
@@ -1189,8 +1192,18 @@ function pageSong(source, track) {
 const MAX_SPOTIFY_PAGES = 12;
 /* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
    `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
-   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in. */
-export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0};
+   page asked and whether or not Home was open. `waitSince` is when it asked to wait, or 0 when it refused the sign-in.
+   `following`: this Banana follows a Listen together session, whose songs it looks up with the same Spotify limit.
+   `home`: the artists Home's shelves are made of, three at most, whose pages stay while there is room. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null, waitSince: 0, following: false, home: []};
+/* From the Listen together panel (assets/listen/panel.js). While a session is followed, Home's artist shelves and the covers of
+   playlists ask Spotify for nothing more. What is loaded stays, and the rest is asked for once the session is over. */
+export function followSession(on) {
+ if (SPOTIFY_BROWSE.following === (on === true)) return;
+ SPOTIFY_BROWSE.following = on === true;
+ if (route.name === 'home') renderView({keepFocus: true});
+ if (!SPOTIFY_BROWSE.following) wantSpotifyCovers();
+}
 /* Whether Home is open with its Spotify shelves, which are made of artist pages. */
 const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
 /* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
@@ -1199,8 +1212,12 @@ export function spotifyBrowseRound() {
  return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
 }
 export function dropPages(source, keep = 0) {
- const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
- held.sort((a, b) => a.e.at - b.e.at);
+ // The playlist a Play is still reading stays, or the Play would end with the songs that came so far.
+ const playing = keep ? RUN.run?.ref : null;
+ const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source && !(playing && e.ref === playing)).map(([key, e]) => ({map, key, e})));
+ // Home's own artist pages go last: they are often the oldest, and its shelves would load again after a few other pages.
+ const home = new Set(SPOTIFY_BROWSE.home);
+ held.sort((a, b) => home.has(a.e.ref) - home.has(b.e.ref) || a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
 /* The pages of the Spotify account's playlists belong to that account and to the listener's choice to show its library: when
@@ -1232,14 +1249,16 @@ export function providerCollectionState(source, ref) {
  return providerCollections.get(browseKey(source, ref)) || null;
 }
 
-export function requestProviderArtist(source, rawRef, force = false) {
+/* `shelf`: Home asks for the page by itself, for a shelf. Such a page waits out a service's slow-down in the host; one the
+   listener opens, or a Try again, goes to the add-on. */
+export function requestProviderArtist(source, rawRef, force = false, shelf = false) {
  const ref = String(rawRef || '').trim();
  if (!canProviderBrowse(source) || !ref || new TextEncoder().encode(ref).length > MAX_REF_BYTES) return null;
  const key = browseKey(source, ref);
  const existing = providerArtists.get(key);
  if (!force && existing && (existing.state === 'loading' || existing.state === 'done')) return existing;
  clearProviderEntry(existing);
- const request = send('providerArtist', {source, ref});
+ const request = send('providerArtist', shelf ? {source, ref, shelf: true} : {source, ref});
  const entry = {
   source,
   ref,
@@ -1338,25 +1357,31 @@ export function readOnEmptyFeed(source, ref) {
  feed.timer.unref?.();
 }
 
-export function requestProviderArtistTracks(source, rawRef) {
+/* `fromTop` reads the list from its first page again, while the pages that came stay. */
+export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  const ref = String(rawRef || '').trim();
  const entry = feedOwner(source, ref);
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
+ // A read from the top whose first page failed starts at the top again.
+ if (feed.skip > 0 && !feed.next) fromTop = true;
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
- if (feed.pages.length && !feedHasMore(feed)) return feed;
- const cursor = feed.pages.length ? feed.next : null;
+ if (!fromTop && feed.pages.length && !feedHasMore(feed)) return feed;
+ const cursor = feed.pages.length && !fromTop ? feed.next : null;
  clearTimeout(feed.timer);
  feed.timer = 0;
  const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
  feed.request = request;
+ feed.asked = !!cursor;
+ feed.problem = null;
  feed.state = request === null ? 'failed' : 'loading';
  if (request !== null) {
   feed.timer = setTimeout(() => {
    if (entry.feed !== feed || feed.request !== request) return;
    feed.request = null;
    feed.state = 'failed';
+   feed.problem = 'timedOut';
    if (showingFeed(ref)) renderView({keepFocus: true});
    runBus.wake();
   }, SEARCH_TIMEOUT_MS);
@@ -1375,9 +1400,27 @@ export function onProviderArtistTracks(payload) {
  feed.timer = 0;
  feed.request = null;
  const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
- if (payload.failed === true || !Array.isArray(payload.tracks)) {
+ const failed = payload.failed === true || !Array.isArray(payload.tracks);
+ const problem = failed && PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
+ if (failed && problem === 'notFound' && feed.asked && !feed.restarted && entry.source === 'spotify') {
+  // The add-on no longer knows that place in the list (it restarted, or many lists were read since). The list is read from
+  // the top again, once, passing over the pages that are here already.
+  Object.assign(feed, {state: 'idle', restarted: true, skip: feed.pages.length, next: null});
+  requestProviderArtistTracks(entry.source, entry.ref, true);
+ } else if (failed) {
   feed.state = 'failed';
+  feed.problem = problem;
+  // Retry waits for a click, so a place lost after it may start the list again once more.
+  feed.restarted = false;
+ } else if (feed.skip > 0) {
+  feed.skip -= 1;
+  feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;
+  feed.state = 'idle';
+  // The list got shorter since: what came is all there is.
+  if (!feed.next || !requestProviderArtistTracks(entry.source, entry.ref)) Object.assign(feed, {state: 'ready', skip: 0});
  } else {
+  // A later page that came back shows places work again, so one lost after this may start the list again once more.
+  if (feed.asked) feed.restarted = false;
   feed.pages.push({answered: payload.query_id, tracks, dates: datesOf(payload), art: []});
   // A page may hold no tracks and still have more after it (SoundCloud's own pages are often empty), so only a missing cursor ends the list. The next page waits for a click.
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;

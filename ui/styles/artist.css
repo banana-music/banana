@@ -96,9 +96,17 @@
 .toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
 .toast[hidden]{display:none}
 
-/* A newer version: a quiet card above the player bar, on the side the toast does not use. */
-.updnote{position:fixed;right:20px;bottom:calc(var(--bar) + 20px);z-index:55;width:340px;max-width:calc(100vw - 40px);padding:16px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);animation:pop var(--t) var(--ease)}
+/* A newer version: a quiet card above the player bar, on the side the toast does not use, and under every menu. */
+.updnote{position:fixed;right:20px;bottom:calc(var(--bar) + 20px);z-index:44;anchor-name:--note;width:340px;max-width:calc(100vw - 40px);padding:16px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);animation:pop var(--t) var(--ease)}
 .updnote[hidden]{display:none}
+#updateNotice{anchor-name:--note,--update}
+/* The lists beside it can scroll their last rows clear of it. */
+body:has(>.updnote:not([hidden])) .np :is(.uplist,.frscroll){padding-bottom:248px}
+/* No room beside each other: the toast stands on the card, or keeps its own place without one. It never
+   leaves the window at the top. */
+@media (max-width:1280px){
+ .toast{bottom:min(anchor(--note top,calc(var(--bar) + 8px)) + 12px,var(--ui-view-h,100vh) - 84px)}
+}
 .updtitle{margin:0;font-size:15px;font-weight:600}
 .updtext{margin:4px 0 0;font-size:14px;color:var(--text2)}
 .updacts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}

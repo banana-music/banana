@@ -114,6 +114,7 @@ pub(super) fn write_message(
         | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
+        | Outbound::ProviderLookup { .. }
         | Outbound::ProviderSearchArt { .. }
         | Outbound::ProviderBrowseArt { .. }
         | Outbound::ProviderArtist { .. }

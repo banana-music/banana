@@ -50,7 +50,10 @@ pub enum GalleryAsk {
     Install(String),
     Remove(String),
 }
-pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use apple::{
+    APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
+    AppleRequest,
+};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -157,6 +160,9 @@ pub struct Router {
     artist_looks: artist_look::ArtistLooks,
     /// Crossfade for the songs that Apple Music and SoundCloud play.
     stream_fade: StreamFade,
+    /// Where a player other than the local engine (an add-on, SoundCloud or Apple Music) was last heard: the place its
+    /// last report gave, and when that report came, or when the song started, stopped or went on.
+    heard: Option<banana_playback::Playhead>,
     held: Held,
     lyrics_request: Option<LyricsRequest>,
     /// The newest `lyricsSearch` the shell has not taken: its message id and text.
@@ -286,6 +292,7 @@ impl Router {
             addons: addons::Addons::default(),
             artist_looks: artist_look::ArtistLooks::default(),
             stream_fade: StreamFade::default(),
+            heard: None,
             held: Held::default(),
             lyrics_request: None,
             lyrics_search: None,
@@ -551,8 +558,12 @@ impl Router {
         self.session.snapshot_of_current()
     }
 
-    /// Where the local engine's song is as last heard, in Local mode. Other players give none.
+    /// Where the current song is as last heard: the local engine's playhead in Local mode, or the last report of the player
+    /// that has the song (an add-on, SoundCloud or Apple Music), dated when Banana got it.
     pub fn playhead(&self) -> Option<banana_playback::Playhead> {
+        if self.other_player() {
+            return self.heard;
+        }
         match self.mode {
             HostMode::Local => self.local_engine.as_deref()?.playhead(),
             _ => None,
@@ -1137,11 +1148,24 @@ impl Router {
                 });
                 return Vec::new();
             }
-            Inbound::ProviderArtist { source, target } if self.addons.enabled => {
+            Inbound::ProviderLookup { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Lookup {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
+            Inbound::ProviderArtist {
+                source,
+                target,
+                shelf,
+            } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Artist {
                     query_id: id,
                     source,
                     target,
+                    shelf,
                 });
                 return Vec::new();
             }
@@ -1172,6 +1196,7 @@ impl Router {
                     next: None,
                     partial: false,
                     failed: true,
+                    problem: Some(BrowseProblem::Off),
                 }];
             }
             Inbound::ProviderCollection {
@@ -1404,6 +1429,7 @@ impl Router {
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
             | Inbound::ProviderSearchCatalog { .. }
+            | Inbound::ProviderLookup { .. }
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
@@ -1956,6 +1982,15 @@ impl Router {
             self.clear_resume = true;
         }
         let position_report = matches!(input, Input::Player(PlayerReport::Position { .. }));
+        // A word from the player about where its song is, or a seek: either dates the song's place again.
+        let placed = matches!(
+            input,
+            Input::Player(
+                PlayerReport::Position { .. }
+                    | PlayerReport::Paused { .. }
+                    | PlayerReport::PausedElsewhere { .. }
+            ) | Input::Command(Command::SeekCommit { .. })
+        );
         for effect in self.session.handle(input) {
             match &effect {
                 Effect::Player(PlayerCommand::SetVolume { percent, muted })
@@ -1994,20 +2029,66 @@ impl Router {
                 }
             });
         }
+        self.note_heard(placed);
         // Whatever the user started first wins: the saved queue is dropped and never put on top of it.
         if self.pending_resume.is_some() && self.session.has_queue() {
             self.pending_resume = None;
         }
     }
 
+    /// True while an add-on, SoundCloud or Apple Music has the current song, not the local engine.
+    fn other_player(&self) -> bool {
+        self.soundcloud.active.is_some()
+            || self.apple.active.is_some()
+            || self.addons.active.is_some()
+    }
+
+    /// Dates what the other player last said. Such a player gives no playhead of its own, and listen together needs to know
+    /// where its song is: a host sends it to the guest, and a guest compares it with the host's. A song that is asked to
+    /// play but hasn't started, or whose sound stands still, has no place yet: a guest waits for it instead of taking it
+    /// for paused, and a host sends nothing until it is heard.
+    fn note_heard(&mut self, placed: bool) {
+        if !self.other_player() {
+            self.heard = None;
+            return;
+        }
+        if let QueueSnapshot::Open {
+            play_pending, held, ..
+        } = self.session.snapshot_of_current()
+            && (play_pending || held)
+        {
+            self.heard = None;
+            return;
+        }
+        let Some((entry, playing, position_ms)) = self
+            .session
+            .heard()
+            .map(|(entry, playing, position_ms)| (entry.id, playing, position_ms))
+        else {
+            self.heard = None;
+            return;
+        };
+        // Nothing new about this song: it neither started, stopped, went on nor moved (a Previous starts it again at 0).
+        if !placed
+            && self.heard.is_some_and(|heard| {
+                heard.entry == entry && heard.playing == playing && heard.position_ms == position_ms
+            })
+        {
+            return;
+        }
+        self.heard = Some(banana_playback::Playhead {
+            entry,
+            position_ms,
+            at: std::time::Instant::now(),
+            playing,
+        });
+    }
+
     /// How long ago the local engine's song was heard at `position_ms`, from its playhead. Its reports wait for the next
     /// turn of the core loop, up to a quarter second, and the page would otherwise take each one as now. 0 when the
     /// playhead does not describe this report: another player has the song, it is paused, or the two are far apart.
     fn report_age_ms(&self, entry: banana_core::ids::EntryId, position_ms: u32) -> u32 {
-        if self.soundcloud.active.is_some()
-            || self.apple.active.is_some()
-            || self.addons.active.is_some()
-        {
+        if self.other_player() {
             return 0;
         }
         let Some(head) = self

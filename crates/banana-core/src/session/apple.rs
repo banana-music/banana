@@ -428,6 +428,7 @@ impl Session {
                 // Apple song by now: take_apple dropped it.
                 Command::ResolveKeepQueue { .. }
                 | Command::ClearQueue
+                | Command::HoldQueue { .. }
                 | Command::Move { .. }
                 | Command::MoveTo { .. }
                 | Command::Remove { .. }

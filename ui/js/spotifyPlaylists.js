@@ -194,6 +194,9 @@ function publish() {
   on: !!SPP.key,
   state: SPP.state === 'failed' ? 'failed' : SPP.state === 'idle' || SPP.state === 'loading' || SPP.busy ? 'loading' : 'done',
   problem: SPP.state === 'failed' ? SPP.problem : null,
+  // Read to the end of what Banana reads, yet not all there: past the last page Banana reads, or names the add-on couldn't
+  // match. A failure says so itself.
+  missing: !SPP.key || SPP.state === 'failed' ? null : SPP.next && SPP.pages.length >= MAX_PAGES ? 'capped' : SPP.partial ? 'partial' : null,
   rows: SPP.key ? sidebarRows() : []
  });
  renderPlaylists();

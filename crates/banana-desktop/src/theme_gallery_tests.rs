@@ -162,6 +162,94 @@ fn a_theme_of_the_listeners_own_is_never_touched() {
 }
 
 #[test]
+fn an_update_that_stopped_halfway_can_be_done_again() {
+    let temp = Temp::new();
+    let mut gallery = gallery_with(&temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    gallery.fetched(fetch(&github(&index(&[theme("sea", "1.1.0")]))));
+    // A folder where the new file is written first stops the update after its mark.
+    let in_the_way = temp.0.join("themes").join("sea").join(".theme.json.part");
+    fs::create_dir(&in_the_way).unwrap();
+    for _ in 0..2 {
+        assert_eq!(gallery.install("sea"), Err(GalleryProblem::NotWritten));
+        assert_eq!(states(&gallery), one(GalleryState::Update));
+        assert_eq!(crate::themes::read(&temp.0).themes[0].version, "1.0.0");
+    }
+    fs::remove_dir(&in_the_way).unwrap();
+    gallery.install("sea").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+    assert_eq!(crate::themes::read(&temp.0).themes[0].version, "1.1.0");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_theme_that_would_not_go_can_be_removed_later() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let temp = Temp::new();
+    let mut gallery = gallery_with(&temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    let held = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(temp.theme("sea"))
+        .unwrap();
+    assert_eq!(gallery.remove("sea"), Err(GalleryProblem::NotWritten));
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+    drop(held);
+    gallery.remove("sea").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Available));
+}
+
+#[test]
+fn what_a_stopped_removal_left_is_not_a_theme_of_the_listeners() {
+    let temp = Temp::new();
+    let mut gallery = gallery_with(&temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    let folder = temp.0.join("themes").join("sea");
+    fs::remove_file(temp.theme("sea")).unwrap();
+    fs::write(folder.join(".theme.json.part"), b"{").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Available));
+    gallery.install("sea").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+
+    // With a file of the listener's in it, the folder is theirs.
+    fs::remove_file(temp.theme("sea")).unwrap();
+    fs::write(folder.join("notes.txt"), b"mine").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Own));
+    gallery.install("sea").unwrap();
+    assert!(!temp.theme("sea").exists());
+}
+
+#[test]
+fn an_installed_theme_that_banana_refuses_can_be_updated_and_removed() {
+    let temp = Temp::new();
+    let mut refused = theme("sea", "1.0.0");
+    refused["colors"] = json!({"--not-yet": "#000000"});
+    let refused = refused.to_string();
+    let folder = temp.0.join("themes").join("sea");
+    let write = || {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(temp.theme("sea"), &refused).unwrap();
+        let mark = json!({ "sha256": sha(refused.as_bytes()) }).to_string();
+        fs::write(folder.join(MARK_FILE), mark).unwrap();
+    };
+    write();
+    // The gallery has the same version, in a form that this Banana takes.
+    let mut gallery = gallery_with(&temp, &[theme("sea", "1.0.0")]);
+    assert_eq!(states(&gallery), one(GalleryState::Update));
+    gallery.install("sea").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+    assert_eq!(crate::themes::read(&temp.0).themes.len(), 1);
+
+    write();
+    let mut offline = Gallery::new(&temp.0);
+    assert_eq!(states(&offline), one(GalleryState::Installed));
+    offline.remove("sea").unwrap();
+    assert!(!folder.exists());
+}
+
+#[test]
 fn bad_entries_are_shown_but_not_installed_and_bad_ids_are_not_shown() {
     let temp = Temp::new();
     let mut unreadable = theme("dim", "1.0.0");
