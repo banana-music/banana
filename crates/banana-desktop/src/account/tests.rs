@@ -659,6 +659,10 @@ fn friends_frames_carry_only_a_checked_handle_or_request_id() {
         Some(PageRequest::FriendRemove("test-ab12".into()))
     );
     assert_eq!(
+        page_request(&frame(r#"{"do":"friendBlock","handle":"test-ab12"}"#)),
+        Some(PageRequest::FriendBlock("test-ab12".into()))
+    );
+    assert_eq!(
         page_request(&frame(r#"{"do":"friendHide","id":"fr_1"}"#)),
         Some(PageRequest::FriendHide("fr_1".into()))
     );
@@ -674,6 +678,9 @@ fn friends_frames_carry_only_a_checked_handle_or_request_id() {
         r#"{"do":"friends"}"#,
         r#"{"do":"friendRemove","handle":"../me"}"#,
         r#"{"do":"friendRemove","handle":"Ana"}"#,
+        r#"{"do":"friendBlock"}"#,
+        r#"{"do":"friendBlock","handle":"link/abc"}"#,
+        r#"{"do":"friendBlock","handle":"ana","on":true}"#,
         r#"{"do":"friendHide","id":"a/b"}"#,
         r#"{"do":"open","handle":"https://x.example"}"#,
         r#"{"do":"open","id":"x"}"#,
@@ -1051,6 +1058,113 @@ fn a_friend_request_goes_once_and_the_answer_is_told_without_saying_who_exists()
         r#"{"ok":true}"#,
     );
     assert!(account.friends.list.is_empty());
+}
+
+#[test]
+fn a_blocked_friend_leaves_the_list_and_a_no_signs_nobody_out() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account.friends.take_all(&serde_json::json!({"friends": [
+        {"handle": "ana", "name": "Ana"}, {"handle": "bo", "name": "Bo"}]}));
+
+    // A site that doesn't let the app block yet answers 401. The friend stays, and so does the sign-in.
+    const BOTH: &str =
+        r#"{"friends": [{"handle": "ana", "name": "Ana"}, {"handle": "bo", "name": "Bo"}]}"#;
+    // The friends are read first, then the block goes.
+    account.page(PageRequest::FriendBlock("ana".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendsAll));
+    answer(&mut account, &mut router, Kind::FriendsAll, 200, BOTH);
+    account.step(&mut router, now);
+    let (kind, method, path, body) = call_of(&jobs).expect("a call");
+    assert_eq!(
+        (kind, method, path.as_str(), body),
+        (Kind::FriendBlock, "PUT", "/api/v1/me/blocks/ana", None)
+    );
+    answer(&mut account, &mut router, Kind::FriendBlock, 401, "{}");
+    assert!(account.signed_in());
+    assert_eq!(account.friends.all.len(), 2);
+    assert_eq!(
+        account.friends.note.as_ref().map(|n| n.1),
+        Some(Note::Failed)
+    );
+    // The state call says whether the key still counts.
+    account.step(&mut router, Instant::now());
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::State));
+    answer(&mut account, &mut router, Kind::State, 200, "{}");
+
+    account.page(PageRequest::FriendBlock("ana".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendsAll));
+    answer(&mut account, &mut router, Kind::FriendsAll, 200, BOTH);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendBlock));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendBlock,
+        200,
+        r#"{"ok":true}"#,
+    );
+    let left: Vec<&str> = account
+        .friends
+        .all
+        .iter()
+        .map(|f| f.handle.as_str())
+        .collect();
+    assert_eq!(left, ["bo"]);
+    assert_eq!(account.friends.count, Some(1));
+    assert_eq!(
+        account.friends.note.as_ref().map(|n| (n.1, n.2.as_deref())),
+        Some((Note::Blocked, Some("Ana")))
+    );
+
+    // Nothing goes with Sync off.
+    account.saved.sync = false;
+    account.page(PageRequest::FriendBlock("bo".into()), &mut router);
+    assert!(account.friends.ops.is_empty());
+}
+
+#[test]
+fn a_friend_renamed_since_the_last_read_is_not_called_blocked() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account
+        .friends
+        .take_all(&serde_json::json!({"friends": [{"handle": "ana", "name": "Ana"}]}));
+    let note = |account: &Account| account.friends.note.clone().map(|n| (n.1, n.2));
+
+    account.page(PageRequest::FriendBlock("ana".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendsAll));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendsAll,
+        200,
+        r#"{"friends": [{"handle": "ana-b", "name": "Ana"}]}"#,
+    );
+    assert_eq!(note(&account), Some((Note::NotBlocked, Some("Ana".into()))));
+    assert!(account.friends.ops.is_empty());
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none(), "no block is sent");
+    assert_eq!(
+        account.friends.all[0].handle, "ana-b",
+        "the page has the new name"
+    );
+
+    // When the friends can't be read, nothing is sent either.
+    account.page(PageRequest::FriendBlock("ana-b".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendsAll));
+    answer(&mut account, &mut router, Kind::FriendsAll, 0, "");
+    assert_eq!(note(&account), Some((Note::Failed, None)));
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none());
 }
 
 #[test]

@@ -128,6 +128,11 @@ impl<P: HelperPort> Worker<P> {
     /// Keeps the picture of every song of an answer before the answer is cut down to tracks.
     pub(super) fn register_songs(&mut self, songs: &[AppleSong]) {
         for song in songs {
+            if let (TrackIdentity::Catalog(id), Some(code)) = (&song.track.identity, &song.isrc)
+                && banana_host::is_isrc(code)
+            {
+                self.new_isrcs.push((id.clone(), code.clone()));
+            }
             self.register_track_art(&song.track, song.artwork.as_ref());
             for artist in &song.artists {
                 self.remember_artist_picture(&artist.id, artist.artwork.as_ref());

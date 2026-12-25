@@ -442,6 +442,27 @@ impl Catalog {
         self.submit(path, params, apple_json::parse_songs)
     }
 
+    /// The songs of one recording in this storefront, by its ISRC (`GET /v1/catalog/<storefront>/songs?filter[isrc]=<code>`):
+    /// often the same recording on an album, a single and a compilation. `code` must be twelve upper-case letters and
+    /// digits.
+    pub fn songs_by_isrc(
+        &self,
+        storefront: &StorefrontId,
+        code: &str,
+    ) -> Result<Pending<SongList>, CatalogError> {
+        if code.len() != 12
+            || !code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return Err(CatalogError::InvalidRequest);
+        }
+        let path = catalog_path(storefront, "songs")?;
+        let params =
+            BTreeMap::from([("filter[isrc]".to_owned(), ParamValue::Text(code.to_owned()))]);
+        self.submit(path, params, apple_json::parse_songs)
+    }
+
     /// Like [`Catalog::songs`], asking Apple to include each song's artists, so the answer names them (`artist` of every
     /// song). Used to learn the artist of search results.
     pub fn songs_with_artists(

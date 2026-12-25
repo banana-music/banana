@@ -306,6 +306,8 @@ pub(crate) struct Worker<P: HelperPort> {
     waiting: Vec<Waiting>,
     /// Artist pages waiting for a catalog slot to read their optional views; cleared with the account.
     queued_artist_extras: VecDeque<QueuedArtistExtras>,
+    /// The ISRCs of catalog songs read since the last poll, for the router (Listen together).
+    new_isrcs: Vec<(CatalogId, String)>,
     /// The one Similar artists mix being built, cleared with the account.
     mix: Option<MixJob>,
     /// The one station that is asked for its next songs, cleared with the account.
@@ -451,6 +453,7 @@ impl<P: HelperPort> Worker<P> {
             storefront: None,
             waiting: Vec::new(),
             queued_artist_extras: VecDeque::new(),
+            new_isrcs: Vec::new(),
             mix: None,
             station: None,
             writes: VecDeque::new(),
@@ -633,6 +636,10 @@ impl<P: HelperPort> Worker<P> {
         self.drive_playing_artists();
         self.drive_lyrics(out);
         self.drive_artist_backlog();
+        if !self.new_isrcs.is_empty() {
+            let codes = std::mem::take(&mut self.new_isrcs);
+            out.push(WorkerOut::Event(AppleEvent::Isrcs(codes)));
+        }
     }
 
     /// Retries playback lookups that met a full catalog once room is free. They keep their engine retry budget and are
@@ -773,6 +780,9 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::PreviewPicture { address } => self.preview_picture(address, out),
             AppleRequest::ListenLookup { lookup, song } => {
                 self.with_storefront(AfterStorefront::ListenLookup(lookup, song), out);
+            }
+            AppleRequest::ListenFind { lookup, isrc, term } => {
+                self.with_storefront(AfterStorefront::ListenFind(lookup, isrc, term), out);
             }
         }
     }
