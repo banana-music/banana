@@ -291,7 +291,7 @@ function takeSongs(run, wantMore = true) {
  const tracks = freshSongs(run, false);
  return !tracks.length && wantMore && run.source && !run.loading ? freshSongs(run, true) : tracks;
 }
-const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, chosen: songStarts.chosen, ...rest});
+const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, empty: 0, chosen: songStarts.chosen, ...rest});
 function startRun(run, tracks) {
  const at = run.shuffle ? Math.floor(SC.random() * tracks.length) : 0;
  run.wantStart = false;
@@ -307,7 +307,7 @@ export function cancelRun() { clearTimeout(SC.run?.timer); SC.run = null; }
    behind it. False when the page does not hold that song any more. */
 export function playRun(source, src, {shuffle = false, from = null, whole = false} = {}) {
  cancelRun();
- const run = newRun(source, {src, shuffle, from, whole, asked: Date.now(), timer: 0, empty: 0, list: null, seen: false, starts: songStarts.n});
+ const run = newRun(source, {src, shuffle, from, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
  const tracks = takeSongs(run);
  if (from && !tracks.some(track => linkOf(track) === from)) return false;
  if (!tracks.length && !run.loading) return false;
