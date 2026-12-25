@@ -1232,7 +1232,10 @@ pub fn ask_apple(router: &mut Router, lookup: u32, song: &str) -> Option<Looked>
     if !cfg!(feature = "listen-apple") {
         return Some(Looked::NotHere);
     }
-    let Ok(song) = CatalogId::new(song) else {
+    // Only a catalogue number in the one form the wire takes, never a library id.
+    let Some(song) =
+        ServiceSong::new(Service::Apple, song).and_then(|song| CatalogId::new(&song.id).ok())
+    else {
         return Some(Looked::NotHere);
     };
     router.ask_apple_listen(lookup, song).map(apple_looked)

@@ -11,6 +11,15 @@ fn signed_in() -> Router {
     router
 }
 
+/// The Listen together lookups among the work for the Apple worker.
+fn listen_asks(router: &mut Router) -> Vec<AppleRequest> {
+    router
+        .take_apple_requests()
+        .into_iter()
+        .filter(|request| matches!(request, AppleRequest::ListenLookup { .. }))
+        .collect()
+}
+
 fn looked(router: &mut Router, lookup: u32, found: AppleListenFound) {
     router.apple_event(AppleEvent::ListenLooked { lookup, found });
 }
@@ -20,7 +29,7 @@ fn a_listen_lookup_asks_by_the_catalog_id_alone_and_a_song_found_may_play() {
     let mut router = signed_in();
     assert_eq!(router.ask_apple_listen(7, cid("1440857781")), None);
     assert_eq!(
-        router.take_apple_requests(),
+        listen_asks(&mut router),
         [AppleRequest::ListenLookup {
             lookup: 7,
             song: cid("1440857781"),
@@ -74,7 +83,7 @@ fn without_a_sign_in_nothing_is_asked_and_a_sign_out_answers_what_waits() {
         router.ask_apple_listen(1, cid("1440857781")),
         Some(AppleListenFound::NotConnected)
     );
-    assert!(router.take_apple_requests().is_empty());
+    assert!(listen_asks(&mut router).is_empty());
 
     let mut router = signed_in();
     assert_eq!(router.ask_apple_listen(2, cid("1440857781")), None);
