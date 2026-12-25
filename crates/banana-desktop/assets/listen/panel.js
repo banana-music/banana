@@ -184,7 +184,7 @@
             case "together": {
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
-                if (status.missing) parts.push(el("p", "lt-line lt-warn", host ? "They don't have this song" : "You don't have this song"));
+                if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
@@ -203,9 +203,21 @@
         return parts;
     }
 
+    // Why one side can't play the song. The host only hears that the guest can't; the guest reads why, so they can fix it.
+    function missingText(host) {
+        if (host) return "Your friend can't play this song";
+        const name = status.service === "spotify" ? "Spotify" : status.service === "soundcloud" ? "SoundCloud" : null;
+        if (name && status.why === "noService") return "Turn on " + name + " in Settings to listen along";
+        if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings to listen along";
+        if (name && status.why === "notHere") return "This song can't play here";
+        if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
+        if (name && status.why === "slowDown") return name + " asked Banana to slow down. Leave and join again later";
+        return "You don't have this song";
+    }
+
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
+        status.missing, status.why, status.service, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -268,7 +280,7 @@
         } else if (!host && status.state === "together" && before.state !== "together") {
             text = "Connected to the host";
         } else if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
-            text = host ? "They don't have this song" : "You don't have this song";
+            text = missingText(host);
         } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
             text = reasonText(status);
         }
