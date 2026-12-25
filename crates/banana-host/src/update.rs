@@ -181,6 +181,11 @@ impl Router {
 
     /// "Not now": the notice for this version does not come back.
     pub(crate) fn dismiss_update(&mut self) -> Vec<Outbound> {
+        // After a failed update the notice can be put away too, and Settings offers Update again.
+        if self.updates.state == UpdateState::UpdateFailed {
+            self.updates.state = UpdateState::Available;
+            self.updates.reason = None;
+        }
         if let Some(version) = self.updates.version.clone()
             && self.prefs.dismissed_update.as_ref() != Some(&version)
         {

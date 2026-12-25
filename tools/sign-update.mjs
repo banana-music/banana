@@ -36,7 +36,7 @@ const json = Buffer.from(JSON.stringify({schema: 1, version, file: name, size: b
 // public key must be the one built into the release build. The test key passes only with BANANA_UPDATE_TEST=1, never
 // in GitHub Actions.
 function builtInKey(cfg) {
-  const source = fs.readFileSync(new URL('../crates/banana-desktop/src/self_update.rs', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../crates/banana-desktop/src/self_update.rs', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const at = source.indexOf(cfg + '\npub const UPDATE_PUBLIC_KEY: [u8; 32] = [');
   if (at < 0) fail('UPDATE_PUBLIC_KEY not found in self_update.rs');
   const body = source.slice(source.indexOf('[', source.indexOf('=', at)) + 1, source.indexOf('];', at));
