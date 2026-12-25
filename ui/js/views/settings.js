@@ -421,7 +421,7 @@ export function refreshSettings() {
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
  const closeFocused = a?.dataset?.act === 'closeSettings';
- const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : null;
+ const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
  const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});

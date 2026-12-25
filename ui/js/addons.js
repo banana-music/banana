@@ -102,6 +102,10 @@ const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
 let pendingUninstall = null;
+// The add-on the host was asked to remove, until its next list.
+let removing = null;
+// Whether the host has sent its list yet. Before that nothing is known about an add-on.
+let listed = false;
 let installingFocusId = null;
 let postUninstallFocusId = null;
 const addonNotices = new Map();
@@ -160,6 +164,8 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ listed = false;
+ removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
  ADDONS.canCheck = false;
  ADDONS.checking = false;
@@ -238,6 +244,9 @@ function focusMovedElsewhere(active, id) {
  return !isFocusOnAddon(active, id);
 }
 
+/* On its way to the state that shows the next button: the row has none to press yet. */
+const settling = addon => addon.state === 'installing' || addon.state === 'starting' || (addon.state === 'on' && addon.account?.state === 'checking');
+
 function restoreAddonFocus(id) {
  return focusAddonAction('addonSignIn', id)
   || focusAddonAction('addonSignOut', id)
@@ -267,6 +276,8 @@ export function onAddons(payload) {
  if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
+ listed = true;
+ removing = null;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -313,7 +324,7 @@ export function onAddons(payload) {
    installingFocusId = null;
   } else {
    const tracked = ADDONS.list.find(a => a.id === trackedInstallId);
-   if (tracked && tracked.state === 'installing') {
+   if (tracked && settling(tracked)) {
     installingFocusId = tracked.id;
     focusAddonRow(tracked.id);
    } else {
@@ -334,8 +345,13 @@ export function onAddons(payload) {
  } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
   focusAddonAction('addonMore', clearedId) || focusAddonRow(clearedId);
  } else if (activeAddon && !eqDragging()) {
+  const addon = ADDONS.list.find(a => a.id === activeAddon);
+  if (activeAccountAct && activeAccountAct !== 'addonMore' && addon && settling(addon)) {
+   // The button that was pressed waits. Focus waits with it on the row, then goes to the button that comes next.
+   installingFocusId = activeAddon;
+   focusAddonRow(activeAddon);
   // A step replaces the row's buttons, so focus moves to the one that took their place.
-  if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
+  } else if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
    focusAddonRow(activeAddon);
   }
  }
@@ -518,6 +534,7 @@ export function confirmUninstallAddon(id) {
   return false;
  }
  postUninstallFocusId = addon.id;
+ removing = addon.id;
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
  focusAddonRow(addon.id);
@@ -543,7 +560,7 @@ const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud', lastfm: 'Last.fm'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web', 'last.fm': 'lastfm'};
 const RISK_FALLBACK = {
- spotify: 'Unofficial. Needs Premium.',
+ spotify: 'Unofficial. Needs Premium. Use at your own risk.',
  soundcloud: 'Unofficial. Use at your own risk.'
 };
 const ROW_PROBLEM = {
@@ -631,7 +648,7 @@ function rowModel(addon, label) {
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
  const model = {status: '', lines: [], main: '', menu: []};
  if (!addon || state === 'available') {
-  model.status = rowProblem(addon?.problem) || 'Not installed';
+  model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
   model.main = rowBtn('installAddon', 'Install', id, {disabled: !canInstall});
   return model;
  }
@@ -644,6 +661,10 @@ function rowModel(addon, label) {
   model.status = addon.source === 'spotify' && soloistSaved()
    ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
   model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
+  return model;
+ }
+ if (removing === addon.id) {
+  model.status = 'Removing...';
   return model;
  }
  const updateItem = update ? [{id: 'update', label: 'Update'}] : [];
@@ -752,10 +773,11 @@ function rowHtml(addon, label, manual = false) {
   + '</div><div class="addonacts">' + model.main + more + '</div></div>';
 }
 
+// The button stays focusable while a check runs, so the keyboard doesn't lose its place.
 function checkRowHtml() {
  return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
   + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates"'
-  + (ADDONS.checking ? ' disabled>Checking...' : '>Check for update') + '</button></div></div>';
+  + (ADDONS.checking ? ' aria-disabled="true">Checking...' : '>Check for update') + '</button></div></div>';
 }
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
@@ -887,7 +909,7 @@ export function lastfmSwitch(trusted) {
 }
 
 export function checkAddonUpdates() {
- if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
+ if (!ADDONS.canCheck || ADDONS.checking || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
  postUninstallFocusId = null;
  addonNotices.clear();
