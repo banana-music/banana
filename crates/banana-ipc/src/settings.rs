@@ -39,6 +39,8 @@ pub enum SettingKey {
     SoundcloudHome,
     /// The button that offers SoundCloud on Home was put away. The menu on the SoundCloud row still turns it on.
     SoundcloudHomeHidden,
+    /// Ask Apple Music for the video, logo and banner of the Spotify and SoundCloud artists the listener opens.
+    AppleArtistLook,
 }
 
 /// Which source the app plays from. `Demo` until a folder is added.
@@ -170,6 +172,10 @@ pub struct SettingsSnapshot {
     pub soundcloud_home: bool,
     /// Whether the button that offers it was put away.
     pub soundcloud_home_hidden: bool,
+    /// Whether Banana asks Apple Music for the look of Spotify and SoundCloud artist pages: `null` while the listener was
+    /// not asked yet, then `true` or `false`. Left out when this build has no such feature, and then the page asks nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apple_artist_look: Option<Option<bool>>,
     pub volume: u8,
     pub muted: bool,
     pub locked: Vec<LockedSetting>,
