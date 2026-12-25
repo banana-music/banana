@@ -50,6 +50,7 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
+- See when another app holds your sound output for itself, for songs on this PC and Spotify songs. Pick another output in Windows, then press Retry. Spotify songs need an add-on release that says so.
 - See how many more songs follow when Up next is too long to show them all.
 - Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
@@ -113,6 +114,7 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs, albums by others they appear on and similar artists.
+- See Apple Music's video, logo or banner for an artist on their Spotify and SoundCloud pages too, with or without an Apple Music account, once you say yes to Apple Music artist art. Turn it off in Settings under Integrations.
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
@@ -147,6 +149,7 @@
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
 - View your likes, playlists and followed artists after signing in, with a compatible add-on. Banana only reads them.
+- See an artist's own SoundCloud banner across the top of their page, when they have one and Apple's is not shown. Needs an add-on release that sends it.
 - See an artist's SoundCloud profile on their card in search results.
 
 ## Spotify
@@ -156,9 +159,10 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 
 - Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts. Spotify's sign-in page opens in your browser. Then choose Spotify under Play songs from.
-- Get Spotify shelves on Home: your newest liked songs with See all, your playlists, and More from shelves of up to three artists you played since Banana started or like, each with the artist's own albums, newest first.
+- Get Spotify shelves on Home while Banana shows your Spotify library: your newest liked songs with See all, your playlists, and More from shelves of up to three artists you played since Banana started or like, each with the artist's own albums, newest first.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
+- See an artist's own Spotify header picture across the top of their page, when they have one and Apple's is not shown. Needs an add-on release that sends it.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them, all of them up to 1,200, not only those shown. Needs an add-on release that reads them.
 - See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle the whole playlist, up to 2,000 songs. Needs an add-on release that reads them.
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
@@ -179,7 +183,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
-- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray. It stays off until you pick it.
+- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray.
 - Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
@@ -198,7 +202,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.

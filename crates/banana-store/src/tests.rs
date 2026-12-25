@@ -119,11 +119,30 @@ fn save_then_load_round_trips() {
         lyrics_offsets: vec![("local:l.0123".into(), 500), ("apple:1440".into(), -1250)],
         apple_sign_out_owed: false,
         apple_signed_in: None,
+        apple_artist_look: Some(true),
     };
     save_prefs(&mut backend, &prefs).expect("save works");
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(loaded, prefs);
     assert_eq!(warning, None);
+}
+
+#[test]
+fn apple_s_artist_look_is_not_asked_yet_until_the_file_says_yes_or_no() {
+    let load = |bytes: &[u8]| {
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(bytes).expect("write works");
+        load_prefs(&backend).0
+    };
+    assert_eq!(Preferences::default().apple_artist_look, None);
+    assert_eq!(load(br#"{"schema":1,"volume":33}"#).apple_artist_look, None);
+    assert_eq!(
+        load(br#"{"schema":1,"appleArtistLook":false}"#).apple_artist_look,
+        Some(false)
+    );
+    // Anything else is not an answer, and the rest of the file stays.
+    let odd = load(br#"{"schema":1,"volume":33,"appleArtistLook":"yes"}"#);
+    assert_eq!((odd.apple_artist_look, odd.volume), (None, 33));
 }
 
 #[test]

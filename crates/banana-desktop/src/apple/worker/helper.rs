@@ -115,6 +115,7 @@ impl<P: HelperPort> Worker<P> {
                     | Waiting::Storefront(_, _, AfterStorefront::Artist(..))
                     | Waiting::Storefront(_, _, AfterStorefront::Mix { .. })
                     | Waiting::Library(..)
+                    | Waiting::ListenLookup(..)
             )
         });
         self.queued_artist_extras.clear();

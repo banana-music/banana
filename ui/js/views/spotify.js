@@ -12,11 +12,12 @@ import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {spotifyArtistLink} from '../ui/links.js';
 import {TOP_ROWS, followButton, personCover, topRow} from './appleArtist.js';
+import {serviceArtistHeader} from './artistHeader.js';
 import {kindLabel} from './scCollection.js';
 import {ctxs, setTint, shelfCols, trackTable} from './shared.js';
 
 /* ---------- Spotify artist, album and playlist pages ----------
-   The same pages as Apple Music's, filled by the Spotify add-on. The artist page has the avatar and its glow, the name,
+   The same pages as Apple Music's, filled by the Spotify add-on. The artist page has the shared header (artistHeader.js) with
    Shuffle, Play and Follow, the latest release beside the top songs, and then the releases. The album page is a library
    album's page. Songs play through the add-on, so there are no hearts: Banana keeps no likes for songs only an add-on plays.
    Follow is a switch kept on this PC and is not sent to Spotify.
@@ -132,15 +133,17 @@ const shelf = (title, list) => list.length
 const avatarOf = (entry, id) => ({cover: personCover(id), art: entry.art[0]});
 const coverOf = (entry, id) => ({cover: fallbackCover(id), art: entry.art[0]});
 
-/* The page takes its colour from its picture once that has been read, which is after the page was drawn. */
+/* The page takes its colour from its picture once that has been read, which is after the page was drawn. An artist page with
+   a wide header has no glow. */
 export function tintSpotify({name, id}) {
  const artist = name === 'spotifyArtist', kind = artist ? 'artist' : name === 'spotifyPlaylist' ? 'playlist' : 'album';
  const entry = isSpotifyId(id) && stateOf(kind, id);
  if (!entry || entry.state !== 'done') return;
- if (artist) setTint(coverTint(avatarOf(entry, id)), 'glow');
+ if (artist) { if (plainArtist === id) setTint(coverTint(avatarOf(entry, id)), 'glow'); }
  else setTint(coverTint(coverOf(entry, id)));
 }
 
+let plainArtist = null;
 export function viewSpotifyArtist(id) {
  const {entry, html: instead} = load('artist', id);
  if (!entry) return instead;
@@ -151,14 +154,18 @@ export function viewSpotifyArtist(id) {
  }).sort((a, b) => day(b).localeCompare(day(a)));
  const releases = all.filter(col => col.appearsOn !== true), guest = all.filter(col => col.appearsOn === true);
  const avatar = avatarOf(entry, id);
- setTint(coverTint(avatar), 'glow');
  const ctx = {key: 'spotifyArtist:' + id, ids, src: ids.length ? {kind: 'spotifyArtist', id, title: name} : null};
  ctxs.set(ctx.key, ctx);
  const play = ids.length
   ? '<button class="roundbtn" data-act="shuffleCtx" data-ctx="' + ctx.key + '" aria-label="Shuffle ' + esc(name) + '">' + icon('shuffle') + '</button>' +
    '<button class="roundbtn play" data-act="playCtx" data-ctx="' + ctx.key + '" aria-label="Play ' + esc(name) + '">' + icon('play') + '</button>'
   : '';
- const head = '<div class="arthead" data-artist-name="' + esc(name) + '" data-artist-source="spotify" data-artist-id="' + id + '"><span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span><h1>' + esc(name) + '</h1><div class="artacts">' + play + followButton(followKey(id)) + '</div></div>';
+ const {plain, html: head} = serviceArtistHeader('spotify', spotifyRef('artist', id), entry, {
+  name, attrs: ' data-artist-name="' + esc(name) + '" data-artist-source="spotify" data-artist-id="' + id + '"',
+  avatar: '<span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span>', actions: play + followButton(followKey(id))
+ });
+ plainArtist = plain ? id : null;
+ setTint(plain ? coverTint(avatar) : null, 'glow');
  if (!ids.length && !all.length) return head + '<div class="empty"><p role="status">' + 'Spotify has no songs or albums for this artist.' + '</p></div>';
  const latest = releases.length ? latestHtml(releases[0]) : '';
  const rows = ids.slice(0, TOP_ROWS).map(sid => topRow(sid, ctx, new Map())).join('');
@@ -213,13 +220,20 @@ function firstCovers(ids) {
  const paths = [...new Set(ids.map(sid => Lib.songs.get(sid)?.art).filter(Boolean))].slice(0, 4);
  return paths.length === 4 ? paths : null;
 }
+/* Why the next songs didn't come, with Retry, or with Settings when nobody is signed in any more. */
+function moreFailed(problem, id) {
+ const retry = '<button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button>';
+ if (problem === 'signedOut') return '<p class="scmsg" role="status">' + esc(SHARED.signedOut) + '</p><p>' + settingsButton + '</p>';
+ const why = problem === 'offline' || problem === 'rateLimited' || problem === 'timedOut' ? SHARED[problem] : 'Couldn\'t load more songs.';
+ return '<p class="scmsg" role="status">' + esc(why) + ' ' + retry + '</p>';
+}
 /* What is said, or offered, under a playlist that holds more songs than its page brought. More are read only when asked for. */
 function playlistFoot(feed, id, shown, total) {
  const more = '<button class="btn ghost scmore" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(SP.more) + '</button>';
  const left = total > shown ? '<p class="scmsg">Showing ' + shown + ' of ' + total + ' songs.</p>' : '';
  if (!feed) return left + more;
  if (feed.state === 'loading') return '<p class="scmsg" role="status">' + esc(SHARED.loading) + '</p>';
- if (feed.state === 'failed') return '<p class="scmsg" role="status">Couldn\'t load more songs. <button class="linkbtn" data-act="spotifyPlaylistSongs" data-id="' + id + '" data-fk="sp:pl:more">' + esc(ARTIST_LINES.retry) + '</button></p>';
+ if (feed.state === 'failed') return moreFailed(feed.problem, id);
  if (feedHasMore(feed)) return left + more;
  if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + shown.toLocaleString('en-US') + ' songs.</p>';
  if (feed.partial) return '<p class="scmsg" role="status">' + esc(SP.partial) + '</p>';

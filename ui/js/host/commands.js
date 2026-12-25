@@ -17,6 +17,7 @@ import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
+import {lookUpFirst} from '../keptSongs.js';
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
 /* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
@@ -281,6 +282,8 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
+  // A song kept from an earlier run, pressed on its own, plays once its service gave it again (keptSongs.js).
+  if (live && !(ctx && ctx.ids) && lookUpFirst(id, found => A.playSong(found))) return;
   // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
   if (ctx && ctx.ids && !ctx.solo) {
    const i = ctx.ids[rowIndex] === id ? rowIndex : ctx.ids.indexOf(id);
@@ -300,6 +303,7 @@ export const A = {
  queueNext(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
+  if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.queueNext([found], playlist), {queue: true})) return;
   if (!live) {
    Sim.next(ids);
    toast(ids.length === 1 ? 'Playing ' + song(ids[0]).title + ' next' : ids.length + ' songs will play next');
@@ -317,6 +321,7 @@ export const A = {
  addToQueue(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
+  if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.addToQueue([found], playlist), {queue: true})) return;
   if (!live) {
    Sim.addEnd(ids);
    toast(ids.length === 1 ? 'Added ' + song(ids[0]).title + ' to the end of the queue' : ids.length + ' songs added to the end of the queue');
@@ -388,6 +393,7 @@ export const A = {
  queueAt(ids, at, before = S.up[at]?.key ?? null) {
   ids = ids.filter(id => isSongPlayable(null, song(id)));
   if (!ids.length) return false;
+  if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.queueAt([found], at, before), {queue: true})) return true;
   if (!A.canInsert()) { A.addToQueue(ids); return true; }
   const index = before === null ? S.up.length : S.up.findIndex(e => e.key === before);
   if (index < 0) { toast('Up next changed. Choose a position again.'); return false; }

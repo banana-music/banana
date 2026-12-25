@@ -6,7 +6,7 @@ import {installEnv} from './env.mjs';
 
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
-const {providerCollectionState, requestProviderArtist, resetAddons} = await import('../../ui/js/addons.js');
+const {followSession, providerCollectionState, requestProviderArtist, resetAddons} = await import('../../ui/js/addons.js');
 const {SPL} = await import('../../ui/js/spotifyLikes.js');
 const {SPP, retrySpotifyPlaylists} = await import('../../ui/js/spotifyPlaylists.js');
 const {SIDEBAR} = await import('../../ui/js/providers.js');
@@ -237,6 +237,21 @@ timed('a list that starts over keeps the covers; another account or Hide my Spot
  addons({account: {state: 'signedIn', display: 'someone else'}});
  list([playlist(1)]);
  assert.equal(SIDEBAR.spotify.rows[0].art, undefined);
+});
+
+timed('no cover is read while a Listen together session is followed; the one on its way still shows, and the rest come after it', () => {
+ start();
+ list([playlist(1), playlist(2)]);
+ wait(6000);
+ assert.deepEqual(reads(), [1]);
+ followSession(true);
+ answer(1);
+ assert.equal(SIDEBAR.spotify.rows[0].art, path(1));
+ wait(120000);
+ assert.deepEqual(reads(), []);
+ followSession(false);
+ wait(6000);
+ assert.deepEqual(reads(), [2]);
 });
 
 timed('the answer to a cover request of the account before says nothing', () => {

@@ -122,6 +122,34 @@ pub fn parse_code(typed: &str) -> Option<(String, Code)> {
         .map(|code| (room_id.to_owned(), code))
 }
 
+/// The scheme Windows hands to Banana for its links.
+pub const LINK_SCHEME: &str = "banana-music";
+/// Longer input is not looked at, also when it comes from another Banana start.
+pub const MAX_LINK: usize = 64;
+
+/// The code in a `banana-music://listen/ROOM-SECRET` link, as `ROOM-SECRET`. A link can come from any website, so it
+/// only ever names a code: it fills the join field, and joining waits for a click. The scheme's case doesn't matter and
+/// one trailing slash is allowed (browsers add it); everything else must be exact: no query, fragment, user, port,
+/// escape or other path.
+pub fn parse_link(text: &str) -> Option<String> {
+    if text.len() > MAX_LINK || !text.is_ascii() {
+        return None;
+    }
+    let (scheme, rest) = text.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case(LINK_SCHEME) {
+        return None;
+    }
+    let code = rest.strip_prefix("listen/")?;
+    let code = code.strip_suffix('/').unwrap_or(code);
+    let (room_id, secret) = code.split_once('-')?;
+    let room_id = room_id.to_ascii_uppercase();
+    let secret = secret.to_ascii_uppercase();
+    (room(&room_id)
+        && secret.len() == crate::code::LEN
+        && secret.bytes().all(|b| ALPHABET.contains(&b)))
+    .then(|| format!("{room_id}-{secret}"))
+}
+
 /// Why the server closed a connection, as an end.
 fn end_of(why: &str, waiting: bool) -> End {
     match why {
@@ -648,39 +676,38 @@ fn run_link<In>(
     }
 }
 
-/// The introducer ends a connection past 20 messages a second. Frames keep under [`FRAMES_PER_SECOND`], leaving room for
-/// pings and the rest.
-const FRAMES_PER_SECOND: u32 = 15;
+/// The introducer ends a connection past 20 messages a second, counted in its own windows, whose edges Banana can't
+/// know. So no second of any kind holds more than [`FRAMES_PER_SECOND`] frames: each send looks back one second. Pings
+/// and the rest still fit under 20.
+const FRAMES_PER_SECOND: usize = 15;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Budget {
-    since: Instant,
-    sent: u32,
-}
-
-impl Default for Budget {
-    fn default() -> Self {
-        Self {
-            since: Instant::now(),
-            sent: 0,
-        }
-    }
+    sent: std::collections::VecDeque<Instant>,
 }
 
 impl Budget {
     fn take(&mut self) -> bool {
-        if self.since.elapsed() >= Duration::from_secs(1) {
-            *self = Self::default();
+        self.take_at(Instant::now())
+    }
+
+    fn take_at(&mut self, now: Instant) -> bool {
+        while self
+            .sent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+        {
+            self.sent.pop_front();
         }
-        if self.sent >= FRAMES_PER_SECOND {
+        if self.sent.len() >= FRAMES_PER_SECOND {
             return false;
         }
-        self.sent += 1;
+        self.sent.push_back(now);
         true
     }
 
     fn give_back(&mut self) {
-        self.sent = self.sent.saturating_sub(1);
+        self.sent.pop_back();
     }
 }
 

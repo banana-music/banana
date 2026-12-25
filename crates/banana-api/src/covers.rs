@@ -2,7 +2,7 @@
 
 use crate::{
     ApiError,
-    soundcloud::{self, Artwork},
+    soundcloud::{self, Artwork, ArtworkKind, MAX_ARTWORK_BYTES},
 };
 use url::Url;
 
@@ -21,6 +21,15 @@ pub fn large_cover_url(source: &str, listed: &str) -> Option<String> {
     match source {
         "soundcloud" => soundcloud::large_cover_url(listed),
         _ => cover_url(source, listed),
+    }
+}
+
+/// [`cover_url`] for the wide picture at the top of an artist's page.
+pub fn banner_url(source: &str, listed: &str) -> Option<String> {
+    match source {
+        "soundcloud" => soundcloud::banner_url(listed),
+        "spotify" => spotify_image(listed),
+        _ => None,
     }
 }
 
@@ -49,8 +58,22 @@ impl HttpCovers {
             return soundcloud::artwork(&self.0, url);
         }
         let url = Url::parse(url).map_err(|_| ApiError::Decode)?;
-        soundcloud::typed_artwork(self.0.download(&url)?)
+        typed_spotify_image(self.0.download(&url)?)
     }
+}
+
+/// Spotify sends an artist's wide picture as WebP whatever is asked for, and everything else as JPEG.
+fn typed_spotify_image(bytes: Vec<u8>) -> Result<Artwork, ApiError> {
+    let webp = bytes.len() as u64 <= MAX_ARTWORK_BYTES
+        && bytes.starts_with(b"RIFF")
+        && bytes.get(8..12) == Some(b"WEBP");
+    if webp {
+        return Ok(Artwork {
+            kind: ArtworkKind::Webp,
+            bytes,
+        });
+    }
+    soundcloud::typed_artwork(bytes)
 }
 
 #[cfg(test)]
@@ -87,6 +110,64 @@ mod tests {
         ] {
             assert_eq!(cover_url("spotify", refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn an_artists_wide_picture_comes_from_the_same_hosts_and_is_never_a_track_cover() {
+        const VISUAL: &str = "https://i1.sndcdn.com/visuals-000087105617-s6Pn4I";
+        for (listed, wide) in [
+            ("original.jpg", "t2480x520.jpg"),
+            ("original.png", "t2480x520.png"),
+            // A form this version does not know is taken as it is.
+            ("t1240x260.jpg", "t1240x260.jpg"),
+        ] {
+            assert_eq!(
+                banner_url("soundcloud", &format!("{VISUAL}-{listed}")),
+                Some(format!("{VISUAL}-{wide}"))
+            );
+        }
+        for refused in [
+            "https://i1.sndcdn.com/artworks-a-original.jpg",
+            "https://i1.sndcdn.com/a/visuals-a-original.jpg",
+            "http://i1.sndcdn.com/visuals-a-original.jpg",
+            "https://i1.sndcdn.com.evil.test/visuals-a-original.jpg",
+            "https://i1.sndcdn.com/visuals-a-original.jpg?x=1",
+            IMAGE,
+            "",
+        ] {
+            assert_eq!(banner_url("soundcloud", refused), None, "{refused}");
+        }
+        assert_eq!(banner_url("spotify", IMAGE).as_deref(), Some(IMAGE));
+        assert_eq!(
+            banner_url("spotify", &format!("{VISUAL}-original.jpg")),
+            None
+        );
+        assert_eq!(banner_url("other", IMAGE), None);
+    }
+
+    #[test]
+    fn only_a_spotify_picture_may_be_webp_and_its_size_is_still_limited() {
+        let webp = |len: usize| {
+            let mut bytes = b"RIFF\0\0\0\0WEBPVP8 ".to_vec();
+            bytes.resize(len, 0);
+            bytes
+        };
+        let limit = usize::try_from(MAX_ARTWORK_BYTES).unwrap();
+        assert_eq!(
+            typed_spotify_image(webp(limit)).unwrap().kind,
+            ArtworkKind::Webp
+        );
+        assert_eq!(typed_spotify_image(webp(limit + 1)), Err(ApiError::Decode));
+        assert_eq!(soundcloud::typed_artwork(webp(64)), Err(ApiError::Decode));
+        for bad in [&b"RIFF\0\0\0\0WAVE"[..], b"RIFF", b""] {
+            assert_eq!(typed_spotify_image(bad.to_vec()), Err(ApiError::Decode));
+        }
+        assert_eq!(
+            typed_spotify_image(vec![0xff, 0xd8, 0xff, 0xe0])
+                .unwrap()
+                .kind,
+            ArtworkKind::Jpeg
+        );
     }
 
     #[test]

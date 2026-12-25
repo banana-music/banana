@@ -78,6 +78,7 @@ mod browse_pages;
 mod browse_state;
 mod helper;
 mod hires;
+mod listen;
 mod lyrics;
 mod mix;
 mod motion;
@@ -94,8 +95,8 @@ mod writes;
 
 pub(crate) use self::art::ArtPipe;
 use self::{
-    art::*, artist::*, artist_play::*, browse_state::*, mix::*, page_art::*, playlist_counts::*,
-    playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
+    art::*, artist::*, artist_play::*, browse_state::*, listen::*, mix::*, page_art::*,
+    playlist_counts::*, playlist_order::*, queue_art::*, settle::*, storefront::*, writes::*,
 };
 
 /// How often the worker looks at its timers: the engine's scrub seek, retries, cooldowns and deadlines. A catalog answer does
@@ -770,6 +771,9 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::ArtDemand(demand) => self.art_demand(demand, out),
             AppleRequest::ArtMiss(miss) => self.art_miss(miss, out),
             AppleRequest::PreviewPicture { address } => self.preview_picture(address, out),
+            AppleRequest::ListenLookup { lookup, song } => {
+                self.with_storefront(AfterStorefront::ListenLookup(lookup, song), out);
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 //! The tracks of an add-on's answer once they are checked, each with what the page gets beside it.
 
-use super::covers::Wanted;
+use super::covers::{Size, Wanted};
 use banana_addon::{AddonTrack, ProviderCredit, ProviderDate, to_credits, to_date, to_track_meta};
 use banana_core::track::TrackMeta;
 use banana_ipc::Outbound;
@@ -44,13 +44,14 @@ pub(super) fn for_page(tracks: &[Listed]) -> ForPage {
 }
 
 /// The pictures of an artist or release page, numbered as `providerBrowseArt` counts: the page's own picture, then each
-/// track's, then each release's. The page's own and the releases are drawn large. They are counted over what `page`
+/// track's, then each release's, then an artist's wide one. The page's own and the releases are drawn large. They are counted over what `page`
 /// holds, which a long answer may have been cut to.
 pub(super) fn page_pictures(
     page: &Outbound,
     own: Option<String>,
     tracks: &[Listed],
     releases: Vec<Option<String>>,
+    banner: Option<String>,
 ) -> Vec<Wanted> {
     let (track_count, release_count) = match page {
         Outbound::ProviderArtist {
@@ -70,16 +71,20 @@ pub(super) fn page_pictures(
     };
     let tracks = tracks.iter().take(track_count);
     let releases = releases.into_iter().take(release_count);
-    std::iter::once((own, true))
-        .chain(tracks.map(|one| (one.picture.clone(), false)))
-        .chain(releases.map(|address| (address, true)))
+    let mut wanted: Vec<_> = std::iter::once((own, Size::Large))
+        .chain(tracks.map(|one| (one.picture.clone(), Size::Row)))
+        .chain(releases.map(|address| (address, Size::Large)))
+        .chain(std::iter::once((banner, Size::Banner)))
         .zip(0..)
-        .filter_map(|((address, large), index)| {
+        .filter_map(|((address, size), index)| {
             Some(Wanted {
                 index,
                 address: address?,
-                large,
+                size,
             })
         })
-        .collect()
+        .collect();
+    // It fills the top of the page, so it downloads first.
+    wanted.sort_by_key(|one| one.size != Size::Banner);
+    wanted
 }

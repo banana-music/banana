@@ -490,6 +490,10 @@ impl Router {
                     },
                 }]
             }
+            AppleEvent::ListenLooked { lookup, found } => {
+                self.apple_listen_looked(lookup, found);
+                Vec::new()
+            }
             AppleEvent::Tracks(tracks) => {
                 self.allow_apple_tracks(tracks);
                 Vec::new()

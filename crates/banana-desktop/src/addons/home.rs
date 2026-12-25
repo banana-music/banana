@@ -1,6 +1,9 @@
 //! One shelf of an add-on's part of Home, checked for the page.
 
-use super::{covers::Wanted, failed_home, listed};
+use super::{
+    covers::{Size, Wanted},
+    failed_home, listed,
+};
 use banana_addon::{AddonHomeRow, AddonTrack, HomeShelf, to_collection_summary_view};
 use banana_core::track::{PlainText, TrackMeta};
 use banana_ipc::{HomeRowView, Outbound};
@@ -73,7 +76,7 @@ impl HomePage {
                         Some(Wanted {
                             index,
                             address: address?,
-                            large: false,
+                            size: Size::Row,
                         })
                     })
                     .collect();
