@@ -237,7 +237,7 @@ function editorHtml(p) {
   const colors = picked.colors.map((c, i) => '<label class="plcolor" for="plEditC' + (i + 1) + '"><input id="plEditC' + (i + 1) + '" type="color" data-plcover-color="' + (i + 1) + '" value="' + esc(c) + '" aria-label="Cover color ' + (i + 1) + '"><span>' + ['Base', 'Accent', 'Shade', 'Stripe'][i] + '</span></label>').join('');
   const options = '<option value="">No folder</option>' + all.map(f => '<option value="' + esc(f.id) + '"' + (f.id === selectedFolder ? ' selected' : '') + '>' + esc(f.title) + '</option>').join('');
   return '<div class="prompt pledit" role="document">' +
-    '<h2 id="plEditTitle">Edit playlist</h2>' +
+    '<h2 id="plEditTitle">Edit details</h2>' +
     '<label class="plfield" for="plEditName"><span>Name</span><input id="plEditName" type="text" maxlength="' + PLAYLIST_TITLE_MAX + '" value="' + esc(p.title) + '" autocomplete="off" spellcheck="false"></label>' +
     '<label class="plfield" for="plEditDesc"><span>Description <small>optional</small></span><textarea id="plEditDesc" rows="3" maxlength="' + PLAYLIST_DESC_MAX + '">' + esc(p.description || '') + '</textarea></label>' +
     '<fieldset class="plfield plcoverfield"><legend>Cover <small>optional</small></legend>' +
@@ -271,8 +271,8 @@ export function openPlaylistEditor(id) {
 export function askDeletePlaylist(id) {
   const p = localRecord(id), d = $('#plEdit');
   if (!p || !d) return false;
-  d.innerHTML = '<div class="prompt" role="document"><h2 id="plEditTitle">Delete ' + esc(p.title) + '?</h2>' +
-    '<div class="acts"><button type="button" class="btn primary" data-act="plEditCancel">Cancel</button><button type="button" class="btn ghost" data-act="plDeleteOk" data-id="' + esc(id) + '">Delete playlist</button></div></div>';
+  d.innerHTML = '<div class="prompt plask" role="document"><h2 id="plEditTitle">Delete ' + esc(p.title) + '?</h2>' +
+    '<div class="acts"><button type="button" class="btn ghost" data-act="plDeleteOk" data-id="' + esc(id) + '">Delete playlist</button><button type="button" class="btn primary" data-act="plEditCancel">Cancel</button></div></div>';
   editingId = id;
   if (!d.open && typeof d.showModal === 'function') d.showModal();
   const cancel = $('#plEdit [data-act="plEditCancel"]');

@@ -15,9 +15,9 @@ export function blockMenuItems(id, icon) {
  const s = song(id);
  if (!s || addonSong(s)) return [];
  const items = [];
- for (const [kind, pick] of [['song', 'blockSong'], ['artist', 'blockArtist']]) {
+ for (const [kind, pick, mark] of [['song', 'blockSong', 'note'], ['artist', 'blockArtist', 'artist']]) {
   if (found(kind, s)) items.push({id: 'un' + pick, label: 'Recommend this ' + kind + ' again', icon: icon('undo')});
-  else if (blockEntry(kind, s, blockFacts(s), '1w', 0)) items.push({id: pick, label: 'This ' + kind, icon: icon('noPick')});
+  else if (blockEntry(kind, s, blockFacts(s), '1w', 0)) items.push({id: pick, label: 'This ' + kind, icon: icon(mark)});
  }
  const title = 'Don\'t recommend';
  return items.length ? [{id: 'block', label: title, icon: icon('noPick'), sub: {title, items}}] : [];
