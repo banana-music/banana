@@ -218,6 +218,72 @@ fn soloist_moving_on_by_itself_ends_the_song_and_is_paused_at_once() {
     );
 }
 
+fn at(position_ms: u64, now_ms: i64) -> String {
+    format!(
+        r#"{{"type":"position_sync","position":{{"position_ms":{position_ms},"timestamp_ms":{now_ms},"speed":1}}}}"#
+    )
+}
+
+/// Nate, 25 Dec: in a Mash the host's Spotify song "keeps repeating again and again unless you skip", with Banana's Repeat
+/// off. Spotify can start the same song again by itself: Soloist then names no other song and never goes idle.
+#[test]
+fn spotify_starting_the_same_song_again_by_itself_ends_it() {
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.take_reports();
+    // A second later Spotify plays A again from its start: same song, still playing.
+    let again = end + 1_500;
+    player.heard(
+        events(&[&at(500, again), &status("playing")]),
+        &mut sent,
+        now,
+        again,
+    );
+    assert_eq!(sent.take(), [Command::Pause]);
+    assert_eq!(
+        player.take_reports(),
+        [PlayerReport::Ended { entry: entry(1) }]
+    );
+}
+
+#[test]
+fn going_back_that_banana_asked_for_or_in_the_middle_of_a_song_is_no_end() {
+    // Banana's own seek to the start in the last seconds.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.player(
+        &PlayerCommand::Seek { position_ms: 0 },
+        &mut sent,
+        now,
+        end + 100,
+    );
+    player.take_reports();
+    player.heard(events(&[&at(200, end + 300)]), &mut sent, now, end + 300);
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Spotify's place going back in the middle of the song.
+    let (mut player, mut sent, now) = playing_a();
+    let middle = NOW_MS + 90_000;
+    player.heard(events(&[&at(90_000, middle)]), &mut sent, now, middle);
+    player.heard(
+        events(&[&at(1_000, middle + 500)]),
+        &mut sent,
+        now,
+        middle + 500,
+    );
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    assert_eq!(sent.take(), []);
+}
+
 #[test]
 fn soloist_going_idle_after_the_song_ends_it() {
     let (mut player, mut sent, now) = playing_a();

@@ -23,6 +23,10 @@ const SAME_LENGTH_MS: u32 = 2_000;
 /// How long a pause that nobody asked for in Banana has to last. At the end of a song Soloist may say `paused` just before
 /// it goes idle or on to the next song, and the queue must go on then.
 pub const PAUSE_SETTLES: Duration = Duration::from_millis(700);
+/// A song back at its start (within [`RESTARTED_MS`]) from its last seconds (within [`NEAR_END_MS`] of its length)
+/// was started again by Spotify, not by Banana.
+const NEAR_END_MS: u32 = 5_000;
+const RESTARTED_MS: u32 = 5_000;
 /// Events logged for one song. The first ones tell whether it started.
 const MAX_NOTES: u8 = 30;
 
@@ -364,13 +368,13 @@ impl SoloistPlayer {
                         self.item(&item, remote);
                     }
                     if let Some(position) = position {
-                        self.position(position, now_ms);
+                        self.position(position, remote, now_ms);
                     }
                     self.status(status, remote, now, now_ms);
                 }
                 Event::TrackChanged(Some(item)) => self.item(&item, remote),
                 Event::PlaybackChanged(status) => self.status(status, remote, now, now_ms),
-                Event::PositionSync(position) => self.position(position, now_ms),
+                Event::PositionSync(position) => self.position(position, remote, now_ms),
                 Event::DeviceChanged { is_active: false } => self.inactive(remote, now, now_ms),
                 Event::DeviceChanged { is_active: true } => self.active = true,
                 Event::Error => self.error(remote, now),
@@ -522,11 +526,25 @@ impl SoloistPlayer {
         }
     }
 
-    fn position(&mut self, position: Position, now_ms: i64) {
+    fn position(&mut self, position: Position, remote: &mut dyn Remote, now_ms: i64) {
+        let was = self.position_now(now_ms);
         let Some(play) = &mut self.play else {
             return;
         };
         if !play.current || play.ended {
+            return;
+        }
+        // Spotify started the same song again by itself (its own repeat, which Banana's Repeat doesn't change): the song
+        // has ended, and the queue goes on. A seek Banana asked for moved `was` with it, so it never looks like this.
+        if play.started
+            && let Some(duration_ms) = play.duration_ms
+            && was.saturating_add(NEAR_END_MS) >= duration_ms
+            && position.at(now_ms) < u64::from(RESTARTED_MS)
+        {
+            self.log
+                .line("song ended: spotify started it again by itself");
+            remote.send(&Command::Pause);
+            self.end();
             return;
         }
         play.anchor = Some(position);
