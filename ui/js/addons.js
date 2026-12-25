@@ -353,7 +353,7 @@ export function onAddons(payload) {
  if (soloistChanged) spotifyAddonChanged();
  // Home and Liked songs point to Search while an add-on can play and nothing else is there.
  const emptyChanged = ((streamingWas !== streamingReady() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
- if (route.name === 'search' || emptyChanged || (scHomeChanged && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ if (route.name === 'search' || emptyChanged || ((scHomeChanged || spotifyChanged) && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
