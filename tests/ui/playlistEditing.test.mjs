@@ -264,7 +264,7 @@ test('description, custom cover and folders can be edited through the dialog and
  assert.equal(editor.openPlaylistEditor(PID), true);
  assert.equal(env.el('#plEdit').open, true);
  let dialog = env.el('#plEdit').innerHTML;
- assert.match(dialog, /<h2 id="plEditTitle">Edit playlist<\/h2>/);
+ assert.match(dialog, /<h2 id="plEditTitle">Edit details<\/h2>/);
  assert.match(dialog, /id="plEditName" type="text" maxlength="100" value="Road trip"/);
  assert.ok(dialog.indexOf('plEditName') < dialog.indexOf('plEditDesc'), 'the name comes first');
  assert.match(dialog, /id="plEditDesc"[^>]*maxlength="400"/);

@@ -82,11 +82,10 @@ export function songMenuItems(id, opts = {}) {
  const artist = artistPage(s);
  if (!s.sc && (s.albumId || s.appleAlbum) && !shown.album && !isAlbumPage(s)) around.push({id: 'album', label: 'Go to album', icon: icon('album')});
  if (artist && !shown.artist && !samePage(artist)) around.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+ around.push(...blockMenuItems(id, icon));
+ if (opts.playlistEdit) around.push({id: 'plremove', label: 'Remove from ' + opts.playlistEdit.title, icon: icon('minus')});
+ if (appleRowRemovable(opts.appleRow)) around.push({id: 'appleRemove', label: 'Remove from ' + liveCard(opts.appleRow.entry.detail).title, icon: icon('minus')});
  addBlock(items, around);
- const less = blockMenuItems(id, icon);
- if (opts.playlistEdit) less.push({id: 'plremove', label: 'Remove from ' + opts.playlistEdit.title, icon: icon('minus')});
- if (appleRowRemovable(opts.appleRow)) less.push({id: 'appleRemove', label: 'Remove from ' + liveCard(opts.appleRow.entry.detail).title, icon: icon('minus')});
- addBlock(items, less);
  addBlock(items, [{id: 'info', label: 'Song info', icon: icon('info')}, {id: 'share', label: 'Share', icon: icon('share')}]);
  return items;
 }
