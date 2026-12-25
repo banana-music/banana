@@ -681,6 +681,62 @@ fn natural_end_stays_at_end_and_play_restarts_only_when_requested() {
 }
 
 #[test]
+fn a_held_queue_stops_at_the_song_s_end_and_moves_again_once_let_go() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B", "C"], 0);
+    pick(&mut s, "Queued");
+    let current = s.queue.current.as_ref().unwrap().id;
+    let effects = command(&mut s, Command::HoldQueue { on: true });
+    assert_eq!(
+        window(&effects).next,
+        [None, None],
+        "nothing is lined up for a gapless start"
+    );
+    let again = command(&mut s, Command::HoldQueue { on: true });
+    assert!(
+        !again
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::LoadWindow(_)))),
+        "held twice changes nothing"
+    );
+    let effects = s.handle(Input::Player(PlayerReport::Ended { entry: current }));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notice(_)))
+    );
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().id,
+        current,
+        "the song stays at its end"
+    );
+    assert!(matches!(
+        s.snapshot(),
+        QueueSnapshot::Open {
+            playing: false,
+            position_ms: 10_000,
+            ..
+        }
+    ));
+    assert_eq!(titles(&s.queue.picks), ["Queued"]);
+    assert_eq!(
+        titles(&s.queue.lane),
+        ["B", "C"],
+        "the listener's own queue is kept"
+    );
+    let effects = command(&mut s, Command::HoldQueue { on: false });
+    assert!(
+        window(&effects).next[0].is_some(),
+        "the queue is lined up again"
+    );
+    command(&mut s, Command::Next);
+    assert_eq!(
+        s.queue.current.as_ref().unwrap().track.title.as_str(),
+        "Queued"
+    );
+}
+
+#[test]
 fn window_revisions_retry_identity_cache_and_skip_are_occurrence_safe() {
     let mut s = session();
     let effects = start(&mut s, "list", &["A", "B", "C", "B"], 0);

@@ -87,7 +87,7 @@ function endWait() {
   return;
  }
  if (likes) retrySpotifyLikes();
- if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set()}); }
+ if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set(), again: false}); }
 }
 
 /* Asks for the next artist page that is wanted, unless one is on its way already. Not while a Listen together session is

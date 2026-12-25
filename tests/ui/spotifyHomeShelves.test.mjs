@@ -496,6 +496,25 @@ test('Try again after an artist page was refused asks for the pages that are mis
  assert.deepEqual(sent(), [['spotify:artist:' + ART(1), true]], 'a page asked for the first time stays Home\'s own');
 });
 
+test('after a Try again that was refused too, what Home asks for by itself at the end of the wait is its own again', () => {
+ mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1e12});
+ try {
+  const sent = () => env.take().filter(([op]) => op === 'providerArtist').map(([, p]) => p.shelf === true);
+  start();
+  played(1);
+  spotifyHomeDraw();
+  refused('rateLimited');
+  retrySpotifyHome();
+  refused('rateLimited');
+  assert.deepEqual(sent(), [true, false]);
+  mock.timers.tick(WAIT_MS);
+  spotifyHomeDraw();
+  assert.deepEqual(sent(), [true]);
+ } finally {
+  mock.timers.reset();
+ }
+});
+
 test('Home is not drawn again for the later pages of the liked songs', () => {
  start(spotify(), true, true);
  spotifyHomeDraw();
