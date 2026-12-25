@@ -338,7 +338,8 @@ struct Following {
     ping_at: Instant,
     song: Option<(u32, Song)>,
     matched: Option<TrackMeta>,
-    told: Option<u32>,
+    /// The song and whether the guest has it, as the host last heard it.
+    told: Option<(u32, bool)>,
     state: Option<HostState>,
     follower: Follower,
     off_ms: Option<i64>,
@@ -798,7 +799,9 @@ impl Lookups {
 
     /// Whether it is known if the guest can play song `n`, once nothing is out or waiting for it on any service.
     fn settled(&self, n: u32) -> bool {
-        let direct = self.asked.is_none() && self.looked_n == Some(n);
+        // While the host's service rests after a slow-down, the song is not asked there: the other services decide.
+        let direct = self.asked.is_none()
+            && (self.looked_n == Some(n) || self.why == Some(Missing::SlowDown));
         // After a miss on the host's service, the other services are asked first.
         direct
             && (self.why.is_none()
@@ -1407,15 +1410,14 @@ impl Listen {
         // The host hears whether the guest has the song once that is known, never why not.
         let settled =
             following.matched.is_some() || service.is_none() || following.lookups.settled(n);
-        if following.told != Some(n)
+        // Told again when it changes, as when the host's service plays the song after a rest.
+        let found = following.matched.is_some();
+        if following.told != Some((n, found))
             && settled
             && now.saturating_duration_since(following.song_at) >= MATCH_EVERY
         {
-            following.told = Some(n);
-            following.guest.link.send(&ToHost::Have {
-                n,
-                found: following.matched.is_some(),
-            });
+            following.told = Some((n, found));
+            following.guest.link.send(&ToHost::Have { n, found });
         }
         let (Some(state), Some(offset)) = (following.state, following.offset.offset_us()) else {
             return Vec::new();
@@ -2146,6 +2148,37 @@ mod tests {
         assert_eq!(finds, 10);
         let spent: u32 = lookups.spent.iter().map(|(_, _, cost)| cost).sum();
         assert!(spent <= REQUEST_CAP, "{spent}");
+    }
+
+    #[test]
+    fn a_song_while_the_hosts_service_rests_is_settled_by_the_other_services() {
+        let (start, mut ids) = (Instant::now(), 0);
+        let mut lookups = Lookups::default();
+        // Song 1: the guest's Spotify (the host's service) says slow down; nothing else is on.
+        let (id, _) =
+            sent(lookups.step(1, Some(&wire_song(1)), false, LOOKUP_AFTER, start, &mut ids));
+        lookups.answer(id, &Looked::Limited, start);
+        while let Some(ask) =
+            lookups.step(1, Some(&wire_song(1)), false, LOOKUP_AFTER, start, &mut ids)
+        {
+            let (id, _) = sent(Some(ask));
+            lookups.answer(id, &Looked::NoService, start);
+        }
+        assert!(lookups.settled(1));
+        assert_eq!(lookups.why(), Some(Missing::SlowDown));
+        // Song 2 while Spotify rests: Spotify isn't asked, the others are, and then the host may hear the guest lacks it.
+        lookups.new_song();
+        let now = start + Duration::from_secs(10);
+        assert!(!lookups.settled(2), "not before the others answered");
+        while let Some(ask) =
+            lookups.step(2, Some(&wire_song(2)), false, LOOKUP_AFTER, now, &mut ids)
+        {
+            let (id, source) = sent(Some(ask));
+            assert_ne!(source, "spotify", "Spotify rests");
+            lookups.answer(id, &Looked::NoService, now);
+        }
+        assert!(lookups.settled(2));
+        assert_eq!(lookups.why(), Some(Missing::SlowDown));
     }
 
     #[test]
