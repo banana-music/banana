@@ -823,6 +823,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::AppleArtMiss,
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -4181,6 +4182,7 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     for op in [
         OpName::ProviderSearch,
         OpName::ProviderSearchCatalog,
+        OpName::ProviderLookup,
         OpName::ProviderArtist,
         OpName::ProviderCollection,
         OpName::ProviderArtistTracks,
@@ -4213,6 +4215,40 @@ fn addons_and_provider_results_have_stable_wire_names() {
         serde_json::to_value(&results).unwrap(),
         json!({"op": "providerSearchResults",
             "payload": {"source": "soundcloud", "query_id": 4, "tracks": [], "failed": true}})
+    );
+    // The answer to the lookup of a kept song: the song, or null with why.
+    assert_eq!(
+        serde_json::to_value(Outbound::ProviderLookup {
+            source: "spotify".into(),
+            query_id: 9,
+            track: None,
+            problem: Some(BrowseProblem::RateLimited),
+        })
+        .unwrap(),
+        json!({"op": "providerLookup",
+            "payload": {"source": "spotify", "query_id": 9, "track": null, "problem": "rateLimited"}})
+    );
+    let lookup = |payload: Value| {
+        decode(
+            &input(&envelope("ui", "providerLookup", payload)),
+            Sender::Ui,
+        )
+    };
+    assert!(matches!(
+        lookup(json!({"source": "spotify", "ref": " spotify:track:4cOdK2wGLETKBW3PvgPWqT "})).unwrap(),
+        (_, Inbound::ProviderLookup { source, target })
+            if source == "spotify" && target == "spotify:track:4cOdK2wGLETKBW3PvgPWqT"
+    ));
+    for bad in [
+        json!({"source": "Spotify", "ref": "spotify:track:4cOdK2wGLETKBW3PvgPWqT"}),
+        json!({"source": "spotify", "ref": ""}),
+        json!({"source": "spotify", "ref": "<a>"}),
+    ] {
+        assert_eq!(lookup(bad).unwrap_err(), IpcError::Bounds);
+    }
+    assert_eq!(
+        lookup(json!({"source": "spotify", "ref": "x", "title": "y"})).unwrap_err(),
+        IpcError::Schema
     );
     // The days of the tracks, in their order. A release date and the day of an upload are told apart.
     let day = |day: &str, uploaded| {
