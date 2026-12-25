@@ -271,7 +271,7 @@ test('SoundCloud uploader names are rendered as artist menu targets on every sur
   // The markup the page draws is what the shared menu reads.
   const target = artistMenuTarget(fakeEl({ artistName: 'Uploader', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }));
   assert.equal(target.name, 'Uploader');
-  assert.deepEqual(artistMenuItems(target), [], 'no page is known, so there is nothing to share or open');
+  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name'], 'no page is known, so there is nothing to share or open');
   // Names that are not SoundCloud's are left plain.
   assert.ok(!artistLinkHtml({ id: 'x', title: 'T', artistName: 'Someone' }).includes('data-artist-name'));
   // A name with markup in it stays text.
@@ -388,6 +388,11 @@ test('an artist name in a song row opens the song menu; elsewhere a SoundCloud a
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(copied, 'https://open.spotify.com/artist/4cOdK2wGLETKBW3PvgPWqT');
     assert.equal(runArtistPick(target, 'copyLink'), false, 'no page is known');
+    assert.equal(runArtistPick(target, 'copyName'), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(copied, 'Night Owl');
+    assert.equal(openContextMenuFor(fakeEl({ artistName: 'Night Owl', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }), { x: 5, y: 5 }), true);
+    assert.match(menu.innerHTML, /data-mi="copyName"/);
   } finally { if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator; }
 
   setRoute({ name: 'home' });

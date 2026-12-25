@@ -142,7 +142,7 @@ test('SoundCloud artist and collection pages render standard layout with attribu
    assert.equal(toArtist({shown: {artist: true}}), false, 'a row that links the name');
 
    const ofArtist = artistMenuItems({kind: 'artist', source: 'soundcloud', name: 'Uploader', ref: 'https://soundcloud.com/uploader'});
-   assert.deepEqual(ofArtist.map(i => i.label), ['Share', 'Open on SoundCloud']);
+   assert.deepEqual(ofArtist.map(i => i.label), ['Share', 'Copy artist name', 'Open on SoundCloud']);
 
    // Collection page renders album header, artist link, tracks, and obeys attribution rules.
    setRoute({name: 'scCollection', id: 'https://soundcloud.com/uploader/sets/night-ep'});

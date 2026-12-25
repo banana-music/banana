@@ -257,6 +257,6 @@ test('the menus of a Spotify artist and album', () => {
  const link = {dataset: {act: 'go', route: 'spotifyArtist', id: BAND, artistName: 'Band'}, closest: s => s === '[data-artist-name]' ? link : null};
  const target = artistMenuTarget(link);
  assert.deepEqual([target.source, target.id, target.name], ['spotify', BAND, 'Band']);
- assert.deepEqual(artistMenuItems(target).map(item => item.label || item), ['Share', 'Open on Spotify']);
+ assert.deepEqual(artistMenuItems(target).map(item => item.label || item), ['Share', 'Copy artist name', 'Open on Spotify']);
  assert.equal(openSpotifyAlbumMenu(null, ALBUM), false, 'no menu before the album is there');
 });

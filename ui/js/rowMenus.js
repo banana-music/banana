@@ -131,7 +131,7 @@ export function openQueueContextMenu(entry, at, opts = {}) {
 }
 
 /* ---------- Artist names ----------
-   A right-click or More on a SoundCloud or Spotify artist: the link of the artist's page and the page itself in the browser. A
+   A right-click or More on a SoundCloud or Spotify artist: the link of the artist's page, the name, and the page itself in the browser. A
    page marks such a name with data-artist-name="<name>" (and data-artist-source="soundcloud", or "spotify" with its id). A
    name inside a song row belongs to the song, so it opens the song's menu, and a click opens the artist. */
 const ARTIST_NAME_MAX = 200;
@@ -155,11 +155,18 @@ function openExternalUrl(url) {
 }
 const artistLink = target => target.source === 'spotify' ? spotifyLink('artist', target.id) : target.ref && canProviderBrowse('soundcloud') ? target.ref : null;
 export function artistMenuItems(target) {
- if (!target || target.kind !== 'artist' || !['soundcloud', 'spotify'].includes(target.source) || !target.name || !artistLink(target)) return [];
- return [{id: 'copyLink', label: 'Share', icon: icon('share')}, {id: 'openExternal', label: 'Open on ' + (target.source === 'spotify' ? 'Spotify' : 'SoundCloud'), icon: icon('external')}];
+ if (!target || target.kind !== 'artist' || !['soundcloud', 'spotify'].includes(target.source) || !target.name) return [];
+ const name = {id: 'copyName', label: 'Copy artist name', icon: icon('copy')};
+ // Without the artist's page there is no link to share or open.
+ return !artistLink(target) ? [name] : [{id: 'copyLink', label: 'Share', icon: icon('share')}, name, {id: 'openExternal', label: 'Open on ' + (target.source === 'spotify' ? 'Spotify' : 'SoundCloud'), icon: icon('external')}];
 }
 export function runArtistPick(target, pick) {
- const link = target && target.name ? artistLink(target) : null;
+ if (!target || !target.name) return false;
+ if (pick === 'copyName') {
+  copyText(target.name).then(ok => toast(ok ? 'Copied artist name' : 'Couldn\'t copy to clipboard.'));
+  return true;
+ }
+ const link = artistLink(target);
  if (!link) return false;
  if (pick === 'copyLink') {
   copyText(link).then(ok => toast(ok ? 'Link copied' : 'Couldn\'t copy to clipboard.'));
