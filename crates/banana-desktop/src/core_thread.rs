@@ -1889,9 +1889,16 @@ fn run(
             if !deliver(&mut sink, listen.step(&mut router, now)) {
                 break;
             }
-            // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, and the answers go back to it.
+            // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, its Apple Music songs through its
+            // own Apple Music, and the answers go back to it.
             let mut looked = Vec::new();
             for (lookup, source, target) in listen.take_asks() {
+                if source == banana_listen::wire::Service::Apple.source() {
+                    if let Some(answer) = crate::listen::ask_apple(&mut router, lookup, &target) {
+                        looked.extend(listen.looked(lookup, answer, &mut router));
+                    }
+                    continue;
+                }
                 match addons.as_mut() {
                     Some(supervisor) => supervisor.look_up(lookup, source, target, now),
                     None => looked.extend(listen.looked(
@@ -1905,6 +1912,10 @@ fn run(
                 for (lookup, answer) in supervisor.take_looked() {
                     looked.extend(listen.looked(lookup, answer, &mut router));
                 }
+            }
+            for (lookup, found) in router.take_apple_listen_looked() {
+                let answer = crate::listen::apple_looked(found);
+                looked.extend(listen.looked(lookup, answer, &mut router));
             }
             if !deliver(&mut sink, looked) {
                 break;

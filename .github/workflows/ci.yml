@@ -40,6 +40,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Its Apple Music songs have their own switch, off too.
+          cargo clippy -p banana-desktop --features listen-apple --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p banana-desktop --features listen-apple --lib --locked listen::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Banana accounts are off in normal builds too; this keeps the app side compiling and tested.
           cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

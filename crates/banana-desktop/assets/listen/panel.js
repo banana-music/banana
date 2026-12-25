@@ -210,7 +210,7 @@
     // Why one side can't play the song. The host only hears that the guest can't; the guest reads why, so they can fix it.
     function missingText(host) {
         if (host) return "Your friend can't play this song";
-        const name = status.service === "spotify" ? "Spotify" : status.service === "soundcloud" ? "SoundCloud" : null;
+        const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";

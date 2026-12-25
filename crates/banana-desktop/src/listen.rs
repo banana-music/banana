@@ -1,7 +1,7 @@
 //! Listen together on one network, first step (the `listen-together` feature, off in normal builds).
 //!
 //! The core thread owns one [`Listen`]. As host it tells the guest which song plays and where; as guest it finds the same
-//! song among its own files, or for a Spotify or SoundCloud song through its own add-on, and keeps its player with the
+//! song among its own files, or for a Spotify, SoundCloud or Apple Music song through its own account, and keeps its player with the
 //! host's: it loads, plays, pauses and seeks through the router like a listener would. The network, pairing and the decisions live in `banana-listen`.
 //!
 //! The page talks to it with its own small frames (`listenTogether`), handled here and never by the router, and hears
@@ -14,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use banana_core::ids::{EntryId, TrackIdentity};
+use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
 use banana_core::queue::Origin;
 use banana_core::session::{Command, QueueSnapshot};
 use banana_core::track::TrackMeta;
-use banana_host::Router;
+use banana_host::{AppleListenFound, Router};
 use banana_ipc::{Inbound, Outbound};
-use banana_listen::clock::{Action, Follower, HostState, LocalState, Offset};
+use banana_listen::clock::{Action, Follower, HostState, Learned, LocalState, Offset, Tuning};
 use banana_listen::code::Code;
 use banana_listen::matching::{Candidate, best_match};
 use banana_listen::net::{self, End, Event};
@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::addons::Looked;
 use crate::core_thread::CoreMsg;
+use crate::diag_log::DiagLog;
 
 mod internet;
 
@@ -64,6 +65,8 @@ const LOOKUP_SOON_CAP: usize = 5;
 const LOOKUP_AFTER: Duration = Duration::from_secs(5);
 const LOOKUP_CAP: usize = 10;
 const LOOKUP_WINDOW: Duration = Duration::from_secs(60);
+/// A lookup that brought no answer in this long counts as failed in passing.
+const LOOKUP_WAIT: Duration = Duration::from_secs(20);
 /// The file the measurements go to, when `BANANA_LISTEN_MEASURE` is set.
 const MEASURE_FILE: &str = "listen-measure.csv";
 
@@ -260,6 +263,8 @@ struct Asked {
     out: bool,
     /// When a lookup that failed for a passing reason goes out again.
     again_at: Option<Instant>,
+    /// When it last went out.
+    sent_at: Instant,
 }
 
 /// A guest's lookups of the host's Spotify and SoundCloud songs through its own add-on: only for a song that stayed
@@ -306,6 +311,14 @@ impl Lookups {
         now: Instant,
         next_id: &mut u32,
     ) -> Option<(u32, &'static str, String)> {
+        if let Some(asked) = &self.asked
+            && asked.out
+            && now.saturating_duration_since(asked.sent_at) >= LOOKUP_WAIT
+        {
+            // No answer came: it counts as a failure in passing.
+            let id = asked.id;
+            self.answer(id, &Looked::Failed, now);
+        }
         let service = service.filter(|_| !matched)?;
         let mut take_id = || {
             let id = *next_id;
@@ -323,6 +336,7 @@ impl Lookups {
                 asked.tries += 1;
                 asked.out = true;
                 asked.again_at = None;
+                asked.sent_at = now;
                 Some((asked.id, service.source.source(), service.id.clone()))
             }
             None if self.looked_n == Some(n) => None,
@@ -353,6 +367,7 @@ impl Lookups {
                     tries: 1,
                     out: true,
                     again_at: None,
+                    sent_at: now,
                 });
                 Some((id, service.source.source(), service.id.clone()))
             }
@@ -416,6 +431,8 @@ pub struct Listen {
     epoch: Instant,
     shown: Option<Status>,
     measure: Option<File>,
+    /// The copy's log, for how the guest's player starts and seeks: times only.
+    log: Option<DiagLog>,
     /// Lookups for the add-on supervisor: number, add-on source, the song's reference there.
     asks: Vec<(u32, &'static str, String)>,
     next_lookup: u32,
@@ -517,6 +534,7 @@ impl Listen {
             epoch: Instant::now(),
             shown: None,
             measure,
+            log: data_dir.map(DiagLog::new),
             asks: Vec::new(),
             next_lookup: 0,
         }
@@ -936,6 +954,10 @@ impl Listen {
             return Vec::new();
         };
         let matched = following.matched.clone();
+        // Each kind of player starts and seeks in its own way: its own limits apply.
+        if let Some(track) = &matched {
+            following.follower.set_tuning(tuning_for(&track.identity));
+        }
         // Without a match, "on the song" means the guest plays anything at all, which then stops.
         let on_song = match &matched {
             Some(track) => current
@@ -971,6 +993,7 @@ impl Listen {
             banana_listen::clock::Decision {
                 action: None,
                 error_ms: None,
+                learned: None,
             }
         } else {
             following
@@ -989,6 +1012,12 @@ impl Listen {
                     ms: i32::try_from(error).unwrap_or(i32::MAX),
                 });
             }
+        }
+        if let (Some(learned), Some(log), Some(track)) = (decision.learned, &self.log, &matched) {
+            log.write(
+                SystemTime::now(),
+                &delay_line(player_name(&track.identity), learned),
+            );
         }
         if let (Some(file), Some(head)) = (&mut self.measure, current.head) {
             let action = match decision.action {
@@ -1179,7 +1208,8 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
 }
 
 /// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
-/// Spotify or SoundCloud track, and `None` for anything else (Apple Music, a SoundCloud playlist).
+/// Spotify or SoundCloud track or, with the `listen-apple` switch, an Apple Music catalogue song, and `None` for anything
+/// else (a library upload, a SoundCloud playlist).
 fn shared_service(identity: &TrackIdentity) -> Option<Option<ServiceSong>> {
     match identity {
         TrackIdentity::Local(_) => Some(None),
@@ -1189,7 +1219,63 @@ fn shared_service(identity: &TrackIdentity) -> Option<Option<ServiceSong>> {
         TrackIdentity::SoundCloud(link) if !link.is_playlist() => {
             ServiceSong::new(Service::Soundcloud, link.as_str()).map(Some)
         }
+        #[cfg(feature = "listen-apple")]
+        TrackIdentity::Catalog(id) => ServiceSong::new(Service::Apple, id.as_str()).map(Some),
         _ => None,
+    }
+}
+
+/// Sends a lookup of an Apple Music song to the listener's own Apple Music, in its own storefront. The answer when it is
+/// known at once; otherwise it comes later through [`apple_looked`].
+pub fn ask_apple(router: &mut Router, lookup: u32, song: &str) -> Option<Looked> {
+    // Without the switch this Banana plays no Apple Music song for Listen together.
+    if !cfg!(feature = "listen-apple") {
+        return Some(Looked::NotHere);
+    }
+    let Ok(song) = CatalogId::new(song) else {
+        return Some(Looked::NotHere);
+    };
+    router.ask_apple_listen(lookup, song).map(apple_looked)
+}
+
+/// What the listener's Apple Music found, as Listen together tells it.
+pub fn apple_looked(found: AppleListenFound) -> Looked {
+    match found {
+        AppleListenFound::Song(track) => Looked::Found(*track),
+        AppleListenFound::NotHere => Looked::NotHere,
+        AppleListenFound::Off => Looked::NoService,
+        AppleListenFound::NotConnected => Looked::SignedOut,
+        AppleListenFound::Failed => Looked::Failed,
+    }
+}
+
+/// The limits for the player that plays `identity`.
+fn tuning_for(identity: &TrackIdentity) -> Tuning {
+    match identity {
+        TrackIdentity::Catalog(_) => Tuning::APPLE,
+        _ => Tuning::LOCAL,
+    }
+}
+
+/// The kind of player, for the copy's log. Never the song.
+fn player_name(identity: &TrackIdentity) -> &'static str {
+    match identity {
+        TrackIdentity::Local(_) => "local",
+        TrackIdentity::Catalog(_) | TrackIdentity::LibraryUpload(_) => "apple",
+        TrackIdentity::SoundCloud(_) => "soundcloud",
+        TrackIdentity::Addon(track) if track.source() == Service::Spotify.source() => "spotify",
+        TrackIdentity::Addon(_) => "add-on",
+    }
+}
+
+/// One line of the copy's log about how the guest's player starts and seeks: the kind of player and times, nothing else.
+fn delay_line(player: &str, learned: Learned) -> String {
+    match learned {
+        Learned::Started { ms } => format!("listen {player} start {ms} ms"),
+        Learned::Seeked { lead_ms, missed_ms } => format!(
+            "listen {player} seek took {} ms (aimed {lead_ms} ms ahead, heard {missed_ms} ms off)",
+            lead_ms - missed_ms
+        ),
     }
 }
 
@@ -1440,11 +1526,25 @@ mod tests {
         let playlist = Permalink::parse("https://soundcloud.com/some-one/sets/a-list").unwrap();
         assert_eq!(shared_service(&TrackIdentity::SoundCloud(playlist)), None);
         let apple = TrackIdentity::Catalog(CatalogId::new("1440857781").unwrap());
-        assert_eq!(
-            shared_service(&apple),
-            None,
-            "Apple Music songs stay unshared"
+        if cfg!(feature = "listen-apple") {
+            assert_eq!(
+                shared_service(&apple),
+                Some(Some(
+                    ServiceSong::new(Service::Apple, "1440857781").unwrap()
+                )),
+                "an Apple Music song by its catalogue number alone"
+            );
+        } else {
+            assert_eq!(
+                shared_service(&apple),
+                None,
+                "Apple Music songs stay unshared without the switch"
+            );
+        }
+        let upload = TrackIdentity::LibraryUpload(
+            banana_core::ids::LibraryId::new("i.KoJeg8VCZ5PRJ").unwrap(),
         );
+        assert_eq!(shared_service(&upload), None, "an upload never leaves");
         assert_eq!(missing_name(Missing::NoService), "noService");
     }
     #[test]
@@ -1546,5 +1646,94 @@ mod tests {
         listen.page(PageRequest::Join("hello".into()));
         let status = listen.take_status().unwrap();
         assert!(status.contains(r#""reason":"wrongCode""#), "{status}");
+    }
+    #[test]
+    fn an_apple_music_lookup_goes_to_the_listeners_own_apple_music_and_its_answers_read_like_an_add_ons()
+     {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let expected = if cfg!(feature = "listen-apple") {
+            Looked::NoService
+        } else {
+            Looked::NotHere
+        };
+        assert_eq!(ask_apple(&mut router, 1, "1440857781"), Some(expected));
+        assert_eq!(
+            ask_apple(&mut router, 2, "i.KoJeg8VCZ5PRJ"),
+            Some(Looked::NotHere)
+        );
+        assert!(router.take_apple_requests().is_empty(), "nothing is asked");
+        assert_eq!(
+            apple_looked(AppleListenFound::NotConnected),
+            Looked::SignedOut
+        );
+        assert_eq!(apple_looked(AppleListenFound::Off), Looked::NoService);
+        assert_eq!(apple_looked(AppleListenFound::Failed), Looked::Failed);
+        assert_eq!(apple_looked(AppleListenFound::NotHere), Looked::NotHere);
+    }
+
+    #[test]
+    fn apple_music_keeps_step_by_its_own_limits_and_the_log_holds_times_only() {
+        use banana_core::ids::{CatalogId, LocalId};
+        let apple = TrackIdentity::Catalog(CatalogId::new("1440857781").unwrap());
+        let local = TrackIdentity::Local(LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap());
+        assert_eq!(tuning_for(&apple), Tuning::APPLE);
+        assert_eq!(tuning_for(&local), Tuning::LOCAL);
+        assert_eq!(
+            delay_line(player_name(&apple), Learned::Started { ms: 1_480 }),
+            "listen apple start 1480 ms"
+        );
+        assert_eq!(
+            delay_line(
+                player_name(&local),
+                Learned::Seeked {
+                    lead_ms: 400,
+                    missed_ms: -320
+                }
+            ),
+            "listen local seek took 720 ms (aimed 400 ms ahead, heard -320 ms off)"
+        );
+    }
+
+    #[test]
+    fn a_lookup_that_brings_no_answer_counts_as_failed_in_passing() {
+        let (start, mut ids) = (Instant::now(), 0);
+        let mut lookups = Lookups::default();
+        let song = spotify_song(1);
+        let (first, ..) = lookups
+            .step(1, Some(&song), false, LOOKUP_SOON, start, &mut ids)
+            .unwrap();
+        assert_eq!(
+            lookups.step(
+                1,
+                Some(&song),
+                false,
+                LOOKUP_SOON,
+                start + LOOKUP_WAIT / 2,
+                &mut ids
+            ),
+            None,
+            "still waiting"
+        );
+        let silent = start + LOOKUP_WAIT;
+        assert_eq!(
+            lookups.step(1, Some(&song), false, LOOKUP_SOON, silent, &mut ids),
+            None
+        );
+        let (again, ..) = lookups
+            .step(
+                1,
+                Some(&song),
+                false,
+                LOOKUP_SOON,
+                silent + LOOKUP_AGAIN,
+                &mut ids,
+            )
+            .unwrap();
+        assert_ne!(again, first);
+        assert_eq!(
+            lookups.answer(first, &Looked::NotHere, silent),
+            Settled::Stale,
+            "a late answer counts no more"
+        );
     }
 }
