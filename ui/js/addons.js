@@ -24,7 +24,7 @@ import {$, $$, esc} from './ui/dom.js';
 import {closeMenu, openMenu} from './ui/menu.js';
 import {renderView, watchCover} from './views/index.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
-import {askHtml, btnHtml, flashDone, ic, isDone, logo, moreHtml, row, tileHtml} from './views/settingsKit.js';
+import {askHtml, btnHtml, flashDone, ic, isAskingFor, isDone, logo, moreHtml, row, setAsking, tileHtml} from './views/settingsKit.js';
 
 const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'failed', 'changed', 'invalid']);
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
@@ -501,12 +501,29 @@ function canForgetSession(addon) {
   && ['sessionRestoreFailed', 'signOutFailed'].includes(addon.account.problem);
 }
 
+const canSignOut = addon => hasOp('addonAccount') && (['signingIn', 'signedIn'].includes(addon?.account?.state) || canForgetSession(addon));
+/* Disconnect and Forget saved sign-in from a ··· menu ask first, like the round button: the row shows the question. */
+const askingSignOut = id => isAskingFor('addonSignOut', {addon: id});
+function askSignOut(id) {
+ const addon = ADDONS.list.find(a => a.id === id);
+ if (!canSignOut(addon)) return false;
+ setAsking('addonSignOut', {addon: id});
+ refreshSettingsSafe();
+ const word = $('#settings .kask .go');
+ if (word && typeof word.focus === 'function') word.focus({preventScroll: true});
+ return true;
+}
+/* The round button whose question is open: drawn as its word with an x. */
+const signOutAskBtn = (addon, label) => {
+ const word = canForgetSession(addon) ? 'Forget' : 'Disconnect';
+ return {...rowBtn('addonSignOut', word, addon.id), name: (word === 'Forget' ? 'Forget saved sign-in for ' : 'Disconnect ') + label, ask: word};
+};
+
 // Also cancels a sign-in that is waiting for the user.
 export function addonSignOut(id) {
- if (!hasOp('addonAccount')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
  const state = addon?.account?.state;
- if (state !== 'signingIn' && state !== 'signedIn' && !canForgetSession(addon)) return false;
+ if (!canSignOut(addon)) return false;
  send('addonAccount', {id: addon.id, action: 'signOut'});
  if (addon.source === 'soundcloud' && state === 'signedIn') leaveScLibrary();
  return true;
@@ -782,12 +799,14 @@ function rowModel(addon, label) {
  if (update) {
   model.main = [mainUpdate];
   const actions = accountItem ? [accountItem] : [];
-  if (libraryItem?.id === 'soundcloudHome') actions.push(libraryItem);
+  if (libraryItem) actions.push(libraryItem);
   model.menu = moreItems(addon, [...actions, ...forgetItem]);
  } else {
   model.main = accountMain;
   model.menu = moreItems(addon, [...(libraryItem ? [libraryItem] : []), ...forgetItem]);
  }
+ // Disconnect or Forget picked in the ··· menu: its question stands before the row's other buttons until answered.
+ if (askingSignOut(id) && canSignOut(addon) && !model.main.some(b => b.ask)) model.main = [signOutAskBtn(addon, label), ...model.main];
  return model;
 }
 /* The SoundCloud add-on that has shelves for Home, where this Banana keeps the choice. */
@@ -893,7 +912,7 @@ export function lastfmView() {
  }
  if (state === 'starting') return {...view, on: true, busy: true, sub: 'Starting...'};
  const account = addon.account;
- if (!account || account.state === 'checking') return {...view, on: true, sub: 'Checking your account...'};
+ if (!account || account.state === 'checking') return {...view, on: true, busy: true, sub: 'Checking your account...'};
  if (account.state === 'signingIn') {
   const link = !!account.url && hasOp('openAddonSignIn') && (lastfmOpened === account.url ? 'again' : 'open');
   return {...view, on: true, sub: 'Waiting for you on Last.fm.', link};
@@ -901,7 +920,9 @@ export function lastfmView() {
  if (account.state === 'signedIn') {
   view.menu = menu(hasOp('addonAccount') ? [{id: 'disconnect', label: 'Disconnect'}] : []);
   const name = account.display ? 'Connected as ' + account.display : 'Connected';
-  return {...view, on: true, connected: true, account: account.display || '', sub: account.problem ? accountProblemText(account) : name};
+  // Disconnect from the menu asks first: its word and x stand before the switch.
+  const ask = askingSignOut(addon.id) && hasOp('addonAccount') ? askHtml('addonSignOut', 'Disconnect Last.fm', 'Disconnect', accountButton('addonSignOut', 'Disconnect').icon, {addon: addon.id}) : '';
+  return {...view, on: true, connected: true, ask, account: account.display || '', sub: account.problem ? accountProblemText(account) : name};
  }
  // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
  const asked = lastfmPending?.askedAt;
@@ -987,7 +1008,7 @@ export function pickAddonMore(id, item, trusted) {
   case 'update': return installAddon(id);
   case 'reinstall': return installAddon(id);
   case 'connect': return addonSignIn(id, trusted === true);
-  case 'disconnect': return addonSignOut(id);
+  case 'disconnect': return askSignOut(id);
   case 'spotifyLibrary': setSpotifyLibrary(!spotifyLibraryChosen()); return true;
   case 'soundcloudHome': setScHome(!scHomeChoice()); return true;
   case 'uninstall': return requestUninstallAddon(id);
