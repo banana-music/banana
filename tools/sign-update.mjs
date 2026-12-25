@@ -32,8 +32,28 @@ if (bytes.length === 0 || bytes.length > MAX_SETUP_BYTES) fail('installer size o
 const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
 const json = Buffer.from(JSON.stringify({schema: 1, version, file: name, size: bytes.length, sha256}), 'utf8');
 
+// The key Banana holds at this commit. A release signed with any other key leaves its button failing for good, so the
+// public key must be the one built into the release build. The test key passes only with BANANA_UPDATE_TEST=1, never
+// in GitHub Actions.
+function builtInKey(cfg) {
+  const source = fs.readFileSync(new URL('../crates/banana-desktop/src/self_update.rs', import.meta.url), 'utf8');
+  const at = source.indexOf(cfg + '\npub const UPDATE_PUBLIC_KEY: [u8; 32] = [');
+  if (at < 0) fail('UPDATE_PUBLIC_KEY not found in self_update.rs');
+  const body = source.slice(source.indexOf('[', source.indexOf('=', at)) + 1, source.indexOf('];', at));
+  const bytes = body.match(/0x[0-9a-fA-F]{2}/g) || [];
+  if (bytes.length !== 32) fail('UPDATE_PUBLIC_KEY in self_update.rs is not 32 bytes');
+  return Buffer.from(bytes.map((b) => parseInt(b, 16)));
+}
+
 const seed = hex32(process.env.BANANA_UPDATE_SIGNING_KEY, 'BANANA_UPDATE_SIGNING_KEY');
 const expected = hex32(process.env.BANANA_UPDATE_PUBLIC_KEY, 'BANANA_UPDATE_PUBLIC_KEY');
+if (!expected.equals(builtInKey('#[cfg(not(feature = "update-test"))]'))) {
+  const testRun = process.env.BANANA_UPDATE_TEST === '1' && process.env.GITHUB_ACTIONS !== 'true';
+  if (!testRun || !expected.equals(builtInKey('#[cfg(feature = "update-test")]'))) {
+    fail('BANANA_UPDATE_PUBLIC_KEY is not the key built into Banana at this commit');
+  }
+  console.log('sign-update: test key, for a stand-in release only');
+}
 let key;
 try {
   key = crypto.createPrivateKey({key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8'});
