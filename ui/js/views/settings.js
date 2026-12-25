@@ -242,7 +242,7 @@ function recentHtml() {
  if (!RECENT_SONGS.on) return '';
  const none = !store.recent.length;
  return group('Recently played', [
-  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in. Kept on this PC only.'),
+  sw('keepRecent', 'Remember songs from Apple Music, SoundCloud and Spotify', 'Shown on Home under Jump back in.'),
   row('clearRecent', 'Clear recently played', '', '<button class="btn ghost" data-act="clearRecent" aria-labelledby="lbl-clearRecent"' + (none ? ' disabled' : '') + '>Clear</button>')
  ]);
 }
@@ -316,7 +316,7 @@ export function sectionHtml(id) {
    sw('openAtStartup', 'Open Banana when Windows starts', ''),
    sw('keepInTray', 'Keep playing in the tray when closed', '')
   ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day; downloads nothing.'),
+   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day.'),
    versionRow(),
    H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
    row('legal', 'Terms and privacy', '', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
