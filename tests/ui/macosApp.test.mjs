@@ -59,8 +59,8 @@ test('the Mac app asks only for places that hold music, and macOS does not end i
 });
 
 if (process.platform === 'darwin') {
-  const run = (command, args, env = {}) => spawnSync(command, args, { encoding: 'utf8', env: { ...process.env, BANANA_SIGN_IDENTITY: '', ...env } });
-  const pack = (args, env) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env);
+  const run = (command, args, env = {}, cwd = root) => spawnSync(command, args, { encoding: 'utf8', cwd, env: { ...process.env, BANANA_SIGN_IDENTITY: '', ...env } });
+  const pack = (args, env, cwd) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env, cwd);
   const native = run('uname', ['-m']).stdout.trim();
   const otherKind = native === 'arm64' ? 'x86_64' : 'arm64';
 
@@ -93,7 +93,13 @@ if (process.platform === 'darwin') {
   function standIn(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'banana-app-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    return { dir, program: compile(path.join(dir, 'program')), out: path.join(dir, 'out') };
+    return { dir, program: compile(path.join(dir, 'program')), out: path.join(dir, 'new apps') };
+  }
+
+  /** Puts a Banana.app with this identifier in a new folder. */
+  function oldApp(folder, id) {
+    fs.mkdirSync(path.join(folder, 'Banana.app/Contents'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'Banana.app/Contents/Info.plist'), `<plist><dict><key>CFBundleIdentifier</key><string>${id}</string></dict></plist>`);
   }
 
   /** A PATH where a shell script stands in for `command`. */
@@ -103,23 +109,30 @@ if (process.platform === 'darwin') {
     return { PATH: `${bin}:${rest}` };
   }
 
-  /** How many rows of a PNG are empty, counted from the top. */
-  function emptyRows(png) {
+  /** How many rows of a PNG are empty, counted from the top, and the color in the middle of the next one. */
+  function topEdge(png) {
     const data = [];
     for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
       if (png.toString('latin1', at + 4, at + 8) === 'IDAT') data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
     }
     // A row starts with the number of its filter and has four bytes for each pixel.
     const row = 1 + 4 * png.readUInt32BE(16);
-    return Math.floor(inflateSync(Buffer.concat(data)).findIndex((byte, i) => byte && i % row) / row);
+    const pixels = inflateSync(Buffer.concat(data));
+    const empty = Math.floor(pixels.findIndex((byte, i) => byte && i % row) / row);
+    const [filter, ...line] = pixels.subarray(empty * row, (empty + 1) * row);
+    // The filters build on the pixels to the left and above. Above this row everything is 0.
+    const left = [0, 1, 0, 0.5, 1][filter];
+    for (let i = 4; i < line.length; i++) line[i] = (line[i] + Math.floor(left * line[i - 4])) % 256;
+    const middle = 4 * Math.floor(line.length / 8);
+    return `margin ${empty}, color ${line.slice(middle, middle + 3)}`;
   }
 
-  /** Every file in the app with the hash of its bytes. */
-  const contents = (app) => fs.readdirSync(app, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.join(entry.parentPath, entry.name))
-    .sort()
-    .map((file) => `${path.relative(app, file)} ${createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`);
+  /** Everything in a folder: the permissions, the name and, for a file, the hash of its bytes. */
+  const contents = (folder) => fs.readdirSync(folder, { recursive: true }).sort().map((name) => {
+    const file = path.join(folder, name);
+    const stat = fs.statSync(file);
+    return [(stat.mode & 0o777).toString(8), name, stat.isFile() && createHash('sha256').update(fs.readFileSync(file)).digest('hex')];
+  });
 
   test('package.sh makes a signed app with every icon size, and the same bytes the second time', (t) => {
     const { dir, program, out } = standIn(t);
@@ -130,18 +143,55 @@ if (process.platform === 'darwin') {
     assert.match(first.stdout, /^The signature is temporary/m);
     assert.match(first.stderr, /^Warning: the app has no THIRD-PARTY-LICENSES\.txt/m);
     assert.doesNotMatch(first.stderr, /folder names|misaligned/); // /Users/Shared belongs to everyone.
-    const files = contents(app);
-    assert.equal(pack(['--binary', program, '--out', out]).status, 0);
-    assert.deepEqual(contents(app), files);
-    assert.deepEqual(fs.readdirSync(out), ['Banana.app']);
+    const files = contents(out);
+    // Every account on the Mac can open the app, and only one can change it.
+    assert.deepEqual(files.map(([mode, name]) => `${mode} ${name}`), [
+      '755 Banana.app',
+      '755 Banana.app/Contents',
+      '644 Banana.app/Contents/Info.plist',
+      '755 Banana.app/Contents/MacOS',
+      '755 Banana.app/Contents/MacOS/Banana',
+      '755 Banana.app/Contents/Resources',
+      '644 Banana.app/Contents/Resources/Banana.icns',
+      '644 Banana.app/Contents/Resources/LICENSE',
+      '644 Banana.app/Contents/Resources/PRIVACY.md',
+      '644 Banana.app/Contents/Resources/TERMS.md',
+      '644 Banana.app/Contents/Resources/THIRD-PARTY-NOTICES.md',
+      '755 Banana.app/Contents/_CodeSignature',
+      '644 Banana.app/Contents/_CodeSignature/CodeResources',
+    ]);
+
+    // Now over an old app, with relative paths, and with legal files that only their owner can read.
+    fs.writeFileSync(path.join(app, 'Contents/Resources/old.txt'), '');
+    const second = pack(['--binary', 'program', '--out', path.basename(out)], fake(dir, 'cp', 'umask 077; exec /bin/cp "$@"'), dir);
+    assert.equal(second.status, 0, second.stderr);
+    assert.deepEqual(contents(out), files);
 
     const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(app, 'Contents/Info.plist')]).stdout);
     const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
-    assert.deepEqual([info.CFBundleShortVersionString, info.CFBundleVersion, info.LSMinimumSystemVersion], [version, version, '15.0']);
-    assert.deepEqual([info.CFBundleIdentifier, info.CFBundlePackageType, info.LSApplicationCategoryType], [identifier, 'APPL', 'public.app-category.music']);
+    const music = (place) => `Banana finds and plays the music you keep ${place}.`;
+    assert.deepEqual(info, {
+      CFBundleDevelopmentRegion: 'en',
+      CFBundleExecutable: 'Banana',
+      CFBundleIconFile: 'Banana',
+      CFBundleIdentifier: identifier,
+      CFBundleInfoDictionaryVersion: '6.0',
+      CFBundleName: 'Banana',
+      CFBundlePackageType: 'APPL',
+      CFBundleShortVersionString: version,
+      CFBundleVersion: version,
+      LSApplicationCategoryType: 'public.app-category.music',
+      LSMinimumSystemVersion: '15.0',
+      NSHighResolutionCapable: true,
+      NSDesktopFolderUsageDescription: music('on your Desktop'),
+      NSDocumentsFolderUsageDescription: music('in your Documents folder'),
+      NSDownloadsFolderUsageDescription: music('in your Downloads folder'),
+      NSRemovableVolumesUsageDescription: music('on external drives'),
+      NSNetworkVolumesUsageDescription: music('on network drives'),
+      NSFileProviderDomainUsageDescription: music('in iCloud Drive or another cloud folder'),
+    });
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
     const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);
-    assert.equal(fs.statSync(packed).mode & 0o777, 0o755);
     assert.ok(fs.readFileSync(packed).includes('local_name')); // Someone else's program goes in as it is.
     const signature = run('codesign', ['--verify', '--strict', '--verbose=2', app]);
     assert.equal(signature.status, 0, signature.stderr);
@@ -151,9 +201,9 @@ if (process.platform === 'darwin') {
     // Bytes 16 to 23 of a PNG are its width and height.
     const sizes = Object.fromEntries(fs.readdirSync(icons).map((name) => {
       const png = fs.readFileSync(path.join(icons, name));
-      return [name, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, margin ${emptyRows(png)}`];
+      return [name, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}, ${topEdge(png)}`];
     }));
-    const picture = (size) => `${size}x${size}, margin ${Math.floor(size * 100 / 1024)}`;
+    const picture = (size) => `${size}x${size}, margin ${Math.floor(size * 100 / 1024)}, color 255,210,63`;
     assert.deepEqual(sizes, Object.fromEntries([16, 32, 128, 256, 512].flatMap((size) => [
       [`icon_${size}x${size}.png`, picture(size)],
       [`icon_${size}x${size}@2x.png`, picture(size * 2)],
@@ -162,9 +212,7 @@ if (process.platform === 'darwin') {
 
   test('package.sh keeps the old app when it cannot finish the new one', (t) => {
     const { dir, program, out } = standIn(t);
-    const old = path.join(out, 'Banana.app/Contents/Info.plist');
-    fs.mkdirSync(path.dirname(old), { recursive: true });
-    fs.writeFileSync(old, `<plist><dict><key>CFBundleIdentifier</key><string>${identifier}</string></dict></plist>`);
+    oldApp(out, identifier);
     const files = contents(out);
     const fail = (binary, command, script, env) => {
       const result = pack(['--binary', binary, '--out', out], { ...fake(dir, command, script), ...env });
@@ -201,8 +249,10 @@ if (process.platform === 'darwin') {
     assert.equal(run('ar', ['rcs', archive, object]).status, 0);
     const locked = path.join(dir, 'locked');
     fs.mkdirSync(locked, { mode: 0o555 });
-    const taken = path.join(dir, 'taken');
-    fs.mkdirSync(path.join(taken, 'Banana.app'), { recursive: true });
+    const [taken, bare] = ['taken', 'bare'].map((name) => path.join(dir, name));
+    oldApp(taken, `${identifier}.other`);
+    fs.mkdirSync(path.join(bare, 'Banana.app'), { recursive: true });
+    const theirs = contents(taken);
     const system = '/usr/bin:/bin:/usr/sbin:/sbin';
     for (const [args, message, env] of [
       [['--binary', path.join(dir, 'missing'), '--out', out], /There is no program at .*missing/],
@@ -215,6 +265,7 @@ if (process.platform === 'darwin') {
       [['--binary', program, '--out', out], /program needs macOS 15\.1, but Banana\.app has to open on macOS 15\.0/, fake(dir, 'vtool', 'echo "  version 15.1"')],
       [['--binary', program, '--out', locked], /Can't write to the folder .*locked/],
       [['--binary', program, '--out', taken], /Banana\.app is a different app/],
+      [['--binary', program, '--out', bare], /Banana\.app is a different app/],
       [['--out', out], /cargo is not on the PATH/, { PATH: system }],
       [['--out', out], /node is not on the PATH/, fake(dir, 'cargo', 'exit 1', system)],
       [['--binary'], /--binary needs a file/],
@@ -224,7 +275,8 @@ if (process.platform === 'darwin') {
       assert.equal(result.status, 1, args.join(' '));
       assert.match(result.stderr, message);
     }
-    assert.deepEqual([out, locked, taken].map((folder) => fs.readdirSync(folder)), [[], [], ['Banana.app']]);
+    assert.deepEqual(contents(taken), theirs);
+    assert.deepEqual([out, locked, bare].map((folder) => fs.readdirSync(folder)), [[], [], ['Banana.app']]);
   });
 
   test('package.sh builds for the oldest macOS in Info.plist and keeps the folders of this Mac out of the program', (t) => {
