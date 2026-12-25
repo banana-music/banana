@@ -8,6 +8,13 @@
 use std::collections::VecDeque;
 
 const SAMPLES: usize = 16;
+/// The guest presses Play again this long after a Play that did not make its copy play, and twice as long after each
+/// further one, up to [`PLAY_AGAIN_MAX_US`]. Its copy failed then (the service refused the song, or its player went
+/// away), and each press asks the service for the song anew. The first press again comes at once, as it may well work:
+/// a player that went away can be back by then.
+const PLAY_AGAIN_US: u64 = 30_000_000;
+/// The longest wait between two such presses.
+const PLAY_AGAIN_MAX_US: u64 = 300_000_000;
 
 /// How the guest keeps step with one kind of player. All the limits are here, so that measurements with real players
 /// change them in one place.
@@ -171,6 +178,8 @@ pub struct Follower {
     /// When the guest last loaded the song, until it was heard.
     loaded_at: Option<u64>,
     learned: Option<Learned>,
+    /// Plays pressed since the guest's copy was last heard playing, or loaded.
+    unheard_plays: u32,
 }
 
 impl Default for Follower {
@@ -207,6 +216,7 @@ impl Follower {
             over_once: false,
             loaded_at: None,
             learned: None,
+            unheard_plays: 0,
         }
     }
 
@@ -237,6 +247,7 @@ impl Follower {
         self.over_once = false;
         if action == Action::Load {
             self.loaded_at = Some(now_us);
+            self.unheard_plays = 0;
         }
         Decision {
             action: Some(action),
@@ -301,12 +312,25 @@ impl Follower {
                 self.loaded_at = None;
             }
         }
+        if local.playing {
+            self.unheard_plays = 0;
+        }
         if local.playing != host.playing {
-            return if self.since_last(now_us) > tuning.settle_us / 2 {
-                self.act(Last::Toggle, now_us, Action::Toggle, None)
+            // A Play that did not make the copy play is pressed again at once, and then only now and then.
+            let wait = if host.playing && self.unheard_plays > 0 {
+                PLAY_AGAIN_US
+                    .saturating_mul(1u64 << (self.unheard_plays - 1).min(8))
+                    .min(PLAY_AGAIN_MAX_US)
             } else {
-                idle
+                tuning.settle_us / 2
             };
+            if self.since_last(now_us) <= wait {
+                return idle;
+            }
+            if host.playing {
+                self.unheard_plays = self.unheard_plays.saturating_add(1);
+            }
+            return self.act(Last::Toggle, now_us, Action::Toggle, None);
         }
         let Some(mine) = local.now_ms(now_us, tuning.stale_us) else {
             return idle;
@@ -465,6 +489,44 @@ mod tests {
             true,
         );
         assert_eq!(d.action, None);
+    }
+
+    #[test]
+    fn a_play_that_does_not_take_is_pressed_again_at_once_then_only_now_and_then() {
+        let mut follower = Follower::default();
+        let playing_host = host(true, 0, 0);
+        // The guest's copy failed: it is on the song and does not play. Each press is one more ask to its service.
+        let failed = |at_us| local(true, false, 0, at_us);
+        let mut presses = Vec::new();
+        let mut now = 10 * S;
+        while now < 200 * S {
+            if follower
+                .decide(now, &playing_host, 0, &failed(now), true)
+                .action
+                == Some(Action::Toggle)
+            {
+                presses.push(now / S);
+            }
+            now += S / 10;
+        }
+        // At once, then after 30 s, 60 s and 120 s, where the old way pressed every 0.6 s.
+        assert_eq!(presses, [10, 40, 100], "presses at {presses:?} s");
+        // Once it plays, the next Play that does not take is pressed again at once.
+        let mut follower = Follower::default();
+        assert_eq!(
+            follower
+                .decide(10 * S, &playing_host, 0, &failed(10 * S), true)
+                .action,
+            Some(Action::Toggle)
+        );
+        let heard = local(true, true, 0, 11 * S);
+        follower.decide(11 * S, &playing_host, 0, &heard, true);
+        assert_eq!(
+            follower
+                .decide(20 * S, &playing_host, 0, &failed(20 * S), true)
+                .action,
+            Some(Action::Toggle)
+        );
     }
 
     #[test]
