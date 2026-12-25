@@ -229,10 +229,11 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return node;
     }
 
-    function copyBtn() {
+    // Copies the code it was made for: the Mash's own code, or the one for one more person.
+    function copyBtn(code) {
         const copy = btn("Copy", "ghost", async () => {
             try {
-                await navigator.clipboard.writeText(status.code || "");
+                await navigator.clipboard.writeText(code || "");
                 copy.textContent = "Copied";
                 setTimeout(() => { copy.textContent = "Copy"; }, 1500);
             } catch { /* the code stays on screen to read out */ }
@@ -274,7 +275,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         const box = el("div", "lt-more");
         if (status.more) {
             box.append(el("div", "mh", "Code for one more"), el("div", "lt-code" + (status.more.length > 7 ? " long" : ""), status.more));
-            const copy = copyBtn();
+            const copy = copyBtn(status.more);
             copy.classList.add("wide");
             box.append(copy);
         } else box.append(btn("Get a code", "ghost wide", () => send({ do: "more" })));
@@ -485,7 +486,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 }
                 parts.push(el("div", "mh", "Your code"), el("div", "lt-code" + (status.code.length > 7 ? " long" : ""), status.code));
                 if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
-                parts.push(...friendsPart(), foot([copyBtn(), iconBtn(DOOR, "End", () => send({ do: "leave" }))]));
+                parts.push(...friendsPart(), foot([copyBtn(status.code), iconBtn(DOOR, "End", () => send({ do: "leave" }))]));
                 break;
             }
             case "joining":

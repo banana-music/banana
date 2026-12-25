@@ -66,3 +66,25 @@ test('the split cover is only for a guest with a song of their own, and only on 
   assert.doesNotMatch(split, /barcover|\.mini /, 'the bar and mini player keep the own cover');
   assert.match(split, /filter\(\(t\) => !t\.closest\("\.lt-split"\)\)/, 'a half is never split again');
 });
+
+test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {
+  const fs = await import('../../ui/js/player/fullscreen.js');
+  mq.setMashQueue([{ id: 'q1', title: 'Host Song', artist: 'Nate' }, { id: 'q2', title: 'Guest Pick', artist: 'Ana', by: 'p1' }], people);
+  const html = fs.queueHtml();
+  assert.equal((html.match(/class="uprow mashrow"/g) || []).length, 2);
+  assert.equal((html.match(/data-mash-person=/g) || []).length, 1);
+  assert.doesNotMatch(html, /data-act="clearQ"/);
+  mq.setMashQueue(null, []);
+  assert.doesNotMatch(fs.queueHtml(), /mashrow/);
+  const src = readFileSync(new URL('../../ui/js/player/fullscreen.js', import.meta.url), 'utf8');
+  assert.match(src, /mashQueueKey\(\)\]\);/, 'a change of the host queue draws full screen again');
+  assert.match(src, /q\.innerHTML = queueHtml\(\); fillMashPics\(q\);/);
+});
+
+test('each Copy copies the code beside it', () => {
+  assert.match(panel, /function copyBtn\(code\)[\s\S]*?writeText\(code \|\| ""\)/);
+  const more = panel.slice(panel.indexOf('function morePart'), panel.indexOf("// Banana's own modules"));
+  assert.match(more, /copyBtn\(status\.more\)/);
+  assert.match(panel, /foot\(\[copyBtn\(status\.code\), iconBtn\(DOOR, "End"/);
+  assert.doesNotMatch(panel, /copyBtn\(\)/);
+});
