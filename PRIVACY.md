@@ -1,12 +1,37 @@
 # Banana Privacy Policy
 
-Last updated: December 24, 2026
+Last updated: December 26, 2026
 
 This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom.
 
 ## Coming changes
 
-No changes to this policy are announced.
+Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. It has no release date yet, and version 0.1.1 stays as it is. The details come into this file with 0.2.0.
+
+**Off until you sign in, set it up, open it or say yes:**
+
+- **Banana account:** the Banana website gets the songs you play, like and unlike. Sync is on once you sign in, and you can turn it off.
+- **Friends:** friends you accept can see the song you're playing, if you let them.
+- **Listen together:** one other person's Banana gets which song you play and where it is, never the sound. Over the internet this goes, sealed, through the Banana website.
+- **Last.fm:** your Last.fm account gets the songs you play from Apple Music and Spotify.
+- **Apple Music artist art:** Apple gets the names of Spotify and SoundCloud artists you open, to show its pictures and videos of them.
+- **Spotify Soloist:** you add Spotify's own player, which talks to Spotify with your account.
+- **Theme gallery:** GitHub gets a request when you open it.
+
+**On from the start if it's new to you, else off until you say yes:**
+
+- **Spotify library:** Spotify is asked for your liked songs, your playlists and artists you play. On if you connect Spotify with 0.2.0.
+- **SoundCloud on Home:** SoundCloud is asked for trending songs and, if you're signed in, your own library. On if you install its add-on with 0.2.0.
+- **Recently played:** Banana saves the last 50 songs you played from Apple Music, SoundCloud and Spotify, on your PC only. On if 0.2.0 is your first version.
+
+**Changes without a question:**
+
+- Add-ons use the proxy set in Windows, which can then see the services they contact. If it refuses the Spotify add-on, the add-on connects without it.
+- Windows checks the certificates of those services, and may ask the company that issued one whether it's still valid.
+- Banana asks GitHub for updates about once a day, not only when it starts. You can turn that off.
+- Banana saves on your PC whether you've connected Apple Music before and whether Spotify refuses your account.
+
+**A new rule:** from January 25, 2027, a new optional feature that does nothing until you set it up is described in this file on the day it comes out, without 30 days' notice. Until then, the [rule in version 0.1.1](https://github.com/banana-music/banana/blob/v0.1.1/PRIVACY.md#changes-to-this-policy) applies.
 
 ## Who runs Banana
 
@@ -286,7 +311,7 @@ These links open the privacy policies of the services named in this policy. They
 
 ## Changes to this policy
 
-Banana is early software, so its data practices can change as features change. Material changes to what Banana already does with your information will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. A new optional feature that does nothing until you set it up is described in this file on the day it comes out, with a new date at the top and a note in the release notes. The public code and its commit history show what each version does.
+Banana is early software, so its data practices can change as features change. Material changes to what Banana already does with your information will be posted in this repository at least 30 days before they take effect. The notice will appear in this file with a new date at the top and in the README or release notes. From January 25, 2027, a new optional feature that does nothing until you set it up is described in this file on the day it comes out, with a new date at the top and a note in the release notes. The public code and its commit history show what each version does.
 
 ## Contact
 
