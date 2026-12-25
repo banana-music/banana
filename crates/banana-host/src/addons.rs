@@ -48,11 +48,13 @@ pub enum AddonRequest {
         source: String,
         target: String,
     },
-    /// Load an album or playlist page from an add-on with `browse`. Answered by `providerCollection` with `query_id`.
+    /// Load an album or playlist page from an add-on with `browse`. Answered by `providerCollection` with `query_id`. With
+    /// `cover_only` its tracks are left out and only its own picture is downloaded.
     Collection {
         query_id: u32,
         source: String,
         target: String,
+        cover_only: bool,
     },
     /// Load one page of all an artist's tracks from an add-on with `browseTracks`. Answered by `providerArtistTracks`.
     ArtistTracks {
@@ -422,6 +424,7 @@ impl Router {
             PlayerReport::Accepted { entry, .. }
             | PlayerReport::Started { entry }
             | PlayerReport::Paused { entry, .. }
+            | PlayerReport::PausedElsewhere { entry, .. }
             | PlayerReport::Duration { entry, .. }
             | PlayerReport::Position { entry, .. }
             | PlayerReport::Ended { entry }

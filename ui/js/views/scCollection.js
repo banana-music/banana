@@ -84,9 +84,9 @@ export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = 
   const acts = heart + more;
   const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? artistLinkHtml(s) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
-   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
+   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-place="' + i + '" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
-   '<div><button class="ellipsis" ' + play + ' data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
+   '<div><button class="ellipsis" ' + play + ' data-place="' + i + '" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
    (column ? '<span class="findAlbum ellipsis">' + esc(album ? s.albumName : dateLabel(s.date)) + '</span>' : '') +
@@ -124,7 +124,7 @@ export function pagedFootHtml({feed, count, have, total, ref, unit}) {
   return left + '<button class="btn ghost scmore" data-act="scArtistSongs" data-id="' + esc(ref) + '" data-fk="sc-songs">Show more songs</button>';
  }
  // The list stops at the page limit on purpose; saying so is better than a button that does nothing.
- if (feedCapped(feed)) return '<p class="scmsg" role="status">Showing the first ' + count.toLocaleString('en-US') + (total > count ? ' of ' + total.toLocaleString('en-US') : '') + ' songs.</p>';
+ if (feedCapped(feed) && count) return '<p class="scmsg" role="status">Showing the first ' + count.toLocaleString('en-US') + (total > count ? ' of ' + total.toLocaleString('en-US') : '') + ' songs.</p>';
  if (feed.partial) return '<p class="scmsg" role="status">Some songs could not be listed.</p>';
  return '';
 }

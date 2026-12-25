@@ -371,7 +371,10 @@ impl StreamFade {
             PlayerReport::Duration { entry, duration_ms } if *entry == song.entry => {
                 song.duration_ms = Some(*duration_ms);
             }
-            PlayerReport::Paused { entry, position_ms } if *entry == song.entry => {
+            PlayerReport::Paused { entry, position_ms }
+            | PlayerReport::PausedElsewhere { entry, position_ms }
+                if *entry == song.entry =>
+            {
                 self.tail = None;
                 song.move_to(*position_ms);
                 song.playing = false;

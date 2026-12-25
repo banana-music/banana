@@ -264,20 +264,34 @@ export function onLinkQueued(entries) {
    far, in order: state is wait (a page is on its way and wakes the run), more (there is more, asked for only with `wantMore`),
    failed, or end. */
 export const RUN_AHEAD = 100;
+/* How many pages without a new song are read on at once; after them a list waits a second for each one. */
+const EMPTY_PAGES_AT_ONCE = 3;
 const PAGE_PACE_MS = 1000;
 const START_FAILED = 'Couldn\'t load the songs. Try again in a moment.';
+const NONE_PLAY = 'No songs here can play.';
 const PAGE_FAILED = 'Couldn\'t load the rest of the songs. The ones already added will still play.';
 const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
 const entryLink = e => (e && song(e.song) && song(e.song).sc && song(e.song).sc.link) || null;
 
+/* A list can hold a song twice, and each song plays once. When a row was clicked its own copy counts, and of every other song the
+   first one from that row on, so the songs between two copies don't come again. `place` is the row's number in the list. */
+function fromRow(tracks, link, place) {
+ const isIt = track => linkOf(track) === link;
+ let at = tracks.findIndex((track, i) => i >= place && isIt(track));
+ if (at < 0) at = tracks.findIndex(isIt);
+ const after = new Set(tracks.slice(Math.max(at, 0)).map(linkOf));
+ return tracks.filter((track, i) => i >= at || !after.has(linkOf(track)));
+}
 /* The songs of the source that `run` has not taken yet, each once. */
 function freshSongs(run, wantMore) {
  if (!run.source) return [];
  const res = run.source(wantMore) || {tracks: [], state: 'end'};
  run.loading = res.state === 'wait';
  if (res.state === 'end' || res.state === 'failed') run.source = null;
+ if (res.state === 'end' && run.wantStart && !res.tracks.length) toast(NONE_PLAY);
  if (res.state === 'failed') toast(run.wantStart && !res.tracks.length ? START_FAILED : PAGE_FAILED);
- return (res.tracks || []).filter(track => {
+ const tracks = res.tracks || [];
+ return (run.from && !run.list ? fromRow(tracks, run.from, run.place) : tracks).filter(track => {
   const link = linkOf(track);
   return link && !run.links.has(link) && !!run.links.add(link);
  });
@@ -287,7 +301,7 @@ function takeSongs(run, wantMore = true) {
  const tracks = freshSongs(run, false);
  return !tracks.length && wantMore && run.source && !run.loading ? freshSongs(run, true) : tracks;
 }
-const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, chosen: songStarts.chosen, ...rest});
+const newRun = (source, rest) => ({source, links: new Set(), loading: false, wantStart: false, empty: 0, chosen: songStarts.chosen, ...rest});
 function startRun(run, tracks) {
  const at = run.shuffle ? Math.floor(SC.random() * tracks.length) : 0;
  run.wantStart = false;
@@ -299,11 +313,11 @@ function startRun(run, tracks) {
  SC.run = run.source ? run : null;
 }
 export function cancelRun() { clearTimeout(SC.run?.timer); SC.run = null; }
-/* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked: it plays, and the list goes on
+/* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked, `place` its row: it plays, and the list goes on
    behind it. False when the page does not hold that song any more. */
-export function playRun(source, src, {shuffle = false, from = null, whole = false} = {}) {
+export function playRun(source, src, {shuffle = false, from = null, place = 0, whole = false} = {}) {
  cancelRun();
- const run = newRun(source, {src, shuffle, from, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
+ const run = newRun(source, {src, shuffle, from, place, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
  const tracks = takeSongs(run);
  if (from && !tracks.some(track => linkOf(track) === from)) return false;
  if (!tracks.length && !run.loading) return false;
@@ -317,9 +331,9 @@ export function playRun(source, src, {shuffle = false, from = null, whole = fals
  return true;
 }
 /* A clicked song of a row that is there in full: it plays, and the rest of the row follows in order. */
-export function playRowFrom(tracks, link, src) {
+export function playRowFrom(tracks, link, src, place = 0) {
  const seen = new Set();
- const row = tracks.filter(track => { const l = linkOf(track); return l && !seen.has(l) && !!seen.add(l); });
+ const row = fromRow(tracks, link, place).filter(track => { const l = linkOf(track); return l && !seen.has(l) && !!seen.add(l); });
  const at = row.findIndex(track => linkOf(track) === link);
  // A row that is gone meanwhile, or no desktop app to play it: the song by itself.
  if (at < 0 || !live) { playLink(link); return; }
@@ -334,10 +348,10 @@ export function runPump(woken = false) {
   // Play was pressed before any song was known: it starts with the first page that brings one, unless the listener chose
   // something else meanwhile.
   if (songStarts.n !== run.starts) { cancelRun(); return; }
-  if (!woken) return;
-  const tracks = takeSongs(run);
+  if (run.loading && !woken) return;
+  const tracks = takeSongs(run, mayAsk(run, true, woken));
   if (tracks.length) startRun(run, tracks);
-  else if (!run.loading) cancelRun();
+  else if (!run.source) cancelRun();
   return;
  }
  // The listener started something else, or took this list back with Undo.
@@ -347,13 +361,20 @@ export function runPump(woken = false) {
  run.seen = true;
  if (run.loading && !woken) return;
  const waiting = S.up.filter(e => run.links.has(entryLink(e))).length;
- const tracks = takeSongs(run, waiting < RUN_AHEAD || nextPageDue(run));
- if (tracks.length) A.extendTracks(run.list, tracks);
+ const tracks = takeSongs(run, mayAsk(run, waiting < RUN_AHEAD, woken));
+ if (tracks.length) { run.empty = 0; A.extendTracks(run.list, tracks); }
  if (!run.source) cancelRun();
 }
-/* Whether a list that is read to its end may ask for its next page yet. When not, the run looks again a second later. */
+/* Whether the run may ask for its next page now. One that is `short` of songs asks at once, until a few pages in a row brought none
+   (`woken` is a page that arrived): SoundCloud holds some artists' songs back, page after page. */
+function mayAsk(run, short, woken) {
+ if (woken) run.empty++;
+ if (short && run.empty <= EMPTY_PAGES_AT_ONCE) { run.asked = Date.now(); return true; }
+ return (short || run.whole) && nextPageDue(run);
+}
+/* Whether a list that is read one page a second may ask for its next one. When not, the run looks again a second later. */
 function nextPageDue(run) {
- if (!run.whole || run.timer) return false;
+ if (run.timer) return false;
  if (Date.now() - run.asked >= PAGE_PACE_MS) { run.asked = Date.now(); return true; }
  run.timer = setTimeout(() => { run.timer = 0; if (SC.run === run) runPump(); }, PAGE_PACE_MS);
  run.timer.unref?.();

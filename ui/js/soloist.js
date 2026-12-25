@@ -171,7 +171,7 @@ function stepFour(v) {
  if (expired(v)) return html + '<p class="solproblem" role="alert">Your Soloist is <b>too old</b>. Go back to <b>step 1</b> and get the new one.</p>';
  html += problemHtml(v, 4);
  if (v.state === 'pairing') return html + '<p role="status">Waiting for you to pick <b>Banana</b>...</p><div class="solacts">' + solBtn('solCancelPair', 'Cancel') + '</div>';
- if (v.paired) return html + doneLine('<b>You\'re done.</b> When Spotify refuses a song, Banana plays it through <b>Soloist</b>.');
+ if (v.paired) return html + doneLine('<b>You\'re done.</b> Play a Spotify song in Banana: it now plays through <b>Soloist</b>.');
  return html + '<div class="solacts">' + solBtn('solPair', v.problem === 'pairFailed' ? 'Try again' : 'Start pairing', {main: true, disabled: !v.keySaved}) + '</div>';
 }
 
@@ -311,7 +311,7 @@ export function rowStatus(v) {
   if (v.refused) return 'Spotify won\'t play your songs here. Soloist can fix that.';
   return v.program || v.keySaved ? 'Setup isn\'t finished.' : 'Not set up. Only needed if Spotify won\'t play your songs.';
  }
- return v.state === 'ready' ? 'Ready.' : 'Set up. It starts when Spotify refuses a song.';
+ return v.state === 'ready' ? 'Ready.' : 'Set up. It starts when you play a Spotify song.';
 }
 function ageLine(v) {
  if (!v.program || expired(v) || v.daysLeft === null) return '';

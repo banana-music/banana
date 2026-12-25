@@ -33,7 +33,8 @@
         const id = s.identity || {};
         let source = "pc", ref;
         if (id.catalog !== undefined) { source = "apple"; ref = String(id.catalog); }
-        else if (id.libraryUpload !== undefined) source = "apple";
+        // A song uploaded to your own Apple Music library may be titled after its file: it never goes.
+        else if (id.libraryUpload !== undefined) return null;
         else if (id.soundcloud !== undefined || id.soundCloud !== undefined) { source = "soundcloud"; ref = String(id.soundcloud ?? id.soundCloud); }
         else if (id.spotify !== undefined) { source = "spotify"; ref = String(id.spotify).split(":").pop(); }
         else if (id.addon !== undefined) {
@@ -213,7 +214,7 @@
             s.dataset.acct = "sync";
             rows.push(row("Sync", syncLine(), [s], "sync"));
             if (status.askOld) {
-                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album and length. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
+                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
             }
         } else {
             const problem = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." }[status.problem];

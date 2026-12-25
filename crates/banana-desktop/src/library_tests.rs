@@ -1198,6 +1198,7 @@ fn the_test_picker_override_needs_a_cdp_test_build_and_an_absolute_path() {
     let suffix = |allow| crate::config::test_suffix(Some(dir.as_os_str()), allow);
     assert_eq!((suffix(true), suffix(false)), (".Test", ""));
     assert_eq!(crate::config::test_suffix(None, true), "");
+    #[cfg(windows)]
     assert_eq!(
         crate::addons::launch::container_name("soundcloud-web"),
         "Banana.Addon.soundcloud-web"
