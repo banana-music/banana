@@ -13,11 +13,17 @@ use tao::event_loop::EventLoopBuilder;
 #[cfg(windows)]
 use tao::platform::windows::EventLoopBuilderExtWindows;
 #[cfg(windows)]
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
+use windows::Win32::System::Threading::GetCurrentThreadId;
+#[cfg(windows)]
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, MSG, RegisterWindowMessageW, WM_CLOSE,
+    EnumThreadWindows, GetClassNameW, MSG, RegisterWindowMessageW, WM_CLOSE, WM_NCDESTROY,
 };
+#[cfg(windows)]
+use windows::core::BOOL;
 #[cfg(windows)]
 use windows::core::HSTRING;
 
@@ -152,8 +158,8 @@ pub fn install_activation_hook<T: 'static>(
             && message.message == WM_CLOSE
         {
             // Closing tao's hidden window destroys it, and tao's loop runs through it, so Banana stops answering and
-            // can't end. Nobody means to close it: .NET's CloseMainWindow can take it for the main window, and
-            // taskkill without /F closes every window, this one first when the real one is minimized.
+            // can't end. Nobody means to close it, but while Banana's window is minimized the hidden one is the
+            // first visible window, which .NET's CloseMainWindow and taskkill without /F close instead.
             if is_loop_window(message.hwnd) {
                 return true;
             }
@@ -178,6 +184,74 @@ pub(crate) fn is_loop_window(window: HWND) -> bool {
     let written = unsafe { GetClassNameW(window, &mut name) };
     let written = usize::try_from(written).unwrap_or(0);
     written > 0 && String::from_utf16_lossy(&name[..written]) == LOOP_WINDOW_CLASS
+}
+
+/// Every window of the current thread whose class is tao's hidden loop window.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn loop_windows() -> Vec<HWND> {
+    extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
+        if is_loop_window(window) {
+            // SAFETY: `found` is the address of the Vec below, alive and not otherwise borrowed during the call.
+            unsafe { &mut *(found.0 as *mut Vec<HWND>) }.push(window);
+        }
+        true.into()
+    }
+    let mut found: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only runs during this call, and the pointer it gets is to `found`, which outlives it.
+    let _ = unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(collect),
+            LPARAM(std::ptr::from_mut(&mut found) as isize),
+        )
+    };
+    found
+}
+
+/// Keeps tao's hidden loop window from being closed while Windows runs a loop of its own, as it does while the
+/// window is dragged or resized or a menu is open. Then a close goes straight to the window and never passes the
+/// hook of [`install_activation_hook`]. Call it on the event loop's thread after the loop is built. False when the
+/// window was not found or the guard could not be put on it.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn guard_loop_window() -> bool {
+    let windows = loop_windows();
+    !windows.is_empty()
+        && windows.into_iter().all(|window| {
+            // SAFETY: the window belongs to this thread, and the procedure keeps no data, so nothing outlives it.
+            unsafe { SetWindowSubclass(window, Some(loop_window_proc), LOOP_GUARD_ID, 0) }.as_bool()
+        })
+}
+
+/// Non-Windows stub: there is no hidden loop window to guard.
+#[cfg(not(windows))]
+pub fn guard_loop_window() -> bool {
+    true
+}
+
+#[cfg(windows)]
+const LOOP_GUARD_ID: usize = 0x6c6f_6f70;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+unsafe extern "system" fn loop_window_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_CLOSE {
+        return LRESULT(0);
+    }
+    if message == WM_NCDESTROY {
+        // SAFETY: same window, procedure and id as installed; the window is going, so the guard goes with it.
+        let _ = unsafe { RemoveWindowSubclass(window, Some(loop_window_proc), LOOP_GUARD_ID) };
+    }
+    // SAFETY: forward the original message in the active subclass chain.
+    unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 
 /// Non-Windows stub: tao message hooks are a Windows feature, so this does

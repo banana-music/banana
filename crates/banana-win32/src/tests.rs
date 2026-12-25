@@ -10,17 +10,16 @@ use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::platform::windows::EventLoopBuilderExtWindows;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, IsWindow, MSG, PostMessageW, PostThreadMessageW, WM_CLOSE, WM_QUIT,
+    IsWindow, MSG, PostMessageW, PostThreadMessageW, SendMessageW, WM_CLOSE, WM_QUIT,
 };
-use windows::core::BOOL;
 
-use crate::activation::{LOOP_WINDOW_CLASS, is_loop_window};
+use crate::activation::{LOOP_WINDOW_CLASS, loop_windows};
 use crate::{
-    Win32InstanceGuard, activate_message_id, install_activation_hook, is_message, is_message_id,
-    is_message_ref,
+    Win32InstanceGuard, activate_message_id, guard_loop_window, install_activation_hook,
+    is_message, is_message_id, is_message_ref,
 };
 
 /// Serializes guard tests because the named mutexes are process-wide.
@@ -188,28 +187,6 @@ fn activation_hook_installs_on_tao_builder_without_running_event_loop() {
     );
 }
 
-/// Every window of the current thread whose class is tao's hidden loop window.
-#[allow(unsafe_code)]
-fn loop_windows() -> Vec<HWND> {
-    extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
-        if is_loop_window(window) {
-            // SAFETY: `found` is the address of the Vec below, alive and not otherwise borrowed during the call.
-            unsafe { &mut *(found.0 as *mut Vec<HWND>) }.push(window);
-        }
-        true.into()
-    }
-    let mut found: Vec<HWND> = Vec::new();
-    // SAFETY: the callback only runs during this call, and the pointer it gets is to `found`, which outlives it.
-    let _ = unsafe {
-        EnumThreadWindows(
-            GetCurrentThreadId(),
-            Some(collect),
-            LPARAM(std::ptr::from_mut(&mut found) as isize),
-        )
-    };
-    found
-}
-
 #[test]
 #[allow(unsafe_code)]
 fn a_close_posted_to_tao_s_hidden_window_leaves_the_loop_working() {
@@ -271,4 +248,29 @@ fn a_close_posted_to_tao_s_hidden_window_leaves_the_loop_working() {
         0,
         "a close of the hidden window is not a close of Banana"
     );
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn a_close_sent_straight_to_tao_s_hidden_window_leaves_it_in_place() {
+    let mut builder = EventLoopBuilder::<()>::with_user_event();
+    builder.with_any_thread(true);
+    let _event_loop = builder.build();
+    let helpers = loop_windows();
+    assert_eq!(
+        helpers.len(),
+        1,
+        "tao's hidden window not found as {LOOP_WINDOW_CLASS:?}"
+    );
+    assert!(
+        guard_loop_window(),
+        "the guard was not put on the hidden window"
+    );
+
+    // As while Windows runs its own loop (a drag or an open menu): the close reaches the window without the hook.
+    // SAFETY: plain message to a window of this thread; no pointers are passed.
+    let _ = unsafe { SendMessageW(helpers[0], WM_CLOSE, Some(WPARAM(0)), Some(LPARAM(0))) };
+    // SAFETY: IsWindow only reads the handle and accepts any value.
+    let still_there = unsafe { IsWindow(Some(helpers[0])) }.as_bool();
+    assert!(still_there, "the hidden window was closed");
 }
