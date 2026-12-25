@@ -120,7 +120,13 @@
 .view.heout{opacity:0;transition:opacity calc(140*1ms*var(--k)) var(--ease)}
 .hebar{display:flex;justify-content:flex-end;gap:10px;min-height:44px}
 .helist,.herows{list-style:none;margin:0;padding:0}
-.helist{width:min(100%,520px);margin:28px auto 0}
+/* The dots start where the headings of Home do; the list reaches 16px further left for the background of a line under the pointer.
+   With room for both, the first line is level with the buttons. */
+.helist{width:min(100% + 16px,520px);margin:8px 0 0 -16px}
+@container main (min-width:840px){
+ .hebar{position:absolute;top:4px;right:var(--pad);height:72px;align-items:center}
+ .helist{margin-top:0}
+}
 .hehead{position:relative;display:flex;align-items:center;width:100%;height:72px;padding:0 16px 0 40px;border-radius:14px;text-align:left;cursor:grab;transition:background var(--t-fast)}
 .hehead:hover,.hehead.hv,.herow:hover,.herow.hv{background:var(--hover)}
 .hehead .svclock{display:flex;align-items:center;gap:8px;flex:1;min-width:0;font-weight:600;color:var(--apple-ink)}
