@@ -13,9 +13,11 @@ mod mash;
 #[path = "account/mash_off.rs"]
 mod mash;
 mod net;
+mod pictures;
 #[cfg(test)]
 mod tests;
 
+use crate::art::MemoryArt;
 use crate::core_thread::CoreMsg;
 use crate::library_worker::Indexes;
 use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
@@ -139,6 +141,8 @@ fn credential_suffix() -> String {
 pub enum AccountMsg {
     Page(PageRequest),
     Net(Done),
+    /// A picture that was asked for, by its path on the site, or none when it didn't come.
+    Picture(String, Option<Vec<u8>>),
 }
 
 /// What the page may ask. Everything in it is checked again here.
@@ -516,6 +520,9 @@ pub struct Account {
     last_save: Option<Instant>,
     shown: Option<String>,
     friends: Friends,
+    pictures: Option<pictures::Pictures>,
+    /// This person's own picture, as the site names it.
+    picture: Option<String>,
     /// The site's "Show what you are listening to now" isn't "No one". Unknown until the state says so.
     share_now: bool,
     /// The play whose song the site has as playing now.
@@ -675,6 +682,8 @@ impl Account {
             last_save: None,
             shown: None,
             friends: Friends::default(),
+            pictures: None,
+            picture: None,
             share_now: false,
             now_shared: None,
             next_now: None,
@@ -761,6 +770,11 @@ impl Account {
         match message {
             AccountMsg::Page(request) => self.page(request, router),
             AccountMsg::Net(done) => self.done(done, router),
+            AccountMsg::Picture(path, bytes) => {
+                if let Some(pictures) = &mut self.pictures {
+                    pictures.arrived(&path, bytes, Instant::now());
+                }
+            }
         }
         self.shown = None;
     }
@@ -962,6 +976,7 @@ impl Account {
         self.next_state = None;
         // Revoking the key clears the song playing now on the site, and that this Banana is open.
         self.friends = Friends::default();
+        self.picture = None;
         self.mash.reset();
         self.host_wish = false;
         self.share_now = false;
@@ -1260,6 +1275,9 @@ impl Account {
                 if let Some(handle) = value.get("handle").and_then(serde_json::Value::as_str) {
                     self.saved.handle = handle.chars().take(40).collect();
                 }
+                if value.get("picture").is_some() {
+                    self.picture = pictures::of(Some(&value));
+                }
                 if let Some(name) = value.get("name").and_then(serde_json::Value::as_str) {
                     self.saved.name = name.chars().take(80).collect();
                 }
@@ -1353,6 +1371,10 @@ impl Account {
             Kind::MashOpen => {
                 let me = self.saved.handle.clone();
                 self.mash.opened(status, body, &me, self.mash_busy, now);
+                // Also in the no to someone who hides being online, but not in a missing or busy site's answer.
+                if ok || matches!(status, 404 | 409) {
+                    friends.changed(&value(), now);
+                }
             }
             Kind::FriendsNow => {
                 if status == 200 {
@@ -1387,7 +1409,7 @@ impl Account {
                         friends.tell(Note::NotBlocked, Some(name));
                     }
                 }
-                friends.next_all = friends.open.then_some(now + friends::OPEN_EVERY);
+                friends.next_all = friends.open.then_some(now + friends.next_read(status));
             }
             Kind::FriendRequests => {
                 if status == 200 {
@@ -1403,7 +1425,7 @@ impl Account {
                 }
                 friends.next_requests = Some(
                     now + if friends.open {
-                        friends::OPEN_EVERY
+                        friends.next_read(status)
                     } else {
                         STATE_EVERY
                     },
@@ -1902,8 +1924,46 @@ impl Account {
         }
     }
 
+    /// Pictures from the site, kept in `art` for the page.
+    pub fn show_pictures(&mut self, art: Arc<MemoryArt>, back: &mpsc::Sender<CoreMsg>) {
+        self.pictures = self
+            .site
+            .clone()
+            .filter(|_| self.jobs.is_some())
+            .and_then(|site| pictures::Pictures::start(site, art, back));
+    }
+
+    /// This person's own picture, as the site names it: the form that may cross to another Banana.
+    #[cfg(feature = "listen-together")]
+    pub fn own_picture(&self) -> Option<&str> {
+        self.picture.as_deref()
+    }
+
+    /// What the page draws for a picture in the site's form, also one that another Banana sent: a face, or a local path
+    /// once it was fetched.
+    pub fn picture_for_page(&mut self, picture: &str) -> Option<String> {
+        self.pictures.as_mut()?.for_page(picture, Instant::now())
+    }
+
+    /// The page's form of each picture it shows.
+    fn fill_pictures(&mut self) {
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let friends = &mut self.friends;
+        let shown = (friends.list.iter_mut().map(|f| &mut f.picture))
+            .chain(friends.all.iter_mut().map(|f| &mut f.picture))
+            .chain(friends.incoming.iter_mut().map(|r| &mut r.picture))
+            .chain(self.mash.pictures());
+        for one in shown {
+            one.pic = one.site.as_deref().and_then(|p| pictures.for_page(p, now));
+        }
+    }
+
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
+        self.fill_pictures();
         let status = Status {
             available: self.available(),
             state: match self.phase {

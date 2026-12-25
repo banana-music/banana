@@ -1367,3 +1367,151 @@ fn a_list_that_can_t_be_read_says_so_and_goes_once_the_site_would_have_forgotten
     );
     assert!(!friends.offline && friends.loaded);
 }
+
+const NAME: &str = "/media/p/abcdefghijklmnopqrstuv.jpg";
+
+/// A JPEG's parts without any picture data: 256 by 256 unless told otherwise.
+fn jpeg(height: u8) -> Vec<u8> {
+    let mut b = vec![0xff, 0xd8, 0xff, 0xdb, 0, 3, 0];
+    b.extend([0xff, 0xc0, 0, 11, 8, height, 0, 1, 0, 1, 1, 0x11, 0]);
+    b.extend([0xff, 0xda, 0, 2, 7, 7, 0xff, 0xd9]);
+    b
+}
+
+#[test]
+fn a_change_on_the_site_is_read_at_the_next_open_signal_and_only_then() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.friends.set_open(true, now);
+    account.friends.next_list = Some(now + friends::LIST_KEPT);
+    let read = |account: &mut Account, router: &mut Router, body: &str| {
+        for kind in [Kind::FriendRequests, Kind::FriendsAll] {
+            account.step(router, Instant::now());
+            assert_eq!(call_of(&jobs).map(|c| c.0), Some(kind));
+            answer(account, router, kind, 200, body);
+        }
+        account.step(router, Instant::now());
+        assert!(call_of(&jobs).is_none());
+    };
+    read(&mut account, &mut router, r#"{"friends":[],"incoming":[]}"#);
+
+    let open = |rev: &str| format!(r#"{{"ok":true,"invites":[],"friends":"{rev}"}}"#);
+    answer(&mut account, &mut router, Kind::MashOpen, 200, &open("a1"));
+    read(&mut account, &mut router, r#"{"friends":[],"incoming":[]}"#);
+    // Nothing changed: nothing is read, not in the next minutes either.
+    answer(&mut account, &mut router, Kind::MashOpen, 200, &open("a1"));
+    account.step(&mut router, Instant::now() + Duration::from_secs(120));
+    assert!(call_of(&jobs).is_none());
+    // Accepted on the website.
+    answer(&mut account, &mut router, Kind::MashOpen, 200, &open("b2"));
+    read(
+        &mut account,
+        &mut router,
+        r#"{"friends":[{"handle":"ana","name":"Ana"}],"incoming":[]}"#,
+    );
+    assert_eq!(account.friends.all.len(), 1);
+
+    // Closed: only the requests are read, for the mark on the button.
+    account.friends.set_open(false, now);
+    let hidden = r#"{"error":"conflict","reason":"notShared","friends":"c3"}"#;
+    answer(&mut account, &mut router, Kind::MashOpen, 409, hidden);
+    account.step(&mut router, Instant::now());
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendRequests));
+    answer(&mut account, &mut router, Kind::FriendRequests, 200, "{}");
+    account.step(&mut router, Instant::now());
+    assert!(call_of(&jobs).is_none());
+}
+
+#[test]
+fn a_site_that_does_not_say_what_changed_is_asked_every_minute_while_the_view_shows() {
+    let mut friends = friends::Friends::default();
+    let now = Instant::now();
+    friends.changed(&serde_json::json!({"ok": true, "invites": []}), now);
+    assert_eq!(friends.next_requests, None);
+    assert_eq!(friends.next_read(200), friends::ASK_EVERY);
+    friends.changed(&serde_json::json!({"friends": "a1"}), now);
+    assert_eq!(friends.next_read(200), friends::OPEN_EVERY);
+    // A read that failed is made up for soon, or the change it was for would be missed.
+    assert!(friends.next_read(0) <= Duration::from_secs(30));
+}
+
+#[test]
+fn bringing_the_window_to_the_front_reads_the_friends_again() {
+    let mut friends = friends::Friends::default();
+    let now = Instant::now();
+    friends.set_open(true, now);
+    friends.last_all = Some(now);
+    friends.next_all = Some(now + friends::OPEN_EVERY);
+    friends.set_open(true, now + Duration::from_secs(2));
+    assert_eq!(friends.next_all, Some(now + friends::AGAIN_AFTER));
+}
+
+#[test]
+fn only_a_picture_in_the_site_s_own_form_is_asked_for() {
+    for good in ["face:1", "face:6", NAME] {
+        assert_eq!(pictures::site_form(good), Some(good));
+    }
+    for bad in [
+        "",
+        "face:0",
+        "face:7",
+        "face:12",
+        "face:",
+        "https://evil.example/media/p/abcdefghijklmnopqrstuv.jpg",
+        "/media/p/abcdefghijklmnopqrstu.jpg",
+        "/media/p/abcdefghijklmnopqrs/uv.jpg",
+        "/media/p/../../api/v1/me.jpg",
+        "/media/p/abcdefghijklmnopqrstuv.png",
+        "/media/p/abcdefghijklmnopqrstuv.jpg?x",
+        "//evil.example/abcdefghijklmnopqrstuv.jpg",
+    ] {
+        assert_eq!(pictures::site_form(bad), None, "{bad}");
+    }
+    assert!(pictures::is_picture(&jpeg(1)));
+    assert!(!pictures::is_picture(&jpeg(2)), "another size");
+    assert!(!pictures::is_picture(&jpeg(1)[..20]), "cut off");
+    assert!(!pictures::is_picture(b"<svg onload=x>"));
+}
+
+#[test]
+fn a_picture_reaches_the_page_as_a_local_path_and_a_failed_one_is_not_asked_for_at_once() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    let (want, wanted) = mpsc::channel();
+    let art = Arc::new(MemoryArt::default());
+    account.pictures = Some(pictures::Pictures::new(Arc::clone(&art), want));
+    let body = format!(
+        r#"{{"friends":[{{"handle":"ana","name":"Ana","picture":"{NAME}"}},{{"handle":"bo","name":"Bo","picture":"face:3"}},
+        {{"handle":"cy","name":"Cy","picture":"https://evil.example/x.jpg"}},{{"handle":"di","name":"Di","picture":null}}]}}"#
+    );
+    answer(&mut account, &mut router, Kind::FriendsAll, 200, &body);
+    let pics = |account: &mut Account| -> Vec<Option<String>> {
+        account.shown = None;
+        let text = account.take_status().unwrap();
+        assert!(!text.contains("/media/p/") && !text.contains("evil.example"));
+        let status: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let all = status["friends"]["all"].as_array().unwrap();
+        all.iter()
+            .map(|f| f["pic"].as_str().map(str::to_owned))
+            .collect()
+    };
+    assert_eq!(
+        pics(&mut account),
+        [None, Some("face:3".into()), None, None]
+    );
+    assert_eq!(wanted.try_recv().as_deref(), Ok(NAME));
+    pics(&mut account);
+    assert!(wanted.try_recv().is_err(), "asked for once");
+    account.handle(AccountMsg::Picture(NAME.into(), None), &mut router);
+    assert_eq!(pics(&mut account)[0], None);
+    assert!(wanted.try_recv().is_err(), "not again at once");
+
+    let now = Instant::now() + Duration::from_secs(61);
+    let pictures = account.pictures.as_mut().unwrap();
+    assert_eq!(pictures.for_page(NAME, now), None);
+    assert_eq!(wanted.try_recv().as_deref(), Ok(NAME));
+    account.handle(AccountMsg::Picture(NAME.into(), Some(jpeg(1))), &mut router);
+    let path = pics(&mut account)[0].clone().expect("a path");
+    assert!(art.holds(&path));
+}
