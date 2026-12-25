@@ -1,5 +1,6 @@
 import {motionReduced} from '../motion.js';
 import {zoomFactor} from '../shellZoom.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {store} from '../state.js';
 
 /* ---------- Sidebar playlist motion (handoffs-2026-12-18/sidebar) ----------
@@ -171,6 +172,8 @@ export function bindListDrag(list, userHooks) {
  // The cover image inside a row would otherwise start the browser's own image drag and cancel the pointer.
  list.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(hooks.row)) e.preventDefault(); });
  list.addEventListener('pointerdown', e => {
+  // Control+click is the right button on a Mac: it opens a menu, and a finger that slides a little must not move the row.
+  if (e.ctrlKey && isMacPlatform()) return;
   if (e.button !== 0 || e.pointerType === 'touch' || drag || !hooks.canDrag() || (hooks.press && !hooks.press(e))) return;
   if (!e.target || !e.target.closest || (hooks.ignore && e.target.closest(hooks.ignore))) return;
   const row = e.target.closest(hooks.row);
