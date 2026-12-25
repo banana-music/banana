@@ -1,9 +1,10 @@
 import {madeUpId} from '../logic/listenerData.js';
+import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {shuffleArr} from '../logic/util.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {toast} from '../ui/toast.js';
-import {S, position, save, song, songPlays, store} from '../state.js';
+import {S, position, sameSongKey, save, serviceSong, song, songPlays, store} from '../state.js';
 
 // Silent playback for the browser preview. Live snapshots also use played() to record history.
 export const Sim = {
@@ -60,14 +61,23 @@ export function persistResume() { if (!store.settings.resume || !S.cur) return; 
 /* Recently played keeps local songs and, for this run only, songs an add-on plays (Spotify). An add-on song's id is made up
    for the run (state.js), so the saved list never holds one. Ids that are saved and ids for this run each keep their own
    RECENT_MAX, so a long Spotify session does not push local songs out of the saved list. A SoundCloud or Apple Music item
-   lives only in its queue and is not added. */
+   lives only in its queue and is not added.
+   With recently played from every source switched on (logic/recentSongs.js), songs from Apple Music, SoundCloud and Spotify
+   join too, each song once however the page holds it, and they are saved; local songs and service songs each keep
+   RECENT_MAX. While Remember songs I play is off, nothing joins. */
 export const RECENT_MAX = 50;
 export function played(id) {
- const s = song(id); if (!s || s.sc || s.apple) return;
- const kept = {saved: 0, run: 0};
- store.recent = [id].concat(store.recent.filter(x => x !== id)).filter(x => ++kept[madeUpId(x) ? 'run' : 'saved'] <= RECENT_MAX);
+ const s = song(id); if (!s) return;
+ const every = RECENT_SONGS.on;
+ if (!every && (s.sc || s.apple)) return;
+ if (!every || store.settings.keepRecent !== false) {
+  const kept = {saved: 0, run: 0}, same = every ? sameSongKey(s) : null;
+  const kind = x => every ? (serviceSong(song(x)) ? 'run' : 'saved') : madeUpId(x) ? 'run' : 'saved';
+  const other = x => x !== id && !(same && song(x) && sameSongKey(song(x)) === same);
+  store.recent = [id].concat(store.recent.filter(other)).filter(x => ++kept[kind(x)] <= RECENT_MAX);
+ }
  // Play counts stay with local songs: nothing of an add-on song is saved.
- if (s.identity?.addon) return;
+ if (every ? serviceSong(s) : s.identity?.addon) { if (every) save(); return; }
  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
  store.songPlays[id] = songPlays(id) + 1;
  save();

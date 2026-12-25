@@ -1,0 +1,183 @@
+// Recently played from every source, switched on: Home's Jump back in holds what played in Banana, from this PC, Apple
+// Music, SoundCloud and Spotify, newest first and each song once, and it is back after a restart. Nothing is asked of a
+// service for it. Settings, Playback can pause it and clear it.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {installEnv, localId, localLibrary} from './env.mjs';
+
+const env = installEnv();
+const {RECENT_KEEP, RECENT_SONGS, readRecentSongs, recentEntry} = await import('../../ui/js/logic/recentSongs.js');
+RECENT_SONGS.on = true;
+// Each restart loads a fresh state.js whose saved.js answers like the desktop app does (as in listenerData.test.mjs).
+const runs = [];
+registerHooks({
+ resolve(specifier, context, next) {
+  const found = next(specifier, context), run = /[?]run=(\d+)$/.exec(context.parentURL || '');
+  return run && specifier === './saved.js' ? {...found, url: found.url + '?run=' + run[1]} : found;
+ },
+ load(url, context, next) {
+  const run = /saved\.js[?]run=(\d+)$/.exec(url);
+  if (!run) return next(url, context);
+  return {format: 'module', shortCircuit: true, source: 'export const SAVED = ' + JSON.stringify(runs[+run[1]]) + ';'};
+ }
+});
+const restart = data => { runs.push({state: 'loaded', data}); return import('../../ui/js/state.js?run=' + (runs.length - 1)); };
+
+const {onBridge, played} = await import('../../ui/js/host.js');
+const {resetAddons} = await import('../../ui/js/addons.js');
+const {Lib, clearRecent, listenerDocument, loadLibrary, song, songFromMeta, store} = await import('../../ui/js/state.js');
+const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
+const {viewHome} = await import('../../ui/js/views/home.js');
+const {sectionHtml} = await import('../../ui/js/views/settings.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {measureCols} = await import('../../ui/js/views/shared.js');
+env.el('#view').clientWidth = 1340;
+measureCols();
+
+const LINK = 'https://soundcloud.com/inoqx/deafheaven';
+const spotifyId = n => 'spotify:track:' + String(n).padStart(22, 'A');
+const spotify = (account = {state: 'signedIn', display: 'a'}) => ({
+ id: 'spotify-librespot', name: 'Spotify (unofficial)', version: '0.1.1', kind: 'provider', source: 'spotify', official: true,
+ capabilities: ['search', 'resolve', 'browse', 'account', 'play'], disclaimer: 'Unofficial.', state: 'on', account
+});
+const addons = list => onBridge({op: 'addons', payload: {addons: list}});
+const saved = () => listenerDocument(id => !madeUpId(id) && !accountId(id));
+const spotifySong = n => songFromMeta({identity: {addon: {source: 'spotify', id: spotifyId(n)}}, title: 'Spotify ' + n, artist: 'Someone', album: 'Album ' + n, durationMs: 200000});
+function scSong(id, link = LINK) {
+ Lib.songs.set(id, {id, title: 'DEAFHEAVEN', artistName: 'inoqx', albumName: '', durationMs: 1000, identity: {soundCloud: link}, transient: true, sc: {link, sound: null}, art: '/art/' + '1'.repeat(32) + '.jpg'});
+ return id;
+}
+function appleSong(id, catalog = '1440818839') {
+ Lib.songs.set(id, {id, title: 'Ivy', artistName: 'Frank Ocean', albumName: 'Blonde', durationMs: 249000, identity: {catalog}, transient: true, apple: true, artToken: 'tok'});
+ return id;
+}
+function start() {
+ setRoute({name: 'home'});
+ store.recent = [];
+ store.settings.keepRecent = true;
+ resetAddons();
+ loadLibrary(localLibrary([{id: 'al.one', size: 3}]));
+}
+
+test('a song from every source joins Jump back in, newest first, and a song held twice by the page shows once', () => {
+ start();
+ const sp = spotifySong(1), sc = scSong('q1'), ap = appleSong('x-apple');
+ for (const id of [localId(1), sp, sc, ap, localId(2)]) played(id);
+ assert.deepEqual(store.recent, [localId(2), ap, sc, sp, localId(1)]);
+ // The same SoundCloud song again, now held under another page id (a search row, a liked song): it moves up, once.
+ played(scSong('scSearch:1'));
+ assert.deepEqual(store.recent, ['scSearch:1', localId(2), ap, sp, localId(1)]);
+ const home = viewHome();
+ assert.match(home, /<h2>Jump back in<\/h2>/, 'service songs make it the row above every section');
+ for (const id of ['scSearch:1', ap, sp, localId(2)]) assert.ok(home.includes('data-song="' + id + '"'), id);
+ assert.equal(store.songPlays[ap] ?? 0, 0, 'play counts stay with songs on this PC');
+});
+
+test('local songs and service songs each keep their own 50', () => {
+ start();
+ for (let i = 1; i <= 3; i++) played(localId(i));
+ for (let i = 1; i <= RECENT_KEEP + 5; i++) played(spotifySong(100 + i));
+ assert.equal(store.recent.length, RECENT_KEEP + 3);
+ assert.deepEqual(store.recent.slice(-3), [localId(3), localId(2), localId(1)], 'a long Spotify evening leaves the songs on this PC');
+});
+
+test('what is saved: a local song by its id, a service song by what plays it again and its card words, nothing else', () => {
+ start();
+ const sp = spotifySong(2), sc = scSong('q2'), ap = appleSong('x-apple2');
+ for (const id of [localId(1), sp, sc, ap]) played(id);
+ const doc = saved();
+ assert.deepEqual(doc.recent, [localId(1)], '`recent` keeps the songs on this PC, as before');
+ assert.deepEqual(doc.recentSongs, [
+  {apple: '1440818839', title: 'Ivy', artist: 'Frank Ocean', album: 'Blonde', durationMs: 249000},
+  {soundcloud: LINK, title: 'DEAFHEAVEN', artist: 'inoqx', durationMs: 1000},
+  {spotify: spotifyId(2), title: 'Spotify 2', artist: 'Someone', album: 'Album 2', durationMs: 200000},
+  localId(1)
+ ]);
+ assert.doesNotMatch(JSON.stringify(doc.recentSongs), /\/art\/|tok|x-apple|q2/, 'no cover, art token or id made up for this run');
+});
+
+test('after a restart the same songs are back in the same order, ready to play without asking any service', async () => {
+ start();
+ const sp = spotifySong(3), sc = scSong('q3'), ap = appleSong('x-apple3');
+ for (const id of [localId(1), sp, sc, ap]) played(id);
+ const again = await restart(saved());
+ const back = again.store.recent.map(id => again.song(id));
+ assert.equal(back.length, 4);
+ assert.deepEqual(back.slice(0, 3).map(s => s.title), ['Ivy', 'DEAFHEAVEN', 'Spotify 3']);
+ assert.equal(again.store.recent[3], localId(1));
+ const [apple, sound, spot] = back;
+ assert.deepEqual([apple.apple, apple.identity], [true, {catalog: '1440818839'}]);
+ assert.deepEqual([sound.sc.link, sound.artistName], [LINK, 'inoqx']);
+ assert.deepEqual([spot.identity, spot.service, spot.albumName], [{addon: {source: 'spotify', id: spotifyId(3)}}, 'spotify', 'Album 3']);
+ assert.equal(spot.art, undefined, 'a Spotify cover is not saved, and none is asked for');
+ // And saved again just as it came.
+ assert.deepEqual(again.listenerDocument(id => !madeUpId(id) && !accountId(id)).recentSongs, saved().recentSongs);
+});
+
+test('a broken or foreign saved list is read without harm', () => {
+ const keep = id => /^l\./.test(id);
+ assert.equal(readRecentSongs({}, keep), null);
+ const many = Array.from({length: RECENT_KEEP + 10}, (_, i) => ({spotify: spotifyId(i), title: 'S' + i}));
+ assert.equal(readRecentSongs(many, keep).length, RECENT_KEEP);
+ assert.deepEqual(readRecentSongs([
+  'x1', 'apple:1', localId(1), localId(1),
+  {apple: 'c006', title: 'Demo'}, {apple: '12', title: ''}, {apple: '12', title: ' A '.repeat(200), artist: 5},
+  {soundcloud: 'https://soundcloud.com/a/sets/b', title: 'Set', artist: 'a'}, {soundcloud: 'https://evil.example/a/b', title: 'X', artist: 'a'},
+  {soundcloud: LINK, title: 'No uploader'}, {spotify: 'spotify:album:' + 'A'.repeat(22), title: 'Album'}, [], null, 7
+ ], keep), [localId(1), {apple: '12', title: ' A '.repeat(200).slice(0, 256).trim(), artist: '', album: '', durationMs: 0}]);
+ assert.equal(recentEntry({title: 'Demo', apple: true, identity: {catalog: 'c006'}}), null, 'the demo is never kept');
+ assert.equal(recentEntry({title: 'Row', service: 'spotify', identity: {spotify: 'abc'}}), null, 'nor a song of an account\'s own list');
+});
+
+test('Remember songs I play off adds nothing; Clear empties the row and Undo brings it back', () => {
+ start();
+ const sp = spotifySong(4);
+ played(localId(1));
+ played(sp);
+ store.settings.keepRecent = false;
+ played(localId(2));
+ played(scSong('q4'));
+ assert.deepEqual(store.recent, [sp, localId(1)], 'paused: nothing new joins, nothing goes');
+ store.settings.keepRecent = true;
+ const settings = sectionHtml('playback');
+ assert.match(settings, /<h3>Recently played<\/h3>/);
+ assert.match(settings, /data-set="keepRecent" aria-checked="true"/);
+ assert.match(settings, /data-act="clearRecent" aria-labelledby="lbl-clearRecent">Clear<\/button>/);
+ const undo = clearRecent();
+ assert.deepEqual([store.recent, saved().recentSongs, saved().recent], [[], [], []]);
+ assert.doesNotMatch(viewHome(), /Jump back in/);
+ assert.match(sectionHtml('playback'), /data-act="clearRecent" aria-labelledby="lbl-clearRecent" disabled>/, 'nothing left to clear');
+ played(localId(3));
+ undo();
+ assert.deepEqual(store.recent, [localId(3), sp, localId(1)]);
+});
+
+test('saved Spotify songs go when Spotify signs out, is off or gone, also when it is found so at the start', async () => {
+ start();
+ addons([spotify()]);
+ played(spotifySong(5));
+ played(localId(1));
+ addons([spotify({state: 'signedOut'})]);
+ assert.deepEqual(store.recent, [localId(1)]);
+ assert.deepEqual(saved().recentSongs, [localId(1)]);
+
+ for (const found of [spotify({state: 'signedOut'}), {...spotify(), state: 'off', account: undefined}, null]) {
+  start();
+  played(spotifySong(6));
+  played(scSong('q6'));
+  addons(found ? [found] : []);
+  assert.deepEqual(store.recent, ['q6'], 'first list: ' + (found ? found.state + ' ' + (found.account?.state || '') : 'not installed'));
+ }
+ // Starting, or still checking the sign-in, is no answer yet: the songs stay.
+ for (const wait of [{...spotify(), state: 'starting', account: undefined}, spotify({state: 'checking'})]) {
+  start();
+  const id = spotifySong(7);
+  played(id);
+  addons([wait]);
+  assert.ok(store.recent.includes(id), wait.state + ' ' + (wait.account?.state || ''));
+  addons([spotify()]);
+  assert.ok(store.recent.includes(id));
+ }
+ resetAddons();
+});

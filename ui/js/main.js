@@ -54,7 +54,7 @@ import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
-import {Lib, S, album, albumTitle, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -135,6 +135,12 @@ document.addEventListener('click', e => {
   case 'hideCover': toggleCoverInSidebar(false, {focus: keyboardFocus()}); break;
   case 'closeSettings': closeSettings(); break;
   case 'unblock': if (unblock(b.dataset.id)) refreshSettings(); break;
+  case 'clearRecent': {
+   const undo = clearRecent();
+   refreshSettings();
+   toast('Recently played cleared', () => { undo(); refreshSettings(); });
+   break;
+  }
   // Playing or Paused only switches the Discord preview in Settings; it changes nothing else.
   case 'discordPreview': setDiscordPreviewMode(b.dataset.val); refreshSettings(); break;
   // Line order opens the app's menu under its button, with the current choice checked.

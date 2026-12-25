@@ -9,9 +9,10 @@ import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './s
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyPlaylistPage} from './spotifyRun.js';
+import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
-import {H, Lib, store} from './state.js';
+import {H, Lib, save, store} from './state.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -262,11 +263,14 @@ export function onAddons(payload) {
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
- const spotifyStoppedWas = stopped('spotify');
+ const spotifyStoppedWas = stopped('spotify'), listedWas = listed;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
- const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ let recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // Spotify songs saved by an earlier run (logic/recentSongs.js) also go when Spotify is found stopped at the start, or stops
+ // before anything played in this run: Spotify refused the sign-in, or the add-on is off or gone.
+ if (RECENT_SONGS.on && stopped('spotify') && (!listedWas || !spotifyStoppedWas) && forgetRecentOf('spotify')) recentGone = true;
  // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
  // round for Home's Spotify shelves (views/spotifyHome.js).
  if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
@@ -430,11 +434,13 @@ function stopped(source) {
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available');
  return own.every(a => a.state === 'off' || (a.state === 'on' && a.account?.state === 'signedOut'));
 }
-/* Takes the songs of `source` out of recently played. They were never saved (state.js). True when there were any. */
+/* Takes the songs of `source` out of recently played. They were never saved (state.js), unless recently played from every
+   source is switched on: then the saved list loses them too. True when there were any. */
 function forgetRecentOf(source) {
  const kept = store.recent.filter(id => Lib.songs.get(id)?.identity?.addon?.source !== source);
  const gone = kept.length !== store.recent.length;
  store.recent = kept;
+ if (gone && RECENT_SONGS.on) save();
  return gone;
 }
 
