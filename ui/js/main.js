@@ -72,6 +72,12 @@ import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 import {answerAppleEqualizer} from './appleEqualizer.js';
+// A Settings control that opened a menu is drawn anew when its choice redraws Settings: find the new one by what it is.
+function settingsOpenerSel(b) {
+ if (!b || !b.closest || !b.closest('#settings')) return null;
+ const d = b.dataset;
+ return d.drop ? '#settings [data-drop="' + CSS.escape(d.drop) + '"]' : d.act ? '#settings [data-act="' + CSS.escape(d.act) + '"]' + (d.addon ? '[data-addon="' + CSS.escape(d.addon) + '"]' : '') : null;
+}
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -108,7 +114,7 @@ document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
  // A greyed-out item stays in the menu and does nothing.
  if (mi && ($('#menu')._items || []).some(it => it && it.id === mi.dataset.mi && it.disabled)) return;
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; let backTo = menuReturn; const backSel = settingsOpenerSel(backTo); closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && !document.body.contains(backTo) && backSel) backTo = $(backSel); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
