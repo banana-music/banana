@@ -2130,7 +2130,8 @@ impl Router {
     }
 
     fn route_engine_command(&mut self, command: &PlayerCommand) -> bool {
-        // A web player's song is on its way: the chosen device may have come or gone since it was last looked at.
+        // A song of a web player or an add-on is on its way: the chosen device may have come or gone since it was last
+        // looked at.
         if self.prefs.output_device.is_some()
             && let PlayerCommand::LoadWindow(window) = command
             && window.current.as_ref().is_some_and(|slot| {
@@ -2139,6 +2140,7 @@ impl Router {
                     TrackIdentity::Catalog(_)
                         | TrackIdentity::LibraryUpload(_)
                         | TrackIdentity::SoundCloud(_)
+                        | TrackIdentity::Addon(_)
                 )
             })
         {
