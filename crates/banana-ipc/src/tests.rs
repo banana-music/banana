@@ -105,7 +105,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache requestThemes openThemesFolder requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -665,6 +665,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         ("rescan", json!({})),
         ("clearArtCache", json!({})),
         ("requestThemes", json!({})),
+        ("openThemesFolder", json!({})),
     ] {
         let bytes = input(&envelope("ui", op, payload.clone()));
         let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
@@ -677,6 +678,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
                 | ("rescan", Inbound::Rescan)
                 | ("clearArtCache", Inbound::ClearArtCache)
                 | ("requestThemes", Inbound::RequestThemes)
+                | ("openThemesFolder", Inbound::OpenThemesFolder)
         ));
         for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
             let bytes = input(&envelope(name, op, payload.clone()));
@@ -700,7 +702,13 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         .split_once("]);")
         .unwrap()
         .0;
-    for name in ["addFolder", "rescan", "clearArtCache", "requestThemes"] {
+    for name in [
+        "addFolder",
+        "rescan",
+        "clearArtCache",
+        "requestThemes",
+        "openThemesFolder",
+    ] {
         assert!(empty.contains(&format!("{name:?}")));
     }
     assert!(!empty.contains("\"removeFolder\""));
@@ -803,6 +811,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::Rescan,
         OpName::ClearArtCache,
         OpName::RequestThemes,
+        OpName::OpenThemesFolder,
         OpName::RequestThemeGallery,
         OpName::InstallTheme,
         OpName::RemoveTheme,

@@ -186,7 +186,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
 - Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray.
-- Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
+- Add your own color themes: open your themes folder in Settings under Appearance, put them in it and pick one. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.

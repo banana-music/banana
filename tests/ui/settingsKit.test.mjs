@@ -121,3 +121,18 @@ test('Remove knows its folder by the path, and nothing is removed when the list 
   assert.match(src, /export function setSettingsTab\(t\) \{ if \(t !== settingsTab\) \{ setAsking\(null\);/, 'a new tab takes the question back');
   assert.match(read('ui/js/main.js'), /case 'removeFolder': \{[^}]*H\.settings\?\.folders\?\.\[i\] === b\.dataset\.path\) send\('removeFolder', \{index: i\}\)/);
 });
+
+test('a redraw keeps the keyboard where it was: a dropdown, a choice that is no setting, a mark and a link', () => {
+  // A color theme redraws the window as soon as it is picked, so its button has focus before the pick is saved.
+  assert.match(read('ui/js/views/settingsKit.js'), /onPick: v => \{ focusQuiet\(drop\); choose\(k, v\); \}/);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused in the Discord preview is not Playing');
+  assert.match(src, /a\.getAttribute\('aria-label'\) \? '\[aria-label="'/);
+  assert.match(src, /a\.getAttribute\('href'\) \? 'a\[href="'/);
+});
+
+test('Live lyrics tells a screen reader what others see', () => {
+  const src = read('ui/js/views/integrations.js');
+  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
+  assert.match(src, /id="dsc-' \+ k \+ '">' \+ esc\(info\)/);
+});

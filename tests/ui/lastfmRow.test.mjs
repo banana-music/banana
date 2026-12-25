@@ -42,9 +42,9 @@ const URL = 'https://www.last.fm/api/auth?api_key=testkey&token=Ab3-dE6_gH9-jK2_
 test('the row is a tile, the name, what it sends behind a mark, the credit and a switch', () => {
  resetAddons();
  show(lastfm({state: 'available'}));
- assert.match(row(), /^<div class="krow tall tiled" data-addon-row="lastfm" tabindex="-1"><span class="ktile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="ktx"><span class="klb"><span class="kname" id="lbl-lastfm">Last\.fm<\/span><button type="button" class="kmark"/);
+ assert.match(row(), /^<div class="krow tall tiled" data-addon-row="lastfm" tabindex="-1"><span class="ktile no lastfm" role="img" aria-label="Last\.fm, not connected" data-tip data-say="Not connected"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="ktx"><span class="klb"><span class="kname" id="lbl-lastfm">Last\.fm<\/span><button type="button" class="kmark"/);
  assert.match(line(), /^Sends your (Apple Music and )?Spotify songs, and the one playing now\.$/);
- assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm">$/);
+ assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm">$/);
  assert.doesNotMatch(page(), /acctrow|Not installed|>Install</, 'no add-on row of its own');
  assert.match(page(), /<span class="ksm"><a class="iglink" href="https:\/\/www\.last\.fm\/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last\.fm<\/a><\/span>/);
  assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'one row, one switch');
@@ -74,7 +74,7 @@ test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s 
  assert.deepEqual(sent(), []);
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  assert.equal(line(), 'Connected as made-up-listener');
- assert.match(row(), /<span class="kbdg"/, 'the check on the tile');
+ assert.match(row(), /<span class="ktile lastfm" role="img" aria-label="Last\.fm, connected"[^]*<span class="kbdg"/, 'the check on the tile, and its words');
  assert.match(sw(), /aria-checked="true"/);
  assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'nothing more to set once connected');
 });
