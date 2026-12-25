@@ -6,6 +6,7 @@ import {renderVolume} from './player/bar.js';
 import {onPlayerChange, resetNPKey} from './player/nowplaying.js';
 import {onAudioLevels} from './player/fullscreenMotion.js';
 import {lyricsSettingChanged, onLyrics} from './player/lyrics.js';
+import {onLyricsOffset} from './player/lyricsOffset.js';
 import {backStack, fwdStack, route, routeValid, setRoute} from './router.js';
 import {SAVE_PROBLEMS, START_PROBLEMS} from './logic/listenerData.js';
 import {SAVED} from './saved.js';
@@ -26,6 +27,7 @@ import {onProviderLibrary} from './scLibrary.js';
 import {onScHome, scHomeMoved, scHomeSettingChanged} from './views/scHome.js';
 import {onSpotifyLikes, spotifyLibrarySettingChanged} from './spotifyLikes.js';
 import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
@@ -233,6 +235,7 @@ export function onBridge(m) {
    // How loud the local song playing now is, for the full screen player's motion; null once none plays.
    case 'audioLevels': onAudioLevels(m.payload); break;
    case 'lyrics': onLyrics(m.payload); break;
+   case 'lyricsOffset': onLyricsOffset(m.payload); break;
    case 'addons': onAddons(m.payload); radioAddonsChanged(); askSoloist(); break;
    case 'soloist': onSoloist(m.payload); break;
    case 'updateStatus': onUpdateStatus(m.payload); break;
@@ -244,7 +247,10 @@ export function onBridge(m) {
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
    case 'providerRelated': onProviderRelated(m.payload); break;
-   case 'providerLibrary': if (!onSpotifyLikes(m.payload) && !onSpotifyPlaylists(m.payload)) { onProviderLibrary(m.payload); scHomeMoved(); } break;
+   case 'providerLibrary':
+    if (onSpotifyLikes(m.payload)) onSpotifyLikesPage();
+    else if (!onSpotifyPlaylists(m.payload)) { onProviderLibrary(m.payload); scHomeMoved(); }
+    break;
    case 'providerHome': onScHome(m.payload); break;
    // Future host contract (no host advertises this op yet):
    // {services:[{id:'apple'|'spotify'|'soundcloud', status:'connected'|'syncFailed'|'disconnected',

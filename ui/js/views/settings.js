@@ -40,21 +40,21 @@ const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'bo
 /* The equalizer and loudness normalization belong to the host, which plays the audio and saves the choices. The equalizer is
    locked while a streaming song is current that it does not reach: SoundCloud, an add-on with its own player, and Apple Music
    when the listener said no to it. Normalization counts for
-   the next song from the PC and crossfade for every change of songs, so they stay open then. All are locked in the demo, which plays no sound. Each lock says why;
+   the next song from the PC and crossfade for every change of songs, so they stay open then. All are locked in the demo, which plays no sound, but for crossfade when SoundCloud songs can use it. Each lock says why;
    a locked control still shows the saved choice, and nothing is sent while it is locked. */
 const soundOf = () => (H.settings && H.settings.sound) || null;
 const streamingNow = () => { const s = curSong(); return s && s.apple ? 'apple' : s && s.sc ? 'soundCloud' : addonSong(s) ? 'addon' : null; };
 export function soundLockOf(k) {
  const sound = soundOf(), next = NEXT_SONG_KEYS.includes(k);
  // The answer about Apple Music can be changed whatever plays.
- const free = next || k === 'appleEq';
- const lock = free ? soundLock(sound && {...sound, lock: null}, null, live) : soundLock(sound, streamingNow(), live);
+ const free = next || k === 'appleEq', fade = k === 'crossfade' || k === 'crossfadeSec';
+ const lock = free ? soundLock(sound && {...sound, lock: null, available: fade ? sound.fades : sound.available}, null, live) : soundLock(sound, streamingNow(), live);
  // A host that plays sound but does not send the crossfade choice cannot fade, so those two rows stay locked off.
- if (!lock && (k === 'crossfade' || k === 'crossfadeSec') && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
+ if (!lock && fade && sound && sound.crossfade === null) return {value: soundValue(sound, k), note: k === 'crossfade' ? LATER_NOTE : ''};
  if (!lock) return null;
  // The preset and the bands sit under the equalizer switch, which already says why.
  const note = lock.reason === 'older' ? LATER_NOTE : lock.note;
- if (k === 'crossfade' || k === 'crossfadeSec') return crossfadeLock(k, lock);
+ if (fade) return crossfadeLock(k, lock);
  return {value: soundValue(soundOf(), k), note: k === 'eq' || k === 'normalization' ? note : ''};
 }
 /* The note a row adds while a streaming song plays, for a choice that counts from the next song from the PC. Crossfade says
@@ -421,7 +421,7 @@ export function refreshSettings() {
  const panelFocused = inside && a === inside;
  const tabFocused = !!a && a === $('#tab-' + settingsTab);
  const closeFocused = a?.dataset?.act === 'closeSettings';
- const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : null;
+ const sel = !inside ? null : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
  const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});

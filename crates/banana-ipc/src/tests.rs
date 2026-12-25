@@ -104,7 +104,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -788,6 +788,8 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::RequestSettings,
         OpName::RequestPlaylistGenre,
         OpName::SetPlaylistGenre,
+        OpName::RequestLyricsOffset,
+        OpName::SetLyricsOffset,
         OpName::SetSetting,
         OpName::SaveListenerData,
         OpName::SetSound,
@@ -892,6 +894,70 @@ fn playlist_genre_operations_accept_only_exact_ui_payloads() {
     assert_eq!(
         decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
         IpcError::Bounds
+    );
+}
+
+#[test]
+fn lyrics_offset_operations_accept_only_exact_ui_payloads() {
+    let key = "spotify:0123456789abcdefABCDEF".to_owned();
+    let read = |sender, payload| input(&envelope(sender, "requestLyricsOffset", payload));
+    let write = |payload| input(&envelope("ui", "setLyricsOffset", payload));
+    assert!(matches!(
+        decode(&read("ui", json!({"key": key})), Sender::Ui),
+        Ok((7, Inbound::RequestLyricsOffset(saved_key))) if saved_key == key
+    ));
+    assert!(matches!(
+        decode(&write(json!({"key": key, "ms": -750})), Sender::Ui),
+        Ok((7, Inbound::SetLyricsOffset { key: saved_key, ms: -750 })) if saved_key == key
+    ));
+    // Past the limit is still a whole number: the store limits it.
+    assert!(matches!(
+        decode(&write(json!({"key": key, "ms": 60_000})), Sender::Ui),
+        Ok((7, Inbound::SetLyricsOffset { ms: 60_000, .. }))
+    ));
+    for bad in [
+        json!({"key": key}),
+        json!({"key": key, "ms": 0.5}),
+        json!({"key": key, "ms": 250.0}),
+        json!({"key": key, "ms": "250"}),
+        json!({"key": key, "ms": null}),
+        json!({"key": key, "ms": 3_000_000_000_i64}),
+        json!({"key": key, "ms": 250, "extra": true}),
+        json!({"key": 7, "ms": 250}),
+    ] {
+        assert_eq!(
+            decode(&write(bad.clone()), Sender::Ui).unwrap_err(),
+            IpcError::Schema,
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        decode(&read("ui", json!({})), Sender::Ui).unwrap_err(),
+        IpcError::Schema
+    );
+    assert_eq!(
+        decode(&read("ui", json!({"key": "a".repeat(257)})), Sender::Ui).unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        decode(
+            &write(json!({"key": "a".repeat(257), "ms": 250})),
+            Sender::Ui
+        )
+        .unwrap_err(),
+        IpcError::Bounds
+    );
+    assert_eq!(
+        decode(&read("shell", json!({"key": key})), Sender::Shell).unwrap_err(),
+        IpcError::NotAllowed
+    );
+    let reply = Outbound::LyricsOffset {
+        key: key.clone(),
+        ms: 500,
+    };
+    assert_eq!(
+        serde_json::from_slice::<Value>(&encode(&reply).unwrap()[4..]).unwrap(),
+        json!({"op": "lyricsOffset", "payload": {"key": key, "ms": 500}})
     );
 }
 
@@ -1547,6 +1613,7 @@ fn window_theme_accepts_only_a_boolean_light_flag_from_the_ui() {
 fn quiet_sound() -> SoundSnapshot {
     SoundSnapshot {
         available: false,
+        fades: false,
         lock: None,
         eq_on: false,
         preset: banana_core::sound::EqPreset::Flat,
@@ -1566,6 +1633,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
     use banana_core::sound::{EqPreset, Loudness, LoudnessSource, Normalization};
     let sound = SoundSnapshot {
         available: true,
+        fades: true,
         lock: Some(SoundLock::SoundCloud),
         eq_on: true,
         preset: EqPreset::BassBoost,
@@ -1579,6 +1647,7 @@ fn sound_serializes_the_lock_the_preset_and_where_the_loudness_comes_from() {
         ..quiet_sound()
     };
     let value = serde_json::to_value(&sound).unwrap();
+    assert_eq!(value["fades"], true);
     assert_eq!(value["lock"], "soundCloud");
     assert_eq!(value["preset"], "bassBoost");
     assert_eq!(value["steps"], json!([12, 10, 8, 5, 2, 0, 0, 0, 0, 0]));
@@ -1718,7 +1787,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"fades":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
     );
 
     let local = SettingsSnapshot {

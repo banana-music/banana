@@ -31,7 +31,7 @@ const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtm
 const SC = 'soundcloud-web';
 const SP = 'spotify-librespot';
 const RISK_SC = 'Unofficial. Use at your own risk.';
-const RISK_SP = 'Unofficial. Needs Premium.';
+const RISK_SP = 'Unofficial. Needs Premium. Use at your own risk.';
 
 const soundcloud = (extra = {}) => ({
  id: SC, name: 'SoundCloud (unofficial)', version: '0.1.0', kind: 'provider', source: 'soundcloud', official: true,
@@ -79,7 +79,7 @@ test('with nothing installed each service shows one Install button and no Connec
  assert.match(html, /<div class="lt">SoundCloud<\/div>/);
  assert.match(html, /<div class="lt">Spotify<\/div>/);
  assert.match(rowOf(html, SC), /class="ld addondisc">Unofficial\. Use at your own risk\.</);
- assert.match(rowOf(html, SP), /class="ld addondisc">Unofficial\. Needs Premium\.</);
+ assert.match(rowOf(html, SP), /class="ld addondisc">Unofficial\. Needs Premium\. Use at your own risk\.</);
  assert.doesNotMatch(html, /accountConnect|addonSignIn|Connect</);
  // Nothing technical on the row, and no separate section.
  assert.doesNotMatch(html, /addonver|0\.1\.0|Searches and plays|example\.com|class="switch"|toggleAddon|<h3>Add-ons<\/h3>/);
@@ -97,7 +97,7 @@ test('before the add-on list arrives the rows are there, with Install waiting', 
   assert.match(row, /data-act="installAddon" data-addon="[^"]+" disabled>Install</);
  }
  assert.match(html, /Unofficial\. Use at your own risk\./);
- assert.match(html, /Unofficial\. Needs Premium\./);
+ assert.match(html, /Unofficial\. Needs Premium\. Use at your own risk\./);
  assert.equal(installAddon(SC), false);
  assert.deepEqual(sentOps(), []);
 });
@@ -543,7 +543,7 @@ test('the manual update check shows only when the host offers it', () => {
  assert.match(html, /<button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update<\/button>/);
  assert.equal(checkAddonUpdates(), true);
  assert.deepEqual(sentOps(), [['checkAddonUpdates', undefined]]);
- assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" disabled>Checking\.\.\.<\/button>/);
+ assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" aria-disabled="true">Checking\.\.\.<\/button>/);
  // The flag goes away with the next list that does not carry it.
  assert.doesNotMatch(show(addons), /Check for update/);
 });
@@ -626,6 +626,28 @@ function menuItems(id) {
  return menu._items.map(item => item.id);
 }
 
+test('a row says Loading until the host sends its list, and Removing while an add-on goes', () => {
+ resetAddons();
+ for (const id of [SC, SP]) {
+  const row = rowOf(sectionHtml('accounts'), id);
+  assert.equal(statusOf(row), 'Loading...');
+ }
+ onAddons({addons: [soundcloud(), spotify({state: 'available'})]});
+ assert.equal(statusOf(rowOf(sectionHtml('accounts'), SP)), 'Not installed');
+ assert.equal(requestUninstallAddon(SC), true);
+ assert.equal(confirmUninstallAddon(SC), true);
+ const going = rowOf(sectionHtml('accounts'), SC);
+ assert.equal(statusOf(going), 'Removing...');
+ assert.deepEqual(buttons(going), []);
+ assert.deepEqual(menuItems(SC), []);
+ // One that could not be removed is back with its reason.
+ onAddons({addons: [soundcloud({state: 'off', problem: 'notRemoved'})]});
+ const kept = rowOf(sectionHtml('accounts'), SC);
+ assert.equal(statusOf(kept), 'Off');
+ assert.match(kept, /Couldn&#39;t remove it\. Try again\./);
+ resetAddons();
+});
+
 test('focus follows the row: installing holds it on the row, then it returns to the next control', () => {
  resetAddons();
  const prevQs = globalThis.document.querySelector;
@@ -650,6 +672,68 @@ test('focus follows the row: installing holds it on the row, then it returns to 
   assert.deepEqual(focused, ['row', 'more', 'keep', 'more']);
  } finally {
   globalThis.document.querySelector = prevQs;
+  resetAddons();
+ }
+});
+
+test('the check button and a waiting row keep the keyboard where it was', () => {
+ resetAddons();
+ const prevQs = globalThis.document.querySelector;
+ const dlg = globalThis.document.querySelector('#settings');
+ const wasOpen = dlg.open, prevHtml = dlg.innerHTML, prevDlgQs = dlg.querySelector;
+ const prevActive = Object.getOwnPropertyDescriptor(globalThis.document, 'activeElement');
+ const setActive = el => Object.defineProperty(globalThis.document, 'activeElement', {value: el, configurable: true});
+ const focused = [];
+ let shown = [];
+ const body = {};
+ const focusable = dataset => ({dataset, closest: sel => (sel === '#settings .sbody' ? body : null)});
+ try {
+  openSettingsAt('accounts');
+  dlg.open = true;
+  dlg.querySelector = () => ({scrollTop: 0});
+  globalThis.document.querySelector = sel => {
+   if (sel === '#setPanel') return {focus: () => focused.push('panel')};
+   if (sel === '#settings .sbody [data-act="checkAddonUpdates"]') return {disabled: /checkAddonUpdates"[^>]* disabled/.test(dlg.innerHTML), focus: () => focused.push('check')};
+   if (sel === '#settings .sbody [data-addon-row="soundcloud-web"]') return {focus: () => focused.push('row')};
+   const act = /data-act="(\w+)"\]\[data-addon="soundcloud-web"/.exec(sel)?.[1];
+   if (act) return shown.includes(act) ? {disabled: false, focus: () => focused.push(act)} : null;
+   return prevQs.call(globalThis.document, sel);
+  };
+  onAddons({addons: [soundcloud()], can_check_updates: true});
+  // A check: the pressed button waits, keeps the focus and does not start a second check.
+  setActive(focusable({act: 'checkAddonUpdates'}));
+  focused.length = 0;
+  env.take();
+  onAddons({addons: [soundcloud()], can_check_updates: true, checking_updates: true});
+  assert.equal(checkAddonUpdates(), false);
+  assert.deepEqual(sentOps(), []);
+  onAddons({addons: [soundcloud({notice: 'upToDate'})], can_check_updates: true});
+  assert.deepEqual(focused, ['check', 'check']);
+
+  // Settings drawn again for another reason leaves the focus on the row.
+  setActive(focusable({addonRow: SC}));
+  focused.length = 0;
+  onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, folders: []}});
+  assert.ok(!focused.includes('panel'), focused.join());
+
+  // Turn on: the row holds the focus while the add-on starts, then Connect gets it, not More.
+  onAddons({addons: [soundcloud({state: 'off', capabilities: ['search', 'account', 'play']})]});
+  setActive(focusable({act: 'turnOnAddon', addon: SC}));
+  shown = ['addonMore'];
+  focused.length = 0;
+  onAddons({addons: [soundcloud({state: 'starting', capabilities: ['search', 'account', 'play']})]});
+  assert.equal(focused.at(-1), 'row');
+  setActive(focusable({addonRow: SC}));
+  shown = ['addonSignIn', 'addonMore'];
+  onAddons({addons: [soundcloud({capabilities: ['search', 'account', 'play'], account: {state: 'signedOut'}})]});
+  assert.equal(focused.at(-1), 'addonSignIn');
+ } finally {
+  if (prevActive) Object.defineProperty(globalThis.document, 'activeElement', prevActive);
+  else delete globalThis.document.activeElement;
+  globalThis.document.querySelector = prevQs;
+  dlg.querySelector = prevDlgQs;
+  dlg.open = wasOpen;
+  dlg.innerHTML = prevHtml;
   resetAddons();
  }
 });

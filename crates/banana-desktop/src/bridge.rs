@@ -203,6 +203,11 @@ impl IpcBridge {
             .unwrap_or(u64::MAX);
         match self.admit_at(source_uri, body, now_ms) {
             Ok(frame) => {
+                #[cfg(all(feature = "accounts", windows))]
+                if let Some(request) = crate::account::page_request(body) {
+                    let _ = core.send(CoreMsg::Account(crate::account::AccountMsg::Page(request)));
+                    return;
+                }
                 #[cfg(feature = "listen-together")]
                 if let Some(request) = crate::listen::page_request(body) {
                     let _ = core.send(CoreMsg::Listen(crate::listen::ListenMsg::Page(request)));

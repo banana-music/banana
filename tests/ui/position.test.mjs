@@ -69,6 +69,33 @@ test('an Apple song keeps its rules: a repeated place never rewinds the clock, a
  assert.equal(position(), 4200);
 });
 
+test('while the sound waits the clock stands where it was and goes on from there, with the Play button left alone', () => {
+ const apple = entry(5, {catalog: '102'});
+ snapshot({current: apple, positionMs: 10000});
+ now += 200;
+ assert.equal(position(), 10200);
+ snapshot({current: apple, positionMs: 10000, held: true});
+ assert.equal(position(), 10200, 'no jump back to the last sample');
+ assert.equal(S.playing, true);
+ now += 3000;
+ assert.equal(position(), 10200, 'it waits as long as the sound');
+ snapshot({current: apple, positionMs: 10000});
+ assert.equal(position(), 10200);
+ now += 300;
+ assert.equal(position(), 10500, 'it goes on without the wait');
+ at(5, 10600);
+ assert.equal(position(), 10600);
+ // A SoundCloud song: the widget said play before its sound moved.
+ const sc = entry(6, {soundCloud: 'https://soundcloud.com/artist/song'});
+ snapshot({current: sc, playing: false, playPending: true, positionMs: 0});
+ snapshot({current: sc, positionMs: 0, held: true});
+ now += 1400;
+ assert.equal(position(), 0, 'the lyrics do not run ahead of the sound');
+ snapshot({current: sc, positionMs: 20});
+ now += 100;
+ assert.equal(position(), 120);
+});
+
 test('End of track sees Repeat one start the song again when only positions came before it', () => {
  snapshot({positionMs: 100000, repeat: 'one'});
  let paused = 0;

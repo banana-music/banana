@@ -600,6 +600,11 @@ impl Router {
         Outbound::PlaylistGenre { key, genre }
     }
 
+    fn lyrics_offset_reply(&self, key: String) -> Outbound {
+        let ms = self.prefs.lyrics_offset(&key);
+        Outbound::LyricsOffset { key, ms }
+    }
+
     pub fn preferences(&self) -> &Preferences {
         &self.prefs
     }
@@ -709,6 +714,12 @@ impl Router {
                 .is_some_and(PlaybackEngine::shapes_sound)
     }
 
+    /// True when one song can fade into the next. SoundCloud songs have a player each and blend without Banana's engine, so
+    /// this also holds with no music folder and no Apple Music.
+    fn songs_can_fade(&self) -> bool {
+        self.engine_shapes_sound() || self.soundcloud.enabled
+    }
+
     /// The streaming source that is playing now, whose audio never passes through Banana's engine.
     fn sound_lock(&self) -> Option<SoundLock> {
         if self.apple.active.is_some() {
@@ -727,6 +738,7 @@ impl Router {
         let available = self.engine_shapes_sound();
         SoundSnapshot {
             available,
+            fades: self.songs_can_fade(),
             lock: self.sound_lock(),
             eq_on: sound.eq_on,
             preset: sound.preset,
@@ -770,8 +782,8 @@ impl Router {
     }
 
     fn set_sound(&mut self, change: SoundChange) -> Vec<Outbound> {
-        // The choices only mean something for audio that passes through Banana's engine. All are
-        // refused, not stored, in the silent demo. The equalizer is set by ear, so it is also refused
+        // The choices only mean something for audio that passes through Banana's engine, so without it they are refused, not
+        // stored. Crossfade is the exception, see `songs_can_fade`. The equalizer is set by ear, so it is also refused
         // while a source plays that it does not reach; the other choices count for the next song from the PC.
         let equalizer =
             change.eq_on.is_some() || change.preset.is_some() || change.custom.is_some();
@@ -779,7 +791,9 @@ impl Router {
             Some(SoundLock::Apple) => self.prefs.sound.apple_eq == AppleEqualizer::Off,
             lock => lock.is_some(),
         };
-        if (equalizer && out_of_reach) || !self.engine_shapes_sound() {
+        let only_fades = !equalizer && change.apple_eq.is_none() && change.normalization.is_none();
+        let reached = self.engine_shapes_sound() || (only_fades && self.songs_can_fade());
+        if (equalizer && out_of_reach) || !reached {
             return vec![
                 Outbound::Error {
                     code: IpcError::NotAllowed,
@@ -1071,6 +1085,13 @@ impl Router {
                     self.prefs_dirty = true;
                 }
                 return vec![self.playlist_genre_reply(key)];
+            }
+            Inbound::RequestLyricsOffset(key) => return vec![self.lyrics_offset_reply(key)],
+            Inbound::SetLyricsOffset { key, ms } => {
+                if self.prefs.set_lyrics_offset(key.clone(), ms) {
+                    self.prefs_dirty = true;
+                }
+                return vec![self.lyrics_offset_reply(key)];
             }
             Inbound::RequestSettings => {
                 if let Some(engine) = &mut self.local_engine {
@@ -1450,7 +1471,7 @@ impl Router {
     /// Moves the fades between songs on to `now_ms`, and starts a blend into the next song when its time has come. The shell
     /// calls it after every message and tick, before it takes the commands for the players.
     pub fn advance_stream_fade(&mut self, now_ms: u64) -> Vec<Outbound> {
-        let length = if self.engine_shapes_sound() {
+        let length = if self.songs_can_fade() {
             self.prefs.sound.crossfade_ms()
         } else {
             0

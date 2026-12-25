@@ -13,7 +13,7 @@ import {S, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
-import {addHomeService, serviceSectionHtml} from './homeServices.js';
+import {addHomeService, artistShelfHead, serviceSectionHtml, serviceShelfHtml} from './homeServices.js';
 import {creditSegments} from '../logic/artistCredits.js';
 import {appleCredits, appleLink, artistLinkHtml} from '../ui/links.js';
 import {arrangeListFor, listCountText, listEmptyHtml, listHeadHtml, listToolbarHtml} from './listControls.js';
@@ -136,7 +136,7 @@ export const skeletonRows = (n = 8) => '<div class="askrows" aria-hidden="true">
 /* Top picks cards are larger, so a wide window shows one fewer of them than of the square cards. */
 const pickCols = () => shelfCols >= 5 ? shelfCols - 1 : shelfCols;
 const pickSkeletons = n => Array.from({length: n}, () => '<div class="card pick skel"><span class="art"></span></div>').join('');
-const skeletonShelf = (id, title, pick) => {
+export const skeletonShelf = (id, title, pick) => {
  const cols = pick ? pickCols() : shelfCols;
  return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
 };
@@ -145,12 +145,12 @@ const skeletonShelf = (id, title, pick) => {
    sign in. Apple can do that in passing, so Retry is always there. */
 export function failureHtml(entries, line) {
  const kind = browseError(entries[0].error);
- const retry = () => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(W.retry) + '</button>';
+ const retry = (label = W.retry) => '<button class="btn ghost" data-act="browseRetry" data-ai="' + reg({entries}) + '" data-fk="retry:' + esc(entries.map(e => e.key).join('+')) + '">' + esc(label) + '</button>';
  if (kind === 'expired' || kind === 'forbidden') return '<div class="amsg"><p role="status">' + esc(kind === 'expired' ? W.reconnect : W.forbidden) + '</p><button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(W.openSettings) + '</button>' + retry() + '</div>';
- // A reference that stayed dead or could not be told apart after the owning feed was refreshed is reported honestly,
- // with no Retry loop.
- if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p></div>';
- if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p></div>';
+ // The item could not be found again after its list was read once more. Nothing repeats that on its own; the button does it
+ // once more per press.
+ if (entries[0].error === 'ambiguous') return '<div class="amsg"><p role="status">' + esc(W.itemAmbiguous) + '</p>' + retry(W.tryAgain) + '</div>';
+ if (entries[0].error === 'notFound') return '<div class="amsg"><p role="status">' + esc(W.itemGone) + '</p>' + retry(W.tryAgain) + '</div>';
  const why = kind === 'offline' ? '' : browseWhy(entries[0].error);
  return '<div class="amsg"><p role="status">' + esc(kind === 'offline' ? W.offline : why ? line + ' ' + why : line) + '</p>' + retry() + '</div>';
 }
@@ -170,27 +170,15 @@ function artistHead(title, artist, key) {
  const at = exact < 0 && low.length === title.length ? low.indexOf(artist.title.toLowerCase()) : exact;
  if (at < 0) return esc(title);
  const name = title.slice(at, at + artist.title.length), rest = (title.slice(0, at).trim() + ' ' + title.slice(at + name.length).trim()).trim();
- return '<button class="artisthead" data-act="go" data-route="appleArtist" data-id="' + esc(artist.catalogId) + '" data-fk="who:' + esc(key) + '" data-hv>' +
-  '<span class="face">' + artHtml({cover: personCover(artist.catalogId), art: artist.art, token: artist.artToken}) + '</span>' +
-  '<span class="words">' + (rest ? '<span class="by">' + esc(rest) + '</span> ' : '') + '<span class="who"><span class="ellipsis">' + esc(name) + '</span>' + icon('right', 2) + '</span></span></button>';
+ return artistShelfHead({route: 'appleArtist', id: artist.catalogId, key, by: rest, name, face: artHtml({cover: personCover(artist.catalogId), art: artist.art, token: artist.artToken})});
 }
 function shelfHtml(n, key, title, items, entry, see, line, artist) {
  const pick = key === 'tp' ? {line} : null, cols = pick ? pickCols() : shelfCols;
- const id = shelfId(n), preview = items.slice(0, HOME_SHELF_ITEMS);
- let head = '<h3 id="' + id + '">' + (artist ? artistHead(title, artist, key) : esc(title)) + '</h3>';
- let end = '';
- if (see) {
-  const x = reg({see});
-  end += '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + x + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>';
- }
- // The arrows only exist when there is more than one row of cards to scroll to. They stay focusable at an end and say so.
- // The arrows' focus keys and the row's scroll key use the shelf's own key, not its place on the page, so a shelf that arrives
- // late above this one moves neither the focus nor the scroll position.
- if (preview.length > cols) {
-  end += '<span class="shelfnav" role="group" aria-label="Scroll ' + esc(title) + '"><button class="iconbtn" data-act="shelfScroll" data-dir="-1" data-fk="sh:' + esc(key) + ':p" aria-disabled="true" aria-label="Scroll ' + esc(title) + ' back">' + icon('left', 2) + '</button><button class="iconbtn" data-act="shelfScroll" data-dir="1" data-fk="sh:' + esc(key) + ':n" aria-label="Scroll ' + esc(title) + ' forward">' + icon('right', 2) + '</button></span>';
- }
- if (end) head += '<span class="shelfend">' + end + '</span>';
- return '<section class="sec" aria-labelledby="' + id + '"><div class="sechead">' + head + '</div><div class="shelf hs" data-cols="' + cols + '" data-sk="' + esc(key) + '">' + preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)), pick)).join('') + '</div></section>';
+ const preview = items.slice(0, HOME_SHELF_ITEMS);
+ // The shelf's own key names its arrows and its scroll place, not its place on the page, so a shelf that arrives late above
+ // this one moves neither the focus nor the scroll position.
+ const extra = see ? '<button class="linkbtn" data-act="appleSeeAll" data-ai="' + reg({see}) + '" data-fk="see:' + esc(see.key) + '" aria-label="See all ' + esc(see.label) + '">' + esc(W.seeAll) + '</button>' : '';
+ return serviceShelfHtml({id: shelfId(n), key, title, head: artist ? artistHead(title, artist, key) : '', cards: preview.map(it => appleCard(it, entry, esc(key) + ':' + esc(itemKey(it, false)), pick)), cols, extra});
 }
 
 /* Artist circles are circles, not album cards, so an artist card never becomes a square Home card. */

@@ -80,6 +80,9 @@ pub enum OpName {
     RequestSettings,
     RequestPlaylistGenre,
     SetPlaylistGenre,
+    /// A song's lyrics timing, saved on this PC.
+    RequestLyricsOffset,
+    SetLyricsOffset,
     SetSetting,
     SaveListenerData,
     /// The equalizer and loudness normalization for local playback.
@@ -265,6 +268,12 @@ pub enum Inbound {
     SetPlaylistGenre {
         key: String,
         genre: Option<String>,
+    },
+    RequestLyricsOffset(String),
+    /// How much earlier (positive) or later lyrics show for the song, in milliseconds. The store rounds and limits it.
+    SetLyricsOffset {
+        key: String,
+        ms: i32,
     },
     SelectOutputDevice(Option<String>),
     /// One of the output choices for local files: exclusive mode, rate, bit depth or resampler.
@@ -490,6 +499,11 @@ impl fmt::Debug for Inbound {
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
             Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
             Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
+            Self::RequestLyricsOffset(_) => f.write_str("RequestLyricsOffset"),
+            Self::SetLyricsOffset { ms, .. } => f
+                .debug_struct("SetLyricsOffset")
+                .field("ms", ms)
+                .finish_non_exhaustive(),
             Self::RequestSettings => f.write_str("RequestSettings"),
             Self::SetSetting { key, value } => f
                 .debug_struct("SetSetting")
@@ -843,6 +857,11 @@ pub enum Outbound {
     PlaylistGenre {
         key: String,
         genre: Option<String>,
+    },
+    /// A song's saved lyrics timing (0 when none). The reply to `requestLyricsOffset` and `setLyricsOffset`.
+    LyricsOffset {
+        key: String,
+        ms: i32,
     },
     /// The color themes in the themes folder, and the folders Banana could not use.
     Themes(ThemeList),
@@ -2242,6 +2261,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | RequestSettings
                 | RequestPlaylistGenre
                 | SetPlaylistGenre
+                | RequestLyricsOffset
+                | SetLyricsOffset
                 | SetSetting
                 | SaveListenerData
                 | SetSound
@@ -2987,6 +3008,32 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::SetPlaylistGenre { key, genre }
         }
+        RequestLyricsOffset => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OffsetKey {
+                key: String,
+            }
+            let OffsetKey { key } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::RequestLyricsOffset(key)
+        }
+        SetLyricsOffset => {
+            // A whole number of milliseconds: a fraction, a string or a number past i32 is refused.
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OffsetChange {
+                key: String,
+                ms: i32,
+            }
+            let OffsetChange { key, ms } = parse(payload)?;
+            if key.len() > 256 {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::SetLyricsOffset { key, ms }
+        }
         RequestSettings => {
             match payload {
                 Value::Null => {}
@@ -3149,6 +3196,7 @@ fn parse_report(payload: Value) -> Result<banana_core::player::PlayerReport, Ipc
         report,
         banana_core::player::PlayerReport::Crossfade { .. }
             | banana_core::player::PlayerReport::Duration { .. }
+            | banana_core::player::PlayerReport::Held { .. }
             | banana_core::player::PlayerReport::Loading { .. }
             | banana_core::player::PlayerReport::Sound { .. }
     ) {

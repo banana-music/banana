@@ -8,6 +8,7 @@ import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
 import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, store} from './state.js';
@@ -99,6 +100,10 @@ const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
 let pendingUninstall = null;
+// The add-on the host was asked to remove, until its next list.
+let removing = null;
+// Whether the host has sent its list yet. Before that nothing is known about an add-on.
+let listed = false;
 let installingFocusId = null;
 let postUninstallFocusId = null;
 const addonNotices = new Map();
@@ -157,6 +162,9 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ listed = false;
+ removing = null;
+ SPOTIFY_BROWSE.refusedIn = null;
  ADDONS.canCheck = false;
  ADDONS.checking = false;
  pendingUninstall = null;
@@ -232,6 +240,9 @@ function focusMovedElsewhere(active, id) {
  return !isFocusOnAddon(active, id);
 }
 
+/* On its way to the state that shows the next button: the row has none to press yet. */
+const settling = addon => addon.state === 'installing' || addon.state === 'starting' || (addon.state === 'on' && addon.account?.state === 'checking');
+
 function restoreAddonFocus(id) {
  return focusAddonAction('addonSignIn', id)
   || focusAddonAction('addonSignOut', id)
@@ -251,12 +262,18 @@ export function onAddons(payload) {
  const activeAccountAct = activeAddon && ACCOUNT_ACTS.includes(active.dataset?.act) ? active.dataset.act : null;
  const spotifyWas = browseStatus('spotify'), streamingWas = streamingReady(), likesWas = !!spotifyLibraryAddon();
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
+ const spotifyStoppedWas = stopped('spotify');
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  const recentGone = playedWas.filter(stopped).some(forgetRecentOf);
+ // The end of a Spotify sign-in (a sign-out, Turn off or Uninstall, also one that follows an account check) starts a new
+ // round for Home's Spotify shelves (views/spotifyHome.js).
+ if (!spotifyStoppedWas && stopped('spotify')) SPOTIFY_BROWSE.signin++;
  ADDONS.canCheck = payload.can_check_updates === true;
  ADDONS.checking = payload.checking_updates === true;
+ listed = true;
+ removing = null;
  pendingUninstall = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -302,7 +319,7 @@ export function onAddons(payload) {
    installingFocusId = null;
   } else {
    const tracked = ADDONS.list.find(a => a.id === trackedInstallId);
-   if (tracked && tracked.state === 'installing') {
+   if (tracked && settling(tracked)) {
     installingFocusId = tracked.id;
     focusAddonRow(tracked.id);
    } else {
@@ -323,8 +340,13 @@ export function onAddons(payload) {
  } else if (clearedId && !focusMovedElsewhere(active, clearedId)) {
   focusAddonAction('addonMore', clearedId) || focusAddonRow(clearedId);
  } else if (activeAddon && !eqDragging()) {
+  const addon = ADDONS.list.find(a => a.id === activeAddon);
+  if (activeAccountAct && activeAccountAct !== 'addonMore' && addon && settling(addon)) {
+   // The button that was pressed waits. Focus waits with it on the row, then goes to the button that comes next.
+   installingFocusId = activeAddon;
+   focusAddonRow(activeAddon);
   // A step replaces the row's buttons, so focus moves to the one that took their place.
-  if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
+  } else if (!activeAccountAct || (!focusAddonAction(activeAccountAct, activeAddon) && !ACCOUNT_ACTS.some(act => focusAddonAction(act, activeAddon)))) {
    focusAddonRow(activeAddon);
   }
  }
@@ -507,6 +529,7 @@ export function confirmUninstallAddon(id) {
   return false;
  }
  postUninstallFocusId = addon.id;
+ removing = addon.id;
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
  focusAddonRow(addon.id);
@@ -532,7 +555,7 @@ const ROW_SOURCES = ['spotify', 'soundcloud'];
 const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
 const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
 const RISK_FALLBACK = {
- spotify: 'Unofficial. Needs Premium.',
+ spotify: 'Unofficial. Needs Premium. Use at your own risk.',
  soundcloud: 'Unofficial. Use at your own risk.'
 };
 const ROW_PROBLEM = {
@@ -620,7 +643,7 @@ function rowModel(addon, label) {
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
  const model = {status: '', lines: [], main: '', menu: []};
  if (!addon || state === 'available') {
-  model.status = rowProblem(addon?.problem) || 'Not installed';
+  model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
   model.main = rowBtn('installAddon', 'Install', id, {disabled: !canInstall});
   return model;
  }
@@ -633,6 +656,10 @@ function rowModel(addon, label) {
   model.status = addon.source === 'spotify' && soloistSaved()
    ? 'Remove ' + label + ', its saved data and your Soloist setup?' : 'Remove ' + label + ' and its saved data?';
   model.main = rowBtn('cancelUninstallAddon', 'Keep', id) + rowBtn('confirmUninstallAddon', 'Remove', id);
+  return model;
+ }
+ if (removing === addon.id) {
+  model.status = 'Removing...';
   return model;
  }
  const updateItem = update ? [{id: 'update', label: 'Update'}] : [];
@@ -741,10 +768,11 @@ function rowHtml(addon, label, manual = false) {
   + '</div><div class="addonacts">' + model.main + more + '</div></div>';
 }
 
+// The button stays focusable while a check runs, so the keyboard doesn't lose its place.
 function checkRowHtml() {
  return '<div class="srow acctrow addonrow addoncheckrow"><div class="l"><div class="lt">Add-on updates</div></div>'
   + '<div class="addonacts"><button class="btn ghost acctbtn" data-act="checkAddonUpdates"'
-  + (ADDONS.checking ? ' disabled>Checking...' : '>Check for update') + '</button></div></div>';
+  + (ADDONS.checking ? ' aria-disabled="true">Checking...' : '>Check for update') + '</button></div></div>';
 }
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
@@ -758,7 +786,7 @@ export function addonRowsHtml() {
 }
 
 export function checkAddonUpdates() {
- if (!ADDONS.canCheck || !hasOp('checkAddonUpdates')) return false;
+ if (!ADDONS.canCheck || ADDONS.checking || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
  postUninstallFocusId = null;
  addonNotices.clear();
@@ -1144,6 +1172,17 @@ function pageSong(source, track) {
 /* The host plays an add-on's song only while it remembers the page that listed it, and it remembers about 5000 songs. Older
    Spotify pages are let go before that and load again when they are opened. The add-on answers those from memory. */
 const MAX_SPOTIFY_PAGES = 12;
+/* For Home's Spotify shelves: `signin` goes up when a Spotify sign-in ends (a sign-out, Turn off or Uninstall, not a check).
+   `refusedIn` is the round in which Spotify last refused the sign-in or asked Banana to wait for an artist page, whichever
+   page asked and whether or not Home was open. */
+export const SPOTIFY_BROWSE = {signin: 0, refusedIn: null};
+/* Whether Home is open with its Spotify shelves, which are made of artist pages. */
+const homeWaits = entry => entry.source === 'spotify' && route.name === 'home';
+/* The round of the Spotify sign-in now: the add-on, the account's name and `signin`. Null while Spotify pages can't open. */
+export function spotifyBrowseRound() {
+ const addon = browseAddonFor('spotify');
+ return addon ? addon.id + '\u0000' + (addon.account?.display || '') + '\u0000' + SPOTIFY_BROWSE.signin : null;
+}
 export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
  held.sort((a, b) => a.e.at - b.e.at);
@@ -1205,7 +1244,8 @@ export function requestProviderArtist(source, rawRef, force = false) {
    entry.request = null;
    entry.state = 'failed';
    entry.problem = 'timedOut';
-   if (onScreen(entry, true)) renderView({keepFocus: true});
+   // As for an answer: Home's Spotify shelves wait for this page, and go on to the next artist without it.
+   if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
   }, SEARCH_TIMEOUT_MS);
  }
  return entry;
@@ -1309,6 +1349,7 @@ export function onProviderArtistTracks(payload) {
   feed.state = 'ready';
  }
  if (showingFeed(entry.ref)) renderView({keepFocus: true});
+ if (entry.source === 'spotify') onSpotifyPlaylistPage(entry.ref);
  runBus.wake();
 }
 
@@ -1327,6 +1368,7 @@ export function onProviderArtist(payload) {
   entry.collections = [];
   entry.problem = PAGE_PROBLEMS.has(payload.problem) ? payload.problem : null;
   entry.state = 'failed';
+  if (entry.source === 'spotify' && (entry.problem === 'rateLimited' || entry.problem === 'signedOut')) SPOTIFY_BROWSE.refusedIn = spotifyBrowseRound();
  } else {
   entry.artist = payload.artist;
   entry.tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_RESULTS) : [];
@@ -1337,7 +1379,8 @@ export function onProviderArtist(payload) {
   entry.art = [];
   entry.state = 'done';
  }
- if (onScreen(entry, true)) renderView({keepFocus: true});
+ // Home's Spotify shelves are made of artist pages too.
+ if (onScreen(entry, true) || homeWaits(entry)) renderView({keepFocus: true});
 }
 
 export function onProviderCollection(payload) {
@@ -1385,12 +1428,19 @@ function feedArt(entry, page, covers) {
  }
  // A Spotify playlist's rows take their song's picture when drawn again, once for the covers that come together.
  if (shown && entry.source === 'spotify' && !feedArtTimer) {
-  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (showingFeed(entry.ref)) renderView({keepFocus: true}); }, 120);
+  // Whichever Spotify playlist is open by then: another one opened meanwhile gets its covers drawn too.
+  feedArtTimer = setTimeout(() => { feedArtTimer = 0; if (route.name === 'spotifyPlaylist') renderView({keepFocus: true}); }, 120);
   feedArtTimer.unref?.();
  }
 }
 let feedArtTimer = 0;
 
+let homeArtTimer = 0;
+function homeArt() {
+ if (homeArtTimer) return;
+ homeArtTimer = setTimeout(() => { homeArtTimer = 0; if (route.name === 'home') renderView({keepFocus: true}); }, 120);
+ homeArtTimer.unref?.();
+}
 /* Pictures of an artist or release page, as the host gets them. `index` is the place on the page: 0 is its own picture,
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
@@ -1406,6 +1456,8 @@ export function onProviderBrowseArt(payload) {
  const entry = artist || [...providerCollections.values()].find(holds);
  if (!entry) return;
  const shown = onScreen(entry, !!artist);
+ // The covers of an artist's releases are on Home's Spotify shelves as well: Home is drawn again with them.
+ if (artist && entry.source === 'spotify' && route.name === 'home') homeArt();
  for (const cover of payload.covers.slice(0, 1 + 2 * MAX_RESULTS + MAX_APPEARS_ON)) {
   const path = artPath(cover?.art_url), index = cover?.index;
   if (!path || !Number.isInteger(index) || index < 0) continue;
