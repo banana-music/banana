@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localId, localLibrary } from './env.mjs';
+import { installEnv, localId, localLibrary, onMac } from './env.mjs';
 
 const env = installEnv();
 const { LIB, SET, onBridge, played } = await import('../../ui/js/host.js');
@@ -530,6 +530,8 @@ test('every settings section renders labelled, inline-style-free controls', () =
  assert.match(shortcuts, /Move between list rows[^]*?<kbd class="kbd">↑<\/kbd>[^]*?<kbd class="kbd">↓<\/kbd>/);
  assert.match(shortcuts, /<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">F<\/kbd>[^]*<kbd class="kbd">Alt<\/kbd><kbd class="kbd">Shift<\/kbd><kbd class="kbd">R<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">,<\/kbd>/);
  assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
+ // The same rows on a Mac name its own keys.
+ assert.match(onMac(() => sectionHtml('shortcuts')), /<kbd class="kbd">⌘<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">⌥<\/kbd><kbd class="kbd">⇧<\/kbd><kbd class="kbd">R<\/kbd>/);
 });
 
 test('reduced motion follows the app setting or the OS preference, live', () => {
