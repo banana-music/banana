@@ -41,8 +41,8 @@ export const artistRunSource = (ref, top = SC_ARTIST_TOP_ROWS, query = '') => pa
  headOf: (own, filtered) => (filtered ? [] : own.slice(0, top))
 });
 
-/* The songs of a release, in its own order: the ones its answer held (50), then the rest from the pages of its song list, when
-   the add-on has them and the release has more than the answer held. An add-on that cannot page a release gives the songs the
+/* The songs of a release, in its own order: the ones its answer held (50) until the pages of its song list come, which hold those
+   again and the rest, when the add-on has them and the release has more than the answer held. This is the list the page shows. An add-on that cannot page a release gives the songs the
    answer held, and the page says that is not all of them. */
 export const collectionRunSource = (ref, query = '') => pagedRunSource({
  ref,
@@ -51,7 +51,7 @@ export const collectionRunSource = (ref, query = '') => pagedRunSource({
  // The songs of a release come from different uploaders, so every song's uploader counts, as in the list.
  ownerOf: () => null,
  pagedOf: entry => (entry.collection && entry.collection.trackCount || 0) > (entry.tracks || []).length,
- headOf: own => own
+ headOf: (own, filtered, listed) => (listed.length ? [] : own)
 });
 
 function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
@@ -67,7 +67,7 @@ function pagedRunSource({ref, query, entryOf, ownerOf, pagedOf, headOf}) {
   if (!feed || feed.state === 'idle') feed = requestProviderArtistTracks('soundcloud', ref) || feed;
   if (!feed) return {tracks: own, state: 'failed'};
   const listed = feed.pages.flatMap(page => songsOf(keep(page.tracks)));
-  const first = headOf(own, filtered);
+  const first = headOf(own, filtered, listed);
   // A first page that never came leaves the answer's own tracks as the whole list.
   if (feed.state === 'failed') return {tracks: listed.length ? first.concat(listed) : own, state: 'failed'};
   const tracks = first.concat(listed);
@@ -106,10 +106,10 @@ export function playHomeRow(key, link) {
 }
 
 /* Play and Shuffle play what the page lists: with words in its filter box that is the songs that match them, as of the moment
-   the button was pressed. `from` is the link of a song that was clicked instead: the list goes on behind it. */
-export function playPage(kind, ref, shuffle, from = null) {
+   the button was pressed. `from` is the link of a song that was clicked instead, and `place` its row: the list goes on behind it. */
+export function playPage(kind, ref, shuffle, from = null, place = 0) {
  if (!ref) return false;
- const how = {shuffle: !!shuffle, from};
+ const how = {shuffle: !!shuffle, from, place};
  if (kind === 'liked') return playRun(likedRunSource(listQueryOf(SC_LIKES_KEY)), {kind: 'scLiked', id: 'soundcloud-likes', title: 'Liked songs'}, how);
  const artist = kind === 'artist';
  const query = listQueryOf((artist ? 'scSongs:' : 'scCollection:') + ref);
@@ -126,11 +126,11 @@ function pageSource(kind, ref) {
 /* A clicked song of a page plays, and the rest of its list follows; one the page does not hold any more plays by itself. An
    album, a playlist and the liked songs go on to their end, like Play. An artist has two lists, Top songs (`top`) and Songs, and
    only the songs that the clicked one shows follow: nothing more is asked of SoundCloud. */
-export function playPageFrom(kind, ref, link, top = false) {
+export function playPageFrom(kind, ref, link, top = false, place = 0) {
  const from = scLink(link);
  if (!from) return;
- if (kind === 'artist') playRowFrom(songsOf(artistSongs(ref, top)), from, pageSource(kind, ref));
- else if (!playPage(kind, ref, false, from)) playLink(from);
+ if (kind === 'artist') playRowFrom(songsOf(artistSongs(ref, top)), from, pageSource(kind, ref), place);
+ else if (!playPage(kind, ref, false, from, place)) playLink(from);
 }
 /* The songs one of an artist's two lists shows, as the page draws them (views/scArtist.js). */
 function artistSongs(ref, top) {

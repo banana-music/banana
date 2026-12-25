@@ -37,15 +37,17 @@ const NOTES = {own: 'In your themes folder', broken: 'Can\'t be used', newer: 'N
 const PROBLEMS = {full: 'Your themes folder is full.', notWritten: 'Windows would not change the themes folder.'};
 
 export function galleryGroup(g, busy, esc) {
- const wrap = rows => '<section class="sgroup" aria-label="Theme gallery"><h3>Theme gallery</h3><div class="scard">' + rows + '</div></section>';
+ const wrap = rows => '<section class="sgroup" aria-label="Theme gallery" tabindex="-1"><h3>Theme gallery</h3><div class="scard">' + rows + '</div></section>';
  const line = (label, control) => '<div class="srow"><div class="l"><div class="lt">' + label + '</div></div>' + control + '</div>';
  const button = (act, id, label, name, cls = 'ghost') => '<button class="btn ' + cls + '" data-act="' + act + '"' + (id ? ' data-gid="' + esc(id) + '"' : '') + (name ? ' aria-label="' + esc(label + ' ' + name) + '"' : '') + (busy ? ' disabled' : '') + '>' + label + '</button>';
+ // The button that was pressed stays while its work runs, so the keyboard keeps its place.
+ const working = (act, id, label, name) => '<button class="btn ghost" data-act="' + act + '"' + (id ? ' data-gid="' + esc(id) + '"' : '') + (name ? ' aria-label="' + esc(label + ' ' + name) + '"' : '') + ' aria-disabled="true">' + label + '</button>';
  if (!g) return wrap(line('More color themes', button('themeGallery', '', 'Browse')));
 
  const row = t => {
   const doing = busy?.id === t.id ? busy.op : '';
   const remove = () => button('removeTheme', t.id, 'Remove', t.name);
-  const controls = doing ? '<span class="val" role="status">' + (doing === 'removeTheme' ? 'Removing…' : t.state === 'update' ? 'Updating…' : 'Installing…') + '</span>'
+  const controls = doing ? working(doing, t.id, doing === 'removeTheme' ? 'Removing…' : t.state === 'update' ? 'Updating…' : 'Installing…', t.name)
    : t.state === 'available' ? button('installTheme', t.id, 'Install', t.name)
    : t.state === 'update' ? button('installTheme', t.id, 'Update', t.name, 'primary') + remove()
    : t.state === 'installed' ? '<span class="val">Installed</span>' + remove()
@@ -55,7 +57,7 @@ export function galleryGroup(g, busy, esc) {
   return '<div class="srow gtheme">' + previewSvg(t.preview) + '<div class="l"><div class="lt ellipsis">' + esc(t.name) + '</div>' + (under ? '<div class="ld">' + under + '</div>' : '') + '</div><div class="gctl">' + controls + '</div></div>';
  };
 
- const head = g.status === 'loading' ? line('<span role="status">Loading…</span>', '')
+ const head = g.status === 'loading' ? line('More color themes', working('themeGallery', '', 'Loading…'))
   : TROUBLE[g.status] ? line(TROUBLE[g.status], g.status === 'newer' ? '' : button('themeGallery', '', 'Try again'))
   : g.themes.length ? '' : line('No themes yet', '');
  return wrap(head + g.themes.map(row).join(''));

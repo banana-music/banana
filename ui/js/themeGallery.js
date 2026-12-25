@@ -16,7 +16,7 @@ const redraw = () => { if ($('#settings').open) refreshSettings(); };
 export const galleryHtml = (on = GALLERY) => on && hasOp('requestThemeGallery') ? galleryGroup(gallery, busy, esc) : '';
 
 export function openGallery() {
- if (!hasOp('requestThemeGallery')) return false;
+ if (gallery?.status === 'loading' || !hasOp('requestThemeGallery')) return false;
  gallery = {status: 'loading', themes: gallery?.themes || [], answered: null};
  send('requestThemeGallery');
  redraw();
