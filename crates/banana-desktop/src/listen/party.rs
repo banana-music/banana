@@ -22,6 +22,19 @@ struct Room {
 pub struct Party {
     rooms: Vec<Room>,
     next_id: u8,
+    /// For tests: which room was sent which kind of message.
+    #[cfg(test)]
+    pub heard: Vec<(u8, &'static str)>,
+}
+
+#[cfg(test)]
+fn kind(message: &ToGuest) -> &'static str {
+    match message {
+        ToGuest::Song { .. } => "song",
+        ToGuest::Nothing { .. } => "nothing",
+        ToGuest::State { .. } => "state",
+        _ => "other",
+    }
 }
 
 /// What became of a room that ended.
@@ -46,6 +59,8 @@ impl Party {
                 has: None,
             }],
             next_id: 1,
+            #[cfg(test)]
+            heard: Vec::new(),
         }
     }
 
@@ -110,9 +125,11 @@ impl Party {
     }
 
     /// To every guest on an open link.
-    pub fn send_all(&self, message: &ToGuest) {
+    pub fn send_all(&mut self, message: &ToGuest) {
         for room in self.rooms.iter().filter(|room| room.joined) {
             room.host.link.send(message);
+            #[cfg(test)]
+            self.heard.push((room.id, kind(message)));
         }
     }
 
@@ -120,6 +137,8 @@ impl Party {
     pub fn send_to(&mut self, id: u8, message: &ToGuest) {
         if let Some(room) = self.room(id).filter(|room| room.joined) {
             room.host.link.send(message);
+            #[cfg(test)]
+            self.heard.push((id, kind(message)));
         }
     }
 
@@ -159,10 +178,10 @@ impl Party {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn room() -> net::Host {
+    pub(in crate::listen) fn room() -> net::Host {
         // Port 0: each test room gets its own discovery port, as a room over the internet needs none.
         net::host_on(0, std::net::Ipv4Addr::LOCALHOST, |_| {}).expect("a room")
     }

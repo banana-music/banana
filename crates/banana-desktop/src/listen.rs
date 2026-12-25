@@ -1155,10 +1155,22 @@ impl Listen {
         match event {
             Event::Joined => {
                 leading.party.joined(room);
-                leading.joined = true;
                 leading.wrong_left = None;
-                // Everything is news to a new guest; the others hear the song once more, which changes nothing there.
-                leading.announced = false;
+                if leading.joined && leading.announced {
+                    // A guest more: only it hears the song. The same song again would make the others look it up
+                    // anew and pause meanwhile. A fresh state goes to all, which only confirms where it is.
+                    let n = leading.n;
+                    let message = match leading.song.clone() {
+                        Some(song) => ToGuest::Song { n, song },
+                        None => ToGuest::Nothing { n },
+                    };
+                    leading.party.send_to(room, &message);
+                    leading.sent = None;
+                } else {
+                    // Everything is news to the first guest.
+                    leading.joined = true;
+                    leading.announced = false;
+                }
                 self.lead(router, Instant::now());
             }
             Event::Code(code) => leading.party.set_code(room, code),
@@ -1683,7 +1695,9 @@ impl Listen {
                 more: Some(leading.party.code().to_owned()).filter(|code| !code.is_empty()),
                 // On this network every Mash shares one discovery port, so more people come only over the internet.
                 can: Some(Can {
-                    invite: leading.over_internet && leading.party.room_for_more(),
+                    // Also while the room for one more person waits, so its code stays on screen.
+                    invite: leading.over_internet
+                        && (leading.party.waiting() || leading.party.room_for_more()),
                 }),
                 title: leading.song.as_ref().map(|song| song.title.clone()),
                 artist: leading.song.as_ref().map(|song| song.artist.clone()),
@@ -2064,6 +2078,75 @@ mod tests {
             !(listen.own_title)(&id, "Blue Monday"),
             "without the library's paths nothing goes"
         );
+    }
+
+    fn hosting(listen: &mut Listen) {
+        listen.role = Role::Leading(Box::new(Leading {
+            party: Party::new(party::tests::room()),
+            over_internet: true,
+            joined: false,
+            n: 0,
+            entry: None,
+            announced: false,
+            shared: false,
+            untitled: false,
+            song: None,
+            sent: None,
+            off_ms: None,
+            wrong_left: None,
+        }));
+    }
+
+    fn party(listen: &mut Listen) -> &mut Party {
+        match &mut listen.role {
+            Role::Leading(leading) => &mut leading.party,
+            _ => panic!("not hosting"),
+        }
+    }
+
+    #[test]
+    fn a_guest_who_joins_later_hears_the_song_alone_and_the_others_keep_theirs() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &router);
+        let first: Vec<_> = party(&mut listen).heard.drain(..).collect();
+        assert!(
+            first
+                .iter()
+                .any(|(room, kind)| *room == 0 && matches!(*kind, "song" | "nothing")),
+            "{first:?}"
+        );
+        let next = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(next, Event::Joined, &router);
+        let later: Vec<_> = party(&mut listen).heard.drain(..).collect();
+        assert!(
+            later
+                .iter()
+                .any(|(room, kind)| *room == next && matches!(*kind, "song" | "nothing")),
+            "{later:?}"
+        );
+        assert!(
+            !later
+                .iter()
+                .any(|(room, kind)| *room == 0 && matches!(*kind, "song" | "nothing")),
+            "the first guest doesn't hear the same song again: {later:?}"
+        );
+    }
+
+    #[test]
+    fn the_code_for_one_more_person_shows_while_its_room_waits() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &router);
+        assert_eq!(listen.status().can, Some(Can { invite: true }));
+        assert_eq!(listen.status().more, None);
+        party(&mut listen).add(party::tests::room());
+        let status = listen.status();
+        assert_eq!(status.can, Some(Can { invite: true }));
+        assert!(status.more.is_some_and(|code| !code.is_empty()));
     }
 
     /// A Spotify song with its title, artist, length and ISRC, as the host sends it.
