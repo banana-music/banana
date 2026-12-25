@@ -318,12 +318,12 @@ mod tests {
         let page = data.page();
         assert_eq!(
             served(&page),
-            "export const SAVED = {state: \"fresh\", data: null};\n"
+            "export const SAVED = {state: \"fresh\", data: null, earlier: true};\n"
         );
         data.accept(&sent(1, r#"{"likes":["a\"b"],"other":1}"#));
         assert_eq!(
             served(&page),
-            "export const SAVED = {state: \"loaded\", data: JSON.parse(\"{\\\"likes\\\":[\\\"a\\\\\\\"b\\\"]}\")};\n"
+            "export const SAVED = {state: \"loaded\", data: JSON.parse(\"{\\\"likes\\\":[\\\"a\\\\\\\"b\\\"]}\"), earlier: true};\n"
         );
         assert!(dir.file().is_empty());
         for (method, uri) in [
