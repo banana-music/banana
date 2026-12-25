@@ -121,3 +121,12 @@ test('Remove knows its folder by the path, and nothing is removed when the list 
   assert.match(src, /export function setSettingsTab\(t\) \{ if \(t !== settingsTab\) \{ setAsking\(null\);/, 'a new tab takes the question back');
   assert.match(read('ui/js/main.js'), /case 'removeFolder': \{[^}]*H\.settings\?\.folders\?\.\[i\] === b\.dataset\.path\) send\('removeFolder', \{index: i\}\)/);
 });
+
+test('focus comes back to the new control after a menu choice or a Playing/Paused choice redraws Settings', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /const backSel = settingsOpenerSel\(backTo\);[\s\S]*if \(backTo && !document\.body\.contains\(backTo\) && backSel\) backTo = \$\(backSel\);/);
+  assert.match(main, /d\.drop \? '#settings \[data-drop="'/);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /a\.dataset\.act \? '\[data-act="' \+ CSS\.escape\(a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused keeps the focus on Paused');
+  assert.match(src, /a\.classList\?\.contains\('kmark'\) \? '\.kmark\[aria-label="'/, 'a mark keeps the focus too');
+});
