@@ -181,12 +181,6 @@ export const SC_LIBRARY_LINES = {
  noArtists: 'You don\'t follow anyone on SoundCloud yet.'
 };
 /* The Spotify account's liked songs on Liked songs (spotifyLikes.js). */
-/* The question on the first Spotify or SoundCloud artist page (views/artistHeader.js). */
-export const ARTIST_LOOK_LINES = {
- label: 'Artist videos and logos',
- question: 'Show Apple Music\'s videos, banners and logos here? Banana then asks Apple about the artists you open.',
- yes: 'Yes', no: 'No'
-};
 export const SPOTIFY_LIKES_LINES = {
  show: 'Show my Spotify library',
  loading: 'Loading from Spotify',

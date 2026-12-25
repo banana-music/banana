@@ -3,7 +3,8 @@ import {artPath} from '../logic/clean.js';
 import {artHtml} from '../ui/art.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
-import {MARK_SMALL, icon} from '../ui/icons.js';
+import {APPLE_FRUIT, MARK_SMALL, icon} from '../ui/icons.js';
+import {H} from '../state.js';
 import {isLocked, lockOf, refreshSettings, setSetting, settingsTab, valueOf} from './settings.js';
 
 /* ---------- Settings: Integrations ----------
@@ -12,7 +13,8 @@ import {isLocked, lockOf, refreshSettings, setSetting, settingsTab, valueOf} fro
    decides what the card shows. */
 
 const DISCORD_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#FFFFFF" d="M20.3 4.4A19.8 19.8 0 0 0 15.4 3l-.6 1.3a18.4 18.4 0 0 0-5.6 0L8.6 3a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1A19.9 19.9 0 0 0 6.2 21l1.2-2a12.9 12.9 0 0 1-1.9-.9l.5-.4a14.2 14.2 0 0 0 12.1 0l.5.4c-.6.4-1.2.7-1.9.9l1.2 2a19.8 19.8 0 0 0 6-3c.5-5.2-.9-9.7-3.6-13.6zM8 15.3c-1.2 0-2.2-1.1-2.2-2.4S6.8 10.5 8 10.5s2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z"/></svg>';
-const LASTFM_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><text x="12" y="16" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">fm</text></svg>';
+const APPLE_LOGO = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="#FFFFFF">' + APPLE_FRUIT + '</svg>';
+const LASTFM_LOGO ='<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><text x="12" y="16" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">fm</text></svg>';
 // The page draws only Banana's own pictures: this figure stands in until the host holds the artist's, and if it cannot.
 const ARTIST_PICTURE = '<svg viewBox="0 0 100 100" aria-hidden="true"><rect width="100" height="100" fill="#C9A98A"/><circle cx="50" cy="40" r="18" fill="#6B4A3A"/><path d="M18 100a32 32 0 0 1 64 0z" fill="#6B4A3A"/></svg>';
 
@@ -159,5 +161,19 @@ export function integrationsHtml() {
  const body = on ? '<div class="igbody' + (reveal ? ' reveal' : '') + (preview ? '' : ' solo') + '">' + options + (preview ? previewHtml() : '') + '</div>' : '';
  const lastfm = serviceRow(LASTFM_LOGO, 'lastfm', 'Last.fm', 'Not available yet', toggle('lastfm', 'Send what I play to Last.fm'));
  if (on && preview && !timer) timer = setInterval(tick, 1000);
- return '<div class="integ">' + discord + body + lastfm + '</div>';
+ return '<div class="integ">' + discord + body + lastfm + appleArtHtml() + '</div>';
+}
+
+/* Apple Music artist art: a host this build can't ask Apple with leaves the setting out, and then there is no row. The
+   listener's answer to the question on the first Spotify or SoundCloud artist page shows here too. */
+export const APPLE_ART = {
+ title: 'Apple Music artist art',
+ line: 'Asks Apple about the Spotify and SoundCloud artists you open.',
+ question: 'Ask Apple Music for the videos and logos of the artists you open?',
+ yes: 'Yes',
+ no: 'No'
+};
+function appleArtHtml() {
+ if (!H.settings || !('appleArtistLook' in H.settings)) return '';
+ return serviceRow(APPLE_LOGO, 'applemusic', APPLE_ART.title, APPLE_ART.line, toggle('appleArtistLook', 'Show artist art from Apple Music'));
 }

@@ -1,10 +1,10 @@
 import {AM} from '../appleArtistMotion.js';
 import {headerLook, lookQuestion} from '../artistLook.js';
-import {ARTIST_LOOK_LINES} from '../logic/appleText.js';
 import {motionReduced} from '../motion.js';
 import {route} from '../router.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
+import {APPLE_ART} from './integrations.js';
 
 /* ---------- The header of an Apple Music, Spotify or SoundCloud artist page ----------
    Two forms. Wide: a video or a banner fills it edge to edge, with the name and the buttons at its bottom left. Plain: the
@@ -50,11 +50,12 @@ export function serviceArtistHeader(source, ref, entry, parts) {
 function questionHtml() {
  if (!lookQuestion()) return '';
  const button = (act, label) => '<button class="btn ghost" data-act="' + act + '" data-fk="' + act + '">' + esc(label) + '</button>';
- return '<div class="lookask" role="group" aria-label="' + esc(ARTIST_LOOK_LINES.label) + '"><p>' + esc(ARTIST_LOOK_LINES.question) + '</p><div class="lookacts">' + button('artistLookYes', ARTIST_LOOK_LINES.yes) + button('artistLookNo', ARTIST_LOOK_LINES.no) + '</div></div>';
+ return '<div class="lookask" role="group" aria-label="' + esc(APPLE_ART.title) + '"><p>' + esc(APPLE_ART.question) + '</p><div class="lookacts">' + button('artistLookYes', APPLE_ART.yes) + button('artistLookNo', APPLE_ART.no) + '</div></div>';
 }
 
-/* A header that shows something else than a moment ago fades over once: the old one lies on the new one and goes. The page
-   may be drawn again meanwhile, so the fade goes on where it was. */
+/* A header that shows something else than a moment ago fades over once: the old one lies on the new one and goes. When the
+   round picture gives way to a wide header, the new name comes only once the old one has gone, as it sits elsewhere. The
+   page may be drawn again meanwhile, so the fade goes on where it was (`--since`). */
 export const HEAD_FADE_MS = 420;
 let fade = null;
 /* The header on screen of a page whose picture may still change. */
@@ -64,13 +65,14 @@ export function fadeHeader(v, old, now = performance.now()) {
  if (fade && (!head || fade.look !== head.dataset.look || now - fade.at >= HEAD_FADE_MS)) fade = null;
  if (head && old && old !== head && old.dataset.look !== head.dataset.look && artist(old) === artist(head)) fade = {node: old, look: head.dataset.look, at: now};
  if (!fade || motionReduced()) { fade = null; return; }
- const node = fade.node, since = -Math.round(now - fade.at) + 'ms';
+ const node = fade.node;
+ head.style.setProperty('--since', -Math.round(now - fade.at) + 'ms');
  // Nothing to lie on top when the header's place was empty: the new one comes in.
- if (!node.querySelector('.artacts')) { head.classList.add('arriving'); head.style.animationDelay = since; return; }
+ if (!node.querySelector('.artacts')) { head.classList.add('arriving'); return; }
+ if (head.classList.contains('wide') && !node.classList.contains('wide')) head.classList.add('swapping');
  node.querySelector('.leaving')?.remove();
  node.classList.add('leaving');
  node.setAttribute('aria-hidden', 'true'); node.inert = true;
- node.style.animationDelay = since;
  // What finds the page's own parts by name must not find the old ones.
  for (const el of [node, ...node.querySelectorAll('[data-scart],[data-act],[data-fk],h1')]) for (const name of ['data-look', 'data-scart', 'data-act', 'data-fk', 'data-artist-name']) el.removeAttribute(name);
  node.querySelector('.motionslot')?.remove();
