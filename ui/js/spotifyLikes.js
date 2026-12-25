@@ -6,6 +6,7 @@
 import {ADDONS} from './addons.js';
 import {hasOp, send} from './host.js';
 import {artPath} from './logic/clean.js';
+import {cleanCredits} from './logic/spotify.js';
 import {route} from './router.js';
 import {H, Lib, songFromMeta} from './state.js';
 import {artArrived} from './ui/art.js';
@@ -107,10 +108,13 @@ export function onSpotifyLikes(payload) {
   const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_ENTRIES) : [];
   const seen = new Set(SPL.ids);
   // `byIndex` lines the pictures that come later up with their songs: index 1 is the first track of the answer.
-  const byIndex = tracks.map(track => {
+  const credits = Array.isArray(payload.credits) ? payload.credits : [];
+  const byIndex = tracks.map((track, i) => {
    if (track?.identity?.addon?.source !== 'spotify') return null;
-   const id = songFromMeta(track), s = Lib.songs.get(id);
+   const id = songFromMeta(track), s = Lib.songs.get(id), artists = cleanCredits(credits[i]);
    s.artistName = String(track.artist || '');
+   // The artists' ids, so Home's More from and the artist links follow the songs that were liked.
+   if (artists.length) s.addonArtists = artists;
    if (!seen.has(id)) { seen.add(id); SPL.ids.push(id); }
    return id;
   });
