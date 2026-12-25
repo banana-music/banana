@@ -498,6 +498,14 @@ impl Router {
                 self.allow_apple_tracks(tracks);
                 Vec::new()
             }
+            AppleEvent::Isrcs(codes) => {
+                self.note_isrcs(
+                    codes
+                        .into_iter()
+                        .map(|(id, code)| (TrackIdentity::Catalog(id), code)),
+                );
+                Vec::new()
+            }
             AppleEvent::SongMoved { from, track } => {
                 let input = Input::SongMoved {
                     from: TrackIdentity::Catalog(from),

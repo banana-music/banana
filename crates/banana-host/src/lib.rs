@@ -30,6 +30,7 @@ mod addons;
 mod apple;
 mod artist_look;
 mod demo_library;
+mod isrc;
 mod listen;
 mod listener;
 mod local;
@@ -54,6 +55,7 @@ pub use apple::{
     APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
     AppleRequest,
 };
+pub use isrc::{MAX_ISRCS, is_isrc};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -171,6 +173,8 @@ pub struct Router {
     updates: update::Updates,
     /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
     listens: Vec<Option<listen::Listen>>,
+    /// The ISRCs of songs a service named, for Listen together.
+    isrcs: isrc::Isrcs,
 }
 
 impl std::fmt::Debug for Router {
@@ -299,6 +303,7 @@ impl Router {
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
             listens: Vec::new(),
+            isrcs: isrc::Isrcs::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {

@@ -362,6 +362,8 @@ pub enum AppleEvent {
     SongAlbums(Vec<(CatalogId, ResourceRef)>),
     /// Playable tracks from a lookup. They only fill the allowlist.
     Tracks(Vec<TrackMeta>),
+    /// The ISRCs of catalog songs the worker read, for Listen together.
+    Isrcs(Vec<(CatalogId, String)>),
     /// Apple's catalog dropped the id `from` and has the same song as `track`.
     SongMoved {
         from: CatalogId,

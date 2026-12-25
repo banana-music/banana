@@ -273,6 +273,8 @@ pub struct Addons {
     up_to_date: BTreeSet<String>,
     /// The answers to [Addons::look_up] since the last [Addons::take_looked].
     looked: Vec<(u32, Looked)>,
+    /// The ISRCs of tracks the add-ons named since the router last took them, for Listen together.
+    isrcs: Vec<(TrackIdentity, String)>,
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
@@ -1009,6 +1011,7 @@ impl Addons {
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
             looked: Vec::new(),
+            isrcs: Vec::new(),
             start_on: BTreeSet::new(),
             new_soundcloud: false,
             soundcloud_change: None,
@@ -1382,6 +1385,11 @@ impl Addons {
     /// The songs [Addons::look_up] found, or why not, in the order they came.
     pub fn take_looked(&mut self) -> Vec<(u32, Looked)> {
         std::mem::take(&mut self.looked)
+    }
+
+    /// The ISRCs of the tracks add-ons named since the last call, each by the song Banana knows it as.
+    pub fn take_isrcs(&mut self) -> Vec<(TrackIdentity, String)> {
+        std::mem::take(&mut self.isrcs)
     }
 
     /// The sign-in link to open in the user's browser, once, after they asked for it.
@@ -3174,6 +3182,25 @@ impl Addons {
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
+        // The codes of the tracks in the answer, for Listen together: a host's song goes to the guest with its code.
+        let named = match &reply {
+            Reply::Tracks(tracks)
+            | Reply::Artist { tracks, .. }
+            | Reply::Collection { tracks, .. }
+            | Reply::ArtistTracks { tracks, .. }
+            | Reply::Library { tracks, .. }
+            | Reply::Home { tracks, .. } => tracks,
+            _ => &[][..],
+        };
+        self.isrcs.extend(named.iter().filter_map(|track| {
+            let code = track.checked_isrc()?.to_owned();
+            let meta = banana_addon::to_track_meta(&source, track, plays)?;
+            Some((meta.identity, code))
+        }));
+        if self.isrcs.len() > banana_host::MAX_ISRCS {
+            let over = self.isrcs.len() - banana_host::MAX_ISRCS;
+            self.isrcs.drain(..over);
+        }
         let mut out = Vec::new();
         let mut session = None;
         match (asked, reply) {

@@ -1199,6 +1199,8 @@ impl Listen {
                     return None;
                 }
                 let service = shared_service(&track.identity)?;
+                // The recording's code, when the service named one: the guest may find it on another service by it.
+                let isrc = router.isrc_of(&track.identity).map(str::to_owned);
                 Some(
                     Song::bounded(
                         track.title.as_str(),
@@ -1206,7 +1208,8 @@ impl Listen {
                         track.album.as_ref().map(|album| album.as_str()),
                         track.duration_ms,
                     )
-                    .on(service),
+                    .on(service)
+                    .with_isrc(isrc.as_deref()),
                 )
             });
             leading.shared = song.is_some() || current.entry.is_none();

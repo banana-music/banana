@@ -1952,6 +1952,7 @@ fn run(
                 }
             }
             if let Some(supervisor) = addons.as_mut() {
+                router.note_isrcs(supervisor.take_isrcs());
                 for (lookup, answer) in supervisor.take_looked() {
                     looked.extend(listen.looked(lookup, answer, &mut router));
                 }
