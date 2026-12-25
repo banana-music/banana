@@ -174,7 +174,8 @@
 .acct-banana .srow .acts{display:flex;gap:8px;flex:none}
 .acct-banana .acctbtn[disabled]{opacity:.5}
 #acctLeave:focus{outline:none}
-body:has(#acctLeave) #updateNotice{display:none}
+body:has(#acctLeave:not([data-keep="tooOld"])) #updateNotice{display:none}
+body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc(anchor(--update top) + 12px)}
 .acct-banana .acctbtn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
 `;
     function el(tag, cls, t) { const n = document.createElement(tag); if (cls) n.className = cls; if (t !== undefined) n.textContent = t; return n; }
@@ -203,20 +204,23 @@ body:has(#acctLeave) #updateNotice{display:none}
         refused: "The website didn't accept that from here. Sign in at bananatunes.com and press \"Keep my account\" there before that day.",
     }[d.keep] || "Someone asked us to by email. If that wasn't you, or you changed your mind, press \"Keep my account\" before that day.");
     const keepBtn = (d) => { const b = btn("Keep my account", "keep", true); b.disabled = d.keep === "sending"; return b; };
-    // The card over every page. "Not now" puts it away for the day; Settings > Accounts goes on saying it.
+    // The card over every page. "Not now" puts it away for the day; Settings > Accounts goes on saying it. It comes back
+    // sooner when Banana can't tell the website after all, and after a new press on "Keep my account".
     const card = { hidden: "", drawn: "", keeping: false };
-    const today = () => new Date().toDateString();
+    const today = (d) => new Date().toDateString() + (d && ["tooOld", "refused"].includes(d.keep) ? d.keep : "");
     function drawLeaving() {
         const d = leaving();
         if (card.keeping && !d && status.state === "signedIn") import("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
+        if (!d && status.state === "signedIn") card.hidden = "";
         card.keeping = !!d && ["sending", "waiting", "tooOld"].includes(d.keep);
-        const draw = d && !over(d) && (card.hidden !== today() || card.keeping) ? JSON.stringify(d) : "";
+        const draw = d && !over(d) && card.hidden !== today(d) ? JSON.stringify(d) : "";
         if (draw === card.drawn) return;
         card.drawn = draw;
         const old = document.querySelector("#acctLeave");
         if (!draw) { old?.remove(); return; }
         const box = el("div", "updnote");
         box.id = "acctLeave";
+        box.dataset.keep = d.keep || "";
         box.setAttribute("role", "status");
         box.setAttribute("aria-labelledby", "acctLeaveT");
         const title = el("p", "updtitle", "Your Banana account will be deleted " + leavesOn(d));
@@ -226,11 +230,13 @@ body:has(#acctLeave) #updateNotice{display:none}
         const keep = keepBtn(d);
         keep.className = "btn primary";
         later.className = "btn ghost";
-        acts.append(...(card.keeping ? [] : [later]), keep);
+        acts.append(later, keep);
         box.append(title, el("p", "updtext", leaveText(d)), acts);
-        const focused = old && old.contains(document.activeElement);
-        if (old) old.replaceWith(box); else document.body.append(box);
-        if (focused) { box.tabIndex = -1; (keep.disabled ? box : keep).focus({ preventScroll: true }); }
+        const focused = old && old.contains(document.activeElement) ? document.activeElement : null;
+        // After the update notice and before the message, which stands on top of it in a small window (artist.css).
+        const update = document.querySelector("#updateNotice");
+        if (old) old.replaceWith(box); else if (update) update.after(box); else document.body.append(box);
+        if (focused) { box.tabIndex = -1; (focused.dataset.acct === "notNow" ? later : keep.disabled ? box : keep).focus({ preventScroll: true }); }
     }
     const plays = (n) => n + (n === 1 ? " play" : " plays");
     function syncLine() {
@@ -290,8 +296,8 @@ body:has(#acctLeave) #updateNotice{display:none}
         event.stopPropagation();
         const what = b.dataset.acct;
         if (what === "signIn" || what === "cancel" || what === "signOut") send({ do: what });
-        else if (what === "keep") send({ do: "keep" });
-        else if (what === "notNow") { card.hidden = today(); drawLeaving(); }
+        else if (what === "keep") { card.hidden = ""; send({ do: "keep" }); drawLeaving(); }
+        else if (what === "notNow") { card.hidden = today(leaving()); drawLeaving(); }
         else if (what === "sync") send({ do: "sync", on: b.getAttribute("aria-checked") !== "true" });
         else if (what === "notOld") send({ do: "old", on: false });
         else if (what === "addOld") {

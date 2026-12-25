@@ -38,6 +38,8 @@ pub const PANEL_SCRIPT: &str = include_str!("../assets/listen/panel.js");
 
 /// While a session is open the core loop looks at both players this often.
 const STEP: Duration = Duration::from_millis(50);
+/// The same link again within this counts once.
+const LINK_REPEAT: Duration = Duration::from_secs(1);
 /// Over the internet two states are at least this far apart.
 const INTERNET_STATE_GAP: Duration = Duration::from_millis(100);
 /// The host repeats where it is this often, even when nothing changed.
@@ -79,6 +81,9 @@ pub enum ListenMsg {
     /// only the current session's count.
     Host(u32, Event<ToHost>),
     Guest(u32, Event<ToGuest>),
+    /// A `banana-music://listen/…` link Windows gave Banana, at start or from a later start. It only fills the join
+    /// field; joining waits for the listener's click.
+    Link(String),
 }
 
 #[derive(Debug)]
@@ -180,6 +185,15 @@ struct Status {
     /// The session runs through Banana's server.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     over_internet: bool,
+    /// A code a link brought, for the join field, with its number so the page fills it once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offer: Option<Offer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct Offer {
+    n: u32,
+    code: String,
 }
 
 fn reason(end: End) -> &'static str {
@@ -439,6 +453,8 @@ pub struct Listen {
     place: Option<internet::Place>,
     /// The number of the current session; events of an earlier one are dropped.
     session: u32,
+    /// The last code a link brought, and when, so the same link twice within a second counts once.
+    offer: Option<(Offer, Instant)>,
     role: Role,
     epoch: Instant,
     shown: Option<Status>,
@@ -540,6 +556,7 @@ impl Listen {
             back,
             place: internet::Place::from_build(),
             session: 0,
+            offer: None,
             role: Role::Off,
             epoch: Instant::now(),
             shown: None,
@@ -569,6 +586,7 @@ impl Listen {
                 return self.guest_event(event, router);
             }
             ListenMsg::Host(..) | ListenMsg::Guest(..) => {}
+            ListenMsg::Link(link) => self.link(&link, Instant::now()),
         }
         Vec::new()
     }
@@ -581,12 +599,34 @@ impl Listen {
         }
     }
 
+    /// A link from a website: only its code, and only while no session runs, so a link can't end or change one.
+    fn link(&mut self, link: &str, now: Instant) {
+        let Some(code) = relay::parse_link(link) else {
+            return;
+        };
+        if self.place.is_none() || matches!(self.role, Role::Leading(_) | Role::Following(_)) {
+            return;
+        }
+        if let Some((last, at)) = &self.offer
+            && last.code == code
+            && now.saturating_duration_since(*at) < LINK_REPEAT
+        {
+            return;
+        }
+        let n = self
+            .offer
+            .as_ref()
+            .map_or(1, |(last, _)| last.n.wrapping_add(1));
+        self.offer = Some((Offer { n, code }, now));
+    }
+
     fn page(&mut self, request: PageRequest) {
         match request {
             PageRequest::Status => self.shown = None,
             PageRequest::Leave => self.close(),
             PageRequest::Host { internet } => {
                 self.close();
+                self.offer = None;
                 self.session = self.session.wrapping_add(1);
                 let session = self.session;
                 let on_server = self.place.as_ref().filter(|_| internet);
@@ -617,6 +657,7 @@ impl Listen {
             }
             PageRequest::Join(typed) => {
                 self.close();
+                self.offer = None;
                 self.session = self.session.wrapping_add(1);
                 let session = self.session;
                 // An internet code is longer than one for this network, so the code alone says which it is.
@@ -1089,6 +1130,12 @@ impl Listen {
     fn status(&self) -> Status {
         let mut status = self.role_status();
         status.internet = self.place.is_some();
+        // Offered while nothing runs; a session started since makes it old news.
+        status.offer = self
+            .offer
+            .as_ref()
+            .filter(|_| matches!(self.role, Role::Off | Role::Ended(..)))
+            .map(|(offer, _)| offer.clone());
         status.over_internet = match &self.role {
             Role::Leading(leading) => leading.over_internet,
             Role::Following(following) => following.over_internet,
@@ -1615,6 +1662,51 @@ mod tests {
         listen.page(PageRequest::Status);
         assert!(listen.take_status().is_some());
         assert_eq!(listen.wake(Instant::now()), None);
+    }
+
+    #[test]
+    fn a_link_only_offers_its_code_and_never_joins() {
+        let (tx, _rx) = mpsc::channel();
+        let mut listen = Listen::new(tx, None);
+        listen.place = Some(internet::Place::ThisPc(1));
+        let now = Instant::now();
+        listen.link("banana-music://listen/k7mq4-xp2rt9", now);
+        let status: serde_json::Value =
+            serde_json::from_str(&listen.take_status().unwrap()).unwrap();
+        assert_eq!(status["state"], "off", "nothing joins by itself");
+        assert_eq!(status["offer"]["code"], "K7MQ4-XP2RT9");
+        assert_eq!(status["offer"]["n"], 1);
+        // The same link again at once counts once; later it is offered again.
+        listen.link(
+            "banana-music://listen/K7MQ4-XP2RT9",
+            now + Duration::from_millis(300),
+        );
+        assert_eq!(listen.take_status(), None);
+        listen.link(
+            "banana-music://listen/K7MQ4-XP2RT9",
+            now + Duration::from_secs(2),
+        );
+        assert!(listen.take_status().unwrap().contains(r#""n":2"#));
+        // Anything else is not a link to Listen together.
+        listen.link(
+            "banana-music://listen/K7MQ4-XP2RT9?join=1",
+            now + Duration::from_secs(4),
+        );
+        listen.link(
+            "banana-music://song/k3v9x2m1qa",
+            now + Duration::from_secs(4),
+        );
+        assert_eq!(listen.take_status(), None);
+        // While a session runs a link changes nothing.
+        listen.page(PageRequest::Join("K7MQ4-XP2RT9".into()));
+        listen.take_status();
+        listen.link(
+            "banana-music://listen/AAAAA-XP2RT9",
+            now + Duration::from_secs(6),
+        );
+        let status: serde_json::Value =
+            serde_json::from_str(&listen.take_status().unwrap_or_else(|| "{}".into())).unwrap();
+        assert!(status.get("offer").is_none(), "{status}");
     }
 
     #[test]

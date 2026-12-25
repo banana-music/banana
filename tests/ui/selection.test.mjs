@@ -363,6 +363,7 @@ test('the batch bar and selection are wired into the page, with the handoff drag
  const css = read('ui/styles/selection.css');
  assert.match(css, /\.selpill\{[^}]*transition:transform calc\(200\*1ms\*var\(--k\)\) cubic-bezier\(\.2,\.8,\.2,1\)/);
  assert.match(css, /\.app:has\(\.selbar:not\(\[hidden\]\)\) ~ \.toast\{bottom:calc\(var\(--bar\) \+ 78px\)\}/);
+ assert.match(css, /\.app:has\(\.selbar:not\(\[hidden\]\)\) ~ \.updnote\{bottom:calc\(var\(--bar\) \+ 78px\)\}/, 'the cards make room for it too');
  assert.match(css, /\.app\.no-np \.selbar\{right:0\}/);
  assert.match(css, /\.app:has\(\.main\.drag-on\) \.selbar,html\.dd-on \.selbar\{opacity:\.2;pointer-events:none\}/, 'the bar steps back during a drag');
  // The rest of the motion goes off through motion.css's rule for every element under .reduce-motion.

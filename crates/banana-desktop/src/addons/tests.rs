@@ -364,10 +364,11 @@ impl Harness {
         );
     }
 
-    /// Feeds events until `done` holds for what came out, or fails after a few seconds.
+    /// Feeds events until `done` holds for what came out, or fails after 30 seconds: a busy runner can take more than five
+    /// to start a test add-on, and a test that passes never waits that long.
     fn until(&mut self, mut done: impl FnMut(&[Outbound]) -> bool) -> Vec<Outbound> {
         let mut out = Vec::new();
-        let give_up = Instant::now() + Duration::from_secs(5);
+        let give_up = Instant::now() + Duration::from_secs(30);
         while !done(&out) {
             let left = give_up.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "timed out; got {out:?}");
