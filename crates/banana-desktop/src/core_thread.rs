@@ -334,6 +334,8 @@ pub enum CoreEvent {
     },
     /// Open the release page of this version in the user's browser, on the main thread. Sent only after they asked.
     OpenReleasePage(String),
+    /// Open the themes folder in Explorer, on the main thread. Sent only after the listener asked.
+    OpenThemesFolder,
     /// Open the file dialog for Soloist's zip on the main thread. It answers with [`CoreMsg::SoloistPicked`].
     PickSoloist,
     /// Open one of the two Spotify pages of the Soloist guide in the user's browser. Sent only after they asked.
@@ -2188,6 +2190,9 @@ fn run(
             {
                 break;
             }
+        }
+        if router.take_themes_folder() && !sink(CoreEvent::OpenThemesFolder) {
+            break;
         }
         if let Some(version) = router.take_release_page()
             && !sink(CoreEvent::OpenReleasePage(version))

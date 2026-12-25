@@ -109,6 +109,8 @@ const askId = (act, data) => act + '|' + JSON.stringify(data || {});
 export const isAsking = () => asking !== null;
 /* The question that is open now: one button's word, or none. */
 export function setAsking(act, data) { asking = act === null ? null : askId(act, data); }
+/* Whether the open question is the one of `act` with `data`. */
+export const isAskingFor = (act, data) => asking === askId(act, data);
 export function askHtml(act, name, word, iconName, data = {}, o = {}) {
  if (asking === askId(act, data)) {
   const attrs = Object.entries(data).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');

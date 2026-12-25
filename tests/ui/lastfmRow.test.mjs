@@ -42,7 +42,7 @@ const URL = 'https://www.last.fm/api/auth?api_key=testkey&token=Ab3-dE6_gH9-jK2_
 test('the row is a tile, the name, what it sends behind a mark, the credit and a switch', () => {
  resetAddons();
  show(lastfm({state: 'available'}));
- assert.match(row(), /^<div class="krow tall tiled" data-addon-row="lastfm" tabindex="-1"><span class="ktile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="ktx"><span class="klb"><span class="kname" id="lbl-lastfm">Last\.fm<\/span><button type="button" class="kmark"/);
+ assert.match(row(), /^<div class="krow tall tiled" data-addon-row="lastfm" tabindex="-1"><span class="ktile no lastfm" role="img" aria-label="Last\.fm, not connected" data-tip data-say="Not connected"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="ktx"><span class="klb"><span class="kname" id="lbl-lastfm">Last\.fm<\/span><button type="button" class="kmark"/);
  assert.match(line(), /^Sends your (Apple Music and )?Spotify songs, and the one playing now\.$/);
  assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm">$/);
  assert.doesNotMatch(page(), /acctrow|Not installed|>Install</, 'no add-on row of its own');
@@ -69,12 +69,13 @@ test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s 
  show(lastfm({account: {state: 'signingIn', url: URL}}));
  assert.deepEqual(sent(), [['openAddonSignIn', {id: ID, auto: true}]]);
  // While it waits it says so and offers the page again; nothing more opens by itself.
- assert.equal(line(), 'Waiting for you on Last.fm. <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="lastfm">Open it again</button>');
+ assert.equal(line(), 'Waiting for you on Last.fm.');
+ assert.match(row(), /<button type="button" class="kib" data-act="addonOpenSignIn" data-addon="lastfm" aria-label="Open it again" data-tip><svg/);
  show(lastfm({account: {state: 'signingIn', url: URL}}));
  assert.deepEqual(sent(), []);
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  assert.equal(line(), 'Connected as made-up-listener');
- assert.match(row(), /<span class="kbdg"/, 'the check on the tile');
+ assert.match(row(), /<span class="ktile lastfm" role="img" aria-label="Last\.fm, connected"[^]*<span class="kbdg"/, 'the check on the tile, and its words');
  assert.match(sw(), /aria-checked="true"/);
  assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'nothing more to set once connected');
 });
@@ -111,11 +112,28 @@ test('only Banana\'s own add-on opens a page by itself, and only Last.fm\'s sign
   assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]], JSON.stringify(addon));
   show(lastfm({...addon, account: {state: 'signingIn', url}}));
   assert.deepEqual(sent(), [], url);
-  assert.match(line(), /^Waiting for you on Last\.fm\. <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="lastfm">Open link<\/button>$/, url);
+  assert.equal(line(), 'Waiting for you on Last.fm.', url);
+  assert.match(row(), /data-act="addonOpenSignIn" data-addon="lastfm" aria-label="Open link" data-tip>/, url);
  }
 });
 
-test('off stops sending and keeps the sign-in; Disconnect is in the small menu; off while waiting cancels', () => {
+test('while the add-on installs, starts or checks the account, the switch can\'t be pressed and an arrow turns', () => {
+ for (const addon of [lastfm({state: 'installing'}), lastfm({state: 'starting'}), lastfm({account: {state: 'checking'}}), lastfm()]) {
+  resetAddons();
+  show(addon);
+  assert.match(sw(), / disabled aria-busy="true">$/, JSON.stringify(addon));
+  assert.match(row(), /<button type="button" class="kib working"[^>]*disabled><svg class="spin"/, JSON.stringify(addon));
+ }
+});
+
+test('a problem with the connected account keeps its name beside Last.fm', () => {
+ resetAddons();
+ show(lastfm({account: {state: 'signedIn', display: 'made-up-listener', problem: 'signOutFailed'}}));
+ assert.match(row(), /Last\.fm<span class="kacct"><span class="sr">Connected as <\/span>made-up-listener<\/span>/);
+ assert.match(row(), /<span class="igstatus" role="status">/);
+});
+
+test('off stops sending and keeps the sign-in; Disconnect is in the small menu; off while waiting cancels', async () => {
  resetAddons();
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  env.take();
@@ -125,8 +143,13 @@ test('off stops sending and keeps the sign-in; Disconnect is in the small menu; 
  assert.match(row(), /data-act="addonMore" data-addon="lastfm"[^>]*aria-label="More for Last\.fm"/);
  assert.equal(openAddonMore(more, ID), true);
  closeMenu();
+ // Disconnect from the menu asks first: nothing is sent until the word is pressed.
  assert.equal(pickAddonMore(ID, 'disconnect'), true);
- assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signOut'}]]);
+ assert.deepEqual(sent(), []);
+ assert.match(row(), /<span class="kask" role="group" aria-label="Disconnect Last\.fm"><button type="button" class="go" data-act="addonSignOut" data-addon="lastfm" data-asked="1">Disconnect<\/button>/);
+ const {setAsking} = await import('../../ui/js/views/settingsKit.js');
+ setAsking(null);
+ assert.doesNotMatch(row(), /class="kask"/, 'Keep it takes the question back');
  show(lastfm({account: {state: 'signingIn', url: URL}}));
  env.take();
  lastfmSwitch(true);

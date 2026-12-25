@@ -122,6 +122,19 @@ test('Remove knows its folder by the path, and nothing is removed when the list 
   assert.match(read('ui/js/main.js'), /case 'removeFolder': \{[^}]*H\.settings\?\.folders\?\.\[i\] === b\.dataset\.path\) send\('removeFolder', \{index: i\}\)/);
 });
 
+test('a redraw keeps the keyboard where it was: a choice that is no setting, a mark and a link', () => {
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused in the Discord preview is not Playing');
+  assert.match(src, /a\.getAttribute\('aria-label'\) \? '\[aria-label="'/);
+  assert.match(src, /a\.getAttribute\('href'\) \? 'a\[href="'/);
+});
+
+test('Live lyrics tells a screen reader what others see', () => {
+  const src = read('ui/js/views/integrations.js');
+  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
+  assert.match(src, /id="dsc-' \+ esc\(k\) \+ '">' \+ esc\(info\)/);
+});
+
 test('focus comes back to the new control after a menu choice or a Playing/Paused choice redraws Settings', () => {
   const main = read('ui/js/main.js');
   assert.match(main, /const backSel = settingsOpenerSel\(backTo\);[\s\S]*if \(backTo && !document\.body\.contains\(backTo\) && backSel\) backTo = \$\(backSel\);/);

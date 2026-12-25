@@ -101,6 +101,7 @@ pub enum OpName {
     Rescan,
     ClearArtCache,
     RequestThemes,
+    OpenThemesFolder,
     RequestThemeGallery,
     InstallTheme,
     RemoveTheme,
@@ -319,6 +320,8 @@ pub enum Inbound {
     ClearArtCache,
     /// Read the themes folder and list what is in it.
     RequestThemes,
+    /// Open the themes folder in Explorer. The page names no folder: the desktop opens its own.
+    OpenThemesFolder,
     /// The listener opened the theme gallery, or asked again.
     RequestThemeGallery,
     /// Install a theme from the gallery, or update it.
@@ -557,6 +560,7 @@ impl fmt::Debug for Inbound {
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
             Self::RequestThemes => f.write_str("RequestThemes"),
+            Self::OpenThemesFolder => f.write_str("OpenThemesFolder"),
             Self::RequestThemeGallery => f.write_str("RequestThemeGallery"),
             Self::InstallTheme { .. } => f.write_str("InstallTheme"),
             Self::RemoveTheme { .. } => f.write_str("RemoveTheme"),
@@ -2376,6 +2380,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | Rescan
                 | ClearArtCache
                 | RequestThemes
+                | OpenThemesFolder
                 | RequestThemeGallery
                 | InstallTheme
                 | RemoveTheme
@@ -3324,7 +3329,8 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let RequestLyricsPayload { entry } = parse(payload)?;
             Inbound::RequestLyrics { entry }
         }
-        AddFolder | Rescan | ClearArtCache | RequestThemes | RequestThemeGallery => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes | OpenThemesFolder
+        | RequestThemeGallery => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -3334,6 +3340,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
                 RequestThemes => Inbound::RequestThemes,
+                OpenThemesFolder => Inbound::OpenThemesFolder,
                 RequestThemeGallery => Inbound::RequestThemeGallery,
                 _ => unreachable!(),
             }

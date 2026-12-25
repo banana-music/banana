@@ -10,7 +10,7 @@
         "move", "moveTo", "remove", "removeMany", "clearQueue", "jump", "next", "previous", "togglePlay", "seekPreview",
         "seekCommit", "seekCancel", "setShuffle", "setRepeat", "undo", "retryEntry",
         "skipUnavailable", "setVolume", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "requestLyricsOffset", "setLyricsOffset", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes", "requestThemeGallery", "installTheme", "removeTheme",
+        "requestSettings", "requestPlaylistGenre", "setPlaylistGenre", "requestLyricsOffset", "setLyricsOffset", "setSetting", "saveListenerData", "setSound", "windowTheme", "windowMode", "watchLevels", "requestLyrics", "addFolder", "removeFolder", "rescan", "clearArtCache", "requestThemes", "openThemesFolder", "requestThemeGallery", "installTheme", "removeTheme",
         "appleSignIn", "appleSignOut", "appleRetry", "appleSearch", "appleArtist", "appleArtistPlay", "appleArtistMotion", "artistLook", "artistLookMotion", "appleMix", "appleStation", "appleFavorite", "appleLibraryWrite", "appleBrowse", "appleHiResArt", "appleArtDemand", "appleArtMiss",
         "providerSearch", "providerSearchCatalog", "providerLookup", "providerArtist", "providerCollection", "providerArtistTracks", "providerRelated", "providerLibrary", "providerHome", "setAddonEnabled", "installAddon", "uninstallAddon", "addonAccount", "openAddonSignIn", "checkAddonUpdates",
         "checkForUpdate", "dismissUpdate", "openReleasePage", "installUpdate",
@@ -18,7 +18,7 @@
     ];
     const emptyOps = new Set([
         "next", "previous", "togglePlay", "seekCancel", "signOut", "requestDiagnostics", "requestLibrary",
-        "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "requestThemeGallery", "appleSignOut", "appleRetry", "checkAddonUpdates",
+        "requestSettings", "addFolder", "rescan", "clearArtCache", "requestThemes", "openThemesFolder", "requestThemeGallery", "appleSignOut", "appleRetry", "checkAddonUpdates",
         "checkForUpdate", "dismissUpdate", "openReleasePage", "installUpdate",
         "soloistState", "soloistPick", "soloistPair", "soloistCancel", "soloistRemove", "soloistGuideClosed"
     ]);
