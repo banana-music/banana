@@ -150,11 +150,58 @@ test('once Spotify asks Banana to wait, or refuses the sign-in, no more pages ar
  assert.match(spotifyHomeDraw().body, /data-id="MadeUpArtist0000000002"/);
 });
 
-test('without Show my Spotify library chosen the section offers it; with the add-on off or signed out there is none', () => {
+test('after an update from a Banana without the choice no artist is asked for; Home only offers Show my Spotify library', async () => {
+ const {requestProviderArtist} = await import('../../ui/js/addons.js');
  start(spotify(), false);
- played(1);
+ played(1); played(2);
  const draw = spotifyHomeDraw();
  assert.match(draw.body, /data-act="showSpotifyLibrary"/);
+ assert.doesNotMatch(draw.body, /class="shelf|More from/, 'no shelf and no placeholder');
+ assert.equal(draw.busy, false);
+ assert.match(viewHome(), /Show my Spotify library/);
+ assert.deepEqual(env.take().filter(([op]) => op.startsWith('provider')), [], 'nothing at all goes to the add-on');
+ // An artist page opened by hand is asked for as before. Its refusal is that page's own: Home still only makes its offer.
+ setRoute({name: 'spotifyArtist', id: ART(1)});
+ requestProviderArtist('spotify', 'spotify:artist:' + ART(1));
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);
+ refused('rateLimited');
+ setRoute({name: 'home'});
+ assert.equal(spotifyHomeDraw().body, draw.body);
+ assert.deepEqual(asked(), []);
+ // An add-on from before the library has no choice to offer, so Home has no Spotify section and asks for nothing.
+ start(spotify({capabilities: ['search', 'resolve', 'browse', 'account', 'play']}), false);
+ played(1);
+ assert.equal(spotifyHomeDraw(), null);
+ assert.doesNotMatch(viewHome(), /src-spotify/);
+ assert.deepEqual(asked(), []);
+});
+
+test('choosing Show my Spotify library brings the shelves; turning it off with Home open takes them away and asks for no more', () => {
+ start(spotify(), false);
+ played(1); played(2); played(3);
+ spotifyHomeDraw();
+ assert.deepEqual(asked(), []);
+ settings(true);
+ likes([]);
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(3)], 'Home, drawn again by itself, asks for the first');
+ artistPage(3, [album(3, 1, '2020-01-01')]);
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(2)]);
+ assert.match(env.el('#view').innerHTML, /Record 3\.1/);
+ // Turned off while the second page is on its way: Home changes at once, and that answer brings nothing back.
+ settings(false);
+ assert.doesNotMatch(env.el('#view').innerHTML, /More from|Record 3\.1/);
+ assert.match(env.el('#view').innerHTML, /data-act="showSpotifyLibrary"/);
+ artistPage(2, [album(2, 1, '2020-01-01')]);
+ assert.doesNotMatch(env.el('#view').innerHTML, /More from|Record 2\.1/);
+ assert.deepEqual(asked(), [], 'and the third is never asked for');
+ // On again: what was read is there, and the third follows.
+ settings(true);
+ likes([]);
+ assert.match(env.el('#view').innerHTML, /Record 3\.1/);
+ assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);
+});
+
+test('with the add-on off or signed out there is no Spotify section', () => {
  start(spotify({account: {state: 'signedOut'}}));
  played(1);
  assert.equal(spotifyHomeDraw(), null);
