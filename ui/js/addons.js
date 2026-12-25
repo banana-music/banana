@@ -1303,6 +1303,24 @@ export function providerFeedState(source, ref) {
 export const feedHasMore = feed => !!feed && !!feed.next && feed.pages.length < MAX_FEED_PAGES;
 export const feedCapped = feed => !!feed && !!feed.next && feed.pages.length >= MAX_FEED_PAGES;
 
+/* SoundCloud's pages are often empty of songs and name a next one. While no page has held a song the list reads on by itself,
+   so the page can say in the end that there is none: the first few at once and the others one a second, as long as the page
+   is open. */
+const EMPTY_PAGES_AT_ONCE = 3;
+const FEED_PACE_MS = 1000;
+export function readOnEmptyFeed(source, ref) {
+ const feed = providerFeedState(source, ref);
+ if (!feed || feed.state !== 'ready' || !feedHasMore(feed) || feed.timer) return;
+ if (feed.pages.length <= EMPTY_PAGES_AT_ONCE) { requestProviderArtistTracks(source, ref); return; }
+ feed.timer = setTimeout(() => {
+  feed.timer = 0;
+  if (providerFeedState(source, ref) !== feed || feed.state !== 'ready' || !showingFeed(ref)) return;
+  requestProviderArtistTracks(source, ref);
+  if (feed.state !== 'loading') renderView({keepFocus: true});
+ }, FEED_PACE_MS);
+ feed.timer.unref?.();
+}
+
 /* `fromTop` reads the list from its first page again, while the pages that came stay. */
 export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  const ref = String(rawRef || '').trim();
@@ -1315,6 +1333,8 @@ export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
  if (!fromTop && feed.pages.length && !feedHasMore(feed)) return feed;
  const cursor = feed.pages.length && !fromTop ? feed.next : null;
+ clearTimeout(feed.timer);
+ feed.timer = 0;
  const request = send('providerArtistTracks', cursor ? {source, ref, cursor} : {source, ref});
  feed.request = request;
  feed.asked = !!cursor;
