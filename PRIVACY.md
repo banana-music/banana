@@ -126,7 +126,7 @@ A Banana account is optional. Nothing in this section happens until you press **
 
 The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana maintainer. Requests to it pass through Cloudflare to Discloud, which hosts the website and its database. Your data may be stored outside Brazil. The website's [own privacy policy](https://bananatunes.com/privacy) says what it keeps, for how long, and how to download or delete it.
 
-**Signing in.** Banana opens the website in your browser and you sign in there. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager. It never shows the key to the page or to add-ons, and never writes it to a log.
+**Signing in.** Banana opens the website in your browser and you sign in there. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager and never writes it to a log.
 
 **What Banana sends.** Sync is on as soon as you sign in. While it's on, Banana sends:
 
@@ -137,7 +137,7 @@ The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana 
 
 **Songs from your PC are sent too:** their title, artist, album and length, as the file's tags give them. Banana never sends the file, its name or its folder. If a song has no title of its own and Banana shows the file's name instead, that song isn't sent. Banana can't tell when a program wrote a file name or other private text into the tags, and such text is sent like any title. Songs you uploaded to your own Apple Music library are never sent.
 
-The website also sees your IP address and your version of Banana, and it knows this PC as "Windows PC", not by its real name. While Banana is open with Sync on, it asks the website about every 10 minutes for new likes and every 15 minutes for your settings, also when nothing plays. If you're offline, up to 10,000 plays and 5,000 like changes wait on your PC and go later. Plays from before you signed in are never sent. Neither are your playlists, what you type in Search, or your sign-ins, cookies and account IDs for other services.
+The website also sees your IP address and your version of Banana, and it knows this PC as "Windows PC", not by its real name. While Banana is open with Sync on, it asks the website about every 10 minutes for new likes and every 15 minutes for your settings, also when nothing plays. If you're offline, up to 10,000 plays and 5,000 like changes wait on your PC and go later. Plays from before you signed in are never sent.
 
 **What Banana gets back:** your name and username, whether **Pause history** is on, your choice for who can see what you're listening to now, whether someone asked us to delete your account and on which day that happens, and the songs you like and unlike on the website. Banana makes the same change in its own Liked songs when it can place the song on this PC, and never in your Apple Music, Spotify or SoundCloud account. Right after you sign in it only adds songs.
 
