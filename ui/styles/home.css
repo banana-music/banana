@@ -90,6 +90,9 @@
 .amsg p,.amore p{margin:0}
 .amore{justify-content:center;margin-top:28px}
 .sechead+.amsg{margin-top:0}
+/* Recently played's one question (views/home.js): its two buttons wrap together, and the covers keep their distance. */
+.recentask{margin-bottom:20px}
+.askbtns{display:inline-flex;flex-wrap:wrap;gap:8px}
 .pagehead .eyebrow{font-size:14px;font-weight:500;color:var(--text2);margin-bottom:6px}
 .tt tr.off .tl{color:var(--text2)}
 .tt .ar.note{color:var(--text-soft)}

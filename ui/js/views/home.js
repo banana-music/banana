@@ -31,7 +31,7 @@ const awaySong = s => RECENT_SONGS.on ? serviceSong(s) : addonSong(s);
    shows one. A Yes or No takes the line away for good; Settings, Playback holds the same choice. */
 function recentAskHtml(ids) {
  if (!RECENT_SONGS.on || typeof store.settings.keepRecent === 'boolean' || !ids.some(id => serviceSong(song(id)))) return '';
- return '<div class="amsg" role="group" aria-labelledby="recentAsk"><p id="recentAsk">' + esc(RECENT_ASK) + '</p><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes</button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks</button></div>';
+ return '<div class="amsg recentask" role="group" aria-labelledby="recentAsk"><p id="recentAsk">' + esc(RECENT_ASK) + '</p><span class="askbtns"><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes</button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks</button></span></div>';
 }
 /* Jump back in. Under "On this PC" (h3) it keeps to the songs on this PC; on its own (h2) it holds what any service played
    too. */
