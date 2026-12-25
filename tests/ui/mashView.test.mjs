@@ -39,7 +39,11 @@ test('an empty host queue reads as empty, and at most 50 songs come in', () => {
 test('Sync shows only while the guest plays a song of their own, and sends sync', () => {
   const together = panel.slice(panel.indexOf('case "together"'), panel.indexOf('default: {'));
   assert.match(together, /const own = !host && status\.own === true/);
-  assert.match(together, /if \(own\) parts\.push\(btn\("Sync", "[^"]*", \(\) => send\(\{ do: "sync" \}\)\)\)/);
+  assert.match(together, /if \(own && status\.hostSong\) parts\.push\(hostRow\(m\)\)/);
+  // Sync sits at the end of the host's song row, sized to its word, not as a full-width button.
+  const host = panel.slice(panel.indexOf('function hostRow'), panel.indexOf('function content'));
+  assert.match(host, /row\.append\(tx, btn\("Sync", "primary lt-sync", \(\) => send\(\{ do: "sync" \}\)\)\)/);
+  assert.doesNotMatch(panel, /"primary wide lt-sync"/);
 });
 
 test('Leave is the door icon, named Leave for a guest and End for the host', () => {
@@ -53,8 +57,8 @@ test("the host's controls and Add people show only to whom they belong", () => {
   assert.match(together, /if \(host && \["add", "invite"\]\.some\(.*\)\) buttons\.push\(iconBtn\(SLIDERS, "Host controls"/, 'no host controls without a rule the core sends');
   assert.match(together, /if \(host && rulesOpen\) parts\.push\(rulesMenu\(\)\)/);
   const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
-  assert.match(menu, /"Who can add songs"/);
-  assert.match(menu, /"Who can invite"/);
+  assert.match(menu, /"Add songs"/);
+  assert.match(menu, /"Invite people"/);
   assert.match(menu, /filter\(\(\[key\]\) => now\[key\] === "host" \|\| now\[key\] === "all"\)/, 'a rule the core does not send is not offered');
   assert.match(menu, /const next = \{ do: "rules" \}/);
 });
@@ -82,9 +86,37 @@ test("full screen's Up next is the host's queue in a Mash too, without Clear, an
 });
 
 test('each Copy copies the code beside it', () => {
-  assert.match(panel, /function copyBtn\(code\)[\s\S]*?writeText\(code \|\| ""\)/);
+  assert.match(panel, /function codeRow\(code\)[\s\S]*?writeText\(code \|\| ""\)[\s\S]*?row\.append\(el\("div", "lt-code[^\n]*code\), copy\)/);
   const more = panel.slice(panel.indexOf('function morePart'), panel.indexOf("// Banana's own modules"));
-  assert.match(more, /copyBtn\(status\.more\)/);
-  assert.match(panel, /foot\(\[copyBtn\(status\.code\), iconBtn\(DOOR, "End"/);
-  assert.doesNotMatch(panel, /copyBtn\(\)/);
+  assert.match(more, /codeRow\(status\.more\)/);
+  assert.match(panel, /parts\.push\(el\("div", "mh", "Your code"\), codeRow\(status\.code\)\)/);
+  assert.doesNotMatch(panel, /copyBtn|codeRow\(\)/);
+});
+
+test("the host's controls: \"Guests can\", two rows with the switch of Settings, on is every guest, off is only the host", () => {
+  const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
+  assert.match(menu, /el\("div", "mh", "Guests can"\)/);
+  assert.match(menu, /\[\["add", "Add songs", ADD_SONGS\], \["invite", "Invite people", INVITE\]\]/);
+  assert.match(menu, /kit\.switchHtml\(/, 'the one switch builder of Settings, no second copy');
+  assert.match(menu, /on: now\[key\] === "all"/);
+  assert.match(menu, /label: "Guests can " \+ head\.toLowerCase\(\)/, 'named "Guests can add songs" for screen readers');
+  assert.match(menu, /row\.addEventListener\("click", flip\)/, 'a click anywhere on the row flips it');
+  assert.match(menu, /on \? "all" : "host"/);
+  assert.match(panel, /import\("\/js\/views\/settingsKit\.js"\)/);
+  assert.doesNotMatch(panel, /kseg|Only me|Everyone|Who can/);
+});
+
+test('the door is whole, its arrow leaves to the right, and it is not the Sign out icon of Settings', () => {
+  const door = /const DOOR = '([^']*)'/.exec(panel)[1];
+  assert.match(door, /M13 12h8\.5M18\.5 9l3 3-3 3/);
+  const icons = readFileSync(new URL('../../ui/js/ui/icons.js', import.meta.url), 'utf8');
+  const logOut = /"log-out": '([^']*)'/.exec(icons)[1];
+  assert.notEqual(door.replace(/<\/?svg[^>]*>/g, ''), logOut);
+});
+
+test('the split cover has a gap between its halves and names the host\'s song on hover; the online dot is not cut off', () => {
+  assert.match(panel, /\.lt-split::after\{[^}]*height:2px;background:var\(--lt-gap,var\(--bg\)\)\}/);
+  assert.match(panel, /bot\.title = \[hs\.title, hs\.artist\]\.filter\(Boolean\)\.join\(" \\u00b7 "\)/);
+  assert.doesNotMatch(panel, /\.lt-pic\{overflow:hidden\}/, 'the round picture does not clip its own dot');
+  assert.match(panel, /\.ltpanel \.lt-pic::after\{content:"";position:absolute;right:0;bottom:0;/);
 });
