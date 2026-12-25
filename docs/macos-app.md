@@ -80,7 +80,7 @@ The script can't tell which crates are in a program that comes with `--binary`. 
 2. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
 3. Drag `Banana.app` to the Trash.
 
-What Banana has saved for the listener is not in the app, so it stays. Its folder on macOS isn't decided yet.
+What Banana has saved for the listener is not in the app, so it stays.
 
 ## Missing before a release
 
