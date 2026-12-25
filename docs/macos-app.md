@@ -2,6 +2,8 @@
 
 `tools/macos/package.sh` builds Banana and packs it into `target/macos/Banana.app`. With `--dmg` it also makes the disk image that people install Banana from. Like the script for the [Windows installer](windows-installer.md), it doesn't publish, upload or tag anything.
 
+The app is only for Macs with Apple silicon, from macOS 15 on. The script needs such a Mac too, and it refuses a program that isn't for Apple silicon alone, also one from `--binary`.
+
 Banana doesn't run on macOS yet: outside Windows the program prints a message and closes. Until it does, `--binary` is there to try the script with another program.
 
 ```
@@ -21,7 +23,6 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 
 - The version comes from `[workspace.package]` in `Cargo.toml`.
 - The legal files are the same five as in the Windows installer. One of them has the [licence texts](#licence-texts) of every crate.
-- The app opens on macOS 15 and later, on the kind of Mac that built it: Apple silicon or Intel.
 - The names of Banana's inner functions stay out of the app, so a macOS crash report names fewer of them. `target/release/banana` still has them.
 - Banana accounts and Listen together stay out of public builds. The script refuses a program that has either of them, also one from `--binary`.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
@@ -30,7 +31,7 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 
 ## The disk image
 
-With `--dmg` the script makes `Banana-<version>-arm64.dmg` for Apple silicon, or `-x86_64.dmg` for Intel. A program for both, from `--binary`, gives `-universal.dmg`.
+With `--dmg` the script makes `Banana-<version>-arm64.dmg`.
 
 - The disk is called Banana. It has `Banana.app` and a link to Applications.
 - It is compressed and read-only (UDZO, with an APFS disk inside).
@@ -86,4 +87,3 @@ What Banana has saved for the listener is not in the app, so it stays.
 
 - A try on other Macs: download the disk image, install Banana and allow it, on macOS 15 and on the latest macOS. macOS may block the unsigned image too.
 - The Apple Music helper. The script doesn't pack it.
-- One app for both kinds of Mac, or a build on each.

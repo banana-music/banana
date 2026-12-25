@@ -49,6 +49,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Darwin ] || fail 'Banana.app can only be built on macOS.'
+# In compatibility mode, uname names another processor also on a Mac with Apple silicon, and Apple's newer tools don't start.
+[ "$(uname -m)" = arm64 ] ||
+  fail 'Banana.app can only be built on a Mac with Apple silicon. If this is one, the Terminal runs in compatibility mode: put "arch -arm64" in front of the command.'
 xcode-select -p >/dev/null 2>&1 || fail "Apple's Command Line Tools are missing. Install them with: xcode-select --install"
 
 CDPATH='' cd -P -- "$(dirname -- "$0")/../.."
@@ -98,14 +101,10 @@ fi
 
 [ -f "$binary" ] || fail "There is no program at $binary."
 archs=$(lipo -archs "$binary" 2>/dev/null) || fail "$binary is not a macOS program, or this account can't read it."
-arch=$(uname -m)
-case " $archs " in
-  *" $arch "*) ;;
-  *) fail "Wrong architecture: this Mac needs $arch and $binary has $archs." ;;
-esac
-otool -hv -arch "$arch" "$binary" | grep -q ' EXECUTE ' || fail "$binary is not a finished program. It looks like a library or an object file."
+[ "$archs" = arm64 ] || fail "Banana.app is only for Macs with Apple silicon, so its program has to be arm64 and nothing else. $binary is $archs."
+otool -hv "$binary" | grep -q ' EXECUTE ' || fail "$binary is not a finished program. It looks like a library or an object file."
 # For a program made for macOS 10.13 or older, vtool writes "version" instead of "minos".
-needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
+needs=$(vtool -show-build "$binary" | awk '$1 == "minos" || $1 == "version" { print $2; exit }')
 [ -n "$needs" ] || fail "Can't tell which macOS $binary needs."
 [ "$(printf '%s\n' "$minimum" "$needs" | sort -V | tail -n 1)" = "$minimum" ] ||
   fail "$binary needs macOS $needs, but Banana.app has to open on macOS $minimum. Build it with MACOSX_DEPLOYMENT_TARGET=$minimum."
@@ -137,7 +136,7 @@ if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$program" ||
   echo "Warning: $binary contains folder names of the Mac that built it. Don't share this app." >&2
 fi
 # The symbol names have to start at a multiple of 8. macOS 27 refuses a library where they don't, and still opens a program.
-if [ "$(otool -arch all -l "$program" | awk '$1 == "stroff" { print $2 % 8 }' | sort -u)" != 0 ]; then
+if [ "$(otool -l "$program" | awk '$1 == "stroff" { print $2 % 8 }')" != 0 ]; then
   [ -z "$built" ] || fail 'The symbol names in the program are misaligned, and a later macOS may refuse to open it. Look for the tool that writes them.'
   echo "Warning: the symbol names in $binary are misaligned, and a later macOS may refuse to open it. If Cargo built it, use CARGO_PROFILE_RELEASE_STRIP=none." >&2
 fi
@@ -222,9 +221,7 @@ fi
 codesign --verify --strict "$work/disk/Banana.app"
 
 if [ -n "$dmg" ]; then
-  kind=$archs
-  [ "$archs" = "$arch" ] || kind=universal
-  image=$out/Banana-$version-$kind.dmg
+  image=$out/Banana-$version-arm64.dmg
   [ ! -d "$image" ] || fail "$image is a folder. Move it, or choose another one with --out."
   ln -s /Applications "$work/disk/Applications"
   # macOS 27 calls hdiutil deprecated and wants diskutil for this. On an older macOS, diskutil may not take a folder, and then hdiutil does it.
@@ -249,6 +246,6 @@ fi
 [ ! -e "$app" ] || mv "$app" "$work/old.app"
 mv "$work/disk/Banana.app" "$app"
 [ -z "$dmg" ] || mv "$work/Banana.dmg" "$image"
-echo "Banana $version ($archs): $app"
+echo "Banana $version (arm64): $app"
 [ -z "$dmg" ] || echo "Disk image: $image"
 [ "$identity" != - ] || echo 'The signature is temporary: another Mac blocks the app until its owner allows it. See docs/macos-app.md.'

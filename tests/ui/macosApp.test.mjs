@@ -1,4 +1,4 @@
-// Banana.app for macOS: tools/macos/package.sh. Running the script needs a Mac, and CI checks the rest on Windows.
+// Banana.app for macOS: tools/macos/package.sh. Running the script needs a Mac with Apple silicon, and CI checks the rest on Windows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -67,19 +67,20 @@ test('the Mac app asks only for places that hold music, and macOS does not end i
   assert.equal(read('tools/macos/package.sh').match(/<key>NS/g).length, keys.length);
 });
 
-if (process.platform === 'darwin') {
+if (process.platform === 'darwin' && process.arch === 'arm64') {
   const run = (command, args, env = {}, cwd = root) => spawnSync(command, args, { encoding: 'utf8', cwd, env: { ...process.env, BANANA_SIGN_IDENTITY: '', ...env } });
   const pack = (args, env, cwd) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env, cwd);
-  const native = run('uname', ['-m']).stdout.trim();
-  const otherKind = native === 'arm64' ? 'x86_64' : 'arm64';
+  /** Banana.app is not for Macs with this processor. A program for it is refused, alone or next to one for Apple silicon. */
+  const otherArch = 'x86_64';
+  const refusedArch = (file, archs) => new RegExp(`^package\\.sh: Banana\\.app is only for Macs with Apple silicon, .*/${file} is ${archs}\\.$`, 'm');
   const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
-  const diskImage = (kind) => `Banana-${version}-${kind}.dmg`;
+  const diskImage = `Banana-${version}-arm64.dmg`;
 
   /** C for a small program with a text in it, a name that only strip takes out and one name from macOS. */
   const source = (text) => `extern int optind;\nconst char text[] = ${text};\n__attribute__((used)) static int local_name;\nint main(void) { return !optind; }\n`;
 
   /** Compiles a small C file that has the name of a `folder` in it. */
-  function compile(file, { arch = native, folder = '/Users/Shared/', options = [] } = {}) {
+  function compile(file, { arch = 'arm64', folder = '/Users/Shared/', options = [] } = {}) {
     fs.writeFileSync(`${file}.c`, source(`"${folder}main.rs"`));
     const cc = run('cc', ['-arch', arch, '-mmacosx-version-min=15.0', ...options, '-o', file, `${file}.c`]);
     assert.equal(cc.status, 0, cc.stderr);
@@ -238,7 +239,7 @@ if (process.platform === 'darwin') {
   test('package.sh keeps the old app when it cannot finish the new one', (t) => {
     const { dir, program, out } = standIn(t);
     oldApp(out, identifier);
-    fs.writeFileSync(path.join(out, diskImage('universal')), 'old image');
+    fs.writeFileSync(path.join(out, diskImage), 'old image');
     const files = contents(out);
     const fail = (binary, command, script, { args = [], ...env } = {}) => {
       const result = pack(['--binary', binary, '--out', out, ...args], { ...env, ...fake(dir, command, script, env.PATH) });
@@ -264,17 +265,15 @@ if (process.platform === 'darwin') {
       ['--force', '--sign', certificate, '--options', 'runtime', '--timestamp', 'Banana.app', '--verify', '--strict', 'Banana.app']);
 
     // By the time this mv fails, the script has moved the old app away and has a new disk image.
-    // It packs a program for both kinds of Mac. Only the part for the other kind has misaligned names.
-    const foreign = path.join(dir, 'foreign');
-    const parts = [compile(`${foreign}-1`, { folder: '/Users/someone/' }), misalign(compile(`${foreign}-2`, { arch: otherKind }))];
-    assert.equal(run('lipo', ['-create', '-output', foreign, ...parts]).status, 0);
+    // It packs a program that names someone's folder and has misaligned names. Both only bring a warning.
+    const foreign = misalign(compile(path.join(dir, 'foreign'), { folder: '/Users/someone/' }));
     const imaging = fake(dir, 'hdiutil', '', fake(dir, 'diskutil', 'for file; do :; done; echo image >"$file"').PATH);
     const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"', { args: ['--dmg'], ...imaging });
     // The new app is in and its disk image is not when someone stops the script, and then stops it again at each step of the way back.
-    fail(foreign, 'mv', '/bin/mv "$@"; case $2 in */old.app) ;; *) kill "$PPID" ;; esac', { args: ['--dmg'], ...imaging });
+    fail(program, 'mv', '/bin/mv "$@"; case $2 in */old.app) ;; *) kill "$PPID" ;; esac', { args: ['--dmg'], ...imaging });
     // Ctrl+C also reaches the command that runs. On the way back, no mv may stop before it has moved the app.
     const pressed = 'case $1 in */disk/Banana.app) /bin/mv "$@"; kill -INT "$PPID"; exit ;; esac; case $2 in */old.app) ;; *) kill -INT $$ ;; esac; exec /bin/mv "$@"';
-    fail(foreign, 'mv', pressed, { args: ['--dmg'], ...imaging });
+    fail(program, 'mv', pressed, { args: ['--dmg'], ...imaging });
     assert.match(warnings, /^Warning: .*foreign contains folder names of the Mac that built it/m);
     assert.match(warnings, /^Warning: the symbol names in .*foreign are misaligned/m);
   });
@@ -282,13 +281,13 @@ if (process.platform === 'darwin') {
   test('package.sh --dmg puts the app and a link to Applications in a compressed disk image', (t) => {
     const { dir, program, out } = standIn(t);
     oldApp(out, identifier);
-    fs.writeFileSync(path.join(out, diskImage(native)), 'old image');
+    fs.writeFileSync(path.join(out, diskImage), 'old image');
     const made = pack(['--dmg', '--binary', program, '--out', out]);
     assert.equal(made.status, 0, made.stderr);
-    const [app, image] = ['Banana.app', diskImage(native)].map((name) => path.join(out, name));
-    assert.ok(made.stdout.startsWith(`Banana ${version} (${native}): ${app}\nDisk image: ${image}\nThe signature is temporary`), made.stdout);
+    const [app, image] = ['Banana.app', diskImage].map((name) => path.join(out, name));
+    assert.ok(made.stdout.startsWith(`Banana ${version} (arm64): ${app}\nDisk image: ${image}\nThe signature is temporary`), made.stdout);
     assert.match(made.stderr, /Don't share this app\.$/m);
-    assert.deepEqual(fs.readdirSync(out).sort(), [diskImage(native), 'Banana.app']);
+    assert.deepEqual(fs.readdirSync(out).sort(), [diskImage, 'Banana.app']);
     assert.equal(fs.statSync(image).mode & 0o777, 0o644);
     assert.equal(run('hdiutil', ['imageinfo', '-format', image]).stdout.trim(), 'UDZO');
     assert.match(run('codesign', ['--verify', image]).stderr, /not signed at all/);
@@ -321,7 +320,7 @@ if (process.platform === 'darwin') {
     const { dir, program, out } = standIn(t);
     const asked = path.join(dir, 'asked');
     oldApp(out, identifier);
-    fs.writeFileSync(path.join(out, diskImage(native)), 'old image');
+    fs.writeFileSync(path.join(out, diskImage), 'old image');
     let files = contents(out);
     const write = 'for file; do :; done; echo image >"$file"';
     /** Runs package.sh with these commands instead of the real ones. Gives what it asked of them, and its messages. */
@@ -344,7 +343,7 @@ if (process.platform === 'darwin') {
 
     // The second try works. Then the new app goes in, and the last step fails.
     const second = `[ "$1" != create ] || { [ "$(grep -c '^create$' '${asked}')" -gt 3 ] || exit 1; ${write}; }`;
-    const lastStep = `case $* in *${diskImage(native)}) exit 1 ;; esac; exec /bin/mv "$@"`;
+    const lastStep = `case $* in *${diskImage}) exit 1 ;; esac; exec /bin/mv "$@"`;
     const [retried] = fail({ diskutil: 'exit 1', hdiutil: second, sleep: '', mv: lastStep });
     assert.match(retried, new RegExp(`^${[diskutil, hdiutil, 'sleep 5', diskutil, hdiutil, 'hdiutil verify -quiet Banana.dmg', 'mv '].join(' ')}`));
 
@@ -362,9 +361,9 @@ if (process.platform === 'darwin') {
 
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
     const { dir, program, out } = standIn(t);
-    const [other, universal, object, library, archive] = ['other', 'universal', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
-    compile(other, { arch: otherKind });
-    assert.equal(run('lipo', ['-create', '-output', universal, program, other]).status, 0);
+    const [other, both, object, library, archive] = ['other', 'both', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
+    compile(other, { arch: otherArch });
+    assert.equal(run('lipo', ['-create', '-output', both, program, other]).status, 0);
     compile(object, { options: ['-c'] });
     compile(library, { options: ['-dynamiclib'] });
     assert.equal(run('ar', ['rcs', archive, object]).status, 0);
@@ -373,13 +372,15 @@ if (process.platform === 'darwin') {
     const [taken, bare, folder] = ['taken', 'bare', 'folder'].map((name) => path.join(dir, name));
     oldApp(taken, `${identifier}.other`);
     fs.mkdirSync(path.join(bare, 'Banana.app'), { recursive: true });
-    fs.mkdirSync(path.join(folder, diskImage('universal')), { recursive: true });
+    fs.mkdirSync(path.join(folder, diskImage), { recursive: true });
     const theirs = contents(taken);
     const system = '/usr/bin:/bin:/usr/sbin:/sbin';
     for (const [args, message, env] of [
       [['--binary', path.join(dir, 'missing'), '--out', out], /There is no program at .*missing/],
       [['--binary', path.join(dir, 'program.c'), '--out', out], /program\.c is not a macOS program/],
-      [['--binary', other, '--out', out], new RegExp(`Wrong architecture: this Mac needs ${native}`)],
+      [['--binary', other, '--out', out], refusedArch('other', otherArch)],
+      [['--binary', both, '--out', out], refusedArch('both', `.*${otherArch}.*`)],
+      [['--binary', program, '--out', out], /^package\.sh: Banana\.app can only be built on a Mac with Apple silicon\. .* put "arch -arm64" in front of the command\.$/m, fake(dir, 'uname', '[ "$1" = -s ] && echo Darwin || echo another')],
       [['--binary', object, '--out', out], /part\.o is not a finished program/],
       [['--binary', library, '--out', out], /library\.dylib is not a finished program/],
       [['--binary', archive, '--out', out], /library\.a is not a finished program/],
@@ -388,7 +389,7 @@ if (process.platform === 'darwin') {
       [['--binary', program, '--out', locked], /Can't write to the folder .*locked/],
       [['--binary', program, '--out', taken], /Banana\.app is a different app/],
       [['--binary', program, '--out', bare], /Banana\.app is a different app/],
-      [['--binary', universal, '--out', folder, '--dmg'], /-universal\.dmg is a folder/],
+      [['--binary', program, '--out', folder, '--dmg'], /-arm64\.dmg is a folder/],
       [['--out', out], /cargo is not on the PATH/, { PATH: system }],
       [['--out', out], /node is not on the PATH/, fake(dir, 'cargo', 'exit 1', system)],
       [['--binary'], /--binary needs a file/],
@@ -399,7 +400,7 @@ if (process.platform === 'darwin') {
       assert.match(result.stderr, message);
     }
     assert.deepEqual(contents(taken), theirs);
-    assert.deepEqual([out, locked, bare, folder, path.join(folder, diskImage('universal'))].map((place) => fs.readdirSync(place)), [[], [], ['Banana.app'], [diskImage('universal')], []]);
+    assert.deepEqual([out, locked, bare, folder, path.join(folder, diskImage)].map((place) => fs.readdirSync(place)), [[], [], ['Banana.app'], [diskImage], []]);
   });
 
   test('package.sh builds for the oldest macOS in Info.plist and keeps the folders of this Mac out of the program', (t) => {
@@ -456,6 +457,7 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
       [`"${dir}/main.rs"`, /^package\.sh: The program contains folder names of the Mac that built it/m],
       ['"/Users/someone/main.rs"', /^package\.sh: The program contains folder names of the Mac that built it/m],
       ...markers.map((marker) => [`"${marker}"`, refused(marker)]),
+      ['__FILE__', refusedArch('release/banana', otherArch), fake(dir, 'lipo', `echo ${otherArch}`, cargo.PATH)],
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'xcrun', `cp '${misaligned}' "$3"`, cargo.PATH)],
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'otool', '[ "$1" = -hv ] && exec /usr/bin/otool "$@"', cargo.PATH)],
     ]) {
