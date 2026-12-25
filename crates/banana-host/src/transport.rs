@@ -89,6 +89,8 @@ pub(super) fn write_message(
         | Outbound::AppleArtistFailed { .. }
         | Outbound::AppleArtistPlay { .. }
         | Outbound::AppleArtistMotion { .. }
+        | Outbound::ArtistLook { .. }
+        | Outbound::ArtistLookMotion { .. }
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
         | Outbound::AppleStation { .. }

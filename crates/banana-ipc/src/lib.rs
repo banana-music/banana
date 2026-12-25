@@ -8,6 +8,8 @@ use std::fmt;
 
 pub mod art;
 pub use art::*;
+pub mod artist_look;
+pub use artist_look::*;
 
 pub mod bridge;
 pub use bridge::*;
@@ -111,6 +113,8 @@ pub enum OpName {
     AppleArtist,
     AppleArtistPlay,
     AppleArtistMotion,
+    ArtistLook,
+    ArtistLookMotion,
     AppleMix,
     AppleStation,
     AppleFavorite,
@@ -357,6 +361,16 @@ pub enum Inbound {
         wide: bool,
         still: bool,
     },
+    /// The page opened a Spotify or SoundCloud artist. Only while `appleArtistLook` is on may the host ask Apple Music for
+    /// that artist's video, logo and banner. The answer is one `artistLook` with this message's id.
+    ArtistLook(ArtistLookAsk),
+    /// The video of the look answered to `artistLook` id `look`, as `appleArtistMotion` asks for Apple's own artist pages.
+    /// Without `look` the page shows none any more, and the host drops the clip.
+    ArtistLookMotion {
+        look: Option<u32>,
+        wide: bool,
+        still: bool,
+    },
     /// A Banana-built "Similar artists mix": the seed song's catalog id and its credited artist. Both must be ids the host
     /// already gave the page.
     AppleMix {
@@ -554,6 +568,8 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::AppleArtistPlay { .. } => f.write_str("AppleArtistPlay"),
             Self::AppleArtistMotion { .. } => f.write_str("AppleArtistMotion"),
+            Self::ArtistLook(ask) => f.debug_tuple("ArtistLook").field(ask).finish(),
+            Self::ArtistLookMotion { .. } => f.write_str("ArtistLookMotion"),
             Self::AppleMix { seed, artist } => f
                 .debug_struct("AppleMix")
                 .field("seed", seed)
@@ -1144,6 +1160,28 @@ pub enum Outbound {
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
     AppleArtistMotion {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        still: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        video: Option<String>,
+    },
+    /// Apple Music's look for the artist of the `artistLook` with id `request`: `/art/` paths of its banner and logo, and
+    /// whether a video can be asked for with `artistLookMotion` (then `banner` is left out). Exactly one comes for each
+    /// `artistLook`. One with none of them means the page stays as it is: off, not the same artist for sure, or no answer.
+    ArtistLook {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        banner: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        logo: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        motion: bool,
+    },
+    /// The video asked for by the `artistLookMotion` with id `request`, like `appleArtistMotion`: first the still frame's
+    /// `/art/` path, then the same message again with the clip's `/media/` path. When the video can't be had, `still` is the
+    /// banner's path if Apple has one. Neither means there is nothing to show.
+    ArtistLookMotion {
         request: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         still: Option<String>,
@@ -2288,6 +2326,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtist
                 | AppleArtistPlay
                 | AppleArtistMotion
+                | ArtistLook
+                | ArtistLookMotion
                 | AppleMix
                 | AppleStation
                 | AppleFavorite
@@ -2493,6 +2533,17 @@ struct AppleArtistPayload {
 struct AppleArtistMotionPayload {
     #[serde(default)]
     artist: Option<String>,
+    #[serde(default)]
+    wide: bool,
+    #[serde(default)]
+    still: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtistLookMotionPayload {
+    #[serde(default)]
+    request: Option<u32>,
     #[serde(default)]
     wide: bool,
     #[serde(default)]
@@ -2722,6 +2773,25 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 .transpose()?;
             Inbound::AppleArtistMotion {
                 artist,
+                wide,
+                still,
+            }
+        }
+        ArtistLook => {
+            let ask: ArtistLookAsk = parse(payload)?;
+            if !ask.is_valid() {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ArtistLook(ask)
+        }
+        ArtistLookMotion => {
+            let ArtistLookMotionPayload {
+                request,
+                wide,
+                still,
+            } = parse(payload)?;
+            Inbound::ArtistLookMotion {
+                look: request,
                 wide,
                 still,
             }
