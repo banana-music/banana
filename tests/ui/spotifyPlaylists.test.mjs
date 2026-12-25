@@ -74,9 +74,23 @@ test('the playlists come a page at a time, one after another, up to 300, as side
  renderPlaylists();
  const html = env.el('#pllist').innerHTML;
  assert.match(html, new RegExp('data-act="go" data-route="spotifyPlaylist" data-id="' + id22(1) + '"'));
+ assert.match(html, /Showing the first 300 of your Spotify playlists\./, 'the cut is said');
+ assert.doesNotMatch(html, /didn&#39;t sync|spSidebarRetry/, 'and it is no failure');
  // The rows are the account's: they stay out of the saved order and out of listener.json.
  assert.deepEqual(persistentOrder([first.id, 'pl1']), ['pl1']);
  assert.ok(accountId(first.id));
+});
+
+test('a list the add-on could not read all of says some playlists are missing, and a whole one says nothing', () => {
+ start();
+ list(nextRequest, [playlist(1), playlist(2)], {partial: true});
+ setRoute({name: 'search'});
+ renderPlaylists();
+ assert.match(env.el('#pllist').innerHTML, /Some of your Spotify playlists are missing\./);
+ start();
+ list(nextRequest, [playlist(1), playlist(2)]);
+ renderPlaylists();
+ assert.doesNotMatch(env.el('#pllist').innerHTML, /playlists are missing|Showing the first/);
 });
 
 test('turning the choice off, another account or a sign-out drops the rows and the playlist pages at once', () => {
