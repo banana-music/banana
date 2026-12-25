@@ -31,6 +31,8 @@ const STOREFRONT: &str = "us";
 const MAX_FOUND: usize = 5;
 /// Of those, at most this many with the same name are read whole.
 const MAX_READ: usize = 3;
+/// Top songs compared of each. Apple lists ten unless asked for more, and a page may show others.
+const MAX_SONGS: usize = 100;
 /// Answers kept, by service and artist reference.
 const MAX_KEPT: usize = 64;
 /// Largest answer read from the catalog.
@@ -255,6 +257,34 @@ fn search_artists(body: &str) -> Vec<(String, String)> {
                 .then(|| (id.to_owned(), name.to_owned()))
         })
         .take(MAX_FOUND)
+        .collect()
+}
+
+/// The address of an artist's page in the catalog, with its top songs and the artwork of its header.
+fn artist_url(id: &str) -> String {
+    format!(
+        "{API}/{STOREFRONT}/artists/{id}?views=top-songs&limit%5Bartists%3Atop-songs%5D={MAX_SONGS}&extend=editorialArtwork,editorialVideo"
+    )
+}
+
+/// A top song's title, and its length in milliseconds when Apple gives one.
+type TopSong = (String, Option<u32>);
+
+/// The top songs in an artist's page, also those that can't play here.
+fn top_songs(page: &serde_json::Value) -> Vec<TopSong> {
+    page["data"][0]["views"]["top-songs"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_SONGS)
+        .filter_map(|song| {
+            let attributes = &song["attributes"];
+            let ms = attributes["durationInMillis"].as_u64();
+            Some((
+                attributes["name"].as_str()?.to_owned(),
+                ms.and_then(|ms| u32::try_from(ms).ok()),
+            ))
+        })
         .collect()
 }
 
@@ -522,36 +552,32 @@ impl Worker {
             encode(&ask.name)
         );
         let found = search_artists(&self.read(&search, began)?);
-        let mut artists: Vec<AppleArtist> = Vec::new();
+        let mut artists: Vec<(AppleArtist, Vec<TopSong>)> = Vec::new();
         for (id, name) in found
             .iter()
             .filter(|(_, name)| same_name(&ask.name, name))
             .take(MAX_READ)
         {
-            let read = format!(
-                "{API}/{STOREFRONT}/artists/{id}?views=top-songs&extend=editorialArtwork,editorialVideo"
-            );
-            let body = self.read(&read, began)?;
+            let body = self.read(&artist_url(id), began)?;
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body)
                 && let Ok(artist) = parse_artist_page(&value)
                 && same_name(artist.name.as_str(), name)
             {
-                artists.push(artist);
+                artists.push((artist, top_songs(&value)));
             }
         }
         let candidates: Vec<Candidate<'_>> = artists
             .iter()
-            .map(|artist| Candidate {
+            .map(|(artist, songs)| Candidate {
                 name: artist.name.as_str(),
-                songs: artist
-                    .songs
+                songs: songs
                     .iter()
-                    .map(|song| (song.track.title.as_str(), song.track.duration_ms))
+                    .map(|(title, ms)| (title.as_str(), *ms))
                     .collect(),
             })
             .collect();
         let chosen = pick(ask, &candidates);
-        Ok(chosen.map(|at| artists.swap_remove(at)))
+        Ok(chosen.map(|at| artists.swap_remove(at).0))
     }
 
     /// One catalog read with the web player's token, unless the look's time is up or it is no longer wanted. A refused

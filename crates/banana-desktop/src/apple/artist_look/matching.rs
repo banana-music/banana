@@ -69,6 +69,14 @@ pub fn same_name(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
+/// A title without the artist's own name in front, as SoundCloud uploads have it ("Lana Del Rey - West Coast").
+fn own_title<'a>(title: &'a str, artist: &str) -> &'a str {
+    match title.split_once(" - ") {
+        Some((before, after)) if same_name(before, artist) => after,
+        _ => title,
+    }
+}
+
 /// How many songs of the page are among the candidate's: the same title, and the same length when both say one.
 fn shared(ask: &ArtistLookAsk, candidate: &Candidate<'_>) -> usize {
     let theirs: Vec<(String, Option<u32>)> = candidate
@@ -80,7 +88,7 @@ fn shared(ask: &ArtistLookAsk, candidate: &Candidate<'_>) -> usize {
     ask.songs
         .iter()
         .filter(|song| {
-            let title = plain(&song.title);
+            let title = plain(own_title(&song.title, &ask.name));
             if title.is_empty() || seen.contains(&title) {
                 return false;
             }
@@ -206,6 +214,39 @@ mod tests {
             songs: vec![("Summertime Sadness", Some(180_000)), ("Video Games", None)],
         };
         assert_eq!(pick(&spotify, &[cover]), None);
+    }
+
+    #[test]
+    fn the_artist_s_name_in_front_of_a_title_is_not_the_title() {
+        let page = ask(
+            LookSource::SoundCloud,
+            true,
+            "Lana Del Rey",
+            &[
+                ("Lana Del Rey - West Coast", Some(256_000)),
+                ("LANA DEL REY - Ride", Some(289_000)),
+            ],
+        );
+        let real = || Candidate {
+            name: "Lana Del Rey",
+            songs: vec![("West Coast", Some(256_760)), ("Ride", Some(289_080))],
+        };
+        assert_eq!(pick(&page, &[real()]), Some(0));
+        // Songs that share only the name in front are no shared songs.
+        let others = ask(
+            LookSource::SoundCloud,
+            true,
+            "Lana Del Rey",
+            &[
+                ("Lana Del Rey - Some Remix", None),
+                ("Lana Del Rey - Another", None),
+            ],
+        );
+        assert_eq!(pick(&others, &[real()]), None);
+        assert_eq!(
+            own_title("Video Games - Remastered", "Lana Del Rey"),
+            "Video Games - Remastered"
+        );
     }
 
     #[test]
