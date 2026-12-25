@@ -3438,7 +3438,6 @@ fn browse_covers(
     covers?.start_browse(source, query_id, wanted, sink)
 }
 
-/// What an add-on sent back for a request.
 /// What a Listen together lookup ([Addons::look_up]) found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Looked {
@@ -3456,6 +3455,7 @@ pub enum Looked {
     Failed,
 }
 
+/// What an add-on sent back for a request.
 enum Reply<'a> {
     Tracks(&'a [banana_addon::AddonTrack]),
     Catalog {

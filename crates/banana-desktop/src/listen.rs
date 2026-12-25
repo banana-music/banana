@@ -153,7 +153,8 @@ struct Status {
     missing: bool,
     /// The host plays something this step does not share (another service).
     unshared: bool,
-    /// Why the guest can't play the song, when it is known: `noService`, `signedOut` or `notHere`.
+    /// Why the guest can't play the song, when it is known: `noService`, `signedOut`, `notHere`, `tooMany`, `slowDown`
+    /// or `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<&'static str>,
     /// The service of the song, when it plays from one: `spotify` or `soundcloud`.
@@ -243,6 +244,8 @@ enum Missing {
     TooMany,
     /// The service asked Banana to slow down.
     SlowDown,
+    /// Every try failed in passing: offline, busy or slow.
+    Failed,
 }
 
 /// One song looked up through the guest's add-on.
@@ -371,7 +374,7 @@ impl Lookups {
                 asked.again_at = Some(now + LOOKUP_AGAIN);
                 return Settled::Again;
             }
-            Looked::Failed => None,
+            Looked::Failed => Some(Missing::Failed),
         };
         self.asked = None;
         self.why = why;
@@ -1189,6 +1192,7 @@ fn missing_name(why: Missing) -> &'static str {
         Missing::NotHere => "notHere",
         Missing::TooMany => "tooMany",
         Missing::SlowDown => "slowDown",
+        Missing::Failed => "failed",
     }
 }
 
@@ -1322,8 +1326,9 @@ mod tests {
         }
         assert_eq!(
             lookups.answer(id, &Looked::Failed, now),
-            Settled::Done(None)
+            Settled::Done(Some(Missing::Failed))
         );
+        assert_eq!(missing_name(Missing::Failed), "failed");
         assert_eq!(
             lookups.answer(id, &Looked::NotHere, now),
             Settled::Stale,

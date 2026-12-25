@@ -211,11 +211,12 @@
     function missingText(host) {
         if (host) return "Your friend can't play this song";
         const name = status.service === "spotify" ? "Spotify" : status.service === "soundcloud" ? "SoundCloud" : null;
-        if (name && status.why === "noService") return "Turn on " + name + " in Settings to listen along";
-        if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings to listen along";
+        if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
+        if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
         if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
         if (name && status.why === "slowDown") return name + " asked Banana to slow down. Leave and join again later";
+        if (name && status.why === "failed") return "Couldn't load this song";
         return "You don't have this song";
     }
 
