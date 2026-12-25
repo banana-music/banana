@@ -27,7 +27,7 @@ use banana_listen::matching::{Candidate, Found, best_match, names_its_artist, pi
 use banana_listen::net::{self, End, Event};
 use banana_listen::relay;
 use banana_listen::wire::{
-    self, QueueSong, Refused, Repeat, Service, ServiceSong, Song, ToGuest, ToHost, Who,
+    self, Person, QueueSong, Refused, Repeat, Service, ServiceSong, Song, ToGuest, ToHost, Who,
 };
 use serde::{Deserialize, Serialize};
 
@@ -196,8 +196,13 @@ pub enum PageRequest {
     Join(String),
     Leave,
     Status,
-    /// A code for one more person while the Mash runs. Only the host asks for one.
+    /// A code for one more person while the Mash runs: the host's own, or a guest's when the host lets everybody.
     More,
+    /// The host's rules: who may add songs, who may ask for a code. Either may be left as it is.
+    Rules {
+        add: Option<Who>,
+        invite: Option<Who>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -219,6 +224,10 @@ struct Payload {
     code: Option<String>,
     #[serde(default)]
     over: Option<String>,
+    #[serde(default)]
+    add: Option<String>,
+    #[serde(default)]
+    invite: Option<String>,
 }
 
 /// The page's listen together frame in `body`, if it is one.
@@ -234,7 +243,30 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
     {
         return None;
     }
-    let Payload { what, code, over } = envelope.payload;
+    let Payload {
+        what,
+        code,
+        over,
+        add,
+        invite,
+    } = envelope.payload;
+    let who = |text: Option<String>| match text.as_deref() {
+        None => Some(None),
+        Some("host") => Some(Some(Who::Host)),
+        Some("all") => Some(Some(Who::All)),
+        Some(_) => None,
+    };
+    if what == "rules" {
+        return match (code, over, who(add), who(invite)) {
+            (None, None, Some(add), Some(invite)) if add.is_some() || invite.is_some() => {
+                Some(PageRequest::Rules { add, invite })
+            }
+            _ => None,
+        };
+    }
+    if add.is_some() || invite.is_some() {
+        return None;
+    }
     match (what.as_str(), code, over.as_deref()) {
         ("more", None, None) => Some(PageRequest::More),
         ("host", None, None) => Some(PageRequest::Host { internet: false }),
@@ -250,6 +282,55 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
 struct Can {
     /// A code for one more person may be had now.
     invite: bool,
+}
+
+/// How a site picture becomes one the page may load.
+type Pictures = Box<dyn Fn(&str) -> Option<String> + Send>;
+
+/// The host's rules for the page: `host` or `all`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct Rules {
+    add: &'static str,
+    invite: &'static str,
+}
+
+fn who_name(who: Who) -> &'static str {
+    match who {
+        Who::Host => "host",
+        Who::All => "all",
+    }
+}
+
+/// Somebody in the Mash as the page draws them: `pic` is what the page may load, or missing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct PagePerson {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pic: Option<String>,
+    host: bool,
+    me: bool,
+}
+
+/// The host as the guests see it: its own name, or "Host".
+fn host_person(me: &Option<(String, Option<String>, Option<String>)>) -> Person {
+    let (name, handle, pic) = me
+        .as_ref()
+        .map_or(("Host", None, None), |(name, handle, pic)| {
+            (name.as_str(), handle.as_deref(), pic.as_deref())
+        });
+    Person::bounded(0, name, handle, pic, true)
+        .or_else(|| Person::bounded(0, "Host", None, None, true))
+        .unwrap_or(Person {
+            id: "p0".into(),
+            name: "Host".into(),
+            handle: None,
+            pic: None,
+            host: true,
+            you: false,
+        })
 }
 
 /// What the page shows.
@@ -271,6 +352,12 @@ struct Status {
     /// What this side may do now.
     #[serde(skip_serializing_if = "Option::is_none")]
     can: Option<Can>,
+    /// Who may add songs and who may ask for a code for one more person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rules: Option<Rules>,
+    /// Everybody in the Mash, the host first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    people: Option<Vec<PagePerson>>,
     /// Wrong codes the host still takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<u8>,
@@ -513,6 +600,11 @@ struct Leading {
     wrong_left: Option<u8>,
     /// The host's songs up next and its rules, as the guests last heard them.
     share: Share,
+    /// Who may add songs and who may ask for a code for one more person.
+    add: Who,
+    invite: Who,
+    /// The people list as the guests last heard it.
+    people_sent: Option<Vec<Person>>,
 }
 
 /// The guest's side.
@@ -542,6 +634,14 @@ struct Following {
     lookups: Lookups,
     /// The host's songs up next and rules, as heard.
     heard: Heard,
+    /// Everybody in the Mash, as the host last named them.
+    people: Vec<Person>,
+    pics: party::Pics,
+    /// The host lets everybody ask for a code for one more person, and everybody add songs.
+    invite_all: bool,
+    add_all: bool,
+    /// The code this guest asked for.
+    more: Option<String>,
 }
 
 /// Why the guest can't play the host's song, for the guest's own screen.
@@ -1028,6 +1128,10 @@ pub struct Listen {
     own_title: OwnTitle,
     /// Whether the core holds the queue still, as it does while this Banana follows a host.
     held: bool,
+    /// This side's name, and with a Banana account its handle and picture in the site's form.
+    me: Option<(String, Option<String>, Option<String>)>,
+    /// A picture in the site's form as the page may show it (`face:N`, or the fetched file's path), when it is ready.
+    pictures: Pictures,
 }
 
 /// Whether the song with this id and title may go to the other Banana under that title.
@@ -1117,6 +1221,37 @@ fn now_of(router: &Router, now: Instant) -> Now {
 }
 
 impl Listen {
+    /// This side's name for the people in a Mash, and with a Banana account its handle and picture (site form). A
+    /// running Mash hears the change.
+    pub fn set_me(&mut self, name: Option<&str>, handle: Option<&str>, pic: Option<&str>) {
+        let me = name.and_then(wire::person_name).map(|name| {
+            (
+                name,
+                handle.and_then(wire::handle).map(str::to_owned),
+                pic.and_then(wire::site_pic).map(str::to_owned),
+            )
+        });
+        if me == self.me {
+            return;
+        }
+        self.me = me;
+        if let Role::Following(following) = &self.role
+            && following.joined
+            && let Some((name, handle, pic)) = &self.me
+        {
+            following.guest.link.send(&ToHost::Me {
+                name: name.clone(),
+                handle: handle.clone(),
+                pic: pic.clone(),
+            });
+        }
+    }
+
+    /// How a picture of the site becomes one the page shows (the account's fetcher).
+    pub fn set_pictures(&mut self, pictures: impl Fn(&str) -> Option<String> + Send + 'static) {
+        self.pictures = Box::new(pictures);
+    }
+
     pub fn new(back: mpsc::Sender<CoreMsg>, data_dir: Option<&Path>) -> Self {
         let measure = std::env::var_os("BANANA_LISTEN_MEASURE")
             .and(data_dir)
@@ -1136,6 +1271,9 @@ impl Listen {
             // Until the library's paths are given, no song from this PC goes.
             own_title: Box::new(|_, _| false),
             held: false,
+            me: None,
+            // Until the account gives its fetcher, only the drawn faces show.
+            pictures: Box::new(|pic| pic.starts_with("face:").then(|| pic.to_owned())),
         }
     }
 
@@ -1211,7 +1349,24 @@ impl Listen {
     fn page(&mut self, request: PageRequest) {
         match request {
             PageRequest::Status => self.shown = None,
-            PageRequest::More => self.more(),
+            PageRequest::More => match &mut self.role {
+                // A guest asks the host, which decides by its rule.
+                Role::Following(following) if following.joined && following.invite_all => {
+                    following.guest.link.send(&ToHost::More);
+                }
+                Role::Leading(_) => self.more(),
+                _ => {}
+            },
+            PageRequest::Rules { add, invite } => {
+                if let Role::Leading(leading) = &mut self.role {
+                    if let Some(add) = add {
+                        leading.add = add;
+                    }
+                    if let Some(invite) = invite {
+                        leading.invite = invite;
+                    }
+                }
+            }
             PageRequest::Leave => self.close(),
             PageRequest::Host { internet } => {
                 self.close();
@@ -1235,6 +1390,9 @@ impl Listen {
                         off_ms: None,
                         wrong_left: None,
                         share: Share::default(),
+                        add: Who::All,
+                        invite: Who::Host,
+                        people_sent: None,
                     })),
                     Err(end) => Role::Ended("host", end),
                 };
@@ -1284,6 +1442,11 @@ impl Listen {
                         last_match: None,
                         lookups: Lookups::default(),
                         heard: Heard::default(),
+                        people: Vec::new(),
+                        pics: party::Pics::default(),
+                        invite_all: false,
+                        add_all: false,
+                        more: None,
                     })),
                     Err(end) => Role::Ended("guest", end),
                 };
@@ -1308,6 +1471,11 @@ impl Listen {
 
     /// One more room in the running Mash, if there's place and none waits already.
     fn more(&mut self) {
+        self.more_for(None);
+    }
+
+    /// One more room, for the host's own screen or for guest `asker`, who then gets its code.
+    fn more_for(&mut self, asker: Option<u8>) {
         let session = self.session;
         let Role::Leading(leading) = &self.role else {
             return;
@@ -1318,7 +1486,7 @@ impl Listen {
         let (internet, room) = (leading.over_internet, leading.party.next_id());
         let opened = self.open_room(internet, session, room);
         if let (Ok(host), Role::Leading(leading)) = (opened, &mut self.role) {
-            leading.party.add(host);
+            leading.party.add_for(host, asker);
         }
     }
 
@@ -1349,7 +1517,24 @@ impl Listen {
                 }
                 self.lead(router, Instant::now());
             }
-            Event::Code(code) => leading.party.set_code(room, code),
+            Event::Code(code) => {
+                // A guest asked for this room: the code goes to that guest over its sealed link.
+                if let Some(asker) = leading.party.asker(room) {
+                    leading
+                        .party
+                        .send_to(asker, &ToGuest::Code { code: code.clone() });
+                }
+                leading.party.set_code(room, code);
+            }
+            Event::Message(ToHost::Me { name, handle, pic }) => {
+                leading.party.set_me(room, name, handle, pic);
+            }
+            // The host's rule decides, and only the host opens the room.
+            Event::Message(ToHost::More) => {
+                if leading.invite == Who::All {
+                    self.more_for(Some(room));
+                }
+            }
             Event::WrongTry { left } => leading.wrong_left = Some(left),
             Event::Message(ToHost::Ping { id }) => {
                 let at = self.micros(Instant::now());
@@ -1389,7 +1574,27 @@ impl Listen {
             return Vec::new();
         };
         match event {
-            Event::Joined => following.joined = true,
+            Event::Joined => {
+                following.joined = true;
+                if let Some((name, handle, pic)) = &self.me {
+                    following.guest.link.send(&ToHost::Me {
+                        name: name.clone(),
+                        handle: handle.clone(),
+                        pic: pic.clone(),
+                    });
+                }
+            }
+            Event::Message(ToGuest::People { mut people }) => {
+                for person in &mut people {
+                    person.pic = following.pics.keep(person.pic.take());
+                }
+                following.people = people;
+                return Vec::new();
+            }
+            Event::Message(ToGuest::Code { code }) => {
+                following.more = Some(code);
+                return Vec::new();
+            }
             Event::Code(_)
             | Event::WrongTry { .. }
             | Event::Message(
@@ -1407,8 +1612,17 @@ impl Listen {
                 following.heard.part(rev, from, total, songs);
                 return Vec::new();
             }
-            Event::Message(ToGuest::Rules { repeat, .. }) => {
+            Event::Message(ToGuest::Rules {
+                repeat,
+                invite,
+                add,
+            }) => {
                 following.heard.repeat = Some(repeat);
+                following.invite_all = invite == Who::All;
+                following.add_all = add == Who::All;
+                if !following.invite_all {
+                    following.more = None;
+                }
                 return Vec::new();
             }
             Event::Message(ToGuest::Pong { id, at }) => {
@@ -1494,6 +1708,7 @@ impl Listen {
         let current = now_of(router, now);
         let at = self.micros(now);
         let own = &self.own_title;
+        let me = &self.me;
         let Role::Leading(leading) = &mut self.role else {
             return;
         };
@@ -1586,8 +1801,8 @@ impl Listen {
                 let (queue, repeat) = host_queue(router, own);
                 leading.share.queue(queue);
                 let rules = ToGuest::Rules {
-                    add: Who::All,
-                    invite: Who::Host,
+                    add: leading.add,
+                    invite: leading.invite,
                     repeat,
                 };
                 if leading.share.rules.as_ref() != Some(&rules) {
@@ -1597,6 +1812,26 @@ impl Listen {
             }
             if let Some(part) = leading.share.next_part(now) {
                 leading.party.send_all(&part);
+            }
+            // Everybody's names, each guest with itself marked, when somebody came, left or changed.
+            let host = host_person(me);
+            let now_people: Vec<Person> = leading
+                .party
+                .people(&host, None)
+                .into_iter()
+                .map(|(person, _)| person)
+                .collect();
+            if leading.people_sent.as_ref() != Some(&now_people) {
+                for id in leading.party.guest_ids() {
+                    let people = leading
+                        .party
+                        .people(&host, Some(id))
+                        .into_iter()
+                        .map(|(person, you)| Person { you, ..person })
+                        .collect();
+                    leading.party.send_to(id, &ToGuest::People { people });
+                }
+                leading.people_sent = Some(now_people);
             }
         }
     }
@@ -1864,6 +2099,22 @@ impl Listen {
         serde_json::to_string(&status).ok()
     }
 
+    /// A person for the page. On this network only no picture is fetched or shown: the page draws the initial, and
+    /// nothing reaches Banana's website.
+    fn page_person(&self, person: Person, me: bool, over_internet: bool) -> PagePerson {
+        PagePerson {
+            id: person.id,
+            name: person.name,
+            handle: person.handle,
+            pic: person
+                .pic
+                .filter(|_| over_internet)
+                .and_then(|pic| (self.pictures)(&pic)),
+            host: person.host,
+            me,
+        }
+    }
+
     fn status(&self) -> Status {
         let mut status = self.role_status();
         status.internet = self.place.is_some();
@@ -1913,6 +2164,18 @@ impl Listen {
                     invite: leading.over_internet
                         && (leading.party.waiting() || leading.party.room_for_more()),
                 }),
+                rules: Some(Rules {
+                    add: who_name(leading.add),
+                    invite: who_name(leading.invite),
+                }),
+                people: Some(
+                    leading
+                        .party
+                        .people(&host_person(&self.me), None)
+                        .into_iter()
+                        .map(|(person, me)| self.page_person(person, me, leading.over_internet))
+                        .collect(),
+                ),
                 title: leading.song.as_ref().map(|song| song.title.clone()),
                 artist: leading.song.as_ref().map(|song| song.artist.clone()),
                 missing: leading.party.someone_lacks(leading.n),
@@ -1939,6 +2202,24 @@ impl Listen {
                 Status {
                     state: "together",
                     role: Some("guest"),
+                    more: following.more.clone(),
+                    can: Some(Can {
+                        invite: following.over_internet && following.invite_all,
+                    }),
+                    rules: following.heard.repeat.map(|_| Rules {
+                        add: if following.add_all { "all" } else { "host" },
+                        invite: if following.invite_all { "all" } else { "host" },
+                    }),
+                    people: (!following.people.is_empty()).then(|| {
+                        following
+                            .people
+                            .iter()
+                            .map(|person| {
+                                let you = person.you;
+                                self.page_person(person.clone(), you, following.over_internet)
+                            })
+                            .collect()
+                    }),
                     title: found
                         .map(|track| track.title.as_str().to_owned())
                         .or_else(|| song.map(|song| song.title.clone())),
@@ -2414,9 +2695,13 @@ mod tests {
     }
 
     fn hosting(listen: &mut Listen) {
+        hosting_on(listen, true);
+    }
+
+    fn hosting_on(listen: &mut Listen, over_internet: bool) {
         listen.role = Role::Leading(Box::new(Leading {
             party: Party::new(party::tests::room()),
-            over_internet: true,
+            over_internet,
             joined: false,
             n: 0,
             entry: None,
@@ -2428,7 +2713,141 @@ mod tests {
             off_ms: None,
             wrong_left: None,
             share: Share::default(),
+            add: Who::All,
+            invite: Who::Host,
+            people_sent: None,
         }));
+    }
+
+    #[test]
+    fn everybody_hears_everybody_s_name_each_guest_marked_and_the_host_first() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        listen.set_me(Some(" Nate "), Some("nate"), Some("face:2"));
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &router);
+        let next = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(next, Event::Joined, &router);
+        listen.host_event(
+            0,
+            Event::Message(ToHost::Me {
+                name: "Ana".into(),
+                handle: Some("ana".into()),
+                pic: Some("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg".into()),
+            }),
+            &router,
+        );
+        party(&mut listen).heard.clear();
+        listen.lead(&router, Instant::now());
+        let heard: Vec<_> = party(&mut listen)
+            .heard
+            .drain(..)
+            .filter(|(_, kind)| *kind == "people")
+            .collect();
+        assert_eq!(
+            heard,
+            [(0, "people"), (next, "people")],
+            "each guest gets its own list"
+        );
+        let people = listen.status().people.unwrap();
+        let names: Vec<_> = people
+            .iter()
+            .map(|p| (p.name.as_str(), p.host, p.me))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Nate", true, true),
+                ("Ana", false, false),
+                ("Guest 2", false, false)
+            ]
+        );
+        assert_eq!(
+            people[0].pic.as_deref(),
+            Some("face:2"),
+            "a drawn face needs no download"
+        );
+        assert_eq!(
+            people[1].pic, None,
+            "a site picture waits for the account's fetcher"
+        );
+        // Nothing changed: the list doesn't go again.
+        listen.lead(&router, Instant::now());
+        assert!(
+            !party(&mut listen)
+                .heard
+                .iter()
+                .any(|(_, kind)| *kind == "people")
+        );
+    }
+
+    #[test]
+    fn on_this_network_only_no_picture_is_asked_for_or_shown() {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let log = std::sync::Arc::clone(&asked);
+        listen.set_pictures(move |pic| {
+            log.lock().unwrap().push(pic.to_owned());
+            Some("/art/0123456789abcdef0123456789abcdef.jpg".into())
+        });
+        listen.set_me(
+            Some("Nate"),
+            None,
+            Some("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg"),
+        );
+        hosting_on(&mut listen, false);
+        let router = Router::new(banana_host::HostMode::Demo);
+        listen.host_event(0, Event::Joined, &router);
+        let people = listen.status().people.unwrap();
+        assert_eq!(people[0].pic, None);
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "nothing asked of Banana's website"
+        );
+        // Over the internet the same picture is asked for.
+        hosting_on(&mut listen, true);
+        listen.host_event(0, Event::Joined, &router);
+        assert!(listen.status().people.unwrap()[0].pic.is_some());
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_the_host_s_rule_lets_a_guest_ask_for_a_code_and_only_the_asker_gets_it() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &router);
+        let before = party(&mut listen).next_id();
+        // The host's rule is "host": a guest's ask opens nothing.
+        listen.host_event(0, Event::Message(ToHost::More), &router);
+        assert_eq!(party(&mut listen).next_id(), before);
+        assert_eq!(
+            listen.status().rules,
+            Some(Rules {
+                add: "all",
+                invite: "host"
+            })
+        );
+        listen.page(PageRequest::Rules {
+            add: Some(Who::Host),
+            invite: Some(Who::All),
+        });
+        assert_eq!(
+            listen.status().rules,
+            Some(Rules {
+                add: "host",
+                invite: "all"
+            })
+        );
+        // A room the guest asked for: its code goes to that guest only, and not after it left.
+        party(&mut listen).add_for(party::tests::room(), Some(0));
+        party(&mut listen).heard.clear();
+        listen.host_event(before, Event::Code("K7MQ4-XP2RT9".into()), &router);
+        assert_eq!(party(&mut listen).heard, [(0, "code")]);
+        assert_eq!(party(&mut listen).asker(before), Some(0));
+        party(&mut listen).ended(0);
+        assert_eq!(party(&mut listen).asker(before), None);
     }
 
     fn party(listen: &mut Listen) -> &mut Party {
@@ -3071,6 +3490,21 @@ mod tests {
         let frame = |payload: &str| {
             format!(r#"{{"v":1,"id":3,"sender":"ui","op":"listenTogether","payload":{payload}}}"#)
         };
+        assert!(matches!(
+            page_request(&frame(r#"{"do":"rules","invite":"all"}"#)),
+            Some(PageRequest::Rules {
+                add: None,
+                invite: Some(Who::All)
+            })
+        ));
+        for bad in [
+            r#"{"do":"rules"}"#,
+            r#"{"do":"rules","invite":"anyone"}"#,
+            r#"{"do":"host","invite":"all"}"#,
+            r#"{"do":"rules","add":"all","code":"X"}"#,
+        ] {
+            assert!(page_request(&frame(bad)).is_none(), "{bad}");
+        }
         assert!(matches!(
             page_request(&frame(r#"{"do":"host"}"#)),
             Some(PageRequest::Host { internet: false })
