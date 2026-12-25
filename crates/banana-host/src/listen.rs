@@ -120,11 +120,15 @@ impl Sources {
             // Songs the listener uploaded to their Apple library are their own files, so they stay on this PC.
             (
                 Self::AddOns,
-                TrackIdentity::LibraryUpload(_) | TrackIdentity::Local(_) | TrackIdentity::SoundCloud(_),
+                TrackIdentity::LibraryUpload(_)
+                | TrackIdentity::Local(_)
+                | TrackIdentity::SoundCloud(_),
             ) => false,
             (
                 Self::AllButDemo,
-                TrackIdentity::LibraryUpload(_) | TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_),
+                TrackIdentity::LibraryUpload(_)
+                | TrackIdentity::Addon(_)
+                | TrackIdentity::SoundCloud(_),
             ) => true,
             // Local songs of the demo library are made up; the demo never reaches a real Router's library.
             (Self::AllButDemo, TrackIdentity::Local(_)) => true,

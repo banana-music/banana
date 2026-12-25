@@ -3638,9 +3638,8 @@ fn lastfm_lookalike(message: &Value) -> Vec<Value> {
 
 #[test]
 fn only_the_signed_last_fm_add_on_opens_last_fm_s_own_page_without_a_click() {
-    let account = |state| {
-        move |out: &[Outbound]| account_of(out, "lastfm").is_some_and(|a| a.state == state)
-    };
+    let account =
+        |state| move |out: &[Outbound]| account_of(out, "lastfm").is_some_and(|a| a.state == state);
     for (tag, behavior, signed, opens) in [
         ("lastfm-auto", lastfm_waits as Behavior, true, true),
         ("lastfm-copied", lastfm_waits, false, false),
