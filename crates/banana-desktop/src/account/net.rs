@@ -87,9 +87,28 @@ pub enum Done {
     },
 }
 
+/// The proxy rules of Banana's other requests: `HTTPS_PROXY` and its relatives, else the one set in Windows. A test
+/// server on this PC is reached directly.
 fn agent(site: &Site, longest: Duration) -> ureq::Agent {
+    agent_with(
+        site,
+        longest,
+        if site.local {
+            None
+        } else {
+            banana_api::system_proxy()
+        },
+    )
+}
+
+pub(super) fn agent_with(
+    site: &Site,
+    longest: Duration,
+    proxy: Option<ureq::Proxy>,
+) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(!site.local)
+        .proxy(proxy)
         .tls_config(banana_api::windows_roots())
         .max_redirects(0)
         .http_status_as_error(false)
@@ -105,7 +124,7 @@ fn client() -> String {
 }
 
 /// One call. Returns the status (0 when the site couldn't be reached) and the body.
-fn call(
+pub(super) fn call(
     agent: &ureq::Agent,
     site: &Site,
     method: &str,

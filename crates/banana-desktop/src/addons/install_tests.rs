@@ -257,6 +257,22 @@ fn installing_an_official_add_on_turns_it_on() {
 }
 
 #[test]
+fn a_first_install_turns_soundcloud_on_home_on_only_when_the_release_has_home() {
+    for (capabilities, turned_on) in [
+        (json!(["search"]), None),
+        (json!(["search", "home"]), Some(true)),
+    ] {
+        let github = FakeGitHub::default();
+        let mut release = Release::new("0.2.0", b"first program");
+        release.manifest["provider"]["capabilities"] = capabilities;
+        release.publish(&github);
+        let mut harness = harness("first-home", &github);
+        harness.installed(ID);
+        assert_eq!(harness.addons.take_soundcloud_change(), turned_on);
+    }
+}
+
+#[test]
 fn an_update_of_a_running_add_on_keeps_it_on_with_the_new_program() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);
@@ -1188,6 +1204,7 @@ fn an_update_cut_off_between_its_two_moves_loses_nothing() {
 }
 
 /// A program can keep a file of the old copy open after an update, so that copy cannot be deleted yet.
+#[cfg(windows)]
 #[test]
 fn an_old_copy_still_in_use_does_not_bring_a_removed_add_on_back() {
     use std::os::windows::fs::OpenOptionsExt;

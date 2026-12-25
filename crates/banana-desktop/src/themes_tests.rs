@@ -168,6 +168,37 @@ fn christmas_passes_the_rules_for_every_theme() {
     assert!(!is_id("banana:christmas"));
 }
 
+/// The window shows its own background until the page draws, so each has to be the color the page gives `--bg`.
+#[test]
+fn the_window_backgrounds_are_the_page_s_own() {
+    let built_in = |path: &str| {
+        let file = repo(path);
+        let value = file.split_once("\"--bg\": \"").unwrap().1;
+        value.split_once('"').unwrap().0.to_owned()
+    };
+    for ((red, green, blue, alpha), page) in [
+        (banana_os::DARK_BACKGROUND, tokens(":root")["--bg"].clone()),
+        (
+            banana_os::LIGHT_BACKGROUND,
+            tokens(":root.light")["--bg"].clone(),
+        ),
+        (
+            banana_os::BLACK_BACKGROUND,
+            built_in("ui/js/logic/blackout.js"),
+        ),
+        (
+            banana_os::CHRISTMAS_BACKGROUND,
+            built_in("ui/js/logic/christmas.js"),
+        ),
+    ] {
+        assert_eq!(
+            format!("#{red:02x}{green:02x}{blue:02x}"),
+            page.to_lowercase()
+        );
+        assert_eq!(alpha, 255, "{page}");
+    }
+}
+
 #[test]
 fn colors_are_plain_hex_and_come_out_in_one_form() {
     let colors =

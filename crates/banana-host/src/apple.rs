@@ -639,6 +639,7 @@ impl Router {
             PlayerReport::Ready
             | PlayerReport::Crossfade { .. }
             | PlayerReport::Duration { .. }
+            | PlayerReport::PausedElsewhere { .. }
             | PlayerReport::Sound { .. } => false,
         };
         if !accepted {

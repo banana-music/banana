@@ -979,7 +979,7 @@ fn pump_addons(
     now: Instant,
 ) -> bool {
     if let Some(route) = route.as_deref_mut() {
-        route.poll(now);
+        route.poll(supervisor, now);
     }
     for _ in 0..ADDON_PUMP_ROUNDS {
         let commands = router.take_addon_commands();
