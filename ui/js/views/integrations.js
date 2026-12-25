@@ -88,7 +88,7 @@ export function cleanDiscordPreview(p) {
  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
  const playing = cleanActivity(p.playing);
  if (!playing || !time(p.now)) return null;
- return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, artistArt: artPath(p.artistArt) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512), sample: p.sample === true};
+ return {playing, paused: cleanActivity(p.paused), advancing: p.advancing === true, now: p.now, art: text(p.art, 512) || null, artistArt: artPath(p.artistArt) || null, cover: text(p.cover, 512), logo: text(p.logo, 512), smallLogo: text(p.smallLogo, 512)};
 }
 export function onDiscordPreview(p) {
  preview = cleanDiscordPreview(p);
@@ -135,9 +135,7 @@ function previewHtml() {
  const paused = mode === 'paused', a = paused ? preview.paused : preview.playing;
  const shown = a ? cardHtml(a) : '<div class="dchidden">Nothing shows while paused</div>';
  const member = '<div class="dcmember"><span class="dcavatar" aria-hidden="true"></span><span class="dcwho"><span class="dcname">you</span><span class="dcstatus">' + esc(memberLine(a)) + '</span></span></div>';
- // Before anything has played, the desktop sends the design's sample song under the current choices; the page says so.
- const sample = preview.sample ? '<span class="igsample">Sample song</span>' : '';
- const switcher = '<div class="igmode">' + sample + segHtml('', [{v: 'playing', name: 'Playing', icon: 'play'}, {v: 'paused', name: 'Paused', icon: 'pause'}], {value: mode, label: 'Preview state', act: 'discordPreview'}) + '</div>';
+ const switcher = '<div class="igmode">' + segHtml('', [{v: 'playing', name: 'Playing', icon: 'play'}, {v: 'paused', name: 'Paused', icon: 'pause'}], {value: mode, label: 'Preview state', act: 'discordPreview'}) + '</div>';
  return '<section class="igpreview" aria-label="Preview">' + shown + member + switcher + '</section>';
 }
 // The time on the card moves on while the page is open, as Discord's does.
