@@ -6,9 +6,9 @@ import {APPLE_ROW_PREFIX, SAVED_APPLE_MAX, appleRowId, appleTwins, cleanSavedApp
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from '../logic/appleWire.js';
 import {appleItemFields, appleItemText, arrangeList} from '../logic/listTools.js';
-import {go, route} from '../router.js';
 import {save, store} from '../state.js';
 import {openSongContextMenu} from '../actions.js';
+import {openSelectionMenu} from '../batch.js';
 import {appleFavoriteItem, appleLibraryOn, applePlaylistRights, favoriteOnApple, openAppleDelete, openAppleRename, saveAppleAlbum, unfavoriteOnApple} from '../appleLibraryWrites.js';
 import {icon} from '../ui/icons.js';
 import {openMenu} from '../ui/menu.js';
@@ -199,13 +199,13 @@ export function itemMenu(btn, x) {
  }
  const it = x.item;
  if (!it) return false;
- if (it.kind === 'song') return it.sid ? openSongContextMenu(it.sid, null, {playable: it.availability === 'playable', btn, appleRow: x.entry ? {entry: x.entry, item: it} : null}) : false;
+ if (it.kind === 'song') return openSelectionMenu(btn, null, {btn}) || !!it.sid && openSongContextMenu(it.sid, null, {playable: it.availability === 'playable', btn, from: btn, appleRow: x.entry ? {entry: x.entry, item: it} : null});
  if (it.kind === 'card' && it.ref && it.ref.kind === 'playlist') return openApplePlaylistContextMenu({kind: 'playlist', from: 'card', item: it, entry: x.entry, anchor: btn}, null, {btn});
  if (it.kind === 'card' && it.ref && it.ref.kind === 'album') return openAppleAlbumContextMenu({kind: 'album', from: 'card', item: it, entry: x.entry, anchor: btn}, null, {btn});
  return false;
 }
 
-/* ---------- Context menus for Apple album/artist/playlist cards, headers and sidebar rows ----------
+/* ---------- Context menus for Apple album and playlist cards, headers and sidebar rows ----------
    The row menu and the More button share the same working actions. A catalog playlist can be saved or removed from the
    sidebar; a library playlist never offers Save/Remove. A saved row with no live reference only offers removal, so no
    dead playback item appears. */
@@ -229,23 +229,9 @@ export function appleContextTarget(el) {
   if (ref && ref.kind === 'album') return {kind: 'album', from: 'collection', x, anchor: more || colEl};
   return null;
  }
- // Artist circles open the same artist as their open button: Fans also like goes to the artist page, a library artist
- // to its albums list. A circle without either stays with the native menu.
- const circEl = el.closest('.circ');
- if (circEl) {
-  const artistBtn = circEl.querySelector ? circEl.querySelector('[data-act="go"][data-route="appleArtist"]') : null;
-  if (artistBtn && artistBtn.dataset && artistBtn.dataset.id) return {kind: 'artist', id: artistBtn.dataset.id, title: artistBtn.dataset.title || '', anchor: artistBtn};
-  const anyEl = circEl.querySelector ? circEl.querySelector('[data-ai]') : null;
-  const x = regOf(anyEl);
-  if (x && x.item && x.item.kind === 'card' && x.item.ref && x.item.ref.kind === 'artist') return {kind: 'artist', from: 'card', item: x.item, entry: x.entry, anchor: anyEl || circEl};
-  return null;
- }
- // The redesigned search grid draws Apple album, artist and playlist cards as .findCard. Playlists, albums and artists
- // have real working menus; local cards are handled by rowMenus.js.
+ // The redesigned search grid draws Apple album and playlist cards as .findCard. Local cards are handled by rowMenus.js.
  const findEl = el.closest('.findCard');
  if (findEl) {
-  const artistBtn = findEl.querySelector ? findEl.querySelector('[data-act="go"][data-route="appleArtist"]') : null;
-  if (artistBtn && artistBtn.dataset && artistBtn.dataset.id) return {kind: 'artist', id: artistBtn.dataset.id, title: artistBtn.dataset.title || '', anchor: artistBtn};
   const more = findEl.querySelector ? findEl.querySelector('[data-act="findOpen"], [data-act="findPlay"], [data-ai]') : null;
   const x = regOf(more);
   if (!x || !x.ref || !x.ref.kind) return null;
@@ -269,7 +255,7 @@ export function appleContextTarget(el) {
 }
 export function openApplePlaylistContextMenu(target, at, opts = {}) {
  if (!target || target.kind !== 'playlist') return false;
- let ref = null, title = '', subtitle = null, genre = null, origin = null, info = null, isDetail = false, isCurrent = false, savedId = null;
+ let ref = null, title = '', origin = null, info = null, savedId = null;
  if (target.from === 'saved') {
   savedId = target.id;
   const st = savedPlaylistTarget(savedId);
@@ -277,19 +263,13 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
    const rec = st.rec, item = st.item;
    ref = cleanRef(st.ref);
    title = (item && item.title) || rec.title || '';
-   subtitle = (item && item.subtitle) || rec.subtitle || null;
-   genre = (item && item.genre) || rec.genre;
    origin = st.origin;
   }
  } else if (target.from === 'collection') {
   const x = target.x;
   ref = cleanRef(x.collection);
   title = typeof x.title === 'string' ? x.title : '';
-  subtitle = typeof x.sub === 'string' ? x.sub : null;
-  genre = x.genre;
   info = playlistSaveInfo(x);
-  isDetail = true;
-  isCurrent = true;
  } else {
   const item = target.from === 'sidebar' ? target.card : target.item;
   const entry = target.entry;
@@ -297,18 +277,14 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
   ref = cleanRef(item.ref);
   if (!ref) return false;
   title = item.title || '';
-  subtitle = item.subtitle || null;
-  genre = item.genre;
   origin = cardOrigin(entry, item);
   info = playlistSaveInfo({item, entry});
-  isCurrent = !!(route && route.name === 'appleList' && route.view === 'playlistTracks' && route.ref && sameRef(route.ref, ref));
  }
  const saved = info ? savedPlaylistFor(savedRecords(), info, savedRefs, livePlaylistCards()) : null;
  const canBrowse = !!ref && detailViewOf(ref) === 'playlistTracks' && viewOn('playlistTracks');
  const items = [];
  if (canBrowse) {
-  items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'shuffle', label: 'Shuffle', icon: icon('shuffle')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
-  if (!isDetail && !isCurrent) items.push({id: 'open', label: 'Open', icon: icon('right')});
+  items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
  }
  const saveItem = savedId ? {id: 'unsave', label: BROWSE_LINES.removeFromSidebar, icon: icon('minus')}
   : info ? {id: saved ? 'unsave' : 'save', label: saved ? BROWSE_LINES.removeFromSidebar : BROWSE_LINES.savePlaylist, icon: icon(saved ? 'minus' : 'plus')} : null;
@@ -322,11 +298,9 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
  const btn = opts.btn || null;
  openAppleMenu(btn, at, items, pick => {
   if (pick === 'play') { if (canBrowse) actCollection(ref, title, {}, origin); }
-  else if (pick === 'shuffle') { if (canBrowse) actCollection(ref, title, {shuffle: true}, origin); }
   else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
   else if (pick === 'appleRename') openAppleRename(ref);
   else if (pick === 'appleDelete') openAppleDelete(ref);
-  else if (pick === 'open' && canBrowse) { if (savedId) openSavedPlaylist(savedId); else openList('playlistTracks', ref, title, subtitle, origin, genre); }
   else if (pick === 'save' && info) saveApplePlaylist(info);
   else if (pick === 'appleFav') favoriteOnApple(ref, title);
   else if (pick === 'appleUnfav') unfavoriteOnApple(ref, title);
@@ -336,15 +310,11 @@ export function openApplePlaylistContextMenu(target, at, opts = {}) {
 }
 export function openAppleAlbumContextMenu(target, at, opts = {}) {
  if (!target || target.kind !== 'album') return false;
- let ref = null, title = '', subtitle = null, genre = null, origin = null, isDetail = false, isCurrent = false;
+ let ref = null, title = '', origin = null;
  if (target.from === 'collection') {
   const x = target.x;
   ref = cleanRef(x.collection);
   title = typeof x.title === 'string' ? x.title : '';
-  subtitle = typeof x.sub === 'string' ? x.sub : null;
-  genre = x.genre;
-  isDetail = true;
-  isCurrent = true;
  } else {
   const item = target.item;
   const entry = target.entry;
@@ -352,46 +322,22 @@ export function openAppleAlbumContextMenu(target, at, opts = {}) {
   ref = cleanRef(item.ref);
   if (!ref) return false;
   title = item.title || '';
-  subtitle = item.subtitle || null;
-  genre = item.genre;
   origin = cardOrigin(entry, item);
-  isCurrent = !!(route && route.name === 'appleList' && route.view === 'albumTracks' && route.ref && sameRef(route.ref, ref));
  }
  const canBrowse = !!ref && detailViewOf(ref) === 'albumTracks' && viewOn('albumTracks');
  const items = [];
  if (canBrowse) {
-  items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'shuffle', label: 'Shuffle', icon: icon('shuffle')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
-  if (!isDetail && !isCurrent) items.push({id: 'open', label: 'Open', icon: icon('right')});
+  items.push({id: 'play', label: 'Play', icon: icon('play')}, {id: 'queue', label: BROWSE_LINES.addToQueue, icon: icon('queue')});
  }
  if (ref && ref.namespace === 'catalog' && appleLibraryOn()) { if (items.length) items.push('-'); items.push({id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}, appleFavoriteItem(ref)); }
  if (!items.length) return false;
  const btn = opts.btn || null;
  openAppleMenu(btn, at, items, pick => {
   if (pick === 'play') { if (canBrowse) actCollection(ref, title, {}, origin); }
-  else if (pick === 'shuffle') { if (canBrowse) actCollection(ref, title, {shuffle: true}, origin); }
   else if (pick === 'queue') { if (canBrowse) actCollection(ref, title, {queue: true}, origin); }
   else if (pick === 'appleSave') saveAppleAlbum(ref, title);
   else if (pick === 'appleFav') favoriteOnApple(ref, title);
   else if (pick === 'appleUnfav') unfavoriteOnApple(ref, title);
-  else if (pick === 'open' && canBrowse) openList('albumTracks', ref, title, subtitle, origin, genre);
  }, opts.returnTo || btn || target.anchor || null);
- return true;
-}
-export function openAppleArtistContextMenu(target, at, opts = {}) {
- if (!target || target.kind !== 'artist') return false;
- const btn = opts.btn || null;
- let open;
- if (target.from === 'card') {
-  // A library artist circle opens its albums list, the same page a click on the circle opens. Only while the host advertises it.
-  const item = target.item, ref = item && item.ref ? cleanRef(item.ref) : null;
-  if (!ref || ref.kind !== 'artist' || !viewOn(detailViewOf(ref))) return false;
-  open = () => openList(detailViewOf(ref), ref, item.title, item.subtitle, cardOrigin(target.entry, item), item.genre);
- } else {
-  const id = typeof target.id === 'string' ? target.id : '';
-  if (!id) return false;
-  open = () => go({name: 'appleArtist', id});
- }
- const items = [{id: 'open', label: 'Open', icon: icon('right')}];
- openAppleMenu(btn, at, items, pick => { if (pick === 'open') open(); }, opts.returnTo || btn || target.anchor || null);
  return true;
 }

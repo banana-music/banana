@@ -22,7 +22,7 @@ const sc = await import('../../ui/js/soundcloud.js');
 const { SC, MESSAGES, playLink, playNextLink, queueLink, addLink } = sc;
 const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 const { artistMenuTarget, artistMenuItems, runArtistPick, openContextMenuFor } = await import('../../ui/js/rowMenus.js');
-const { songInfo, providerLink } = await import('../../ui/js/songInfo.js');
+const { songInfo, songInfoHtml, providerLink } = await import('../../ui/js/songInfo.js');
 
 const TRACK = 'https://soundcloud.com/artist/track';
 const OTHER = 'https://soundcloud.com/curator/song';
@@ -270,7 +270,8 @@ test('SoundCloud uploader names are rendered as artist menu targets on every sur
   assert.ok(row.includes(marked), 'Up next');
   // The markup the page draws is what the shared menu reads.
   const target = artistMenuTarget(fakeEl({ artistName: 'Uploader', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }));
-  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name', 'Search for artist']);
+  assert.equal(target.name, 'Uploader');
+  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name'], 'no page is known, so there is nothing to share or open');
   // Names that are not SoundCloud's are left plain.
   assert.ok(!artistLinkHtml({ id: 'x', title: 'T', artistName: 'Someone' }).includes('data-artist-name'));
   // A name with markup in it stays text.
@@ -279,16 +280,13 @@ test('SoundCloud uploader names are rendered as artist menu targets on every sur
   reset();
 });
 
-test('a SoundCloud song menu plays, queues and opens through the host paths', () => {
+test('a SoundCloud song menu queues through the host paths, and Song info opens its page', () => {
   reset();
   const s = scSong();
   const items = songMenuItems(s.id);
-  assert.deepEqual(labelsOf(items), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
-  for (const hidden of ['lib', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
-  assert.equal(items.some(x => x && String(x.id).startsWith('pl:')), false, 'never a local playlist');
+  assert.deepEqual(labelsOf(items), ['Play next', 'Add to queue', 'Like song', 'Don\'t recommend', 'Song info', 'Share']);
+  for (const hidden of ['addTo', 'radio', 'album', 'artist']) assert.equal(items.some(x => x && x.id === hidden), false, hidden);
 
-  assert.equal(runSongPick(s.id, 'play'), true);
-  assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'now' }]]);
   snapshot(entry(60, TRACK));
   assert.equal(runSongPick(s.id, 'next'), true);
   assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK }]]);
@@ -297,18 +295,11 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
   assert.deepEqual(sent(), [['addSoundCloudLink', { permalink: TRACK, placement: 'end' }]]);
   snapshot(entry(60, TRACK), [entry(61, TRACK)], [entry(62, TRACK)]);
 
-  assert.equal(runSongPick(s.id, 'play', { playable: false }), false, 'an unavailable row plays nothing');
+  assert.equal(runSongPick(s.id, 'next', { playable: false }), false, 'an unavailable row queues nothing');
   assert.deepEqual(sent(), []);
-  assert.equal(labelsOf(songMenuItems(s.id, { playable: false })).includes('Play now'), false);
-
-  // Open on SoundCloud is a new-window request for the track page, which the desktop sends to the default browser.
-  const opened = [];
-  const make = document.createElement;
-  document.createElement = () => ({ click() { opened.push({ href: this.href, target: this.target, rel: this.rel }); } });
-  try {
-    assert.equal(runSongPick(s.id, 'open'), true);
-  } finally { document.createElement = make; }
-  assert.deepEqual(opened, [{ href: TRACK, target: '_blank', rel: 'noopener noreferrer' }]);
+  assert.equal(labelsOf(songMenuItems(s.id, { playable: false })).includes('Play next'), false);
+  // The link in Song info is a new-window request for the track page, which the desktop sends to the default browser.
+  assert.ok(songInfoHtml(s.id).includes('<a class="textlink" href="' + TRACK + '" target="_blank" rel="noopener noreferrer">'));
   Lib.songs.delete(s.id);
   reset();
 });
@@ -316,32 +307,32 @@ test('a SoundCloud song menu plays, queues and opens through the host paths', ()
 test('a SoundCloud song with no canonical link offers no play items', () => {
   reset();
   const s = scSong('sc.bad', 'https://evil.test/a/b');
-  assert.deepEqual(labelsOf(songMenuItems(s.id)), ['Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share']);
-  assert.equal(runSongPick(s.id, 'play'), false);
+  assert.deepEqual(labelsOf(songMenuItems(s.id)), ['Don\'t recommend', 'Song info', 'Share']);
+  assert.equal(runSongPick(s.id, 'next'), false);
   assert.deepEqual(sent(), []);
   Lib.songs.delete(s.id);
 });
 
-test('Apple Music and Spotify songs offer Open only when their page address is known', () => {
+test('Song info links Apple Music and Spotify songs only when their page address is known', () => {
   reset();
   loadLibrary(DEMO);
   const apple = appleTrackId({ identity: { catalog: '7001' }, title: 'Hit', artist: 'Singer', album: 'Record', durationMs: 1000 });
-  assert.equal(labelsOf(songMenuItems(apple)).includes('Open on Apple Music'), false, 'no storefront, no invented address');
+  assert.doesNotMatch(songInfoHtml(apple), /music\.apple\.com/, 'no storefront, no invented address');
   Lib.songs.get(apple).appleStorefront = 'us';
   assert.deepEqual(providerLink(Lib.songs.get(apple)), { service: 'Apple Music', url: 'https://music.apple.com/us/song/7001' });
-  assert.equal(labelsOf(songMenuItems(apple)).at(-1), 'Open on Apple Music');
-  assert.deepEqual(labelsOf(songMenuItems(apple)).filter(l => /link|Share/.test(l)), ['Share']);
+  assert.ok(songInfoHtml(apple).includes('href="https://music.apple.com/us/song/7001"'));
+  assert.equal(labelsOf(songMenuItems(apple)).at(-1), 'Share');
 
   const id = 'provider.search.spotify.x';
   const spotify = { id, transient: true, providerSearch: true, providerSource: 'spotify', service: 'spotify', serviceId: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT', title: 'Song', artistName: 'Artist', albumName: '', durationMs: 0, identity: { spotify: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } };
   Lib.songs.set(id, spotify);
   assert.deepEqual(songInfo(id).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
   assert.equal(songInfo(id).source, 'Spotify');
-  assert.equal(labelsOf(songMenuItems(id)).at(-1), 'Open on Spotify');
+  assert.ok(songInfoHtml(id).includes('href="https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"'));
   for (const identity of [{ spotify: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' }, { spotify: 'spotify:track:short' }, { spotify: 'https://open.spotify.com.evil.test/track/4cOdK2wGLETKBW3PvgPWqT' }, { spotify: 'spotify:track:4cOdK2wGLETKBW3PvgPW"x' }]) {
     Object.assign(spotify, { identity, serviceId: identity.spotify });
     assert.equal(songInfo(id).link, null, identity.spotify);
-    assert.equal(labelsOf(songMenuItems(id)).some(l => l.startsWith('Open on')), false, identity.spotify);
+    assert.doesNotMatch(songInfoHtml(id), /<a class="textlink"/, identity.spotify);
   }
   Lib.songs.delete(id);
 
@@ -351,7 +342,7 @@ test('Apple Music and Spotify songs offer Open only when their page address is k
   assert.equal(Lib.songs.get(real).serviceId, undefined);
   assert.deepEqual(songInfo(real).link, { service: 'Spotify', url: 'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT' });
   assert.equal(songInfo(real).source, 'Spotify');
-  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify|Share/.test(l)), ['Share', 'Open on Spotify']);
+  assert.deepEqual(labelsOf(songMenuItems(real)).filter(l => /Spotify|Share/.test(l)), ['Share']);
   const other = songFromMeta({ identity: { addon: { source: 'other', id: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Other', artist: 'Band', album: null, durationMs: 1000 });
   assert.equal(songInfo(other).link, null, 'only a Spotify add-on track names a Spotify page');
   const bad = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:album:4cOdK2wGLETKBW3PvgPWqT' } }, title: 'Album', artist: 'Band', album: null, durationMs: 1000 });
@@ -367,51 +358,46 @@ const fakeEl = (dataset, parents = {}) => {
   return el;
 };
 
-test('an artist name has its own menu: SoundCloud copies or searches, Apple opens the artist', async () => {
+test('an artist name in a song row opens the song menu; elsewhere a SoundCloud artist can be shared and opened', async () => {
   reset();
   const s = scSong();
   const row = fakeEl({ song: s.id });
   const name = fakeEl({ artistName: '  Night   Owl ' }, { 'data-artist-name': 'self', 'data-song': row });
-  const target = artistMenuTarget(name);
+  const target = artistMenuTarget(fakeEl({ artistName: '  Night   Owl ', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }));
   assert.deepEqual({ kind: target.kind, source: target.source, name: target.name }, { kind: 'artist', source: 'soundcloud', name: 'Night Owl' });
-  assert.deepEqual(artistMenuItems(target).map(x => x.label), ['Copy artist name', 'Search for artist']);
   assert.equal(artistMenuTarget(fakeEl({ artistName: '   ' }, { 'data-artist-name': 'self' })), null, 'an empty name has no menu');
-  const local = scSong('local.row');
-  delete local.sc;
-  assert.equal(artistMenuTarget(fakeEl({ artistName: 'X' }, { 'data-artist-name': 'self', 'data-song': fakeEl({ song: 'local.row' }) })), null, 'only SoundCloud names are handled here');
+  assert.equal(artistMenuTarget(fakeEl({ artistName: 'X' }, { 'data-artist-name': 'self' })), null, 'only SoundCloud and Spotify names are handled here');
   assert.equal(artistMenuTarget(fakeEl({ artistName: 'X', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' })).source, 'soundcloud', 'the page can name the source itself');
 
-  // The right-click goes to the artist menu, not the song's.
+  // The right-click on the name is about the song: a click on it opens the artist.
   const menu = env.el('#menu');
   assert.equal(openContextMenuFor(name, { x: 5, y: 5 }), true);
-  assert.match(menu.innerHTML, /data-mi="copyName"/);
-  assert.match(menu.innerHTML, /data-mi="search"/);
-  assert.doesNotMatch(menu.innerHTML, /data-mi="play"/);
-  // The title and the row background still open the song menu.
+  assert.match(menu.innerHTML, /data-mi="next"/);
+  assert.doesNotMatch(menu.innerHTML, /data-mi="copyName"|data-mi="search"/);
+  // The title and the row background open the same menu.
+  const fromName = menu.innerHTML;
   const title = fakeEl({}, { 'data-song': row });
   assert.equal(openContextMenuFor(title, { x: 5, y: 5 }), true);
-  assert.match(menu.innerHTML, /data-mi="play"/);
-  assert.match(menu.innerHTML, /data-mi="open"/);
+  assert.equal(menu.innerHTML, fromName);
 
   let copied = null;
   const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async text => { copied = text; } } }, configurable: true, writable: true });
   try {
+    assert.equal(runArtistPick({ kind: 'artist', source: 'spotify', name: 'Band', id: '4cOdK2wGLETKBW3PvgPWqT' }, 'copyLink'), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(copied, 'https://open.spotify.com/artist/4cOdK2wGLETKBW3PvgPWqT');
+    assert.equal(runArtistPick(target, 'copyLink'), false, 'no page is known');
     assert.equal(runArtistPick(target, 'copyName'), true);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(copied, 'Night Owl');
+    assert.equal(openContextMenuFor(fakeEl({ artistName: 'Night Owl', artistSource: 'soundcloud' }, { 'data-artist-name': 'self' }), { x: 5, y: 5 }), true);
+    assert.match(menu.innerHTML, /data-mi="copyName"/);
   } finally { if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator; }
 
   setRoute({ name: 'home' });
-  env.el('#q').value = '';
-  assert.equal(runArtistPick(target, 'search'), true);
-  assert.equal(env.el('#q').value, 'Night Owl');
-
-  const apple = artistMenuTarget(fakeEl({ id: 'art1', title: 'The Band' }, { 'data-route="appleArtist"': 'self' }));
-  assert.deepEqual({ kind: apple.kind, source: apple.source, id: apple.id }, { kind: 'artist', source: 'apple', id: 'art1' });
-  assert.equal(openContextMenuFor(fakeEl({ id: 'art1', title: 'The Band' }, { 'data-route="appleArtist"': 'self' }), { x: 5, y: 5 }), true);
-  assert.match(menu.innerHTML, /data-mi="open"/);
-  Lib.songs.delete(s.id); Lib.songs.delete('local.row');
+  assert.equal(openContextMenuFor(fakeEl({ id: 'art1', title: 'The Band' }, { 'data-route="appleArtist"': 'self' }), { x: 5, y: 5 }), false, 'an Apple artist only opens, and a click does that');
+  Lib.songs.delete(s.id);
   reset();
 });
 

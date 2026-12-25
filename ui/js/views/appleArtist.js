@@ -178,7 +178,7 @@ export function viewAppleArtist(id) {
  // Fans also like: only what the host named, one row. Each circle opens that artist's page.
  const fans = e.similar.slice(0, circleCols);
  if (fans.length) {
-  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art, token: o.artToken}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span>' + overflowBtn(o.name, 'cardmore') + '</div>').join('');
+  const circles = fans.map(o => '<div class="circ"><button class="open" data-act="go" data-route="appleArtist" data-id="' + esc(o.id) + '" aria-label="Open ' + esc(o.name) + '">' + artHtml({cover: personCover(o.id), art: o.art, token: o.artToken}) + '</button><span class="t ellipsis" title="' + esc(o.name) + '">' + esc(o.name) + '</span></div>').join('');
   html += '<section class="sec" aria-label="' + esc(ARTIST_LINES.fans) + '"><div class="sechead"><h2>' + esc(ARTIST_LINES.fans) + '</h2></div><div class="shelf" data-cols="' + circleCols + '">' + circles + '</div></section>';
  }
  return html;

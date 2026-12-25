@@ -235,7 +235,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   onLinkQueued([queued(12)]);
   assert.equal(SC.state, 'added');
   assert.equal(jumped.length, 0);
-  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 4).map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song']);
+  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 3).map(x => x.label), ['Play next', 'Add to queue', 'Like song']);
   S.up = before;
   delete globalThis.window.banana.jump;
 
@@ -1163,7 +1163,7 @@ test('Add-on songs play and queue from the standard results, and take the length
    assert.deepEqual(metaOf(id).identity, track.identity);
    assert.equal(likeableSong(id), false);
    assert.equal(playlistableSong(id), false);
-   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['next', 'queue', 'info', 'share']);
 
    assert.equal(Lib.songs.get(id).durationMs, 0);
    onBridge({op: 'snapshot', payload: {state: 'open', playing: true, current: {entry: {id: 'e1', track: {...track, durationMs: 181000}}}}});
