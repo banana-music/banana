@@ -112,7 +112,7 @@ export function setAsking(act, data) { asking = act === null ? null : askId(act,
 export function askHtml(act, name, word, iconName, data = {}, o = {}) {
  if (asking === askId(act, data)) {
   const attrs = Object.entries(data).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
-  return '<span class="kask" role="group" aria-label="' + esc(name) + '"><button type="button" class="go" data-act="' + esc(act) + '"' + attrs + ' data-asked="1">' + esc(word) + '</button><button type="button" class="no" data-kit="keep" aria-label="Keep it" data-tip>' + ic('x', 16) + '</button></span>';
+  return '<span class="kask" role="group" aria-label="' + esc(name) + '"><button type="button" class="go" data-act="' + esc(act) + '"' + attrs + ' data-asked="1"' + (o.disabled ? ' disabled' : '') + '>' + esc(word) + '</button><button type="button" class="no" data-kit="keep" aria-label="Keep it" data-tip>' + ic('x', 16) + '</button></span>';
  }
  return btnHtml(null, name, iconName, {...o, attrs: ' data-ask="' + esc(askId(act, data)) + '"'});
 }
