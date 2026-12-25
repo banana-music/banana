@@ -865,7 +865,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         document.addEventListener("click", onFriendsClick, true);
         document.addEventListener("visibilitychange", sendOpen);
-        window.addEventListener("focus", lookAgain);
+        window.addEventListener?.("focus", lookAgain);
         if (typeof MutationObserver === "function") {
             const watch = new MutationObserver(() => { seatButton(); placeView(); });
             for (const sel of ["#bar", "#np", "#fs"]) {
