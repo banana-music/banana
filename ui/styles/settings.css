@@ -100,10 +100,10 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .prompt h2{font-size:22px;margin-bottom:8px}
 .prompt p{margin:0 0 20px;color:var(--text2)}
 .prompt h2+.plfield{margin-top:16px}
+.prompt h2+.acts{margin-top:20px}
 .prompt .acts{flex-wrap:wrap}
 /* Local playlist details editor: description, cover palette and folder picker */
 .pledit{width:min(560px,calc(var(--ui-view-w,100vw) - 32px));max-height:calc(var(--ui-view-h,100vh) - 32px);overflow-y:auto}
-.pledit .pledit-sub{margin:-4px 0 18px;font-size:13px;color:var(--faint);overflow-wrap:anywhere}
 .plfield{display:flex;flex-direction:column;min-width:0;margin:0 0 16px;padding:0;border:0}
 .plfield>span,.plfield>legend{display:block;margin-bottom:7px;padding:0;font-size:13px;font-weight:600;color:var(--text2)}
 .plfield small{margin-left:4px;font-weight:500;color:var(--faint)}
@@ -124,7 +124,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .plcolor input[type=color]{width:100%;height:30px;padding:0;border:1px solid var(--field-line);border-radius:8px;background:none;cursor:pointer}
 .plfolderpick{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .pledit .acts{justify-content:flex-end;margin-top:20px}
-@media (max-height:640px){.pledit{padding:18px 24px}.pledit .pledit-sub{margin-bottom:12px}.pledit .acts{margin-top:12px}}
+@media (max-height:640px){.pledit{padding:18px 24px}.pledit .acts{margin-top:12px}}
 .prompt.songinfo{width:min(520px,calc(var(--ui-view-w,100vw) - 32px))}
 .infoStatus{margin:0 0 14px;padding:10px 12px;border-radius:10px;background:var(--s3);border:1px solid var(--b2);font-size:13px;line-height:18px;color:var(--text)}
 .infoStatus[hidden]{display:none}

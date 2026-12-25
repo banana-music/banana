@@ -677,7 +677,7 @@ test('local radio and local autoplay leave blocked songs and artists out, and th
  const after = eachSong(env.take()).map(([, p]) => p.track.identity.catalog);
  assert.equal(after[0], 'd101');
  assert.equal(after.includes(other), false);
- assert.ok(songMenuItems(other).some(x => x.label === 'Recommend this song again'));
+ assert.ok(songMenuItems(other).find(x => x.id === 'block').sub.items.some(x => x.label === 'Recommend this song again'));
 
  runSongPick('d101', 'blockArtist');
  env.take();
@@ -747,7 +747,7 @@ test('blocking a waiting Autoplay pick from Up next takes it out and leaves the 
  // What a right-click on the row hands to the menu, which names the song differently from the queue's own entry.
  const el = { dataset: { key: '2', song: row.song }, closest: sel => sel === '.uprow' ? el : null, querySelector: () => el };
  const target = queueMenuTarget(el);
- assert.ok(queueMenuItems(target).some(x => x.id === 'blockArtist'));
+ assert.ok(queueMenuItems(target).find(x => x.id === 'block').sub.items.some(x => x.id === 'blockArtist'));
  assert.equal(runQueuePick(target, 'blockArtist'), true);
  const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
  assert.deepEqual(sent, [['remove', { entry: 2 }]]);

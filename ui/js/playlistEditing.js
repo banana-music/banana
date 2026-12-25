@@ -1,6 +1,6 @@
 import {hasOp} from './host.js';
 import {savePlaylistGenre} from './ui/playlistGenre.js';
-import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
+import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, PLAYLIST_TITLE_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, cleanPlaylistTitle, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {sortStateOf} from './logic/listTools.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
@@ -111,10 +111,11 @@ export function duplicatePlaylist(id) {
   return copy;
 }
 
-/* ---------- Description, custom cover and folder assignment ---------- */
+/* ---------- Name, description, custom cover and folder assignment ---------- */
 export function setPlaylistDetails(id, patch = {}) {
   const p = localRecord(id);
   if (!p || !patch || typeof patch !== 'object') return null;
+  p.title = cleanPlaylistTitle(patch.title) || p.title;
   if (Object.prototype.hasOwnProperty.call(patch, 'description')) {
     const d = cleanPlaylistDescription(patch.description);
     if (d) p.description = d; else delete p.description;
@@ -216,7 +217,7 @@ export function selectPlaylistCoverKind(kind) {
 export function autoPlaylistCoverInEditor() {
   if (!editingId) return false;
   const p = localRecord(editingId);
-  const cover = autoPlaylistCover(p ? p.title : 'playlist');
+  const cover = autoPlaylistCover(cleanPlaylistTitle($('#plEditName')?.value) || (p ? p.title : 'playlist'));
   const hidden = $('#plEditCoverKind');
   if (hidden) hidden.value = cover[0];
   for (let i = 1; i <= 4; i++) { const el = $('#plEditC' + i); if (el) el.value = cover[i]; }
@@ -237,7 +238,7 @@ function editorHtml(p) {
   const options = '<option value="">No folder</option>' + all.map(f => '<option value="' + esc(f.id) + '"' + (f.id === selectedFolder ? ' selected' : '') + '>' + esc(f.title) + '</option>').join('');
   return '<div class="prompt pledit" role="document">' +
     '<h2 id="plEditTitle">Edit playlist</h2>' +
-    '<p class="pledit-sub">' + esc(p.title) + '</p>' +
+    '<label class="plfield" for="plEditName"><span>Name</span><input id="plEditName" type="text" maxlength="' + PLAYLIST_TITLE_MAX + '" value="' + esc(p.title) + '" autocomplete="off" spellcheck="false"></label>' +
     '<label class="plfield" for="plEditDesc"><span>Description <small>optional</small></span><textarea id="plEditDesc" rows="3" maxlength="' + PLAYLIST_DESC_MAX + '">' + esc(p.description || '') + '</textarea></label>' +
     '<fieldset class="plfield plcoverfield"><legend>Cover <small>optional</small></legend>' +
     '<div class="plcoverrow"><div class="pleditpreview" id="plEditPreview">' + artHtml({cover: [picked.kind, ...picked.colors]}) + '</div><div class="plcoverctl">' +
@@ -261,28 +262,53 @@ export function openPlaylistEditor(id) {
   editingId = id;
   editingCover = {kind: picked.kind, colors: picked.colors.slice()};
   if (!d.open && typeof d.showModal === 'function') d.showModal();
-  const desc = $('#plEditDesc');
-  if (desc && typeof desc.focus === 'function') desc.focus();
+  const name = $('#plEditName');
+  if (name && typeof name.focus === 'function') name.focus();
+  if (name && typeof name.select === 'function') name.select();
   return true;
+}
+/* Asks before a playlist goes, in the same dialog as its details. The safe answer has the focus. */
+export function askDeletePlaylist(id) {
+  const p = localRecord(id), d = $('#plEdit');
+  if (!p || !d) return false;
+  d.innerHTML = '<div class="prompt" role="document"><h2 id="plEditTitle">Delete ' + esc(p.title) + '?</h2>' +
+    '<div class="acts"><button type="button" class="btn primary" data-act="plEditCancel">Cancel</button><button type="button" class="btn ghost" data-act="plDeleteOk" data-id="' + esc(id) + '">Delete playlist</button></div></div>';
+  editingId = id;
+  if (!d.open && typeof d.showModal === 'function') d.showModal();
+  const cancel = $('#plEdit [data-act="plEditCancel"]');
+  if (cancel && typeof cancel.focus === 'function') cancel.focus();
+  return true;
+}
+export function confirmDeletePlaylist(id) {
+  closePlaylistEditor();
+  return deletePlaylistRecord(id);
+}
+/* Back to where the dialog was opened: More on the playlist's own page, else its row in the sidebar. */
+function focusEdited(id) {
+  const back = route.name === 'playlist' && route.id === id ? $('#view [data-act="more"][data-kind="playlist"]') : id ? $('#pllist .plrow[data-id="' + CSS.escape(id) + '"]') : null;
+  if (back && typeof back.focus === 'function') back.focus();
 }
 export function closePlaylistEditor() {
   const d = $('#plEdit');
-  if (d && d.open && typeof d.close === 'function') d.close();
+  const id = editingId;
   editingId = '';
   editingCover = null;
-  const back = $('#view [data-act="more"][data-kind="playlist"]');
-  if (back && typeof back.focus === 'function') back.focus();
+  if (d && d.open && typeof d.close === 'function') d.close();
+  focusEdited(id);
 }
 export function savePlaylistEditor(id = editingId) {
   if (!id) return false;
   const p = localRecord(id);
   if (!p) return false;
+  const name = $('#plEditName'), title = name ? cleanPlaylistTitle(name.value) : p.title;
+  if (!title) { name.setAttribute('aria-invalid', 'true'); name.focus(); return false; }
   const desc = $('#plEditDesc'), folder = $('#plEditFolder'), fresh = $('#plEditNewFolder'), hidden = $('#plEditCoverKind');
   const kind = hidden && COVER_KINDS.some(k => k.id === hidden.value) ? hidden.value : 'blank';
   const palette = ['#2A2620', '#3A352C', '#4A4438', '#24221C'];
   const colors = [1, 2, 3, 4].map(i => colorToHex($('#plEditC' + i)?.value, palette[i - 1]));
   const coverChanged = !editingCover || kind !== editingCover.kind || colors.some((c, i) => c !== editingCover.colors[i]);
   const patch = {
+    title,
     description: desc ? desc.value : '',
     folderId: folder ? folder.value : '',
     newFolder: fresh ? fresh.value : ''
@@ -299,9 +325,13 @@ export function cancelPlaylistEditor() { closePlaylistEditor(); return false; }
 const editDialog = $('#plEdit');
 if (editDialog && typeof editDialog.addEventListener === 'function') {
   editDialog.addEventListener('close', () => {
+    const id = editingId;
+    if (!id) return;
     editingId = '';
     editingCover = null;
-    const back = $('#view [data-act="more"][data-kind="playlist"]');
-    if (back && typeof back.focus === 'function') back.focus();
+    focusEdited(id);
+  });
+  editDialog.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing && e.target && e.target.id === 'plEditName') { e.preventDefault(); savePlaylistEditor(); }
   });
 }

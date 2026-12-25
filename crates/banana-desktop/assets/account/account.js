@@ -776,7 +776,6 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
         const icon = m.icons.icon;
         const items = [
-            { id: "profile", label: "Open profile", icon: icon("external") },
             { id: "remove", label: "Remove friend", icon: icon("minus") },
             { id: "block", label: "Block", icon: icon("noPick") },
         ];
@@ -790,7 +789,6 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                     // The Mash pop-up shows the code and that the friend is invited.
                     if (typeof CustomEvent === "function") document.dispatchEvent(new CustomEvent("banana-mash-show"));
                 }
-                else if (id === "profile") send({ do: "open", handle: f.handle });
                 else if (id === "remove") {
                     setTimeout(() => m.menu.openMenu(null, [{ id: "remove", label: "Remove" }, { id: "keep", label: "Keep" }], {
                         at, title: "Remove " + f.name + " as a friend?",

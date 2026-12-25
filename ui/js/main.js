@@ -30,7 +30,7 @@ import {sortStateOf} from './logic/listTools.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
-import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, duplicatePlaylist, movePlaylistTrack, openPlaylistEditor, removePlaylistTrack, savePlaylistEditor, selectPlaylistCoverKind, togglePlaylistFolder, updatePlaylistCoverPreview} from './playlistEditing.js';
+import {autoPlaylistCoverInEditor, cancelPlaylistEditor, confirmDeletePlaylist, movePlaylistTrack, openPlaylistEditor, removePlaylistTrack, savePlaylistEditor, selectPlaylistCoverKind, togglePlaylistFolder, updatePlaylistCoverPreview} from './playlistEditing.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
@@ -45,7 +45,7 @@ import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayer
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
-import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
+import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openLocalPlaylistContextMenu, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
@@ -58,7 +58,7 @@ import {openList} from './browse/collections.js';
 import {Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
-import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
+import {backInMenu, closeMenu, menuReturn, menuStep, openMenu, openSubMenu} from './ui/menu.js';
 import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
@@ -107,6 +107,7 @@ document.addEventListener('click', e => {
  const mi = e.target.closest('#menu [data-mi]');
  // A greyed-out item stays in the menu and does nothing.
  if (mi && ($('#menu')._items || []).some(it => it && it.id === mi.dataset.mi && it.disabled)) return;
+ if (mi && menuStep(mi.dataset.mi)) return;
  if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
@@ -184,19 +185,7 @@ document.addEventListener('click', e => {
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
    const kind = b.dataset.kind;
    if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next', icon: icon('next')}, {id: 'artist', label: 'Go to artist', icon: icon('artist')}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
-   else {
-    const p = Lib.playlists.get(id);
-    const items = [{id: 'next', label: 'Play next', icon: icon('next')}];
-    if (p && p.local) items.push({id: 'edit', label: 'Edit details', icon: icon('edit')}, {id: 'rename', label: 'Rename', icon: icon('edit')}, {id: 'duplicate', label: 'Duplicate', icon: icon('plus')}, {id: 'delete', label: 'Delete playlist', icon: icon('trash')});
-    openMenu(b, items, {align: 'right', onPick: mi => {
-     if (!p) return;
-     if (mi === 'next') A.queueNext(p.songIds, p);
-     else if (mi === 'edit') openPlaylistEditor(id);
-     else if (mi === 'duplicate') duplicatePlaylist(id);
-     else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
-     else if (mi === 'delete') deletePlaylistRecord(id);
-    }});
-   }
+   else openLocalPlaylistContextMenu(id, null, {btn: b, page: true});
    break;
   }
   case 'removeFromPlaylist': {
@@ -209,6 +198,7 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'plDeleteOk': confirmDeletePlaylist(id); break;
   case 'applePlCreate': createApplePlaylist(); break;
   case 'applePlOk': confirmApplePrompt(); break;
   case 'applePlCancel': closeNewApplePlaylist(); break;
@@ -438,7 +428,7 @@ document.addEventListener('keydown', e => {
  if (listFilterKey(e, t)) return;
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
-  if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
+  if (!$('#menu').hidden) { e.preventDefault(); if (!backInMenu()) closeMenu(true); return; }
   // A modal dialog (Song info, Settings, a prompt) owns Esc: it closes itself, the view behind it stays.
   if (!document.querySelector('dialog[open]') && (batchKeys(e) || fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
@@ -459,6 +449,11 @@ document.addEventListener('keydown', e => {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);
   if (e.key === 'Tab') { closeMenu(true); return; }
   e.preventDefault(); const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items[n].focus(); return;
+ }
+ if (!$('#menu').hidden && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+  const on = document.activeElement;
+  if (e.key === 'ArrowLeft' ? backInMenu() : on && on.dataset && openSubMenu(on.dataset.mi)) e.preventDefault();
+  return;
  }
  if (!$('#menu').hidden && (e.key === 'Enter' || e.key === ' ')) {
   const cur = document.activeElement;

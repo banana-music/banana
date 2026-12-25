@@ -10,6 +10,18 @@
 .menu [role^="menuitem"][aria-disabled="true"]:hover,.menu [role^="menuitem"][aria-disabled="true"].hv{background:none}
 .menu [role^="menuitem"] .tick{margin-left:auto;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
 .menu [aria-checked="true"] .tick{visibility:visible}
+.menu:not([data-kind]){max-width:min(340px,calc(100vw - 16px))}
+.menu .mi-more{display:grid;place-items:center;flex:none;margin-left:auto;color:var(--text2)}
+.menu .mi-more svg{width:14px;height:14px}
+/* The way back from a second list stays on top while a long one scrolls. */
+.menu.second{max-height:min(440px,calc(100vh - 16px))}
+.menu::-webkit-scrollbar{width:4px}
+.menu::-webkit-scrollbar-track{background:transparent}
+.menu::-webkit-scrollbar-button{display:none}
+.menu::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.menu .mback{position:sticky;top:0;z-index:1;margin-bottom:4px;background-color:inherit;font-weight:600}
+.menu .mback::before{content:"";position:absolute;inset:-8px 0 100%;background-color:inherit}
+.menu .mback:hover,.menu .mback:focus-visible{background:linear-gradient(var(--hover2),var(--hover2));background-color:inherit}
 .menu .sep{height:1px;background:var(--b2);margin:6px 4px}
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(-4px)}to{opacity:1;transform:none}}
 

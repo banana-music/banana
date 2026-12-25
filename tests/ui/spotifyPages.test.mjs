@@ -223,10 +223,11 @@ test('a song links its artists only while the add-on has pages', () => {
  openArtist();
  const id = ctxs.get('spotifyArtist:' + BAND).ids[0], s = Lib.songs.get(id);
  assert.match(artistLinkHtml(s), new RegExp('data-route="spotifyArtist" data-id="' + BAND + '"[^>]*>Band</button>, <button[^>]*data-id="' + GUEST + '"'));
- assert.ok(songMenuItems(id).some(item => item.id === 'artist'));
+ assert.ok(!songMenuItems(id).some(item => item.id === 'artist'), 'this is the artist page');
  // The queue names the song by its identity alone, and it stays the same song.
  assert.equal(songFromMeta({identity: s.identity, title: 'One', artist: 'Band, Guest'}), id);
  setRoute({name: 'home'});
+ assert.ok(songMenuItems(id).some(item => item.id === 'artist'));
  runSongPick(id, 'artist');
  assert.deepEqual(router.route, {name: 'spotifyArtist', id: BAND});
  turn(addon({state: 'off'}));
@@ -256,8 +257,6 @@ test('the menus of a Spotify artist and album', () => {
  const link = {dataset: {act: 'go', route: 'spotifyArtist', id: BAND, artistName: 'Band'}, closest: s => s === '[data-artist-name]' ? link : null};
  const target = artistMenuTarget(link);
  assert.deepEqual([target.source, target.id, target.name], ['spotify', BAND, 'Band']);
- assert.deepEqual(artistMenuItems(target).map(item => item.label || item), ['Go to artist', 'Copy artist name', 'Search for artist', 'Share', '-', 'Open on Spotify']);
- setRoute({name: 'spotifyArtist', id: BAND});
- assert.ok(!artistMenuItems(target).some(item => item.id === 'open'));
+ assert.deepEqual(artistMenuItems(target).map(item => item.label || item), ['Share', 'Open on Spotify']);
  assert.equal(openSpotifyAlbumMenu(null, ALBUM), false, 'no menu before the album is there');
 });

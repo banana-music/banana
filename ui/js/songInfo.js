@@ -55,18 +55,6 @@ function spotifyTrackId(s) {
  const m = own ? SPOTIFY_TRACK.exec(own.trim()) : null;
  return m ? m[1] : null;
 }
-/* Opens the song's page at its provider (SoundCloud, Apple Music, Spotify) in the browser. The desktop app turns a
-   new-window request for these exact page forms into the default browser and refuses every other address. */
-export function openProviderLink(id) {
- const m = songInfo(id);
- if (!m || !m.link || typeof document === 'undefined') return false;
- const a = document.createElement('a');
- if (!a || typeof a.click !== 'function') return false;
- a.href = m.link.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
- a.click();
- return true;
-}
-
 function creditedArtists(s) {
  if (s.apple && Array.isArray(s.appleArtists)) {
   const names = s.appleArtists.map(c => c && str(c.name)).filter(Boolean);
