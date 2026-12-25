@@ -29,13 +29,13 @@ const calls = op => asked.filter(call => call[0] === op).map(call => call[1]);
 for (const op of ['providerArtist', 'artistLook', 'artistLookMotion', 'setSetting']) window.banana[op] = payload => { asked.push([op, payload]); return ++id; };
 
 /* Opens the page and gives it the service's own answer: two songs, and a banner when `banner`. */
-function open({look, banner = false, verified} = {}) {
+function open({look, banner = false, verified, name = 'Someone', songs = 2} = {}) {
  settings(look);
  onAddons({addons: [addon('soundcloud')]});
  setRoute({name: 'scArtist', id: LINK});
  viewScArtist(LINK);
  onBridge({op: 'providerArtist', payload: {source: 'soundcloud', query_id: id, failed: false,
-  artist: {id: 'soundcloud:users:1', name: 'Someone', permalink: LINK, ...(banner ? {banner: true} : {}), ...(verified ? {verified} : {})}, tracks: [track(1), track(2)], collections: []}});
+  artist: {id: 'soundcloud:users:1', name, permalink: LINK, ...(banner ? {banner: true} : {}), ...(verified ? {verified} : {})}, tracks: [track(1), track(2)].slice(0, songs), collections: []}});
  return providerArtistState('soundcloud', LINK);
 }
 const answered = () => providerArtistState('soundcloud', LINK).answered;
@@ -73,6 +73,42 @@ test('yes sends the name and the songs of the artist on screen, once a visit, an
  viewScArtist(LINK);
  assert.deepEqual(calls('artistLook'), [{source: 'soundcloud', artist: LINK, name: 'Someone', songs: [{title: 'Song 1', durationMs: 180001}, {title: 'Song 2', durationMs: 180002}], verified: true}]);
  assert.doesNotMatch(html, /lookask/);
+});
+
+test('verified goes to the host only as the service\'s own mark, and a page with one song asks nothing', () => {
+ for (const verified of [undefined, false, 'true', 1]) {
+  open({look: true, verified, name: 'Someone Official \u2713 (verified)'});
+  viewScArtist(LINK);
+  assert.equal('verified' in calls('artistLook').at(-1), false, String(verified));
+  resetAddons(); LK.visit = null; LK.looks.clear();
+ }
+ asked = [];
+ open({look: true, verified: true, songs: 1});
+ viewScArtist(LINK);
+ assert.deepEqual(calls('artistLook'), []);
+ assert.equal(mode(), 'plain', 'so there is nothing to wait for');
+});
+
+test('nothing holds for one visit: the next one asks again, also when the first question was still open', () => {
+ open({look: true});
+ viewScArtist(LINK);
+ answer({});
+ viewScArtist(LINK);
+ assert.equal(calls('artistLook').length, 1, 'not twice on one visit');
+ const visit = () => { setRoute({name: 'home'}); setRoute({name: 'scArtist', id: LINK}); viewScArtist(LINK); };
+ visit();
+ assert.equal(calls('artistLook').length, 2);
+ // Left before the answer and opened again: the host gave the old question up, and that answer is not the new one's.
+ const old = lookId();
+ visit();
+ assert.equal(calls('artistLook').length, 3);
+ onBridge({op: 'artistLook', payload: {request: old}});
+ assert.equal(mode(), 'hold');
+ answer({banner: art(1)});
+ assert.equal(mode(), 'banner apple');
+ visit();
+ assert.equal(calls('artistLook').length, 3, 'a full answer is kept');
+ assert.equal(mode(), 'banner apple');
 });
 
 test('the place of the header stays empty for a moment, then the page shows what it has', () => {
@@ -212,9 +248,10 @@ test('a Spotify page has the same header, with its Follow button', () => {
  viewSpotifyArtist(BAND);
  onBridge({op: 'providerArtist', payload: {source: 'spotify', query_id: id, failed: false,
   artist: {id: 'spotify:artist:' + BAND, name: 'Band', permalink: 'https://open.spotify.com/artist/' + BAND},
-  tracks: [{identity: {addon: {source: 'spotify', id: 'spotify:track:2TpxZ7JUBn3uw46aR7qd6V'}}, title: 'One', artist: 'Band', album: 'First', durationMs: 200000}], credits: [[]], collections: []}});
+  tracks: [{identity: {addon: {source: 'spotify', id: 'spotify:track:2TpxZ7JUBn3uw46aR7qd6V'}}, title: 'One', artist: 'Band', album: 'First', durationMs: 200000},
+   {identity: {addon: {source: 'spotify', id: 'spotify:track:3TpxZ7JUBn3uw46aR7qd6V'}}, title: 'Two', artist: 'Band', album: 'First', durationMs: 210000}], credits: [[], []], collections: []}});
  viewSpotifyArtist(BAND);
- assert.deepEqual(calls('artistLook'), [{source: 'spotify', artist: 'spotify:artist:' + BAND, name: 'Band', songs: [{title: 'One', durationMs: 200000}]}]);
+ assert.deepEqual(calls('artistLook'), [{source: 'spotify', artist: 'spotify:artist:' + BAND, name: 'Band', songs: [{title: 'One', durationMs: 200000}, {title: 'Two', durationMs: 210000}]}]);
  answer({banner: art(1), logo: art(2, 'png')});
  const html = viewSpotifyArtist(BAND);
  assert.match(html, /class="arthead wide"[^>]*data-artist-source="spotify"/);

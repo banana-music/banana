@@ -11,17 +11,17 @@ import {renderView} from './views/index.js';
    for the name on whichever of them shows.
    Apple is asked only while the listener's choice is on (`appleArtistLook` in the settings: null until they have answered,
    and not there at all in a Banana that has no Apple part). The page sends the artist's name and songs, and the host answers
-   {request} alone when Apple has nothing, isn't sure whose it is or can't be reached:
+   {request} alone when Apple has nothing, isn't sure whose it is or can't be reached, and also when a newer page was opened
+   or the look took too long. So "nothing" holds for this visit only, and the next one asks again:
      artistLook {source, artist, name, songs: [{title, durationMs?}], verified?}   →  artistLook {request, banner?, logo?, motion}
      artistLookMotion {request?, wide, still}   →  artistLookMotion {request, still?, video?}   (appleArtistMotion.js)
    Nothing on the page may jump: for HOLD_MS after it opens the header's place stays empty, and after that the page shows what
    it has. What comes later fades over it once (views/artistHeader.js), and Apple's picture never gives way to the service's. */
 
 export const HOLD_MS = 1000;
-/* The host always answers. One that did not is asked again on a later visit. */
-const LOST_MS = 10000;
 const KEPT = 24;
-const MAX_SONGS = 20, MAX_TEXT = 200;
+/* The host matches an artist by two songs at least, so a page with fewer has nothing to ask. */
+const MIN_SONGS = 2, MAX_SONGS = 20, MAX_TEXT = 200;
 
 /* `visit` is the time the page on screen was opened: a route is a new object each time one is opened. */
 export const LK = {looks: new Map(), visit: null};
@@ -58,29 +58,29 @@ function endHold(at, now) {
 const empty = look => !look.motion && !look.banner && !look.logo;
 const broken = look => (look.banner && artBroken(look.banner)) || (look.logo && artBroken(look.logo));
 
-function ask(source, ref, entry, now) {
+function ask(source, ref, entry) {
  const name = text(entry.artist.name);
  const songs = entry.tracks.flatMap(t => {
   const title = text(t?.title), ms = t?.durationMs;
   return title ? [{title, ...(Number.isSafeInteger(ms) && ms > 0 ? {durationMs: ms} : {})}] : [];
  }).slice(0, MAX_SONGS);
  const key = keyOf(source, ref), old = LK.looks.get(key);
- // Without songs nobody can tell whose name it is.
- const request = name && songs.length ? send('artistLook', {source, artist: ref, name, songs, ...(entry.artist.verified === true ? {verified: true} : {})}) : null;
- const look = {key, request, at: now, state: Number.isSafeInteger(request) ? 'waiting' : 'done', motion: false, banner: undefined, logo: undefined, shown: old?.shown === true};
+ // `verified` is the mark the add-on read from the service itself, never something worked out here: anybody can take a name.
+ const request = name && songs.length >= MIN_SONGS ? send('artistLook', {source, artist: ref, name, songs, ...(entry.artist.verified === true ? {verified: true} : {})}) : null;
+ const look = {key, request, state: Number.isSafeInteger(request) ? 'waiting' : 'done', motion: false, banner: undefined, logo: undefined, shown: old?.shown === true};
  LK.looks.delete(key); LK.looks.set(key, look);
  while (LK.looks.size > KEPT) LK.looks.delete(LK.looks.keys().next().value);
  return look;
 }
 
-/* What the host knows of this artist, asked for once on each visit unless a full answer is held. */
-function lookOf(source, ref, entry, at, now) {
+/* What the host knows of this artist, asked for once on each visit unless a full answer is held. A question from an earlier
+   visit is asked again too: the host may have given it up for the page that came in between. */
+function lookOf(source, ref, entry, at) {
  if (!lookOn()) return null;
  const look = LK.looks.get(keyOf(source, ref));
  if (look && at.asked) return look;
  at.asked = true;
- const again = !look || (look.state === 'waiting' ? now - look.at > LOST_MS : empty(look) || broken(look));
- return again ? ask(source, ref, entry, now) : look;
+ return !look || look.state === 'waiting' || empty(look) || broken(look) ? ask(source, ref, entry) : look;
 }
 
 /* The place of the service's own banner among an artist answer's pictures: after its releases. */
@@ -93,7 +93,7 @@ export const bannerIndex = entry => entry.artist?.banner === true ? 1 + (entry.t
      logo    Apple's logo
      roomy   a plain header that may have waited or may still give way to a picture, which has a wide one's height */
 export function headerLook(source, ref, entry, now = performance.now()) {
- const at = visit(now), look = lookOf(source, ref, entry, at, now), held = now < at.until;
+ const at = visit(now), look = lookOf(source, ref, entry, at), held = now < at.until;
  const ownAt = bannerIndex(entry), own = ownAt < 0 ? undefined : artPath(entry.art?.[ownAt]);
  const logo = look?.logo && !artBroken(look.logo) ? look.logo : undefined, roomy = !!look || ownAt >= 0 || lookQuestion();
  const apple = head => { look.shown = true; return {from: 'apple', logo, roomy, ...head}; };
