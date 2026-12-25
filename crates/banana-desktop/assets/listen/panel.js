@@ -189,6 +189,7 @@
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
+                else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
@@ -222,7 +223,7 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
+        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected, m && m.state.curSong()?.id]);
 
     function place(m) {
         if (!isOpen() || !button) return;
