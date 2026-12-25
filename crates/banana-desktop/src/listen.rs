@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use banana_core::ids::{EntryId, TrackIdentity};
+use banana_audio::PathResolver as _;
+use banana_core::ids::{EntryId, LocalId, TrackIdentity};
 use banana_core::queue::Origin;
 use banana_core::session::{Command, QueueSnapshot};
 use banana_core::track::TrackMeta;
@@ -167,6 +168,8 @@ struct Status {
     missing: bool,
     /// The host plays something this step does not share (another service).
     unshared: bool,
+    /// The host's song is from this PC and has no title of its own, so it isn't shared.
+    untitled: bool,
     /// Why the guest can't play the song, when it is known: `noService`, `signedOut`, `notHere`, `tooMany`, `slowDown`
     /// or `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,6 +224,8 @@ struct Leading {
     /// The guest heard about the current song.
     announced: bool,
     shared: bool,
+    /// The song is from this PC and the library named it after its file.
+    untitled: bool,
     song: Option<Song>,
     /// What the last state message said: playing, position, when.
     sent: Option<(bool, i64, Instant)>,
@@ -462,9 +467,14 @@ pub struct Listen {
     /// Lookups for the add-on supervisor: number, add-on source, the song's reference there.
     asks: Vec<(u32, &'static str, String)>,
     next_lookup: u32,
+    /// Whether a song from this PC has a title of its own; see [`Listen::read_titles_from`].
+    own_title: OwnTitle,
     /// Whether the core holds the queue still, as it does while this Banana follows a host.
     held: bool,
 }
+
+/// Whether the song with this id and title may go to the other Banana under that title.
+type OwnTitle = Box<dyn Fn(&LocalId, &str) -> bool + Send>;
 
 impl std::fmt::Debug for Listen {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -565,8 +575,25 @@ impl Listen {
             measure,
             asks: Vec::new(),
             next_lookup: 0,
+            // Until the library's paths are given, no song from this PC goes.
+            own_title: Box::new(|_, _| false),
             held: false,
         }
+    }
+
+    /// The library's paths, to tell a song named by its tags from one named after its file. The library names a song
+    /// without a title tag after its file, and a file name may say anything, so such a song is never sent: the same rule
+    /// as for the plays sent to the website. Without a library there are no songs from this PC to send.
+    pub fn read_titles_from(
+        &mut self,
+        paths: Option<std::sync::Arc<crate::library_worker::Indexes>>,
+    ) {
+        self.own_title = Box::new(move |id, title| {
+            paths
+                .as_ref()
+                .and_then(|paths| paths.resolve(id))
+                .is_some_and(|path| own_title(&path, title))
+        });
     }
 
     fn micros(&self, at: Instant) -> u64 {
@@ -649,6 +676,7 @@ impl Listen {
                         entry: None,
                         announced: false,
                         shared: false,
+                        untitled: false,
                         song: None,
                         sent: None,
                         guest_has: None,
@@ -828,6 +856,7 @@ impl Listen {
     fn lead(&mut self, router: &Router, now: Instant) {
         let current = now_of(router, now);
         let at = self.micros(now);
+        let own = &self.own_title;
         let Role::Leading(leading) = &mut self.role else {
             return;
         };
@@ -840,7 +869,13 @@ impl Listen {
             leading.announced = leading.joined;
             leading.sent = None;
             leading.off_ms = None;
+            leading.untitled = current.entry.as_ref().is_some_and(|(_, track)| {
+                matches!(&track.identity, TrackIdentity::Local(id) if !own(id, track.title.as_str()))
+            });
             let song = current.entry.as_ref().and_then(|(_, track)| {
+                if leading.untitled {
+                    return None;
+                }
                 let service = shared_service(&track.identity)?;
                 Some(
                     Song::bounded(
@@ -1185,6 +1220,7 @@ impl Listen {
                 artist: leading.song.as_ref().map(|song| song.artist.clone()),
                 missing: leading.guest_has == Some((leading.n, false)),
                 unshared: !leading.shared,
+                untitled: leading.untitled,
                 off_ms: leading.off_ms,
                 ..Status::default()
             },
@@ -1264,6 +1300,19 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
     data_dir.join(MEASURE_FILE)
 }
 
+/// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title").
+fn own_title(path: &Path, title: &str) -> bool {
+    let fold = |text: &str| -> String {
+        text.chars()
+            .flat_map(char::to_lowercase)
+            .filter(|c| c.is_alphanumeric())
+            .collect()
+    };
+    let title = fold(title);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).map(fold);
+    !title.is_empty() && stem.as_deref() != Some(title.as_str()) && title != "unknowntitle"
+}
+
 /// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
 /// Spotify or SoundCloud track, and `None` for anything else (Apple Music, a SoundCloud playlist).
 fn shared_service(identity: &TrackIdentity) -> Option<Option<ServiceSong>> {
@@ -1320,6 +1369,30 @@ mod tests {
 
     fn spotify_song(n: u32) -> ServiceSong {
         ServiceSong::new(Service::Spotify, &format!("spotify:track:{n:0>22}")).unwrap()
+    }
+
+    #[test]
+    fn a_song_named_after_its_file_is_never_sent() {
+        let path = Path::new("Holiday at Sam's 2026.flac");
+        assert!(own_title(path, "Blue Monday"), "a title of its own");
+        assert!(!own_title(path, "Holiday at Sam's 2026"), "the file's name");
+        assert!(
+            !own_title(path, "holiday at sams 2026"),
+            "the file's name in other case and marks"
+        );
+        assert!(!own_title(path, "Unknown Title"));
+        assert!(!own_title(path, " "));
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
+        assert!(
+            !(listen.own_title)(&id, "Blue Monday"),
+            "nothing goes before the paths are given"
+        );
+        listen.read_titles_from(None);
+        assert!(
+            !(listen.own_title)(&id, "Blue Monday"),
+            "without the library's paths nothing goes"
+        );
     }
 
     #[test]

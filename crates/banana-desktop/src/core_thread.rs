@@ -1339,6 +1339,12 @@ fn run(
     );
     #[cfg(feature = "listen-together")]
     let mut listen = crate::listen::Listen::new(back, data_dir.as_deref());
+    #[cfg(feature = "listen-together")]
+    listen.read_titles_from(
+        library
+            .as_ref()
+            .map(|runtime| Arc::clone(runtime.indexes())),
+    );
 
     loop {
         // A streaming song that fades needs its volume moved between two ticks.
