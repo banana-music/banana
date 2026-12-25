@@ -224,8 +224,8 @@ fn at(position_ms: u64, now_ms: i64) -> String {
     )
 }
 
-/// Nate, 25 Dec: in a Mash the host's Spotify song "keeps repeating again and again unless you skip", with Banana's Repeat
-/// off. Spotify can start the same song again by itself: Soloist then names no other song and never goes idle.
+/// A Mash with a host on Spotify played the same song again and again, with Banana's Repeat off. Spotify can start the
+/// same song again by itself: Soloist then names no other song and never goes idle.
 #[test]
 fn spotify_starting_the_same_song_again_by_itself_ends_it() {
     let (mut player, mut sent, now) = playing_a();
@@ -244,6 +244,83 @@ fn spotify_starting_the_same_song_again_by_itself_ends_it() {
     assert_eq!(
         player.take_reports(),
         [PlayerReport::Ended { entry: entry(1) }]
+    );
+}
+
+#[test]
+fn a_first_report_late_in_the_song_or_without_soloist_s_length_still_ends_it() {
+    // Soloist reports the place only now and then: the first one after the restart may come at 12 s.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(12_000, end + 13_000)]),
+        &mut sent,
+        now,
+        end + 13_000,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Soloist named no length: the queue's length counts.
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let mut listed = window(1, 1, A, true);
+    if let Some(slot) = &mut listed.current {
+        slot.track.duration_ms = Some(200_000);
+    }
+    player.player(&load(listed), &mut sent, now, NOW_MS);
+    let unnamed = format!(r#"{{"type":"track_changed","item":{{"uri":"{A}"}}}}"#);
+    player.heard(
+        events(&[&unnamed, &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(500, end + 1_500)]),
+        &mut sent,
+        now,
+        end + 1_500,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+}
+
+#[test]
+fn a_song_resumed_in_its_last_seconds_is_not_ended_by_soloist_starting_it_from_zero() {
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(
+        &load(window_with(1, 1, "spotify", A, true, 198_000)),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    player.heard(
+        events(&[&track(A), &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    // Soloist begins at 0 before the seek to 198 s takes effect.
+    player.heard(
+        events(&[&at(300, NOW_MS + 300)]),
+        &mut sent,
+        now,
+        NOW_MS + 300,
+    );
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
     );
 }
 

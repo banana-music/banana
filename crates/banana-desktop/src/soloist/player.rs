@@ -23,10 +23,9 @@ const SAME_LENGTH_MS: u32 = 2_000;
 /// How long a pause that nobody asked for in Banana has to last. At the end of a song Soloist may say `paused` just before
 /// it goes idle or on to the next song, and the queue must go on then.
 pub const PAUSE_SETTLES: Duration = Duration::from_millis(700);
-/// A song back at its start (within [`RESTARTED_MS`]) from its last seconds (within [`NEAR_END_MS`] of its length)
-/// was started again by Spotify, not by Banana.
+/// A song back by at least half its length from its last seconds (within [`NEAR_END_MS`] of its end) was started again
+/// by Spotify, not by Banana. Soloist reports the place only now and then, so the first report may come well into the song.
 const NEAR_END_MS: u32 = 5_000;
-const RESTARTED_MS: u32 = 5_000;
 /// How long after a seek from Banana a report may still tell the place from before it.
 const SEEK_REPORTS_MS: i64 = 3_000;
 /// Events logged for one song. The first ones tell whether it started.
@@ -503,6 +502,7 @@ impl SoloistPlayer {
                     play.reported_at = Some(now);
                     if let Some(from) = from {
                         remote.send(&Command::Seek(from));
+                        play.seek_sent_ms = Some(now_ms);
                     }
                     self.log.line("song started");
                     self.reports.push(PlayerReport::Started { entry });
@@ -544,9 +544,8 @@ impl SoloistPlayer {
         // has ended, and the queue goes on. A seek Banana asked for moved `was` with it, so it never looks like this.
         let back_at = position.at(now_ms);
         if play.started
-            && let Some(duration_ms) = play.duration_ms
+            && let Some(duration_ms) = play.duration_ms.or(play.listed_ms)
             && was.saturating_add(NEAR_END_MS) >= duration_ms
-            && back_at < u64::from(RESTARTED_MS)
             // Back by at least half the song: in a song of a few seconds, its last seconds and its first ones overlap.
             && back_at.saturating_add(u64::from(duration_ms / 2)) < u64::from(was)
             // Not a report from before a seek Banana sent just now.
