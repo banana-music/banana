@@ -2,7 +2,7 @@
 
 Last updated: December 26, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.1.0 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom.
+This policy explains what the Banana app does with information. It describes Banana 0.1.1 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare or Proton. Those services have their own policies, linked at the bottom.
 
 ## Coming changes
 
@@ -10,9 +10,9 @@ Announced on December 26, 2026: what the next version, Banana 0.2.0, will add. I
 
 **Off until you sign in, set it up, open it or say yes:**
 
-- **Banana account:** the Banana website gets the songs you play, like and unlike. Sync is on once you sign in, and you can turn it off.
-- **Friends:** friends you accept can see the song you're playing, if you let them.
-- **Listen together:** one other person's Banana gets which song you play and where it is, never the sound. Over the internet this goes, sealed, through the Banana website.
+- **Banana account:** the Banana website gets the songs you play, like and unlike. Sync is on once you sign in, and you can turn it off. Unless your page there is "Only you", your plays can count in its charts, without your name.
+- **Friends:** friends you accept, or everyone if you choose that, can see the song you're playing.
+- **Listen together:** one other person's Banana gets which song you play and where it is, never the sound. If it's a Spotify or SoundCloud song, their own add-on looks it up there, on Spotify with their account, and your Banana learns whether they can play it. Over the internet all this goes, sealed, through the Banana website.
 - **Last.fm:** your Last.fm account gets the songs you play from Apple Music and Spotify.
 - **Apple Music artist art:** Apple gets the names of Spotify and SoundCloud artists you open, to show its pictures and videos of them.
 - **Spotify Soloist:** you add Spotify's own player, which talks to Spotify with your account.

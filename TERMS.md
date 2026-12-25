@@ -2,7 +2,7 @@
 
 Last updated: December 26, 2026
 
-Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.1 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
