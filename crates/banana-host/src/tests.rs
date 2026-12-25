@@ -3503,6 +3503,112 @@ fn page_commands_cannot_play_an_add_on_identity() {
 }
 
 #[test]
+fn a_kept_song_is_looked_up_by_its_add_on_and_plays_once_the_answer_named_it() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        track::TrackMeta,
+    };
+    use banana_host::AddonRequest;
+    const SONG: &str = "spotify:track:4cOdK2wGLETKBW3PvgPWqT";
+    let kept = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", SONG).unwrap()),
+        library_id: None,
+        title: "Long Road".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let play = |track: &TrackMeta| {
+        Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: banana_core::queue::Origin::Pick,
+        })
+    };
+    let lookup = wire(
+        "ui",
+        41,
+        "providerLookup",
+        &format!(r#"{{"source":"spotify","ref":"{SONG}"}}"#),
+    );
+
+    // Without add-ons there is nothing to ask.
+    let mut plain = Router::new(HostMode::Demo);
+    assert_eq!(
+        error_code(&plain.handle(Sender::Ui, &lookup)),
+        Some(IpcError::NotAllowed)
+    );
+
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let _ = router.take_addon_commands();
+    // Kept from an earlier run, the song is no add-on's answer yet: the host refuses it.
+    assert!(matches!(
+        router.relay(play(&kept))[..],
+        [Outbound::Error {
+            code: IpcError::NotAllowed,
+            ..
+        }]
+    ));
+    assert!(router.handle(Sender::Ui, &lookup).is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![AddonRequest::Lookup {
+            query_id: 41,
+            source: "spotify".into(),
+            target: SONG.into(),
+        }]
+    );
+    // An answer without a song allows nothing; the add-on's song plays as the add-on gave it.
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "spotify".into(),
+        query_id: 41,
+        track: None,
+        problem: Some(banana_ipc::BrowseProblem::NotFound),
+    }]);
+    assert!(matches!(
+        router.relay(play(&kept))[..],
+        [Outbound::Error {
+            code: IpcError::NotAllowed,
+            ..
+        }]
+    ));
+    let found = TrackMeta {
+        title: "Long Road (Remastered)".to_owned().into(),
+        ..kept.clone()
+    };
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "spotify".into(),
+        query_id: 41,
+        track: Some(found.clone()),
+        problem: None,
+    }]);
+    router.relay(play(&kept));
+    match router.snapshot() {
+        QueueSnapshot::Open {
+            current: Some(current),
+            ..
+        } => assert_eq!(
+            current.entry.track, found,
+            "the add-on's copy, not the page's"
+        ),
+        other => panic!("expected a current entry, got {other:?}"),
+    }
+
+    // A reference that is no reference is refused before it reaches the host.
+    let bad = wire(
+        "ui",
+        42,
+        "providerLookup",
+        r#"{"source":"spotify","ref":"<no>"}"#,
+    );
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &bad)),
+        Some(IpcError::Bounds)
+    );
+    assert!(router.take_addon_requests().is_empty());
+}
+
+#[test]
 fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
     use banana_core::{
         ids::{AddonTrackRef, TrackIdentity},

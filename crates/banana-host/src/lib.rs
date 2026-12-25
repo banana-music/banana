@@ -1127,6 +1127,14 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderLookup { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Lookup {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
             Inbound::ProviderArtist {
                 source,
                 target,
@@ -1398,6 +1406,7 @@ impl Router {
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
             | Inbound::ProviderSearchCatalog { .. }
+            | Inbound::ProviderLookup { .. }
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }

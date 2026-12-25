@@ -121,6 +121,9 @@ pub enum OpName {
     AppleArtMiss,
     ProviderSearch,
     ProviderSearchCatalog,
+    /// One song of an add-on by its reference, when the listener presses a song kept from an earlier run. Answered by
+    /// `providerLookup`.
+    ProviderLookup,
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
@@ -398,6 +401,12 @@ pub enum Inbound {
         source: String,
         query: String,
     },
+    /// One song of an add-on by its reference (`target`, such as a `spotify:track:` reference), for a song recently played
+    /// on an earlier day that the listener pressed. Answered by `providerLookup`.
+    ProviderLookup {
+        source: String,
+        target: String,
+    },
     /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`. `shelf` marks one that
     /// Home asked for by itself, for a shelf, never one the listener opened or a Try again.
     ProviderArtist {
@@ -594,6 +603,11 @@ impl fmt::Debug for Inbound {
                 .debug_struct("ProviderSearchCatalog")
                 .field("source", source)
                 .field("query_len", &query.len())
+                .finish(),
+            Self::ProviderLookup { source, target } => f
+                .debug_struct("ProviderLookup")
+                .field("source", source)
+                .field("target_len", &target.len())
                 .finish(),
             Self::ProviderArtist {
                 source,
@@ -978,6 +992,13 @@ pub enum Outbound {
         artists: Vec<banana_addon::ProviderArtistView>,
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
+    },
+    /// The answer to `providerLookup`: the song the add-on gave, which may play from now on, or why there is none.
+    ProviderLookup {
+        source: String,
+        query_id: u32,
+        track: Option<banana_core::track::TrackMeta>,
+        problem: Option<BrowseProblem>,
     },
     /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
     /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
@@ -2325,6 +2346,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtMiss
                 | ProviderSearch
                 | ProviderSearchCatalog
+                | ProviderLookup
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
@@ -2842,6 +2864,16 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderSearch { source, query }
             } else {
                 Inbound::ProviderSearchCatalog { source, query }
+            }
+        }
+        ProviderLookup => {
+            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderLookup {
+                source,
+                target: target.trim().to_owned(),
             }
         }
         ProviderArtist => {

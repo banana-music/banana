@@ -273,3 +273,126 @@ fn a_slow_down_any_read_gets_holds_lookups_home_s_pages_and_covers_for_a_while()
     assert_eq!(answer_to(&mut harness, 6), Looked::Limited);
     assert!(rate_limited(&artist(&mut harness, 7, HELD, true), 7));
 }
+
+/// The page's lookup of a song kept from an earlier run that the listener pressed.
+fn kept(harness: &mut Harness, query_id: u32, target: &str) -> Vec<Outbound> {
+    harness.request(AddonRequest::Lookup {
+        query_id,
+        source: "spotify".into(),
+        target: target.into(),
+    })
+}
+
+/// The answer to the page's lookup `query` among `out`: the song, or why there is none.
+fn kept_answer(out: &[Outbound], query: u32) -> Option<(Option<TrackMeta>, Option<BrowseProblem>)> {
+    out.iter().find_map(|message| match message {
+        Outbound::ProviderLookup {
+            query_id,
+            track,
+            problem,
+            ..
+        } if *query_id == query => Some((track.clone(), *problem)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_kept_song_the_listener_pressed_is_looked_up_and_the_answer_goes_to_the_page() {
+    let mut harness = ready();
+    assert!(
+        kept(&mut harness, 1, SONG).is_empty(),
+        "the add-on is asked"
+    );
+    let out = harness.until(|out| kept_answer(out, 1).is_some());
+    let (track, problem) = kept_answer(&out, 1).unwrap();
+    assert_eq!(problem, None);
+    assert_eq!(
+        track.unwrap().identity,
+        TrackIdentity::Addon(banana_core::ids::AddonTrackRef::new("spotify", SONG).unwrap())
+    );
+    for (query, song, why) in [
+        (2, GONE, BrowseProblem::NotFound),
+        (3, BLOCKED, BrowseProblem::NotFound),
+        (4, SLOW, BrowseProblem::Offline),
+        (5, BUSY, BrowseProblem::RateLimited),
+    ] {
+        assert!(
+            kept(&mut harness, query, song).is_empty(),
+            "{song} is asked"
+        );
+        let out = harness.until(|out| kept_answer(out, query).is_some());
+        assert_eq!(kept_answer(&out, query), Some((None, Some(why))), "{song}");
+    }
+    // The slow-down holds the next one: answered at once, nothing is asked until it is over.
+    assert_eq!(
+        kept_answer(&kept(&mut harness, 6, SONG), 6),
+        Some((None, Some(BrowseProblem::RateLimited)))
+    );
+    harness.now += LIMIT_REST;
+    assert!(kept(&mut harness, 7, SONG).is_empty(), "asked again");
+    let out = harness.until(|out| kept_answer(out, 7).is_some());
+    assert!(kept_answer(&out, 7).unwrap().0.is_some());
+    // No add-on serves the source: said at once.
+    let out = harness.request(AddonRequest::Lookup {
+        query_id: 8,
+        source: "soundcloud".into(),
+        target: SC_SONG.into(),
+    });
+    assert_eq!(kept_answer(&out, 8), Some((None, Some(BrowseProblem::Off))));
+}
+
+#[test]
+fn a_kept_song_and_listen_together_share_the_one_lookup_out() {
+    let mut harness = ready();
+    harness
+        .addons
+        .look_up(1, "spotify", SONG.into(), harness.now);
+    assert_eq!(
+        kept_answer(&kept(&mut harness, 2, SONG), 2),
+        Some((None, Some(BrowseProblem::TimedOut))),
+        "the listener may press it again"
+    );
+    assert!(matches!(answer_to(&mut harness, 1), Looked::Found(_)));
+    assert!(kept(&mut harness, 3, SONG).is_empty());
+    harness
+        .addons
+        .look_up(4, "spotify", SONG.into(), harness.now);
+    assert_eq!(harness.addons.take_looked(), [(4, Looked::Failed)]);
+    let out = harness.until(|out| kept_answer(out, 3).is_some());
+    assert!(kept_answer(&out, 3).unwrap().0.is_some());
+    // An add-on that stops answers the page too.
+    assert!(kept(&mut harness, 5, SONG).is_empty());
+    let mut out = harness.switch(ID, false);
+    if kept_answer(&out, 5).is_none() {
+        out = harness.until(|out| kept_answer(out, 5).is_some());
+    }
+    assert_eq!(kept_answer(&out, 5), Some((None, Some(BrowseProblem::Off))));
+}
+
+#[test]
+fn a_kept_song_pressed_while_its_add_on_starts_is_no_off_add_on() {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tag = format!(
+        "kept-starting-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let mut harness = Harness::new(&tag, &[(ID, "spotify", looking)]);
+    let manifest = json!({
+        "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
+        "disclaimer": "Probably not allowed by the service. Use at your own risk.",
+        "provider": {"source": "spotify", "executable": "bin/addon.exe",
+            "capabilities": ["search", "resolve", "browse", "account", "play"]}
+    });
+    std::fs::write(
+        harness.folder(ID).join(MANIFEST_FILE),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    harness.addons.start(harness.now);
+    harness.switch(ID, true);
+    // Its hello has not been read yet: the listener may press again in a moment.
+    assert_eq!(
+        kept_answer(&kept(&mut harness, 1, SONG), 1),
+        Some((None, Some(BrowseProblem::TimedOut)))
+    );
+}
