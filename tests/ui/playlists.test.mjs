@@ -690,10 +690,10 @@ test('service liked songs feed Banana\'s Liked songs page and are not playlists'
  assert.ok(![...Lib.playlists.values()].some(p => /liked/i.test(p.title)));
 });
 
-test('Settings Accounts shows service states and keeps playlist sync unavailable', () => {
+test('Settings Accounts shows service states and has no playlist sync', () => {
  assert.ok(SECTIONS.some(([id, label]) => id === 'accounts' && label === 'Accounts'));
  assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'showService'), false, 'provider rows always show their mark, so there is no toggle');
- assert.equal(DEFAULT_SETTINGS.syncPlaylists, 'launch');
+ assert.equal(Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, 'syncPlaylists'), false, 'playlist sync never worked, so it is not a setting');
  fixture('all');
  setSettingsTab('accounts');
  renderSettings(true);
@@ -728,10 +728,7 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.equal((html.match(/, not connected"/g) || []).length, 3);
  assert.equal((html.match(/data-act="accountConnect"/g) || []).length, 3);
  for (const [id, name] of [['apple', 'Apple Music'], ['spotify', 'Spotify'], ['soundcloud', 'SoundCloud']]) assert.match(html, new RegExp('data-act="accountConnect" data-service="' + id + '" aria-label="Connect ' + name + '"'));
- // An unavailable choice cannot change the saved value.
  fixture('all');
- setSetting('syncPlaylists', 'hourly');
- assert.equal(store.settings.syncPlaylists, 'launch');
  // Provider rows always keep their logo mark and accessible service name, whatever was saved earlier.
  const current = listHtml();
  assert.ok(rowIds(current).length === 15);

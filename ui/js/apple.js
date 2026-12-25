@@ -3,7 +3,7 @@ import {applyAppleCredits, dropAppleArtists, forgetArtistLinks} from './appleArt
 import {onAppleDisconnected, syncAppleSidebar} from './appleBrowse.js';
 import {live, send} from './host.js';
 import {artUrl, cleanStatus, cleanTracks, clipQuery, u32, WIRE} from './logic/appleWire.js';
-import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus, reasonLine} from './logic/appleText.js';
+import {APPLE_LOCK_NOTE, ERROR_TOASTS, LOCAL_ONLY_KEYS, SEARCH_LINES, STATE_LINES, describeStatus} from './logic/appleText.js';
 import {cleanIdentity, str} from './logic/clean.js';
 import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
@@ -22,7 +22,7 @@ import {looksLikeSoundCloud} from './soundcloud.js';
 
 /* ---------- Apple Music in the page ----------
    Everything Apple is driven by appleStatus from the host. The host sends it only while the Apple route is on, so a page
-   that never receives one shows nothing about Apple: no Settings card, no search section, no Apple styling anywhere.
+   that never receives one shows nothing about Apple: no Settings row, no search section, no Apple styling anywhere.
    Helper text never reaches this file: statuses are closed enums mapped to sentences in logic/appleText.js, and track
    text goes through esc() when it is drawn. */
 
@@ -42,8 +42,6 @@ export const appleConnected = () => AP.status !== null && AP.status.state === 'c
 /* Connect is only for a player that says nobody is signed in. Until then the line says where the player stands. */
 export const appleStarting = () => !!AP.status && (AP.status.state === 'starting' || AP.status.state === 'recovering');
 export const appleBusyLine = () => !AP.status || AP.status.state === 'signedOut' || AP.status.state === 'connected' ? null : STATE_LINES[AP.status.state];
-/* The row beside Connect. On the backup token it says why a listener who was signed in has to do it again. */
-export const appleSignInLine = () => AP.status && AP.status.reason === 'backupSignIn' ? reasonLine('backupSignIn') + '.' : 'Not connected';
 export const isApple = id => !!(song(id) && song(id).apple);
 export const appleCurrent = () => { const s = curSong(); return !!(s && s.apple); };
 export const signInReady = () => !!AP.status && AP.status.state === 'signedOut' && u32(AP.status.click) && AP.sent !== AP.status.click;
@@ -51,16 +49,16 @@ export const signInReady = () => !!AP.status && AP.status.state === 'signedOut' 
 /* Local-only settings (equalizer, crossfade, output format and the like) are locked while an Apple song is current. */
 export const appleLocks = k => appleCurrent() && LOCAL_ONLY_KEYS.includes(k) ? APPLE_LOCK_NOTE : null;
 
-const repaintCard = () => { if ($('#settings').open) refreshSettings(); };
+const repaintSettings = () => { if ($('#settings').open) refreshSettings(); };
 const repaintSearch = () => { if (route.name === 'search') renderView({keepFocus: true}); };
 function clearWait() { clearTimeout(AP.waitTimer); AP.waitTimer = 0; AP.waiting = null; }
 function startWait(kind) {
  clearWait();
  AP.waiting = kind;
- AP.waitTimer = setTimeout(() => { AP.waitTimer = 0; AP.waiting = null; repaintCard(); }, WAIT_MS);
+ AP.waitTimer = setTimeout(() => { AP.waitTimer = 0; AP.waiting = null; repaintSettings(); }, WAIT_MS);
 }
 
-/* ---------- Status, Settings card and actions ---------- */
+/* ---------- Status, the Settings row and actions ---------- */
 const APPLE_ENDED = new Set(['signedOut', 'notSetUp', 'notInstalled']);
 export function onAppleStatus(p) {
  const st = cleanStatus(p);
@@ -77,7 +75,7 @@ export function onAppleStatus(p) {
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }
- repaintCard();
+ repaintSettings();
  // Home changes with the connection: its Apple section appears or goes, and a signed out Home offers the way to connect.
  if ((route.name === 'home' || route.name === 'appleGenres') && was !== st.state) renderView({keepFocus: true});
  // Library and Liked songs keep the local view and show the Apple source's connect or unavailable state instead.
@@ -94,12 +92,6 @@ export function appleSays() {
  const st = AP.status, sent = st.state === 'signedOut' && (!u32(st.click) || AP.sent === st.click);
  return {state: st.state, sent, busy: AP.waiting !== null, ...describeStatus(st, {signIn: signInReady(), sent, busy: AP.waiting !== null})};
 }
-export function appleCardHtml() {
- if (!appleOn()) return '';
- const d = appleSays();
- const buttons = d.actions.map(a => '<button class="btn ' + (a.primary ? 'primary' : 'ghost') + '" data-act="' + a.act + '"' + (a.disabled ? ' disabled' : '') + '>' + esc(a.label) + '</button>').join('');
- return '<section class="sgroup" aria-label="Apple Music"><h3>Apple Music</h3><div class="scard"><div class="srow"><div class="l" role="status"><div class="lt">' + esc(d.line) + '</div>' + (d.note ? '<div class="ld">' + esc(d.note) + '</div>' : '') + '</div>' + buttons + '</div></div></section>';
-}
 
 /* Sign in goes out only from a real click (isTrusted), once per token, and only the latest token the host gave. */
 export function appleSignIn(trusted) {
@@ -107,19 +99,19 @@ export function appleSignIn(trusted) {
  const click = AP.status.click;
  AP.sent = click;
  send(WIRE.in.signIn, {[WIRE.field.click]: click});
- repaintCard();
+ repaintSettings();
  return true;
 }
 export function appleSignOut() {
  if (!appleConnected() || AP.waiting !== null) return false;
  send(WIRE.in.signOut);
- startWait('signOut'); repaintCard();
+ startWait('signOut'); repaintSettings();
  return true;
 }
 export function appleRetry() {
  if (!AP.status || !['cdmUnavailable', 'unavailable'].includes(AP.status.state) || AP.waiting !== null) return false;
  send(WIRE.in.retry);
- startWait('retry'); repaintCard();
+ startWait('retry'); repaintSettings();
  return true;
 }
 
@@ -286,7 +278,7 @@ export function onAppleError(code) {
  if (!appleOn() || (code !== 'appleUnavailable' && code !== 'appleBusy')) return false;
  clearWait();
  toast(ERROR_TOASTS[code]);
- repaintCard();
+ repaintSettings();
  return true;
 }
 

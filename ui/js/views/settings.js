@@ -1,6 +1,6 @@
 import {clearAddonNotices, clearUninstallConfirm} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
-import {appleCardHtml, appleLocks, appleOn} from '../apple.js';
+import {appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
@@ -32,8 +32,6 @@ export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, 
 export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-// Banana does not do this yet, so it shows what it really does and cannot be changed.
-export const FIXED = {syncPlaylists: {value: null, note: LATER_NOTE}};
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
 const artworkLock = () => H.settings && typeof H.settings.preferEmbedded === 'boolean' ? null : {value: true, note: ALWAYS_ON_NOTE};
@@ -104,7 +102,6 @@ export const lockOf = k => {
   if (Array.isArray(H.settings?.locked) && H.settings.locked.includes('discord')) return {value: false, note: 'Not available in this build.'};
   return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
  }
- if (own(FIXED, k)) return FIXED[k];
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
  if (!own(LOCKED, k)) return null;
@@ -286,7 +283,7 @@ function libraryHtml() {
   switchRow('watchFolders', 'eye', 'Watch folders for changes', [infoMark('watchFolders')]),
   switchRow('preferEmbedded', 'image', 'Prefer embedded artwork', [infoMark('preferEmbedded', 'Used before cover.jpg; changing this rescans your library.')]),
   kitRow({k: 'rescan', lead: 'library', name: 'Rescan library', marks: canScan ? [] : [{kind: 'info', text: 'Scanning arrives with local file support.'}], lineHtml: second.map(esc).join('<br>'), status: true, control: (songs ? '<span class="kval">' + esc(songs) + '</span>' : '') + rescan})
- ]) + appleCardHtml(); // Moves into Apple Music's row in Accounts (SPEC 4.1).
+ ]);
 }
 export function sectionHtml(id) {
  const st = store.settings;

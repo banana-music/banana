@@ -277,8 +277,6 @@ document.addEventListener('click', e => {
   case 'clearArtCache': clearArtCache(); break;
   case 'scAdd': addLink($('#q').value); break;
   // Sign in is sent only for a click the user made: e.isTrusted is false for any script-made event.
-  case 'appleSignIn': appleSignIn(e.isTrusted); break;
-  case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
