@@ -852,7 +852,7 @@ fn without_a_library_the_new_messages_do_nothing() {
     let (events_tx, events) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| crate::tests::feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
