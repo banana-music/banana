@@ -56,7 +56,7 @@ import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
-import {Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {H, Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
@@ -272,7 +272,8 @@ document.addEventListener('click', e => {
   case 'retryThemeGallery': openGallery(); break;
   case 'installTheme': installTheme(b.dataset.gid); break;
   case 'removeTheme': removeTheme(b.dataset.gid); break;
-  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
+  // The question names the folder by its path too: when the list changed while it was open, nothing is removed.
+  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16 && H.settings?.folders?.[i] === b.dataset.path) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
   case 'clearArtCache': clearArtCache(); break;
   case 'scAdd': addLink($('#q').value); break;

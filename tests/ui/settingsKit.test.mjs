@@ -110,3 +110,14 @@ test('a question that is open goes when Settings closes, and its word is off whi
 test('a scan that failed shows no check and no Done', () => {
   assert.match(read('ui/js/views/settings.js'), /!scanning && hs\.scan\.state !== 'failed'\) flashDone\('rescan'/);
 });
+
+test('Remove knows its folder by the path, and nothing is removed when the list changed under the open question', () => {
+  kit.setAsking('removeFolder', {index: 1, path: 'D:\\Music'});
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 1, path: 'D:\\Music'}), /data-asked="1"/);
+  assert.doesNotMatch(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 1, path: 'E:\\Other'}), /kask/, 'another folder at the same place is not armed');
+  kit.setAsking(null);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /askHtml\('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', \{index: i, path: f\.path\}/);
+  assert.match(src, /export function setSettingsTab\(t\) \{ if \(t !== settingsTab\) \{ setAsking\(null\);/, 'a new tab takes the question back');
+  assert.match(read('ui/js/main.js'), /case 'removeFolder': \{[^}]*H\.settings\?\.folders\?\.\[i\] === b\.dataset\.path\) send\('removeFolder', \{index: i\}\)/);
+});

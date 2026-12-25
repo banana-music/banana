@@ -268,7 +268,7 @@ function libraryHtml() {
  const gone = 'Not found. Its songs stay in your library until it is back.';
  const rows = folders.map((f, i) => kitRow({k: 'folder-' + i, lead: 'folder', name: f.path, marks: f.gone ? [{kind: 'risk', text: gone}] : [],
   line: f.gone ? gone : f.songs != null ? plural(+f.songs, 'song', 'songs') : '',
-  control: canRemove ? askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: i}, {disabled: scanning}) : i === 0 ? '<span class="kval">Main</span>' : ''}));
+  control: canRemove ? askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: i, path: f.path}, {disabled: scanning}) : i === 0 ? '<span class="kval">Main</span>' : ''}));
  const canAdd = !!hs && hasOp('addFolder'), canScan = !!hs && hasOp('rescan');
  const formats = 'FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus.';
  const lines = hs ? scanLines(hs.scan) : [st.lastScan ? 'Last scan ' + st.lastScan : 'Not scanned yet'];
@@ -539,6 +539,6 @@ export function bindSettingsDialog() {
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
 $('#settings').addEventListener('close', () => { setAsking(null); bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
-export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts' || t === 'integrations') && hasOp('requestSettings')) send('requestSettings'); }
+export function setSettingsTab(t) { if (t !== settingsTab) { setAsking(null); clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts' || t === 'integrations') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.
 export function openSettingsAt(t) { settingsTab = t; openedOnce = true; openSettings(); }
