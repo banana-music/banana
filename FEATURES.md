@@ -136,7 +136,6 @@
 - Connect your SoundCloud account in Settings under Accounts, then choose SoundCloud under Play songs from.
 - Filter the tracks on an album or playlist by typing in the search box.
 - Get SoundCloud shelves on Home: trending songs and SoundCloud's picks, and your own songs, playlists and artists when signed in. A song you click plays on through its row.
-- Get Spotify shelves on Home: More from shelves of up to three artists you played since Banana started, each with the artist's own albums, newest first.
 - Play or shuffle tracks from an artist page, album or playlist. A song you click plays on through its list.
 - Put a whole artist or release in Up next at once with Play or Shuffle.
 - Search for public tracks without a SoundCloud account.
@@ -150,6 +149,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 
 - Browse artist pages, albums, singles and EPs, and the albums of others an artist appears on.
 - Connect your Spotify Premium account in Settings under Accounts. Spotify's sign-in page opens in your browser. Then choose Spotify under Play songs from.
+- Get Spotify shelves on Home: your newest liked songs with See all, your playlists, and More from shelves of up to three artists you played since Banana started or like, each with the artist's own albums, newest first.
 - Play or shuffle songs from an artist or album page.
 - Search for songs and play them.
 - See your Spotify liked songs in Liked songs, newest first, and play or shuffle them, all of them up to 1,200, not only those shown. Needs an add-on release that reads them.
