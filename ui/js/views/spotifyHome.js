@@ -8,6 +8,7 @@ import {SPOTIFY_BROWSE, browseStatus, providerArtistState, requestProviderArtist
 import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {spotifyLibraryAsk} from '../spotifyLikes.js';
 import {addonSong, song, store} from '../state.js';
+import {SWITCHES} from '../switches.js';
 import {spotifyCredits} from '../ui/links.js';
 import {HOME_SHELF_ITEMS, skeletonShelf} from './appleBrowse.js';
 import {artistShelfHead, serviceLineHtml, serviceShelfHtml} from './homeServices.js';
@@ -76,6 +77,6 @@ export function spotifyHomeDraw() {
  let body = shelves.join('');
  // Until the first shelf is there, one placeholder holds its place.
  if (!body && loading) body = skeletonShelf('spshk', 'More from ' + artists[0].name);
- if (spotifyLibraryAsk()) body += serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show);
+ if (spotifyLibraryAsk()) body += serviceLineHtml(SWITCHES.spotifyPlaylists ? 'Your Spotify playlists and liked songs can show in Banana too.' : 'Your Spotify liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show);
  return body ? {body, busy: loading} : null;
 }

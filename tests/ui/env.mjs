@@ -3,8 +3,11 @@
 /* The page asks for these again whenever a host message arrives and enough time has passed without an answer, so whether a test
    sees one depends on how fast the PC is. They stay out of `calls` unless a test
    asks for them with `retried`. */
+import {SWITCHES} from '../../ui/js/switches.js';
 const RETRIED = new Set(['requestLibrary', 'requestSettings']);
 export function installEnv({retried = false} = {}) {
+  // Held-back parts are tested as if switched on; spotifyPlaylistsHeld.test.mjs tests them switched off.
+  SWITCHES.spotifyPlaylists = true;
   const calls = [];
   const elements = new Map();
   const element = () => ({

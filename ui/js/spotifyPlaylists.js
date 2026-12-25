@@ -11,6 +11,7 @@ import {fallbackCover} from './logic/color.js';
 import {spotifyId} from './logic/spotify.js';
 import {setSidebarSpotify} from './providers.js';
 import {spotifyLikesAddon} from './spotifyLikes.js';
+import {SWITCHES} from './switches.js';
 import {artArrived} from './ui/art.js';
 import {renderPlaylists} from './views/sidebar.js';
 
@@ -28,8 +29,9 @@ const idle = () => ({state: 'idle', pages: [], next: null, partial: false, probl
    a playlist of the account before adds nothing more (spotifyRun.js). The list starting over after `notFound` keeps it. */
 export const SPP = {key: null, round: 0, ...idle(), quads: new Map()};
 
-/* The add-on that may list the playlists now, or null. */
+/* The add-on that may list the playlists now, or null. None while the playlists are held back (switches.js). */
 export function spotifyPlaylistsAddon() {
+ if (!SWITCHES.spotifyPlaylists) return null;
  const addon = spotifyLikesAddon();
  return addon && addon.capabilities.includes('browseTracks') ? addon : null;
 }
