@@ -353,6 +353,12 @@ fn is_addon(slot: &WindowSlot) -> bool {
 }
 
 impl Router {
+    /// Remembers one add-on track that the listener's own add-on gave for Listen together, so it may play like a search
+    /// result. Tracks of no add-on are not taken.
+    pub fn allow_addon_track(&mut self, track: &TrackMeta) {
+        self.addons.allow(track);
+    }
+
     /// Remembers the add-on tracks of search and browse results on their way to the page.
     pub fn allow_addon_tracks(&mut self, messages: &[Outbound]) {
         for message in messages {
