@@ -146,7 +146,7 @@ fn ask(
             .iter()
             .map(|title| LookSong {
                 title: (*title).into(),
-                duration_ms: None,
+                duration_ms: Some(200_000),
             })
             .collect(),
         verified,
@@ -549,6 +549,9 @@ fn forget_drops_every_answer() {
     );
 }
 
+/// Titles and lengths in milliseconds, as the page has them.
+type Songs = &'static [(&'static str, u32)];
+
 /// The real services, with nobody signed in. Run with `cargo test -p banana-desktop --lib artist_look -- --ignored
 /// --nocapture`. Spotify's side is a stand-in with each artist's real name and well-known songs; SoundCloud's checked
 /// mark is as SoundCloud's public pages showed it on 24 Dec 2026.
@@ -571,17 +574,17 @@ fn live_the_eight_artists_and_a_namesake() {
         art,
         out,
     );
-    let cases: [(LookSource, &str, &str, &[&str], bool); 10] = [
+    let cases: [(LookSource, &str, &str, Songs, bool); 10] = [
         (
             LookSource::Spotify,
             "spotify:artist:00FQb4jTyendYWaN8pK0wa",
             "Lana Del Rey",
             &[
-                "Summertime Sadness",
-                "Video Games",
-                "Young and Beautiful",
-                "West Coast",
-                "Born To Die",
+                ("Young And Beautiful", 236_053),
+                ("Cinnamon Girl", 300_683),
+                ("Summertime Sadness", 265_427),
+                ("Video Games", 281_960),
+                ("West Coast", 256_760),
             ],
             false,
         ),
@@ -590,11 +593,11 @@ fn live_the_eight_artists_and_a_namesake() {
             "spotify:artist:7FNnA9vBm6EKceENgCGRMb",
             "Anitta",
             &[
-                "Envolver",
-                "Girl From Rio",
-                "Downtown",
-                "Show das Poderosas",
-                "Vai Malandra",
+                ("Downtown", 193_456),
+                ("Gata Only (Remix)", 230_513),
+                ("BELLAKEO", 197_333),
+                ("Envolver", 193_805),
+                ("Sal Grosso", 151_596),
             ],
             false,
         ),
@@ -603,11 +606,11 @@ fn live_the_eight_artists_and_a_namesake() {
             "spotify:artist:6qqNVTkY8uBg9cP3Jd7DAH",
             "Billie Eilish",
             &[
-                "BIRDS OF A FEATHER",
-                "bad guy",
-                "lovely",
-                "when the party's over",
-                "ocean eyes",
+                ("BIRDS OF A FEATHER", 210_373),
+                ("WILDFLOWER", 261_466),
+                ("ocean eyes", 200_560),
+                ("CHIHIRO", 303_440),
+                ("Happier Than Ever", 298_899),
             ],
             false,
         ),
@@ -616,11 +619,11 @@ fn live_the_eight_artists_and_a_namesake() {
             "spotify:artist:06HL4z0CvFAxyc27GXpf02",
             "Taylor Swift",
             &[
-                "Cruel Summer",
-                "Anti-Hero",
-                "Love Story",
-                "Shake It Off",
-                "Blank Space",
+                ("The Fate of Ophelia", 226_073),
+                ("Blank Space", 231_826),
+                ("Cruel Summer", 178_426),
+                ("Style", 231_000),
+                ("Shake It Off", 219_200),
             ],
             false,
         ),
@@ -629,11 +632,11 @@ fn live_the_eight_artists_and_a_namesake() {
             "https://soundcloud.com/radiohead",
             "Radiohead",
             &[
-                "Creep",
-                "Karma Police",
-                "No Surprises",
-                "Paranoid Android",
-                "High and Dry",
+                ("Creep", 238_640),
+                ("Let Down", 299_560),
+                ("No Surprises", 229_120),
+                ("Fake Plastic Trees", 290_706),
+                ("Karma Police", 264_066),
             ],
             true,
         ),
@@ -641,14 +644,22 @@ fn live_the_eight_artists_and_a_namesake() {
             LookSource::Spotify,
             "spotify:artist:2yrv7Fvc3cK6YVcVUpuqNa",
             "Snow Strippers",
-            &["Under Your Spell", "Just Your Type", "Passion"],
+            &[
+                ("Under Your Spell", 218_500),
+                ("Just Your Doll", 147_234),
+                ("You Could Be The One", 141_541),
+            ],
             false,
         ),
         (
             LookSource::Spotify,
             "spotify:artist:1U0vAYGAyKLpgOVZtE2hYr",
             "Marina Sena",
-            &["Por Supuesto", "Me Toca", "Dano Sarrada"],
+            &[
+                ("Por Supuesto", 186_698),
+                ("Me Toca", 186_043),
+                ("Dano Sarrada", 205_111),
+            ],
             false,
         ),
         (
@@ -656,10 +667,10 @@ fn live_the_eight_artists_and_a_namesake() {
             "https://soundcloud.com/tv-girl",
             "TV Girl",
             &[
-                "Lovers Rock",
-                "Not Allowed",
-                "Cigarettes out the Window",
-                "Blue Hair",
+                ("Lovers Rock", 213_920),
+                ("Cigarettes out the Window", 198_960),
+                ("Blue Hair", 217_000),
+                ("Not Allowed", 167_864),
             ],
             false,
         ),
@@ -667,7 +678,13 @@ fn live_the_eight_artists_and_a_namesake() {
             LookSource::SoundCloud,
             "https://soundcloud.com/billieeilish",
             "Billie Eilish",
-            &["bad guy", "ocean eyes", "lovely"],
+            &[
+                ("Ocean Eyes", 200_425),
+                ("bitches broken hearts", 176_111),
+                ("Six Feet Under", 189_644),
+                ("hotline bling", 133_927),
+                ("Fingers Crossed", 229_137),
+            ],
             true,
         ),
         // An uploader who took a famous name.
@@ -675,7 +692,11 @@ fn live_the_eight_artists_and_a_namesake() {
             LookSource::SoundCloud,
             "https://soundcloud.com/flopline",
             "Taylor Swift",
-            &["Cruel Summer", "Anti-Hero", "Love Story"],
+            &[
+                ("Cruel Summer", 178_426),
+                ("Style", 231_000),
+                ("Shake It Off", 219_200),
+            ],
             false,
         ),
     ];
@@ -684,7 +705,16 @@ fn live_the_eight_artists_and_a_namesake() {
         let request = u32::try_from(n).unwrap() + 1;
         worker.handle(ArtistLookRequest::Look {
             request,
-            ask: ask(source, artist, name, songs, verified),
+            ask: ArtistLookAsk {
+                songs: songs
+                    .iter()
+                    .map(|(title, ms)| LookSong {
+                        title: (*title).into(),
+                        duration_ms: Some(*ms),
+                    })
+                    .collect(),
+                ..ask(source, artist, name, &[], verified)
+            },
         });
         let answer = sent.lock().unwrap().pop();
         let Some(Outbound::ArtistLook {

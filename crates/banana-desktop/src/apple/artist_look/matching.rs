@@ -77,7 +77,8 @@ fn own_title<'a>(title: &'a str, artist: &str) -> &'a str {
     }
 }
 
-/// How many songs of the page are among the candidate's: the same title, and the same length when both say one.
+/// How many songs of the page are among the candidate's: the same title and about the same length. A song without a length
+/// doesn't count, since many artists have an "Intro" or a "Home".
 fn shared(ask: &ArtistLookAsk, candidate: &Candidate<'_>) -> usize {
     let theirs: Vec<(String, Option<u32>)> = candidate
         .songs
@@ -88,16 +89,20 @@ fn shared(ask: &ArtistLookAsk, candidate: &Candidate<'_>) -> usize {
     ask.songs
         .iter()
         .filter(|song| {
-            let title = plain(own_title(&song.title, &ask.name));
+            // On Spotify a " - " starts a version instead: "Black Sabbath - 2009 Remaster" is the song "Black Sabbath".
+            let title = plain(match ask.source {
+                LookSource::SoundCloud => own_title(&song.title, &ask.name),
+                LookSource::Spotify => &song.title,
+            });
             if title.is_empty() || seen.contains(&title) {
                 return false;
             }
             let hit = theirs.iter().any(|(other, ms)| {
                 *other == title
-                    && match (song.duration_ms, ms) {
-                        (Some(a), Some(b)) => a.abs_diff(*b) <= SAME_LENGTH_MS,
-                        _ => true,
-                    }
+                    && song
+                        .duration_ms
+                        .zip(*ms)
+                        .is_some_and(|(a, b)| a.abs_diff(b) <= SAME_LENGTH_MS)
             });
             seen.push(title);
             hit
@@ -186,8 +191,8 @@ mod tests {
             "Lana Del Rey",
             &[
                 ("Summertime Sadness", Some(265_000)),
-                ("Video Games", None),
-                ("Young and Beautiful", None),
+                ("Video Games", Some(281_000)),
+                ("Young and Beautiful", Some(200_000)),
             ],
         );
         let real = Candidate {
@@ -199,21 +204,30 @@ mod tests {
         };
         let namesake = Candidate {
             name: "Lana Del Rey",
-            songs: vec![("Another Song", None)],
+            songs: vec![("Another Song", Some(200_000))],
         };
         assert_eq!(pick(&spotify, &[namesake, real]), Some(1));
         // One shared song is not enough when the page lists more.
         let thin = Candidate {
             name: "Lana Del Rey",
-            songs: vec![("Video Games", None)],
+            songs: vec![("Video Games", Some(281_000))],
         };
         assert_eq!(pick(&spotify, &[thin]), None);
         // The same title at another length is another recording.
         let cover = Candidate {
             name: "Lana Del Rey",
-            songs: vec![("Summertime Sadness", Some(180_000)), ("Video Games", None)],
+            songs: vec![
+                ("Summertime Sadness", Some(180_000)),
+                ("Video Games", Some(281_000)),
+            ],
         };
         assert_eq!(pick(&spotify, &[cover]), None);
+        // Titles alone say too little.
+        let lengthless = Candidate {
+            name: "Lana Del Rey",
+            songs: vec![("Summertime Sadness", None), ("Video Games", None)],
+        };
+        assert_eq!(pick(&spotify, &[lengthless]), None);
     }
 
     #[test]
@@ -232,14 +246,32 @@ mod tests {
             songs: vec![("West Coast", Some(256_760)), ("Ride", Some(289_080))],
         };
         assert_eq!(pick(&page, &[real()]), Some(0));
+        // On Spotify what follows a " - " is a version, also of a song named after its artist.
+        let remaster = ask(
+            LookSource::Spotify,
+            false,
+            "Black Sabbath",
+            &[
+                ("Black Sabbath - 2009 Remaster", Some(380_000)),
+                ("Paranoid - 2009 Remaster", Some(168_000)),
+            ],
+        );
+        let sabbath = Candidate {
+            name: "Black Sabbath",
+            songs: vec![
+                ("Black Sabbath", Some(380_000)),
+                ("Paranoid", Some(168_000)),
+            ],
+        };
+        assert_eq!(pick(&remaster, &[sabbath]), Some(0));
         // Songs that share only the name in front are no shared songs.
         let others = ask(
             LookSource::SoundCloud,
             true,
             "Lana Del Rey",
             &[
-                ("Lana Del Rey - Some Remix", None),
-                ("Lana Del Rey - Another", None),
+                ("Lana Del Rey - Some Remix", Some(200_000)),
+                ("Lana Del Rey - Another", Some(200_000)),
             ],
         );
         assert_eq!(pick(&others, &[real()]), None);
@@ -270,11 +302,17 @@ mod tests {
             LookSource::Spotify,
             false,
             "Taylor Swift",
-            &[("Love Story", None), ("Love Story (Live)", None)],
+            &[
+                ("Love Story", Some(200_000)),
+                ("Love Story (Live)", Some(200_000)),
+            ],
         );
         let real = Candidate {
             name: "Taylor Swift",
-            songs: vec![("Love Story", None), ("Blank Space", None)],
+            songs: vec![
+                ("Love Story", Some(200_000)),
+                ("Blank Space", Some(200_000)),
+            ],
         };
         assert_eq!(pick(&twice, &[real]), None);
     }
@@ -286,41 +324,44 @@ mod tests {
             false,
             "Anitta",
             &[
-                ("Envolver", None),
-                ("Girl From Rio", None),
-                ("Downtown", None),
-                ("Me Gusta", None),
+                ("Envolver", Some(200_000)),
+                ("Girl From Rio", Some(200_000)),
+                ("Downtown", Some(200_000)),
+                ("Me Gusta", Some(200_000)),
             ],
         );
         let pop = Candidate {
             name: "Anitta",
             songs: vec![
-                ("Envolver", None),
-                ("Girl From Rio", None),
-                ("Downtown", None),
-                ("Me Gusta", None),
+                ("Envolver", Some(200_000)),
+                ("Girl From Rio", Some(200_000)),
+                ("Downtown", Some(200_000)),
+                ("Me Gusta", Some(200_000)),
             ],
         };
         let other = Candidate {
             name: "Anitta",
-            songs: vec![("Envolver", None), ("Girl From Rio", None)],
+            songs: vec![
+                ("Envolver", Some(200_000)),
+                ("Girl From Rio", Some(200_000)),
+            ],
         };
         assert_eq!(pick(&page, &[other, pop]), Some(1));
         let close = Candidate {
             name: "Anitta",
             songs: vec![
-                ("Envolver", None),
-                ("Girl From Rio", None),
-                ("Downtown", None),
+                ("Envolver", Some(200_000)),
+                ("Girl From Rio", Some(200_000)),
+                ("Downtown", Some(200_000)),
             ],
         };
         let pop = Candidate {
             name: "Anitta",
             songs: vec![
-                ("Envolver", None),
-                ("Girl From Rio", None),
-                ("Downtown", None),
-                ("Me Gusta", None),
+                ("Envolver", Some(200_000)),
+                ("Girl From Rio", Some(200_000)),
+                ("Downtown", Some(200_000)),
+                ("Me Gusta", Some(200_000)),
             ],
         };
         assert_eq!(pick(&page, &[close, pop]), None);
@@ -328,10 +369,18 @@ mod tests {
 
     #[test]
     fn on_soundcloud_only_an_account_soundcloud_checked_can_match() {
-        let songs = [("Cruel Summer", None), ("Anti-Hero", None), ("Lover", None)];
+        let songs = [
+            ("Cruel Summer", Some(200_000)),
+            ("Anti-Hero", Some(200_000)),
+            ("Lover", Some(200_000)),
+        ];
         let apple = || Candidate {
             name: "Taylor Swift",
-            songs: vec![("Cruel Summer", None), ("Anti-Hero", None), ("Lover", None)],
+            songs: vec![
+                ("Cruel Summer", Some(200_000)),
+                ("Anti-Hero", Some(200_000)),
+                ("Lover", Some(200_000)),
+            ],
         };
         // An uploader who took the name and the songs.
         assert_eq!(
