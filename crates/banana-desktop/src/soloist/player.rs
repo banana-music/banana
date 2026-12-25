@@ -4,8 +4,11 @@
 //! Soloist has no "song ended" event. A song has ended when Soloist goes idle, or when it moves on to another song.
 //! In the second case it is paused at once, so a song Spotify picked by itself (autoplay) is never heard. When another
 //! device takes over, the song shows as paused and Banana doesn't take it back by itself.
+//!
+//! Soloist has a repeat of its own, which can still be on from another player of the same Spotify account. Banana plays one
+//! song at a time and repeats by itself, so Soloist's goes off while Banana's song plays.
 
-use super::protocol::{Command, Event, Item, Position, Status};
+use super::protocol::{Command, Event, Item, Position, Repeat, Status};
 use crate::addons::PLAY_TIMEOUT;
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -106,6 +109,8 @@ pub struct SoloistPlayer {
     active: bool,
     /// The last song Soloist named.
     last_item: Option<String>,
+    /// Soloist's own repeat, as it last said.
+    repeat: Option<Repeat>,
     log: super::Notes,
     reports: Vec<PlayerReport>,
 }
@@ -360,6 +365,7 @@ impl SoloistPlayer {
                     item,
                     position,
                     is_active,
+                    repeat,
                 } => {
                     // A snapshot can be older than what started the song. Once Soloist has been the active device, or
                     // before the song plays, it says that Soloist is not.
@@ -369,6 +375,8 @@ impl SoloistPlayer {
                         continue;
                     }
                     self.active |= is_active == Some(true);
+                    // Before the status, so that a song that starts knows it.
+                    self.repeat(repeat, remote);
                     if let Some(item) = item {
                         self.item(&item, remote);
                     }
@@ -382,6 +390,7 @@ impl SoloistPlayer {
                 Event::PositionSync(position) => self.position(position, remote, now_ms),
                 Event::DeviceChanged { is_active: false } => self.inactive(remote, now, now_ms),
                 Event::DeviceChanged { is_active: true } => self.active = true,
+                Event::OptionsChanged(repeat) => self.repeat(repeat, remote),
                 Event::Error => self.error(remote, now),
                 _ => {}
             }
@@ -404,11 +413,13 @@ impl SoloistPlayer {
                 status,
                 item,
                 is_active,
+                repeat,
                 ..
             } => format!(
-                "playback_state status={status:?} song={} active={is_active:?}",
+                "playback_state status={status:?} song={} active={is_active:?} repeat={repeat:?}",
                 song(item)
             ),
+            Event::OptionsChanged(repeat) => format!("options_changed repeat={repeat:?}"),
             Event::TrackChanged(item) => format!("track_changed song={}", song(item)),
             Event::PlaybackChanged(status) => format!("playback_changed status={status:?}"),
             Event::DeviceChanged { is_active } => format!("device_changed active={is_active}"),
@@ -419,6 +430,33 @@ impl SoloistPlayer {
             play.notes += 1;
             self.log.line(&format!("heard {line}"));
         }
+    }
+
+    /// Soloist's own repeat. Turned on while the song plays, it goes off again. Not while another device plays, whose repeat
+    /// is its own.
+    fn repeat(&mut self, repeat: Option<Repeat>, remote: &mut dyn Remote) {
+        let Some(repeat) = repeat else {
+            return;
+        };
+        // The same again is no news: a refused command isn't sent over and over.
+        if self.repeat.replace(repeat) != Some(repeat)
+            && self.play.as_ref().is_some_and(|play| play.started)
+        {
+            self.repeat_off(remote);
+        }
+    }
+
+    /// Turns Soloist's repeat off, unless it said that it is. Only once the song plays: an error to a command before that
+    /// would count as a refused song.
+    fn repeat_off(&mut self, remote: &mut dyn Remote) {
+        if self.repeat == Some(Repeat::Off) {
+            return;
+        }
+        let sent = remote.send(&Command::RepeatTrackOff) && remote.send(&Command::RepeatContextOff);
+        self.log.line(&format!(
+            "asked to turn soloist's repeat off sent={sent} was={:?}",
+            self.repeat
+        ));
     }
 
     /// A refused command. Which one is not said, so the song is asked for once more before it fails.
@@ -508,6 +546,7 @@ impl SoloistPlayer {
                     self.reports.push(PlayerReport::Started { entry });
                     self.reports
                         .push(PlayerReport::Position { entry, position_ms });
+                    self.repeat_off(remote);
                 }
             }
             Status::Playing => {
@@ -720,6 +759,7 @@ impl SoloistPlayer {
         self.activated = false;
         self.active = false;
         self.last_item = None;
+        self.repeat = None;
     }
 }
 

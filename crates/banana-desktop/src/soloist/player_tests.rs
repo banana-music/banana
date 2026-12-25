@@ -166,6 +166,8 @@ fn the_first_song_activates_soloist_sets_the_volume_and_plays_the_uri() {
     assert_eq!(
         sent.take(),
         [
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff,
             Command::Pause,
             Command::SetVolume(70),
             Command::Play(Some(B.into()))
@@ -628,12 +630,91 @@ fn another_device_taking_over_shows_paused_and_banana_does_not_take_it_back() {
         now,
         later,
     );
-    assert_eq!(sent.take(), [Command::Seek(30_000)]);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Seek(30_000),
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff
+        ]
+    );
     assert!(
         player
             .take_reports()
             .contains(&PlayerReport::Started { entry: entry(1) })
     );
+}
+
+const REPEAT_OFF: [Command; 2] = [Command::RepeatTrackOff, Command::RepeatContextOff];
+
+fn options(repeat: &str) -> String {
+    format!(r#"{{"type":"options_changed","options":{{"shuffle":false,"repeat":"{repeat}"}}}}"#)
+}
+
+/// A snapshot of `A` with Soloist's own repeat.
+fn repeating(status: &str, repeat: &str) -> String {
+    format!(
+        r#"{{"type":"playback_state","status":"{status}","item":{{"uri":"{A}"}},"is_active":true,"options":{{"repeat":"{repeat}"}}}}"#
+    )
+}
+
+#[test]
+fn soloist_s_own_repeat_goes_off_once_the_song_plays() {
+    for (repeat, expected) in [
+        ("track", &REPEAT_OFF[..]),
+        ("context", &REPEAT_OFF[..]),
+        ("off", &[]),
+    ] {
+        let mut player = SoloistPlayer::new(70);
+        let mut sent = Sent::default();
+        let now = Instant::now();
+        player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+        sent.take();
+        // Not before it plays: a refusal then would count as a refused song.
+        let before = [options(repeat), repeating("buffering", repeat)];
+        player.heard(events(&[&before[0], &before[1]]), &mut sent, now, NOW_MS);
+        assert_eq!(sent.take(), [], "{repeat}");
+        player.heard(
+            events(&[&repeating("playing", repeat)]),
+            &mut sent,
+            now,
+            NOW_MS,
+        );
+        assert_eq!(sent.take(), expected, "{repeat}");
+        // A refusal changes nothing for the song, and the same again is not answered again.
+        player.heard(
+            events(&[
+                r#"{"type":"error","message":"no"}"#,
+                &repeating("playing", repeat),
+            ]),
+            &mut sent,
+            now,
+            NOW_MS,
+        );
+        player.tick(&mut sent, now + ASK_AGAIN_AFTER, NOW_MS + 1_000);
+        assert_eq!(sent.take(), [], "{repeat}");
+        assert!(player.is_playing());
+    }
+}
+
+#[test]
+fn soloist_s_repeat_turned_on_during_a_song_goes_off_again_but_another_device_keeps_its_own() {
+    let (mut player, mut sent, now) = playing_a();
+    let hear = |player: &mut SoloistPlayer, sent: &mut Sent, text: &str| {
+        player.heard(events(&[text]), sent, now, NOW_MS);
+        sent.take()
+    };
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
+    assert_eq!(hear(&mut player, &mut sent, &options("track")), REPEAT_OFF);
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
+    assert_eq!(
+        hear(&mut player, &mut sent, &options("context")),
+        REPEAT_OFF
+    );
+    // A phone takes over and repeats: that is the listener's choice there.
+    let away = r#"{"type":"device_changed","is_active":false}"#;
+    assert_eq!(hear(&mut player, &mut sent, away), []);
+    assert_eq!(hear(&mut player, &mut sent, &options("track")), []);
 }
 
 #[test]
@@ -767,7 +848,14 @@ fn a_song_loaded_paused_waits_for_play_and_starts_where_the_queue_was() {
         now,
         NOW_MS,
     );
-    assert_eq!(sent.take(), [Command::Seek(42_000)]);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Seek(42_000),
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff
+        ]
+    );
     let reports = player.take_reports();
     assert!(reports.contains(&PlayerReport::Position {
         entry: entry(1),
@@ -1311,7 +1399,11 @@ fn a_marked_account_gets_soloist_started_and_its_songs_played_there() {
     let other = load(window_with(2, 2, "s2", "track-1", true, 0));
     route.player(&other, &mut addons, now);
     assert_eq!(addons.0.last(), Some(&other));
-    assert!(heard(&fake, 4)[3].contains(r#""command":"pause""#));
+    // Its own repeat goes off once the song plays.
+    let all = heard(&fake, 6);
+    assert_eq!(all[3], Command::RepeatTrackOff.to_json());
+    assert_eq!(all[4], Command::RepeatContextOff.to_json());
+    assert!(all[5].contains(r#""command":"pause""#));
 }
 
 #[test]
