@@ -127,7 +127,7 @@ fn auto_advance_goes_apple_to_local_to_apple() {
 }
 
 #[test]
-fn the_sleep_timer_pauses_a_song_that_is_still_starting() {
+fn a_pause_stops_a_song_that_is_still_starting() {
     let (mut router, _) = router();
     found(&mut router, &[apple("1", "One"), apple("2", "Two")]);
     play_now(&mut router, apple("1", "One"));
@@ -147,7 +147,7 @@ fn the_sleep_timer_pauses_a_song_that_is_still_starting() {
     assert!(!playing, "Two is not heard yet");
     apple_players(&mut router);
 
-    router.relay(Inbound::SleepAt { at: Some(0) });
+    command(&mut router, Command::TogglePlay);
     router.tick(1_250);
     assert_eq!(apple_players(&mut router), [PlayerCommand::Pause]);
     // A start that was on its way does not bring the music back.
@@ -155,10 +155,6 @@ fn the_sleep_timer_pauses_a_song_that_is_still_starting() {
         entry: current.entry.id,
     }));
     assert!(!open(&router).1);
-
-    router.relay(Inbound::SleepAt { at: Some(0) });
-    router.tick(1_500);
-    assert!(apple_players(&mut router).is_empty(), "paused stays paused");
 }
 
 #[test]

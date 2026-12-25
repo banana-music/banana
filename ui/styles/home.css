@@ -108,6 +108,46 @@
 @media (hover:none){.card .hoverplay,.cardmore,.tt .lk .iconbtn{opacity:1;transform:none}}
 @media (hover:none){.card .cardheart{opacity:1}}
 
+/* Edit mode (homeEdit.js). At rest one quiet button at the top right of Home: over the space above the first service section, and on
+   a line of its own above a Home with only local music. */
+.homebar{display:flex;justify-content:flex-end;margin-bottom:8px}
+.homebar:has(~.src){position:absolute;top:4px;right:var(--pad);z-index:1;margin:0}
+.homebar .linkbtn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 8px}
+.homebar .linkbtn svg{width:15px;height:15px}
+.homebar+.sec,.homebar+.sec.gtrow{margin-top:0}
+.homebar:has(~.src)+.sec{margin-top:44px}
+.homebar+.src:not(.svcsrc) .srchead{padding-top:20px}
+.view.heout{opacity:0;transition:opacity calc(140*1ms*var(--k)) var(--ease)}
+.hebar{display:flex;justify-content:flex-end;gap:10px;min-height:44px}
+.helist,.herows{list-style:none;margin:0;padding:0}
+/* The dots start where the headings of Home do; the list reaches 16px further left for the background of a line under the pointer.
+   With room for both, the first line is level with the buttons. */
+.helist{width:min(100% + 16px,520px);margin:8px 0 0 -16px}
+@container main (min-width:840px){
+ .hebar{position:absolute;top:4px;right:var(--pad);height:72px;align-items:center}
+ .helist{margin-top:0}
+}
+.hehead{position:relative;display:flex;align-items:center;width:100%;height:72px;padding:0 16px 0 40px;border-radius:14px;text-align:left;cursor:grab;transition:background var(--t-fast)}
+.hehead:hover,.hehead.hv,.herow:hover,.herow.hv{background:var(--hover)}
+.hehead .svclock{display:flex;align-items:center;gap:8px;flex:1;min-width:0;font-weight:600;color:var(--apple-ink)}
+.hehead .svclock>svg{flex:none;width:24px;height:24px}
+.hechev{display:flex;flex:none;color:var(--text2);transition:transform calc(160*1ms*var(--k)) var(--ease)}
+.hechev svg{width:20px;height:20px}
+.heplace.open .hechev{transform:rotate(180deg)}
+.helist .upgrip{left:16px;opacity:1}
+.hefold{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows calc(200*1ms*var(--k)) var(--ease),visibility 0s calc(200*1ms*var(--k))}
+.heplace.open>.hefold{grid-template-rows:1fr;visibility:visible;transition-delay:0s}
+.herows{min-height:0;overflow:hidden}
+.heplace.open>.hefold>.herows{overflow:visible}
+.herow{position:relative;display:flex;align-items:center;height:44px;margin-left:24px;padding:0 16px 0 40px;border-radius:10px;font-size:15px;color:var(--text);cursor:grab}
+.herow:last-child{margin-bottom:12px}
+.main.drag-on :is(.heplace,.herow){transition:transform calc(160*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
+.main.drag-on :is(.heplace,.herow).lifted{position:relative;z-index:3;transition:none}
+.main.drag-on .heplace.lifted{background:var(--lift-bg);border-radius:14px;box-shadow:0 12px 30px var(--lift-shadow)}
+.main.drag-on .herow.lifted{background:var(--lift-bg);box-shadow:0 12px 30px var(--lift-shadow)}
+.main.drag-on :is(.heplace,.herow).dropping{position:relative;z-index:3;transition:transform calc(200*1ms*var(--k)) cubic-bezier(.3,1.3,.5,1)}
+.reduce-motion :is(.view.heout,.hefold,.hechev,.heplace,.herow){transition:none!important}
+
 /* Former inline style attributes. The page sets no style attributes (CSP style-src 'self'), so these
    carry the same declarations; !important keeps the precedence an inline style had. */
 .db{display:block!important}

@@ -1,6 +1,7 @@
 import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
+import {homeEditHolds, homeEditing, leaveHomeEdit} from '../homeEdit.js';
 import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
@@ -79,6 +80,8 @@ export function renderView(opts = {}) {
   deferredView = opts;
   return;
  }
+ if (homeEditing() && route.name !== 'home') leaveHomeEdit();
+ if (opts.keepFocus && homeEditHolds()) return;
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
  const before = route.name === 'search' && !opts.now ? pageRefs() : null;

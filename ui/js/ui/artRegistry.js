@@ -47,7 +47,7 @@ export const pageHooks = new Set();
 export const demandHooks = new Set();
 
 function forget() { ART.entries.clear(); prune(); }
-function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); }
+function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); settleQueueArt(true); }
 /* Keeps the records of the covers a queue entry or a page still names. */
 function prune() {
  while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
@@ -72,9 +72,10 @@ function take(r) {
  if (GONE.includes(r.state)) goneArt.add(r.token); else goneArt.delete(r.token);
 }
 
-/* Gives every Apple song of the queue the cover of its entry and takes it from songs that left. True when a song draws
-   another picture now. */
-export function settleQueueArt() {
+/* Gives every Apple song of the queue the cover of its entry. A song that left keeps it as its thumbnail when no page brought
+   it one: a song that came through a Mash has no other, and Jump back in shows it next. With `drop` (another account, or
+   none) it goes. True when a song draws another picture now. */
+export function settleQueueArt(drop = false) {
  const paths = new Map();
  for (const e of queueEntries()) {
   const rec = ART.tokens.get(ART.entries.get(e.key));
@@ -86,6 +87,7 @@ export function settleQueueArt() {
   if (path) ART.held.add(id); else ART.held.delete(id);
   if (!s || !s.apple) continue;
   const before = s.art;
+  if (!path && !drop && !s.thumb && s.boundArt && !artBroken(s.boundArt)) s.thumb = s.boundArt;
   s.boundArt = path;
   settleArt(s);
   if (s.art !== before) changed = true;
@@ -262,7 +264,6 @@ export function onArtState(p) {
 /* The account went: nothing of it is drawn from here any more. */
 export function dropArtRegistry() {
  forgetAll(); ART.asked.clear(); ART.gen = null;
- settleQueueArt();
 }
 
 /* ---------- Drawing a cover in place ---------- */

@@ -30,7 +30,7 @@ const APPLE = {
 /* What the listener picked and is waiting for, oldest first: the kept song, what to do with the song found, and for a play
    the choices counted when it was pressed (null for Play next and Add to queue, which no later choice replaces). */
 let wants = [];
-/* The Spotify lookup on its way, {queryId, id}; Apple searches on their way, by song id. */
+/* The Spotify lookup on its way, {queryId, id, cover}; Apple searches on their way, by song id. */
 let out = null;
 const appleOut = new Set();
 /* Choices that do not go through the host's song starts (a SoundCloud link played now). */
@@ -39,11 +39,12 @@ let choices = 0;
 const mark = () => songStarts.n + ':' + choices;
 const stale = w => w.at !== null && w.at !== mark();
 
-/* The add-on reference of a kept Spotify song, or null. */
-function keptRef(s) {
- const addon = s && s.kept && s.identity && s.identity.addon;
+/* The add-on reference of a Spotify song, or null; `keptRef` only of a kept one. */
+function addonRef(s) {
+ const addon = s && s.identity && s.identity.addon;
  return addon && typeof addon.source === 'string' && typeof addon.id === 'string' ? addon : null;
 }
+const keptRef = s => s && s.kept ? addonRef(s) : null;
 const isApple = s => !!(s && s.apple && s.identity && typeof s.identity.catalog === 'string');
 
 /* The answer for kept song `id` is in: `found` is the page id to play or queue, or null with the line that says why not. */
@@ -54,11 +55,11 @@ function settle(id, found, why) {
  else if (mine.length) toast(why);
 }
 
-function ask(id) {
- const ref = keptRef(song(id));
+function ask(id, cover = null) {
+ const ref = addonRef(song(id));
  const queryId = ref && send('providerLookup', {source: ref.source, ref: ref.id});
  if (!Number.isSafeInteger(queryId)) return false;
- out = {queryId, id};
+ out = {queryId, id, cover};
  return true;
 }
 
@@ -104,6 +105,22 @@ export function lookUpFirst(id, play, {queue = false} = {}) {
  return false;
 }
 
+/* Looks song `id` up for its cover only (recentCovers.js), in the same place as a press, so neither takes the other's answer:
+   a press of the same song meanwhile gets this one. `done` gets the ids an Apple search found or null, or the Spotify song
+   found or null, why there is none and the id its cover comes with. A kept song stays marked: a press later asks again, because
+   the host may have let the song go by then. False when nothing was asked. */
+export function lookUpCover(id, done) {
+ const s = song(id);
+ if (!s) return false;
+ if (!isApple(s)) return !out && hasOp('providerLookup') && ask(id, done);
+ if (appleOut.has(id)) return false;
+ const kept = s.kept;
+ appleOut.add(id);
+ if (findAppleSong(s, ids => { const pressed = wants.some(w => w.id === id); appleDone(id, ids); if (kept && !pressed) s.kept = true; done(ids); })) return true;
+ appleOut.delete(id);
+ return false;
+}
+
 /* The listener picked something else, outside the host's song starts (a SoundCloud link played now): a kept song's play
    that is still waiting gives way to it. */
 export function otherChoice() {
@@ -114,13 +131,15 @@ export function otherChoice() {
    unless the add-on named that very song: the host allowed only the one it gave. */
 export function onProviderLookup(payload) {
  if (!payload || typeof payload !== 'object' || !out || payload.query_id !== out.queryId) return;
- const {id} = out;
+ const {id, cover, queryId} = out, kept = song(id)?.kept, pressed = wants.some(w => w.id === id);
  out = null;
  if (payload.track && typeof payload.track === 'object') {
   const found = songFromMeta(payload.track);
   if (found === id && song(id)) delete song(id).kept;
   settle(id, found, null);
+  if (cover) { if (kept && !pressed && song(id)) song(id).kept = true; cover(found, null, queryId); }
  } else {
+  if (cover) cover(null, payload.problem, queryId);
   settle(id, null, Object.hasOwn(WHY, payload.problem) ? WHY[payload.problem] : OTHER);
  }
  askNext();
