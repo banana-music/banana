@@ -310,7 +310,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
 
     // ---------- Friends ----------
-    // The header button and the Friends view. Signed out it offers the sign-in, and with Sync off it offers to turn Sync on.
+    // The Friends button and its view. Signed out it offers the sign-in, and with Sync off it offers to turn Sync on.
     // The view takes the right panel under its header, or the Full screen drawer in small windows. Names and songs come from
     // the website and are drawn as text only; no address from the website is opened or loaded, and pictures are initials.
     const FRIENDS_CSS = `
@@ -319,6 +319,9 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .nphead .nphbtns:has(#frBtn){gap:0}
 #frBtn .mk{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--np-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
 #frBtn.req .mk{transform:scale(1)}
+#frBtn.ctl .mk{top:6px;right:6px;box-shadow:0 0 0 2px var(--bar-bg)}
+@media (max-width:1440px){#bar .right:has(#frBtn){gap:4px}}
+@media (max-width:960px){#bar .right:has(#frBtn) .vol{width:72px}}
 .frv>:not(.nphead):not(.fs-qhead):not(.frview){display:none!important}
 .frview{flex:1;min-height:0;display:flex;flex-direction:column}
 .fs-queue .frview{padding:0 4px 16px}
@@ -410,7 +413,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         return { online, invited, invites, loaded: !!data.loaded };
     }
     const visibleRequests = () => (Array.isArray(friendsData()?.incoming) ? friendsData().incoming : []);
-    const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width:1180px)").matches;
+    const NARROW = "(max-width:1180px)";
+    const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matches;
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
@@ -421,11 +425,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
 
     function seatButton() {
-        const head = document.querySelector("#np .nphead .nphbtns");
+        const head = document.querySelector("#np .nphead .nphbtns"), right = document.querySelector("#bar .right");
         if (!status.available) { fr.button?.remove(); return; }
-        if (!head) return;
+        // Without the right panel (a small window, or hidden by the listener) the button is in the player bar.
+        const bar = !!right && (narrow() || !!document.querySelector(".app.no-np"));
+        if (!bar && !head) return;
         if (!fr.button) {
-            const b = el("button", "iconbtn");
+            const b = el("button");
             b.id = "frBtn";
             b.type = "button";
             b.title = "Friends";
@@ -436,9 +442,12 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             b.addEventListener("blur", () => queueMicrotask(() => { if (b.isConnected && document.activeElement !== b) fr.focused = false; }));
             fr.button = b;
         }
-        // First in the header's row, before Mini player.
-        if (head.firstChild !== fr.button) {
-            head.prepend(fr.button);
+        // First in the header's row, before Mini player. In the bar right after Mash, or before the volume without it.
+        const lt = bar && right.querySelector("#ltBtn"), mute = bar && right.querySelector("#muteBtn");
+        const there = bar ? (lt ? lt.nextSibling === fr.button : fr.button.parentNode === right && fr.button.nextSibling === mute) : head.firstChild === fr.button;
+        if (!there) {
+            fr.button.className = bar ? "ctl" : "iconbtn";
+            if (lt) lt.after(fr.button); else if (bar) right.insertBefore(fr.button, mute); else head.prepend(fr.button);
             if (fr.focused && (!document.activeElement || document.activeElement === document.body)) fr.button.focus({ preventScroll: true });
         }
         const n = visibleRequests().length;
@@ -827,7 +836,10 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                 const node = document.querySelector(sel);
                 if (node) watch.observe(node, { childList: true, subtree: sel !== "#np" });
             }
+            const app = document.querySelector(".app");
+            if (app) watch.observe(app, { attributes: true, attributeFilter: ["class"] });
         }
+        if (typeof matchMedia === "function") matchMedia(NARROW).addEventListener?.("change", seatButton);
         setInterval(watchFriends, 500);
     }
 
