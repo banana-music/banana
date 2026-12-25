@@ -119,7 +119,8 @@ document.addEventListener('focusin', e => {
    key still down. */
 const macRightButton = e => e.ctrlKey && isMacPlatform();
 let pressedRight = false; // The key may be let go before the button, so the press counts too.
-addEventListener('pointerdown', e => { pressedRight = macRightButton(e); }, true);
+// WebKit sends no pointerdown until the last release reaches the page. A mousedown always comes.
+for (const type of ['pointerdown', 'mousedown']) addEventListener(type, e => { pressedRight = macRightButton(e); }, true);
 addEventListener('click', e => {
  if (!(pressedRight || macRightButton(e)) || !e.detail) return;
  // The second of two quick clicks lands on the menu that the first one opened: that is no choice.

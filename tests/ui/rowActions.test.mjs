@@ -267,6 +267,7 @@ test('on a Mac a click with Control is the right button and only the menu acts; 
   // So does the second of two quick clicks, one with Shift too, and one whose key is let go before the button.
   for (const how of [{ ctrlKey: true, detail: 2 }, { ctrlKey: true, shiftKey: true }, {}]) {
    fire('pointerdown', { target: button, shiftKey: !!how.shiftKey, ctrlKey: true });
+   fire('pointerup', { target: button, ...how });
    assert.equal(fire('click', { target: button, detail: 1, ...how }).heard, 0, JSON.stringify(how));
   }
   assert.equal(press({ ...row, dataset: {}, closest: () => null }), false, 'with the menu open, a press elsewhere is heard');
@@ -275,7 +276,7 @@ test('on a Mac a click with Control is the right button and only the menu acts; 
   env.take();
   assert.equal(press(item), true, 'the menu waits for the click');
   assert.equal(fire('contextmenu', { target: item, ctrlKey: true }).prevented, true, 'and the native one stays away');
-  assert.equal(fire('click', { target: item, ctrlKey: true, detail: 2 }).heard, 0, 'the second of two quick clicks is no choice');
+  for (const how of [{ ctrlKey: true, detail: 2 }, { detail: 2 }, { ctrlKey: true, detail: 3 }]) assert.equal(fire('click', { target: item, ...how }).heard, 0, 'a quick second click is no choice: ' + JSON.stringify(how));
   assert.equal(menu.hidden, false);
   fire('click', { target: item, ctrlKey: true, detail: 1 });
   assert.equal(menu.hidden, true);
@@ -285,6 +286,10 @@ test('on a Mac a click with Control is the right button and only the menu acts; 
    setRoute({ name: 'home' }); press(row);
    assert.equal(opened(how), true, JSON.stringify(how));
   }
+  // A press with Control whose release never reached the page does not eat the next click: that press has only a mousedown.
+  setRoute({ name: 'home' }); press(row);
+  fire('pointerdown', { target: button, ctrlKey: true }); fire('mousedown', { target: button });
+  assert.ok(fire('click', { target: button, detail: 1 }).heard > 0);
  });
  setRoute({ name: 'home' }); press(row);
  assert.equal(press(item), false, 'on Windows a press on the menu closes it');
