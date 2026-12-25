@@ -164,7 +164,7 @@ When you join and don't have a Spotify or SoundCloud song on your PC, your own a
 - **On this network only:** the two PCs connect directly, so each one sees the other's address on your network. To find a session, the guest's Banana asks the PCs on the network, and the host's Banana answers while it waits. Nothing goes to the Banana website.
 - **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com, which can't read them. The other person doesn't see your IP address. While the session runs, the server knows both IP addresses and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud. When an HTTP proxy is set in Windows or in `HTTPS_PROXY`, the connection goes through it, and that proxy then sees that Banana contacts bananatunes.com. With another kind of proxy, the connection goes there directly.
 
-A session ends when either side leaves or quits Banana. Banana keeps no record of it.
+A session ends when either side leaves or quits Banana. Banana keeps no record of the session. The songs you hear in it count as songs you play, like any other.
 
 ### SoundCloud
 
