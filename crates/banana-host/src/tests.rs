@@ -4008,6 +4008,40 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
 }
 
 #[test]
+fn a_failed_update_can_be_put_away_and_tried_again() {
+    let shown = |messages: Vec<Outbound>| format!("{messages:?}");
+    let status = |state, dismissed, reason: Option<&str>| {
+        shown(vec![Outbound::UpdateStatus {
+            state,
+            version: Some("9.0.0".into()),
+            dismissed,
+            percent: None,
+            reason: reason.map(str::to_owned),
+        }])
+    };
+    for page in [false, true] {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_update_check();
+        assert!(router.take_update_check());
+        router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()));
+        router.relay(Inbound::InstallUpdate);
+        assert_eq!(router.take_install_update().as_deref(), Some("9.0.0"));
+        assert_eq!(
+            shown(router.update_install_failed("download")),
+            status(UpdateState::UpdateFailed, false, Some("download"))
+        );
+        let put_away = if page {
+            router.relay(Inbound::OpenReleasePage)
+        } else {
+            router.relay(Inbound::DismissUpdate)
+        };
+        assert_eq!(shown(put_away), status(UpdateState::Available, true, None));
+        router.relay(Inbound::InstallUpdate);
+        assert_eq!(router.take_install_update().as_deref(), Some("9.0.0"));
+    }
+}
+
+#[test]
 fn a_quiet_update_check_shows_only_an_answer() {
     let mut router = Router::new(HostMode::Demo);
     router.enable_update_check();
