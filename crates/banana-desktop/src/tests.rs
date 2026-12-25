@@ -259,7 +259,7 @@ fn bridge_delivery_requires_exact_root_in_both_checks() {
 #[test]
 fn bridge_window_theme_accepts_only_the_ui_envelope_with_its_boolean_flags() {
     use crate::bridge::window_theme;
-    use banana_win32::window_chrome::Frame;
+    use banana_os::Frame;
 
     for (payload, frame) in [
         (r#"{"light":true}"#, Some(Frame::Light)),
@@ -312,7 +312,7 @@ fn bridge_window_mode_accepts_only_the_ui_envelope_with_the_two_booleans() {
     }
     assert_eq!(
         local_frame(r#"{"v":1,"id":3,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#),
-        Some(LocalFrame::Theme(banana_win32::window_chrome::Frame::Light))
+        Some(LocalFrame::Theme(banana_os::Frame::Light))
     );
     for body in [
         r#"{"v":1,"id":3,"sender":"player","op":"windowMode","payload":{"mini":true,"onTop":true}}"#,

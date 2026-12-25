@@ -16,6 +16,7 @@ use banana_playback::ExclusiveRefusal;
 
 use crate::dsp::{Equalizer, Limiter};
 use crate::loudness::{Norm, loudness_from_status};
+#[cfg(any(windows, test))]
 use crate::pcm::{PcmKind, Tpdf, encode};
 use crate::{ManualClock, SinkFactory};
 
@@ -381,6 +382,8 @@ pub(crate) struct Render {
     ramp_left: u32,
     shaper: Shaper,
     /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
+    // Kept up to date on every system, so the audio callback stays the same. Only exclusive mode reads it.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     exact16: bool,
     /// The generation the last frame belonged to.
     heard: Option<u64>,
@@ -506,12 +509,14 @@ impl Render {
 
     /// True when the last block left the samples exactly as decoded: full volume with no ramp under way, and the
     /// equalizer and normalization out of the path.
+    #[cfg(any(windows, test))]
     pub(crate) fn untouched(&self) -> bool {
         self.gain == 1.0 && self.ramp_left == 0 && !self.shaper.active()
     }
 
     /// True when the last block was untouched and every frame in it was a file's own 16-bit samples: a 16-bit stream
     /// then carries it exactly, and needs no dither.
+    #[cfg(any(windows, test))]
     pub(crate) fn exact_16_bit(&self) -> bool {
         self.exact16 && self.untouched()
     }
@@ -677,6 +682,7 @@ pub(crate) struct ExclusiveSamples {
 }
 
 /// A layout to offer an exclusive-mode device, before the channels are known.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub(crate) rate: u32,
@@ -685,16 +691,22 @@ pub(crate) struct Candidate {
     pub(crate) float: bool,
 }
 
+#[cfg(any(windows, test))]
 const I16: (u16, u16, bool) = (16, 16, false);
+#[cfg(any(windows, test))]
 const I24: (u16, u16, bool) = (24, 24, false);
+#[cfg(any(windows, test))]
 const I24_IN_32: (u16, u16, bool) = (32, 24, false);
+#[cfg(any(windows, test))]
 const I32: (u16, u16, bool) = (32, 32, false);
+#[cfg(any(windows, test))]
 const F32: (u16, u16, bool) = (32, 32, true);
 
 /// The formats to offer an exclusive-mode device, best first. The rate comes first: the wanted rate in every depth, and
 /// only then the device's own rate, which means Banana resamples. For the file's own depth the smallest integer format
 /// that holds every bit of it leads, then wider ones (still exact), and a narrower one last. A fixed depth leads with
 /// itself and falls back the same way, and the path shown to the listener says what was really opened.
+#[cfg(any(windows, test))]
 pub(crate) fn exclusive_candidates(
     wanted_rate: u32,
     device_rate: u32,
@@ -915,6 +927,7 @@ pub(crate) fn takes_shared_stream(id: &str) -> bool {
 }
 
 /// Fills an exclusive-mode buffer from `render`, in the device's sample format.
+#[cfg(any(windows, test))]
 pub(crate) struct ExclusiveRender {
     render: Render,
     kind: PcmKind,
@@ -922,6 +935,7 @@ pub(crate) struct ExclusiveRender {
     dither: Tpdf,
 }
 
+#[cfg(any(windows, test))]
 impl ExclusiveRender {
     /// Whether a block is dithered is decided from the frames in it, each marked by the file it came from, so a stream
     /// that outlives one song treats the next one by its own depth.

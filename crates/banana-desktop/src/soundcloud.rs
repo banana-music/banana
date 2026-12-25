@@ -14,9 +14,9 @@ pub use transport::{Player, WidgetTransport};
 pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 #[cfg(any(windows, test))]
 const PLAYER_SCRIPT: &str = include_str!("../assets/soundcloud/player.js");
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const OUTPUT_KIT: &str = include_str!("../../../apps/apple-player/web/output.js");
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const OUTPUT_SCRIPT: &str = include_str!("../assets/soundcloud/output.js");
 #[cfg(any(windows, test))]
 const PLAYER_ORIGIN: &str = "banana-soundcloud://localhost";
