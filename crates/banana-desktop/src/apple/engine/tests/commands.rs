@@ -248,6 +248,102 @@ fn a_seek_after_which_musickit_keeps_waiting_is_sent_again_where_the_song_should
     engine.tick(ms(15_000), &mut helper);
     assert!(seeks(&mut helper).is_empty());
 }
+/// How many of `n` reports, 0.26 s apart from `from` and starting at `start` seconds, reach the core.
+fn reports_shown(
+    engine: &mut AppleEngine,
+    helper: &mut FakeHelper,
+    from: u64,
+    start: f64,
+    n: u64,
+) -> usize {
+    (0..n)
+        .filter(|i| {
+            let at = from + i * 260;
+            !reports(&engine.notice(ms(at), time(start + *i as f64 * 0.26), helper)).is_empty()
+        })
+        .count()
+}
+
+#[test]
+fn a_seek_to_the_place_already_set_lands_with_its_first_report() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(20_000), time(20.0), &mut helper);
+    for at in [20_100, 20_500] {
+        engine.player(ms(at), PlayerCommand::Seek { position_ms: 0 }, &mut helper);
+    }
+    assert_eq!(reports_shown(&mut engine, &mut helper, 21_000, 0.1, 30), 30);
+}
+
+#[test]
+fn a_small_step_back_lands_although_it_looks_like_playing_on() {
+    for back in [260, 300, 500, 800] {
+        for late in [50, 200, 350] {
+            let (mut engine, mut helper) = playing(0);
+            engine.notice(ms(50_000), time(50.0), &mut helper);
+            engine.player(
+                ms(50_100),
+                PlayerCommand::Seek {
+                    position_ms: 50_000 - back,
+                },
+                &mut helper,
+            );
+            let start = f64::from(50_000 - back + late) / 1000.0;
+            assert_eq!(
+                reports_shown(&mut engine, &mut helper, 50_600, start, 30),
+                30,
+                "back {back} ms, first report {late} ms in"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_seek_of_an_earlier_song_is_never_sent_again_for_the_next_one() {
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(10_000),
+        PlayerCommand::Seek {
+            position_ms: 30_000,
+        },
+        &mut helper,
+    );
+    engine.notice(ms(10_400), time(30.1), &mut helper);
+    // 90 s later the next song loads in its middle, plays, and waits for sound before its first time report.
+    engine.player(
+        ms(100_000),
+        window(2, Some(slot(2, "b2")), [None, None], true, 60_000),
+        &mut helper,
+    );
+    engine.notice(ms(100_100), now_playing("b2"), &mut helper);
+    engine.notice(ms(100_800), state(Playback::Playing), &mut helper);
+    engine.notice(ms(100_900), state(Playback::Waiting), &mut helper);
+    helper.take();
+    for at in [101_000, 105_000, 110_000] {
+        engine.tick(ms(at), &mut helper);
+    }
+    assert!(
+        !helper.take().iter().any(|line| line.starts_with("seek")),
+        "no seek of the song before"
+    );
+}
+
+#[test]
+fn a_second_seek_while_one_waits_goes_on_only_by_the_time_since_itself() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(0), state(Playback::Loading), &mut helper);
+    engine.notice(ms(1_000), state(Playback::Playing), &mut helper);
+    for (at, to) in [(1_200, 30_000), (4_800, 90_000)] {
+        engine.player(ms(at), PlayerCommand::Seek { position_ms: to }, &mut helper);
+    }
+    helper.take();
+    engine.tick(ms(5_100), &mut helper);
+    let seeks: Vec<String> = helper
+        .take()
+        .into_iter()
+        .filter(|line| line.starts_with("seek"))
+        .collect();
+    assert_eq!(seeks, ["seek 90.3"]);
+}
 #[test]
 fn after_a_short_seek_a_time_nearer_the_old_place_is_still_from_before() {
     // Listen together moves a song by a second or two. MusicKit may still tell the old time, in milliseconds, after that.
