@@ -69,6 +69,8 @@ function load(kind, id) {
  const status = browseStatus('spotify');
  if (status !== 'ready') return {html: message(kind, status, status === 'checking' ? '' : settingsButton)};
  const entry = stateOf(kind, id) || ask(kind, id);
+ // A playlist page that was read for its cover only is the listener's from here on.
+ if (entry?.quiet) entry.quiet = false;
  if (!entry || entry.state === 'loading') return {html: message(kind, 'loading')};
  if (entry.state !== 'failed') return {entry};
  const problem = entry.problem;

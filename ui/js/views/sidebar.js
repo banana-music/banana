@@ -1,6 +1,7 @@
 import {appleRowOpen, isSavedAppleId} from '../logic/appleLibrary.js';
 import {PLAYLIST_SORTS, SERVICES, SERVICE_NAMES, applyShownOrder, filterByService, groupPlaylists, joinWords, playlistMatch, playlistServices, playlistSource, rowSrLabel, songCountLabel, sortPlaylists, visibleRowServices} from '../logic/playlists.js';
 import {SPOTIFY_LIKES_LINES, scLibraryWhy} from '../logic/appleText.js';
+import {wantSpotifyCovers} from '../spotifyCovers.js';
 import {SIDEBAR, connectedServices, failedServices, isServiceConnected, liveAppleRows, liveSoundCloudRows, liveSpotifyRows, multiService, providerActionsAvailable, providerActive, savedAppleRows, scheduleSyncRetries} from '../providers.js';
 import {route} from '../router.js';
 import {syncSling} from '../slingshot.js';
@@ -292,6 +293,7 @@ export function renderPlaylists(opts) {
  }
  drawList(html, appleWait || scWait || spWait, !!(opts && opts.flip));
  markListEdges();
+ wantSpotifyCovers();
  filterPill(multi, chosen);
  const sb = $('#plSortBtn'); sb.classList.toggle('on', playlistSortIsActive());
  scheduleSyncRetries();
@@ -306,7 +308,7 @@ export function markListEdges() {
 }
 export function watchListEdges() {
  const el = $('#pllist');
- el.addEventListener('scroll', markListEdges, {passive: true});
+ el.addEventListener('scroll', () => { markListEdges(); wantSpotifyCovers(); }, {passive: true});
  if (typeof ResizeObserver === 'function') new ResizeObserver(markListEdges).observe(el);
 }
 /* Draws the list only when its markup changed, and keeps the list's scroll position and a focused row or button across
