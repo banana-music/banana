@@ -267,8 +267,11 @@ fn artist_url(id: &str) -> String {
     )
 }
 
-/// Title and length of the top songs in an artist's page, also of those that can't play here.
-fn top_songs(page: &serde_json::Value) -> Vec<(String, Option<u32>)> {
+/// A top song's title, and its length in milliseconds when Apple gives one.
+type TopSong = (String, Option<u32>);
+
+/// The top songs in an artist's page, also those that can't play here.
+fn top_songs(page: &serde_json::Value) -> Vec<TopSong> {
     page["data"][0]["views"]["top-songs"]["data"]
         .as_array()
         .into_iter()
@@ -549,7 +552,7 @@ impl Worker {
             encode(&ask.name)
         );
         let found = search_artists(&self.read(&search, began)?);
-        let mut artists: Vec<(AppleArtist, Vec<(String, Option<u32>)>)> = Vec::new();
+        let mut artists: Vec<(AppleArtist, Vec<TopSong>)> = Vec::new();
         for (id, name) in found
             .iter()
             .filter(|(_, name)| same_name(&ask.name, name))
