@@ -274,3 +274,15 @@ test('the Friends button is at the top of the panel, and in the player bar where
   context.status.available = false;
   assert.equal(seat()[1], 'fsBtn muteBtn');
 });
+
+test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));
+  assert.doesNotMatch(key, /mash\.(online|invited|loaded)/, 'the whole panel is not drawn again for friends');
+  const onMash = panel.slice(panel.indexOf('addEventListener("banana-mash"'), panel.indexOf('addEventListener("banana-mash-show"'));
+  assert.match(onMash, /drawFriends\(\)/);
+  const redraw = panel.slice(panel.indexOf('function drawFriends'), panel.indexOf('function friendsBox'));
+  assert.match(redraw, /\.lt-fslot/);
+  assert.match(redraw, /scrollTop = top/);
+  assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
+});

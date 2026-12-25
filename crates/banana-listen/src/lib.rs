@@ -19,6 +19,7 @@
 pub mod clock;
 pub mod code;
 pub mod crypt;
+pub mod invite;
 pub mod matching;
 pub mod net;
 pub mod relay;

@@ -7,6 +7,11 @@
 //! never in the page, a log, a file or an add-on's environment.
 
 mod friends;
+#[cfg(feature = "listen-together")]
+mod mash;
+#[cfg(not(feature = "listen-together"))]
+#[path = "account/mash_off.rs"]
+mod mash;
 mod net;
 #[cfg(test)]
 mod tests;
@@ -164,6 +169,13 @@ pub enum PageRequest {
     FriendHide(String),
     /// The site in the browser: a person's page, or the friends page without one.
     Open(Option<String>),
+    /// The Mash pop-up shows, or not: while it does, the list of friends is read.
+    MashPopup(bool),
+    /// "Start a Mash" or `+` for a friend.
+    MashInvite(String),
+    /// Join or Not now on an invite card, by the invite's id.
+    MashJoin(String),
+    MashNotNow(String),
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -252,6 +264,16 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
     if changes.is_none() && ids.is_none() && minutes.is_none() {
         let request = match (what.as_str(), on, handle, id) {
             ("friends", Some(on), None, None) => Some(PageRequest::Friends(on)),
+            ("mashPopup", Some(on), None, None) => Some(PageRequest::MashPopup(on)),
+            ("mashInvite", None, Some(handle), None) if friends::exact_handle(&handle) => {
+                Some(PageRequest::MashInvite(handle))
+            }
+            ("mashJoin", None, None, Some(id)) if friends::request_id(&id) => {
+                Some(PageRequest::MashJoin(id))
+            }
+            ("mashNotNow", None, None, Some(id)) if friends::request_id(&id) => {
+                Some(PageRequest::MashNotNow(id))
+            }
             ("friendAdd", None, Some(text), None) if text.len() <= 64 => {
                 Some(PageRequest::FriendAdd(text))
             }
@@ -372,6 +394,14 @@ pub enum Kind {
     FriendRemove,
     /// `PUT /me/blocks/{handle}`.
     FriendBlock,
+    /// `PUT /me/open`: this Banana is open, with its invite key; the answer brings invites.
+    MashOpen,
+    /// `DELETE /me/open`.
+    MashClose,
+    /// `POST /me/invites`.
+    MashInvite,
+    /// `DELETE /me/invites/{handle}`.
+    MashTakeBack,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -424,6 +454,9 @@ struct Status<'a> {
     /// Only while signed in with Sync on.
     #[serde(skip_serializing_if = "Option::is_none")]
     friends: Option<friends::Status<'a>>,
+    /// Only while signed in with Sync on, in builds that have Mash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mash: Option<mash::Status<'a>>,
     /// Test builds only: the play followed now and how much of it was heard, for the running-copy checks.
     #[serde(skip_serializing_if = "Option::is_none")]
     test_heard: Option<(bool, bool, u64)>,
@@ -492,6 +525,15 @@ pub struct Account {
     now_refused: bool,
     /// Test builds against a server on this PC open no browser: the address the page asked for.
     opened: Option<String>,
+    /// The Friends view shows; the list is read while it or the Mash pop-up does.
+    view_open: bool,
+    mash: mash::Mash,
+    /// Banana's server takes a Mash from this build (Listen together over the internet).
+    mash_able: bool,
+    /// A Mash runs here now, as host with a guest or as a guest.
+    mash_busy: bool,
+    /// A friend was invited while no Mash waited: one has to start.
+    host_wish: bool,
 }
 
 impl std::fmt::Debug for Account {
@@ -638,6 +680,11 @@ impl Account {
             next_now: None,
             now_refused: false,
             opened: None,
+            view_open: false,
+            mash: mash::Mash::default(),
+            mash_able: false,
+            mash_busy: false,
+            host_wish: false,
         }
     }
 
@@ -779,7 +826,26 @@ impl Account {
                 self.saved.incoming.retain(|i| !ids.contains(&i.song_id));
                 self.dirty = true;
             }
-            PageRequest::Friends(on) => self.friends.set_open(on, now),
+            PageRequest::Friends(on) => {
+                self.view_open = on;
+                self.friends
+                    .set_open(self.view_open || self.mash.popup, now);
+            }
+            PageRequest::MashPopup(on) => {
+                self.mash.popup = on && self.mash_able;
+                self.friends
+                    .set_open(self.view_open || self.mash.popup, now);
+            }
+            PageRequest::MashInvite(handle)
+                if self.signed_in() && self.saved.sync && self.mash_able && !self.mash_busy =>
+            {
+                if self.mash.want(handle, now) {
+                    self.host_wish = true;
+                }
+            }
+            PageRequest::MashInvite(_) => {}
+            PageRequest::MashJoin(id) => self.mash.join(&id, now),
+            PageRequest::MashNotNow(id) => self.mash.not_now(&id, now),
             PageRequest::FriendAdd(text) if self.signed_in() && self.saved.sync => {
                 match friends::handle(&text) {
                     None => self.friends.tell(Note::NoOne, None),
@@ -894,8 +960,10 @@ impl Account {
         self.next_likes_up = None;
         self.next_likes_down = None;
         self.next_state = None;
-        // Revoking the key clears the song playing now on the site.
+        // Revoking the key clears the song playing now on the site, and that this Banana is open.
         self.friends = Friends::default();
+        self.mash.reset();
+        self.host_wish = false;
         self.share_now = false;
         self.now_shared = None;
         self.next_now = None;
@@ -1071,6 +1139,10 @@ impl Account {
                     | Kind::FriendAdd
                     | Kind::FriendRemove
                     | Kind::FriendBlock
+                    | Kind::MashOpen
+                    | Kind::MashClose
+                    | Kind::MashInvite
+                    | Kind::MashTakeBack
             )
         {
             // These never wait for a retry: a song or a list shown late would be wrong, and a friend change is the
@@ -1153,7 +1225,11 @@ impl Account {
             | Kind::FriendRequests
             | Kind::FriendAdd
             | Kind::FriendRemove
-            | Kind::FriendBlock => {}
+            | Kind::FriendBlock
+            | Kind::MashOpen
+            | Kind::MashClose
+            | Kind::MashInvite
+            | Kind::MashTakeBack => {}
             Kind::Keep => {
                 self.saved.keep = false;
                 self.saved.deletes_at = None;
@@ -1273,8 +1349,19 @@ impl Account {
                 self.now_shared = None;
                 self.next_now = None;
             }
+            Kind::MashInvite if !ok => self.mash.invite_failed(),
+            Kind::MashOpen => {
+                let me = self.saved.handle.clone();
+                self.mash.opened(status, body, &me, self.mash_busy, now);
+            }
             Kind::FriendsNow => {
+                if status == 200 {
+                    self.mash.take_online(&value());
+                }
                 friends.take_now(status, value, etag, now);
+                if friends.list.is_empty() && friends.etag.is_none() && friends.offline {
+                    self.mash.forget_online();
+                }
                 let wait = if status == 429 {
                     2 * friends::LIST_EVERY
                 } else {
@@ -1465,6 +1552,9 @@ impl Account {
                 due.push(self.friends.next_list);
                 due.push(self.friends.next_all);
             }
+            if self.mash_able {
+                due.push(self.mash.due(now));
+            }
             due.push(self.friends.next_requests);
             due.push(self.next_state);
             due.push(
@@ -1605,6 +1695,34 @@ impl Account {
                     Kind::FriendBlock,
                     "PUT",
                     &format!("/api/v1/me/blocks/{handle}"),
+                    None,
+                    token,
+                ),
+            };
+            return self.send(job);
+        }
+        if self.mash_able
+            && let Some(call) = self.mash.next_call(&self.saved.handle, now)
+        {
+            let job = match call {
+                mash::Call::Open(body) => {
+                    net::Job::call(Kind::MashOpen, "PUT", "/api/v1/me/open", Some(body), token)
+                }
+                mash::Call::Close => {
+                    net::Job::call(Kind::MashClose, "DELETE", "/api/v1/me/open", None, token)
+                }
+                mash::Call::Invite(body) => net::Job::call(
+                    Kind::MashInvite,
+                    "POST",
+                    "/api/v1/me/invites",
+                    Some(body),
+                    token,
+                ),
+                // A handle is only `a-z 0-9 _ -`, so it goes in the path as it is.
+                mash::Call::TakeBack(handle) => net::Job::call(
+                    Kind::MashTakeBack,
+                    "DELETE",
+                    &format!("/api/v1/me/invites/{handle}"),
                     None,
                     token,
                 ),
@@ -1828,6 +1946,13 @@ impl Account {
             },
             friends: (self.signed_in() && self.saved.sync)
                 .then(|| self.friends.status(&self.saved.hidden_requests)),
+            mash: (self.signed_in() && self.saved.sync && self.mash_able).then(|| {
+                let fresh = self
+                    .friends
+                    .list_at
+                    .is_some_and(|at| at.elapsed() < friends::LIST_KEPT);
+                self.mash.status(fresh, Instant::now())
+            }),
             test_heard: cfg!(feature = "cdp-test").then(|| {
                 (
                     self.tracker.is_some(),
@@ -1860,6 +1985,15 @@ impl Account {
         if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
             net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
         }
+        if let (Some(token), Some(_)) = (self.token.clone(), self.mash.close_call()) {
+            net::send_now(
+                self.site.as_ref(),
+                "DELETE",
+                "/api/v1/me/open",
+                None,
+                &token,
+            );
+        }
         if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
             let plays: Vec<serde_json::Value> = self
                 .saved
@@ -1878,6 +2012,54 @@ impl Account {
                 );
             }
         }
+    }
+}
+
+/// Mash, between the account and Listen together. The core thread passes each side's news to the other.
+#[cfg(feature = "listen-together")]
+impl Account {
+    /// Whether Banana's server takes a Mash from this build.
+    pub fn set_mash_able(&mut self, on: bool) {
+        self.mash_able = on;
+    }
+
+    /// A friend was invited and no Mash waits for a guest: Listen together starts one.
+    pub fn take_host_wish(&mut self) -> bool {
+        std::mem::take(&mut self.host_wish)
+    }
+
+    /// Where Listen together is, so invites go out with the code, are taken back when the Mash ends, and cards go
+    /// while one runs.
+    pub fn mash_phase(&mut self, phase: crate::listen::MashPhase<'_>) {
+        use crate::listen::MashPhase;
+        match phase {
+            MashPhase::Starting => {}
+            MashPhase::Waiting(code) => {
+                if !self.mash.wanted.is_empty() {
+                    let me = self.saved.handle.clone();
+                    self.mash.code_ready(&me, code, Instant::now());
+                }
+                self.mash_busy = false;
+            }
+            MashPhase::Together => {
+                if self.mash.waiting() {
+                    self.mash.mash_over();
+                }
+                self.mash.busy();
+                self.mash_busy = true;
+            }
+            MashPhase::Off => {
+                if self.mash.waiting() {
+                    self.mash.mash_over();
+                }
+                self.mash_busy = false;
+            }
+        }
+    }
+
+    /// The code of an invite the listener joined, for Listen together.
+    pub fn take_mash_join(&mut self) -> Option<Zeroizing<String>> {
+        self.mash.take_join()
     }
 }
 

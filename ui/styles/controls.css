@@ -6,6 +6,8 @@
 .menu [role="menuitemradio"][aria-checked="true"]{color:var(--text)}
 .menu [role^="menuitem"]{display:flex;align-items:center;gap:10px;width:100%;height:38px;padding:0 8px;border-radius:8px;font-size:14px}
 .menu [role^="menuitem"]:hover,.menu [role^="menuitem"]:focus-visible{background:var(--hover2);outline:none}
+.menu [role^="menuitem"][aria-disabled="true"]{color:var(--text2);opacity:.6;cursor:default}
+.menu [role^="menuitem"][aria-disabled="true"]:hover,.menu [role^="menuitem"][aria-disabled="true"].hv{background:none}
 .menu [role^="menuitem"] .tick{margin-left:auto;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
 .menu [aria-checked="true"] .tick{visibility:visible}
 .menu .sep{height:1px;background:var(--b2);margin:6px 4px}

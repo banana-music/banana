@@ -1741,6 +1741,18 @@ fn run(
             supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
+        // Mash: an invite starts a session or joins one, and the session's state goes back to the invites.
+        #[cfg(all(feature = "accounts", windows, feature = "listen-together"))]
+        {
+            account.set_mash_able(listen.internet_able());
+            if account.take_host_wish() {
+                listen.mash_host();
+            }
+            if let Some(code) = account.take_mash_join() {
+                listen.mash_join(&code);
+            }
+            account.mash_phase(listen.mash_phase());
+        }
         // The account follows the song and makes its calls after every message too, not only on the player's tick.
         #[cfg(all(feature = "accounts", windows))]
         {

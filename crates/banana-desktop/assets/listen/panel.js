@@ -44,6 +44,35 @@
 .ltpanel .lt-join .btn{height:auto}
 .ltpanel .lt-join input{text-transform:uppercase;letter-spacing:.08em;font-weight:600}
 .ltpanel .lt-join input::placeholder{text-transform:none;letter-spacing:0;font-weight:400}
+.ltpanel .lt-friends{margin-top:14px;padding-top:12px;border-top:1px solid var(--b2)}
+.ltpanel .lt-friends .lt-line{margin:2px 0 0}
+.ltpanel .lt-flist{max-height:232px;overflow-y:auto;margin:0 -8px;display:flex;flex-direction:column;gap:2px}
+.ltpanel .lt-flist::-webkit-scrollbar{width:4px}
+.ltpanel .lt-flist::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.ltpanel .lt-frow{display:flex;align-items:center;gap:10px;min-height:48px;padding:4px 6px 4px 8px;border-radius:10px}
+.ltpanel .lt-frow:hover{background:var(--hover2)}
+.lt-pic{flex:none;position:relative;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;font:600 13px/1 var(--ui);color:#1A1505}
+.ltpanel .lt-pic::after{content:"";position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;background:#4CC38A;box-shadow:0 0 0 2px var(--s4)}
+.lt-pic.c1{background:#EA6C86}.lt-pic.c2{background:#7C93EE}.lt-pic.c3{background:#58B59F}.lt-pic.c4{background:#F0903F}
+.lt-pic.c5{background:#C88BD6}.lt-pic.c6{background:#5BAFD3}.lt-pic.c7{background:#FFD23F}.lt-pic.c8{background:#EE5A4F}
+.ltpanel .lt-ftx{flex:1;min-width:0;display:flex;flex-direction:column}
+.ltpanel .lt-fn{font:600 14px/18px var(--ui);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-fh{font-size:12px;line-height:16px;color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-add{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text)}
+.ltpanel .lt-add svg{width:18px;height:18px}
+.ltpanel .lt-add:hover,.ltpanel .lt-add:focus-visible{background:var(--hover2);color:var(--accent-text);outline:none}
+.ltpanel .lt-add[aria-disabled="true"]{opacity:.35;cursor:default}
+.ltpanel .lt-add[aria-disabled="true"]:hover{background:none;color:var(--text)}
+.ltpanel .lt-invited{flex:none;padding-right:6px;font-size:12px;color:var(--accent-text)}
+.mashcard{position:fixed;top:12px;left:50%;z-index:61;display:flex;align-items:center;gap:12px;width:max-content;max-width:min(460px,calc(100vw - 16px));padding:10px 10px 10px 12px;border-radius:14px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);transform:translateX(-50%);animation:ltCardIn var(--t) var(--ease)}
+.mashcard .mc-t{flex:1;min-width:0;font-size:14px;line-height:18px;color:var(--text)}
+.mashcard .btn{flex:none;height:32px;padding:0 14px;font-size:13px}
+html.mini-mode .mashcard{top:4px;gap:6px;padding:4px 4px 4px 8px;border-radius:10px}
+html.mini-mode .mashcard .lt-pic{display:none}
+html.mini-mode .mashcard .mc-t{font-size:12px;line-height:16px}
+html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
+@keyframes ltCardIn{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translateX(-50%)}}
+:root.reduce-motion .mashcard{animation:none}
 `;
 
     const reasons = {
@@ -75,6 +104,17 @@
     let drawn = "";
     let mods = null;
     let said = null;
+    // Mash, from the account script: friends online, who is invited, and the invites that came. None while signed out,
+    // with Sync off, or in a build without accounts.
+    let mash = null;
+    let card = null;
+    let cardFor = null;
+    // Invites answered here with Join or Not now: a status already on its way may still list one.
+    const answered = new Set();
+    const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    // The same colour and initial as each friend has in the Friends panel.
+    const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
+    const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
     const SMALL_ICON = ICON.replace('viewBox', 'width="16" height="16" viewBox');
     const people = (n) => n === 0 ? "No one connected" : n === 1 ? "1 person connected" : `${n} people connected`;
@@ -108,6 +148,12 @@
         const id = nextId;
         nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
         window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "listenTogether", payload }));
+    }
+
+    function sendAccount(payload) {
+        const id = nextId;
+        nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
+        window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "account", payload }));
     }
 
     function el(tag, className, text) {
@@ -151,6 +197,103 @@
         return form;
     }
 
+    // Friends online, each with a + that invites them; one friend per Mash, so the others wait while one is invited.
+    // They sit in a slot of their own, drawn again by itself when only they change, so a typed code, the list's scroll
+    // and the focus stay put.
+    function friendsPart() {
+        const slot = el("div", "lt-fslot");
+        slot.append(...friendsBox());
+        return [slot];
+    }
+
+    function drawFriends() {
+        const slot = isOpen() && panel.querySelector(".lt-fslot");
+        if (!slot) return;
+        const top = slot.querySelector(".lt-flist")?.scrollTop || 0;
+        const active = document.activeElement;
+        const had = active && slot.contains(active) ? active.dataset.handle || "" : null;
+        slot.replaceChildren(...friendsBox());
+        const list = slot.querySelector(".lt-flist");
+        if (list) list.scrollTop = top;
+        if (had !== null) {
+            const again = [...slot.querySelectorAll(".lt-add")].find((b) => b.dataset.handle === had);
+            (again || panel).focus();
+        }
+    }
+
+    function friendsBox() {
+        if (!mash || !Array.isArray(mash.online)) return [];
+        const box = el("div", "lt-friends");
+        box.append(el("div", "mh", "Friends online"));
+        if (!mash.online.length) {
+            if (mash.loaded) box.append(el("p", "lt-line", "None of your friends are online"));
+            return [box];
+        }
+        const list = el("div", "lt-flist");
+        list.setAttribute("role", "list");
+        list.setAttribute("aria-label", "Friends online");
+        const busy = mash.invited.length > 0;
+        for (const f of mash.online) {
+            const row = el("div", "lt-frow");
+            row.setAttribute("role", "listitem");
+            const pic = el("span", "lt-pic " + colour(f.handle), initial(f.name));
+            pic.setAttribute("aria-hidden", "true");
+            const tx = el("span", "lt-ftx");
+            tx.append(el("span", "lt-fn", f.name), el("span", "lt-fh", "@" + f.handle));
+            row.append(pic, tx);
+            if (mash.invited.includes(f.handle)) {
+                row.append(el("span", "lt-invited", "Invited"));
+            } else {
+                const add = el("button", "lt-add");
+                add.type = "button";
+                add.innerHTML = PLUS;
+                add.dataset.handle = f.handle;
+                add.title = "Invite " + f.name;
+                add.setAttribute("aria-label", "Invite " + f.name);
+                if (busy) add.setAttribute("aria-disabled", "true");
+                add.addEventListener("click", () => { if (!busy) sendAccount({ do: "mashInvite", handle: f.handle }); });
+                row.append(add);
+            }
+            list.append(row);
+        }
+        box.append(list);
+        return [box];
+    }
+
+    // An invite that came: a small card at the top, over the player but clear of its controls, with Join and Not now.
+    function drawCard() {
+        const invite = mash && Array.isArray(mash.invites) ? mash.invites.find((i) => !answered.has(i.id)) || null : null;
+        if (!invite) {
+            card?.remove();
+            card = null;
+            cardFor = null;
+            return;
+        }
+        if (cardFor === invite.id && card && card.isConnected) return;
+        card?.remove();
+        cardFor = invite.id;
+        const text = invite.name + " invites you to a Mash";
+        card = el("div", "mashcard");
+        card.setAttribute("role", "group");
+        card.setAttribute("aria-label", text);
+        const pic = el("span", "lt-pic " + colour(invite.handle), initial(invite.name));
+        pic.setAttribute("aria-hidden", "true");
+        const id = invite.id;
+        const gone = () => { card?.remove(); card = null; };
+        const join = btn("Join", "primary", () => {
+            answered.add(id);
+            sendAccount({ do: "mashJoin", id });
+            gone();
+            if (!covered()) open();
+        });
+        const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
+        card.append(pic, el("span", "mc-t", text), join, later);
+        const message = document.querySelector("body > #toast");
+        if (message) message.before(card); else document.body.append(card);
+        said.textContent = "";
+        setTimeout(() => { said.textContent = text; }, 50);
+    }
+
     function songRow(m) {
         const row = el("div", "uprow");
         const cur = m && m.state.curSong();
@@ -175,7 +318,7 @@
             case "waiting": {
                 // Over the internet the code comes once Banana's server gave the room.
                 if (!status.code) {
-                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
+                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), ...friendsPart(), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
                     break;
                 }
                 parts.push(el("div", "mh", "Your code"), el("div", "lt-code" + (status.code.length > 7 ? " long" : ""), status.code));
@@ -187,7 +330,7 @@
                         setTimeout(() => { copy.textContent = "Copy"; }, 1500);
                     } catch { /* the code stays on screen to read out */ }
                 });
-                parts.push(foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
+                parts.push(...friendsPart(), foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
             case "joining":
@@ -212,7 +355,7 @@
                     parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })),
                         btn("On this network only", "ghost wide", () => send({ do: "host" })));
                 } else parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host" })));
-                parts.push(el("div", "lt-or"), joinForm());
+                parts.push(...friendsPart(), el("div", "lt-or"), joinForm());
             }
         }
         return parts;
@@ -236,7 +379,9 @@
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
-        status.state === "together" ? m && m.state.curSong()?.id : null]);
+        status.state === "together" ? m && m.state.curSong()?.id : null,
+        // Whether friends show at all; what they show is drawn by drawFriends alone.
+        !!mash]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -281,6 +426,7 @@
     async function open() {
         if (!panel) return;
         if (!heard) send({ do: "status" });
+        sendAccount({ do: "mashPopup", on: true });
         panel.hidden = false;
         button.setAttribute("aria-expanded", "true");
         await draw(true);
@@ -291,6 +437,7 @@
         const inside = panel.contains(document.activeElement);
         panel.hidden = true;
         drawn = "";
+        sendAccount({ do: "mashPopup", on: false });
         button.setAttribute("aria-expanded", "false");
         if (refocus || inside) button.focus();
     }
@@ -401,6 +548,16 @@
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
         addEventListener("resize", () => load().then(place).catch(() => {}));
+        document.addEventListener("banana-mash", (event) => {
+            mash = event.detail && typeof event.detail === "object" ? event.detail : null;
+            drawCard();
+            draw(false);
+            drawFriends();
+        });
+        // The list of friends is read only while the pop-up shows in a window that shows.
+        document.addEventListener("visibilitychange", () => { if (isOpen()) sendAccount({ do: "mashPopup", on: document.visibilityState !== "hidden" }); });
+        // "Start a Mash" in the Friends panel: the pop-up shows the code and who is invited.
+        document.addEventListener("banana-mash-show", () => { if (!covered() && !isOpen()) open(); });
         // The mini player has no room for the panel, so the panel goes when it comes.
         new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
             .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
