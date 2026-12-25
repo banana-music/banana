@@ -198,7 +198,8 @@
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
                 else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
-                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
+                // The guest hears the same when the host plays nothing and when the host's song can't be shared.
+                else if (status.unshared) parts.push(el("p", "lt-line lt-warn", host ? "This song can't be shared yet" : "The host has no song to share right now"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
             }
