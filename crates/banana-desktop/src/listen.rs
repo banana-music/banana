@@ -1,4 +1,4 @@
-//! Listen together on one network, first step (the `listen-together` feature, off in normal builds).
+//! Listen together (the `listen-together` feature, in every public build since 0.2.0).
 //!
 //! The core thread owns one [`Listen`]. As host it tells the guest which song plays and where; as guest it finds the same
 //! song among its own files, or for a Spotify, SoundCloud or Apple Music song through its own account, and keeps its player with the

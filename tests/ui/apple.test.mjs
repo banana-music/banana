@@ -18,6 +18,7 @@ const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
 const { REASONS: QUEUE_REASON_TEXT, reasonShort, reasonText } = await import('../../ui/js/logic/availability.js');
 const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { RECENT_SONGS } = await import('../../ui/js/logic/recentSongs.js');
 const { SOUND_NOTES, NEXT_SONG_NOTE } = await import('../../ui/js/logic/sound.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
@@ -58,8 +59,11 @@ const results = (queryId, tracks) => onBridge({ op: 'appleSearchResults', payloa
 
 test('nothing about Apple Music shows until the host sends appleStatus', () => {
   assert.equal(apple.appleOn(), false);
+  // Recently played's switch (on since 0.2.0) names the three services together, whether they are on or not.
+  const recentRow = /<div class="lt" id="lbl-keepRecent">Remember songs from Apple Music, SoundCloud and Spotify<\/div>/;
   const everySection = SECTIONS.map(([id]) => sectionHtml(id)).join('');
-  assert.doesNotMatch(everySection, /Apple|data-act="apple/);
+  assert.equal(recentRow.test(everySection), RECENT_SONGS.on);
+  assert.doesNotMatch(everySection.replace(recentRow, ''), /Apple|data-act="apple/);
   assert.doesNotMatch(viewSearch('anything'), /Apple|data-act="apple/);
   // An answer or an error for a feature that is off changes nothing.
   results(1, [track('1')]);
@@ -1083,7 +1087,8 @@ test('an Apple item uses the existing rows: its art only from the local art rout
   assert.doesNotMatch(np, /data-route="(?:artist|album)"/, 'no artist or album page for a catalog item');
   assert.ok(nowHtml(cur).includes(ESCAPED) && !nowHtml(cur).includes('<img src=x'));
   assert.match(nowHtml(cur), /src="\/art\/0123456789abcdef0123456789abcdef\.jpg"/);
-  assert.ok(!store.recent.includes(S.cur.song));
+  // Recently played (on since 0.2.0) lists it for Jump back in; it is still not counted as a play.
+  assert.equal(store.recent.includes(S.cur.song), RECENT_SONGS.on);
   assert.equal(store.songPlays[S.cur.song], undefined);
   // Anything else as artUrl is not an image: the page draws its own cover.
   for (const bad of ['https://is1-ssl.mzstatic.com/x/300x300.jpg', 'http://localhost/art/0123456789abcdef0123456789abcdef.jpg', '/art/0123456789ABCDEF0123456789abcdef.jpg', '/art/0123456789abcdef0123456789abcdef.gif', '/art/0123456789abcdef.jpg', '/art/../x.jpg', '/art/0123456789abcdef0123456789abcdef.jpg?x=1', 'javascript:alert(1)', 'data:image/png;base64,AAAA', BAD, 7, null, ['/art/x'], ART + ' ']) {

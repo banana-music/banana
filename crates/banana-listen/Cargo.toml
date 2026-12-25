@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Listen together on one network: pairing with a one-time code, the encrypted link and keeping two players in step. Not part of normal builds."
+description = "Listen together on one network: pairing with a one-time code, the encrypted link and keeping two players in step. Part of the installer's build since 0.2.0."
 
 [dependencies]
 banana-core.workspace = true

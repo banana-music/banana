@@ -1,5 +1,20 @@
 use crate::config::*;
 
+/// The status the account's and Listen together's scripts get when the core starts, in a build with those features. A
+/// test that counts the core's events leaves it out, so it sees the same events in every build.
+pub(crate) fn feature_status(event: &crate::core_thread::CoreEvent) -> bool {
+    #[cfg(all(feature = "accounts", windows))]
+    if matches!(event, crate::core_thread::CoreEvent::Account(_)) {
+        return true;
+    }
+    #[cfg(feature = "listen-together")]
+    if matches!(event, crate::core_thread::CoreEvent::Listen(_)) {
+        return true;
+    }
+    let _ = event;
+    false
+}
+
 const HTTPS_ROOT: &str = "https://banana.localhost/";
 const CUSTOM_ROOT: &str = "banana://localhost/";
 const INVALID_NAV_URLS: &[&str] = &[
@@ -650,7 +665,7 @@ fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     let (ticks_tx, ticks_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         banana_host::HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         move |now_ms| {
             let _ = ticks_tx.send(now_ms);
         },
@@ -708,7 +723,7 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Live,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
@@ -732,7 +747,7 @@ fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
@@ -833,7 +848,7 @@ mod settings_wiring {
             HostMode::Demo,
             prefs,
             store,
-            move |event| tx.send(event).is_ok(),
+            move |event| super::feature_status(&event) || tx.send(event).is_ok(),
             |_| {},
         )
         .unwrap();

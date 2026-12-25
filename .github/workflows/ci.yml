@@ -35,17 +35,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Listen together is off in normal builds; this keeps its desktop part compiling and tested.
+          # Listen together and Banana accounts are in the installer's build (tools/windows/package.ps1), not in a plain cargo
+          # build. Each on its own, then both together as the installer builds them.
           cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Its Apple Music songs have their own switch, off too.
+          # Its Apple Music songs have their own switch, on in the installer's build.
           cargo clippy -p banana-desktop --features listen-apple --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features listen-apple --lib --locked listen::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Banana accounts are off in normal builds too; this keeps the app side compiling and tested.
           cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features accounts --lib --locked account::
@@ -54,6 +54,10 @@ jobs:
           cargo clippy -p banana-desktop --features "accounts listen-together" --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p banana-desktop --features "accounts listen-together" --lib --locked account::mash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy -p banana-desktop --features accounts,listen-together,listen-apple --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p banana-desktop --features accounts,listen-together,listen-apple --lib --locked
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
