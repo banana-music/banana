@@ -16,7 +16,7 @@ import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
 import {integrationsHtml, resetDiscordPreview} from './integrations.js';
 import {accountsHtml} from './settingsAccounts.js';
-import {askHtml, barsIcon, bindKit, focusOpts, focusQuiet, btnHtml, card, chevronHtml, dropHtml, flashDone, ic, isDone, listOpen, lockHtml, logo, row as kitRow, segHtml, setListOpen, sliderHtml, switchHtml} from './settingsKit.js';
+import {askHtml, barsIcon, bindKit, focusOpts, focusQuiet, btnHtml, card, chevronHtml, dropHtml, flashDone, ic, isDone, listOpen, lockHtml, logo, row as kitRow, segHtml, setAsking, setListOpen, sliderHtml, switchHtml} from './settingsKit.js';
 import {appearanceHtml, shortcutsHtml, systemHtml} from './settingsPages.js';
 
 /* ---------- Settings ---------- */
@@ -261,7 +261,7 @@ function audioHtml() {
 let lastScan = null;
 function libraryHtml() {
  const st = store.settings, hs = H.settings, scanning = !!(hs && hs.scan && hs.scan.state === 'scanning');
- if (lastScan === 'scanning' && hs?.scan && !scanning) flashDone('rescan', refreshSettings);
+ if (lastScan === 'scanning' && hs?.scan && !scanning && hs.scan.state !== 'failed') flashDone('rescan', refreshSettings);
  lastScan = hs?.scan?.state || null;
  const canRemove = !!hs && hasOp('removeFolder');
  const folders = hs ? hs.folders.map(path => ({path, gone: !!hs.missing?.includes(path)})) : st.folders;
@@ -356,7 +356,7 @@ export function renderSettings(focusTab) {
  const menu = $('#menu'), seated = !!menu && typeof d.contains === 'function' && d.contains(menu) && typeof d.removeChild === 'function';
  if (seated) d.removeChild(menu);
  d.innerHTML = '<div class="setwin"><div class="snav"><h2 id="setTitle">Settings</h2><div role="tablist" aria-orientation="vertical" aria-labelledby="setTitle">' + SECTIONS.map(([id, t]) => '<button role="tab" id="tab-' + id + '" data-act="setTab" data-tab="' + id + '" aria-selected="' + (id === settingsTab) + '" aria-controls="setPanel" tabindex="' + (id === settingsTab ? 0 : -1) + '">' + ic(SECTION_ICONS[id]) + t + '</button>').join('') + '</div></div>' +
-  '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings">' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
+  '<div class="spane"><div class="shead"><h2>' + title + '</h2><button class="circle" data-act="closeSettings" aria-label="Close settings" data-tip>' + icon('x', 2) + '</button></div><div class="sbody" id="setPanel" role="tabpanel" tabindex="0" aria-labelledby="tab-' + settingsTab + '">' + sectionHtml(settingsTab) + '</div></div></div>';
  if (seated) seatMenu(menu);
  if (!focusTab) d.querySelector('.sbody').scrollTop = scroll;
  $$('#settings input[type=range]:not(.eqrange)').forEach(r => r.style.setProperty('--p', ((r.value - r.min) / (r.max - r.min) * 100) + '%'));
@@ -365,7 +365,7 @@ export function renderSettings(focusTab) {
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
 export function openSettings() { const d = $('#settings'); if (d.open) return; setListOpen(FORMAT_LIST, false); if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); focusQuiet($('#tab-' + settingsTab)); }
-export function closeSettings() { clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
+export function closeSettings() { setAsking(null); clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 // A reply can arrive even before the first input event. Keep the native range
 // alive until the last pointer or adjustment key is released.
@@ -537,7 +537,7 @@ export function bindSettingsDialog() {
  document.addEventListener('keyup', e => releaseRange(e.key), true);
  window.addEventListener?.('blur', () => { bandEnd(); releaseRange(); });
 $('#settings').addEventListener('click', e => { const d = $('#settings'); if (e.target !== d) return; const r = d.firstElementChild.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeSettings(); });
-$('#settings').addEventListener('close', () => { bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
+$('#settings').addEventListener('close', () => { setAsking(null); bandEnd(); releaseRange(); clearUninstallConfirm(); clearAddonNotices(); if (settingsOpener && document.body.contains(settingsOpener)) settingsOpener.focus(); settingsOpener = null; });
 }
 export function setSettingsTab(t) { if (t !== settingsTab) { clearUninstallConfirm(); clearAddonNotices(); if (t === 'integrations') resetDiscordPreview(); } settingsTab = t; if ((t === 'audio' || t === 'accounts' || t === 'integrations') && hasOp('requestSettings')) send('requestSettings'); }
 // Opens at a tab other than the first-open default (Add music folders opens Library), even when Settings was never open.

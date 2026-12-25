@@ -95,3 +95,18 @@ test('focus the window moves itself shows its ring only after a key', () => {
   const page = read('ui/js/views/settings.js');
   assert.match(page, /d\.showModal\(\); focusQuiet\(\$\('#tab-' \+ settingsTab\)\);/);
 });
+
+test('a question that is open goes when Settings closes, and its word is off while the button is off', () => {
+  kit.setAsking('removeFolder', {index: 0});
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 0}, {disabled: true}), /data-asked="1" disabled>Remove</);
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 0}), /data-asked="1">Remove</);
+  kit.setAsking(null);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /export function closeSettings\(\) \{ setAsking\(null\);/);
+  assert.match(src, /addEventListener\('close', \(\) => \{ setAsking\(null\);/, 'Esc, Ctrl+, and a click outside all close through here');
+  assert.match(src, /aria-label="Close settings" data-tip>/);
+});
+
+test('a scan that failed shows no check and no Done', () => {
+  assert.match(read('ui/js/views/settings.js'), /!scanning && hs\.scan\.state !== 'failed'\) flashDone\('rescan'/);
+});
