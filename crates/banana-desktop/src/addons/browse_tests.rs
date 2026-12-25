@@ -64,6 +64,8 @@ fn pages(message: &Value) -> Vec<Value> {
         ],
         Some("artist") => vec![json!({"type": "artist", "id": id,
             "artist": {"id": ARTIST, "name": "Band", "avatarUrl": PORTRAIT,
+                       // Not one of Spotify's picture hosts: the page is told of no banner.
+                       "bannerUrl": "https://evil.test/image/ab6761860000eab1000000000000000000000000",
                        "permalink": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"},
             "tracks": [
                 song('V', "One", COVER),

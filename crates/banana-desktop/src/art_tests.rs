@@ -63,6 +63,10 @@ fn the_matcher_accepts_exactly_one_form() {
         Some(ArtKind::Png)
     );
     assert_eq!(
+        match_art_request("GET", &url(HEX, "webp")).map(|(_, kind)| kind),
+        Some(ArtKind::Webp)
+    );
+    assert_eq!(
         match_art_request("GET", &url("00000000000000000000000000000000", "png"))
             .map(|(key, _)| key),
         Some(ArtKey::from_bytes([0; 16]))
@@ -101,7 +105,8 @@ fn the_matcher_rejects_everything_else() {
         // Extensions.
         url(HEX, "gif"),
         url(HEX, "jpeg"),
-        url(HEX, "webp"),
+        url(HEX, "avif"),
+        url(HEX, "WEBP"),
         url(HEX, "JPG"),
         url(HEX, "PNG"),
         url(HEX, ""),

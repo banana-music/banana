@@ -183,6 +183,7 @@ Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` 
 | `trackDates` | `releaseDate` and `uploadDate` on a track, in the same form (see [The day of a track](#the-day-of-a-track)). |
 | `appearsOn` | `appearsOn: true` on an entry of `collections` in an `artist` answer: a release of someone else that this artist is on. |
 | `playbackReason` | `reason` on a `playback` event with `state: "failed"`. `keyRefused`: the service refused the song's key, so it refuses this account and not just this song. Banana reads a reason it doesn't know as no reason. |
+| `artistBanner` | `bannerUrl` on the `artist` of an `artist` answer: the wide picture at the top of the artist's own page on the service. It follows the picture hosts of `artworkUrl`. For SoundCloud it is the profile's `visuals` picture (`https://i<n>.sndcdn.com/visuals-...`), for Spotify the page's header picture as `https://i.scdn.co/image/<id>`. An address that breaks this is left out and the artist stays. |
 
 `artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
 

@@ -1353,7 +1353,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -1993,7 +1993,8 @@ fn with_browse_art(message: &Value) -> Vec<Value> {
         }
         Some("artist") => vec![json!({"type": "artist", "id": message["id"],
             "artist": {"id": "soundcloud:users:1", "name": "Uploader",
-                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
+                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar"),
+                       "bannerUrl": "https://i1.sndcdn.com/visuals-1-original.jpg"},
             "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
             "collections": [release(0, Some(art("set"))), release(1, None), release(2, None), release(3, None)]})],
         Some("collection") => vec![json!({"type": "collection", "id": message["id"],
@@ -2040,12 +2041,17 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
     });
-    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
-    let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
+    // The avatar, two of the three tracks, the release with a picture, the avatar again for the three without, and the
+    // artist's banner after them all.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 8);
+    assert!(out.iter().any(|message| matches!(
+        message,
+        Outbound::ProviderArtist { artist: Some(artist), .. } if artist.banner
+    )));
     let held = browse_covers_of(&out, 7);
     assert_eq!(
         held.keys().copied().collect::<Vec<_>>(),
-        [0, 1, 3, 4, 5, 6, 7]
+        [0, 1, 3, 4, 5, 6, 7, 8]
     );
     assert!([5, 6, 7].iter().all(|at| held[at] == held[&0]));
     // Every request made, as made: the shared avatar is asked for once.
@@ -2058,6 +2064,7 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
             "https://i1.sndcdn.com/first-t300x300.jpg",
             "https://i1.sndcdn.com/set-t500x500.jpg",
             "https://i1.sndcdn.com/third-t300x300.jpg",
+            "https://i1.sndcdn.com/visuals-1-t2480x520.jpg",
         ]
     );
 

@@ -3044,7 +3044,13 @@ impl Addons {
                 },
             ) => {
                 let picture = artist.avatar_url.clone();
-                if let Some(view) = to_artist_view(&source, artist) {
+                if let Some(mut view) = to_artist_view(&source, artist) {
+                    let banner = artist
+                        .banner_url
+                        .as_deref()
+                        .and_then(|listed| banana_api::covers::banner_url(&source, listed))
+                        .filter(|_| self.covers.is_some());
+                    view.banner = banner.is_some();
                     if let Some(picture) = picture.clone() {
                         if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
                             self.artist_pictures.clear();
@@ -3065,7 +3071,7 @@ impl Addons {
                         })
                         .unzip();
                     let page = fit_artist(source.clone(), query_id, view, &tracks, collections);
-                    let wanted = listed::page_pictures(&page, picture, &tracks, artworks);
+                    let wanted = listed::page_pictures(&page, picture, &tracks, artworks, banner);
                     out.push(page);
                     out.extend(browse_covers(
                         self.covers.as_ref(),
@@ -3094,7 +3100,7 @@ impl Addons {
                 let message =
                     fit_artist_tracks(source.clone(), query_id, &tracks, next, incomplete);
                 // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
-                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new(), None);
                 out.push(message);
                 out.extend(browse_covers(
                     self.covers.as_ref(),
@@ -3111,7 +3117,7 @@ impl Addons {
                 let tracks = listed::from_addon(&source, tracks, plays);
                 let message = fit_related(&source, query_id, &tracks);
                 // Numbered like a page of an artist's tracks: index 0 is left unused, the tracks follow.
-                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new(), None);
                 out.push(message);
                 out.extend(browse_covers(
                     self.covers.as_ref(),
@@ -3201,7 +3207,7 @@ impl Addons {
                         .clone()
                         .or_else(|| tracks.iter().find_map(|one| one.picture.clone()));
                     let page = fit_collection(source.clone(), query_id, view, &tracks);
-                    let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new());
+                    let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new(), None);
                     out.push(page);
                     out.extend(browse_covers(
                         self.covers.as_ref(),

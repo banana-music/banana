@@ -1,6 +1,9 @@
 //! One page of the library of the account signed in to an add-on, checked for the page.
 
-use super::{covers::Wanted, failed_library, listed};
+use super::{
+    covers::{Size, Wanted},
+    failed_library, listed,
+};
 use banana_addon::{
     AddonArtist, AddonCollectionSummary, AddonTrack, LibraryList, ProviderArtistView,
     ProviderCollectionSummaryView, to_artist_view, to_collection_summary_view,
@@ -96,7 +99,7 @@ impl LibraryPage {
                         Some(Wanted {
                             index,
                             address: address?,
-                            large: false,
+                            size: Size::Row,
                         })
                     })
                     .collect();

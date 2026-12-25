@@ -12,6 +12,7 @@ import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
 import {appleRetry, appleSignIn, appleSignOut} from './apple.js';
 import {retryAppleArtist} from './appleArtist.js';
+import {setArtistLook} from './artistLook.js';
 import {AB, browseAct, browseRowPlay, followScroll, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
 import {installArtRegistry} from './ui/artRegistry.js';
@@ -42,7 +43,7 @@ import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from
 import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountGtaBrand, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
-import {back, fwd, go, route} from './router.js';
+import {back, focusView, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSleepTimer, tickSleep} from './sleepTimer.js';
@@ -288,6 +289,8 @@ document.addEventListener('click', e => {
   case 'spotifyLikesMore': if (moreSpotifyLikes()) renderView({keepFocus: true}); break;
   case 'spotifyLikesRetry': if (retrySpotifyLikes()) renderView({keepFocus: true}); break;
   case 'showSpotifyLibrary': setSpotifyLibrary(true); break;
+  // The question goes with the answer, so the keyboard moves on to the page's heading.
+  case 'artistLookYes': case 'artistLookNo': setArtistLook(act === 'artistLookYes'); focusView(); break;
   case 'scHomeShow': setScHome(true); break;
   case 'scHomeHide': hideScHomeOffer(); break;
   case 'scHomeRetry': retryScHome(); break;

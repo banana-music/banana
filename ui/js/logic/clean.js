@@ -25,7 +25,7 @@ export const SONG_ID = /^(?:[a-z]{1,2}\.[A-Za-z0-9._-]{1,64}|[A-Za-z0-9][A-Za-z0
 export const LOCAL_ID = /^l\.[0-9a-f]{32}$/;
 export const APPLE_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._-]{1,64}$/;
 export const PROVIDER_ITEM_ID = /^(?=.*[A-Za-z0-9])[A-Za-z0-9._:-]{1,128}$/;
-export const ART_PATH = /^\/art\/[0-9a-f]{32}\.(jpg|png)$/;
+export const ART_PATH = /^\/art\/[0-9a-f]{32}\.(jpg|png|webp)$/;
 // The one public SoundCloud link form the host accepts and returns: https://soundcloud.com/<owner>/<track> or
 // https://soundcloud.com/<owner>/sets/<playlist>, no query, no fragment.
 export const SC_LINK = /^https:\/\/soundcloud\.com\/[A-Za-z0-9_-]+\/(?:sets\/)?[A-Za-z0-9_-]+$/;
