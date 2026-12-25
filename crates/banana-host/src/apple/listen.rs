@@ -4,7 +4,8 @@
 use super::*;
 
 /// Listen together lookups that may wait for an answer at once. The oldest is forgotten first, and its answer is then
-/// dropped. A session keeps one out at a time.
+/// dropped. A session follows one at a time, but a host that changes songs can leave a few unanswered here, all within
+/// the session's cap of lookups a minute.
 pub const APPLE_LISTEN_REQUESTS: usize = 4;
 
 impl Router {
