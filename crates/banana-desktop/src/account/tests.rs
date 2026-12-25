@@ -19,6 +19,10 @@ fn the_page_can_ask_only_what_it_may() {
         Some(PageRequest::Tz(-180))
     );
     assert_eq!(
+        page_request(&frame(r#"{"do":"keep"}"#)),
+        Some(PageRequest::Keep)
+    );
+    assert_eq!(
         page_request(&frame(r#"{"do":"old","on":false}"#)),
         Some(PageRequest::Old(false, Vec::new()))
     );
@@ -28,6 +32,8 @@ fn the_page_can_ask_only_what_it_may() {
     );
     for bad in [
         r#"{"do":"signIn","on":true}"#,
+        r#"{"do":"keep","on":true}"#,
+        r#"{"do":"keep","handle":"ana"}"#,
         r#"{"do":"sync"}"#,
         r#"{"do":"tz","minutes":5000}"#,
         r#"{"do":"likes"}"#,
@@ -580,6 +586,7 @@ fn each_discarded_key_is_the_one_that_was_sent() {
             kind: Kind::Discard,
             status: 200,
             body: String::new(),
+            etag: None,
         },
         &mut router,
     );
@@ -609,6 +616,7 @@ fn account_calls_go_through_the_proxy_they_are_given() {
             "/api/v1/device/state",
             None,
             Some("key"),
+            None,
         )
         .0
     });
@@ -634,4 +642,614 @@ fn account_calls_go_through_the_proxy_they_are_given() {
     );
     drop(stream);
     assert_eq!(caller.join().unwrap(), 0);
+}
+
+#[test]
+fn friends_frames_carry_only_a_checked_handle_or_request_id() {
+    assert_eq!(
+        page_request(&frame(r#"{"do":"friends","on":true}"#)),
+        Some(PageRequest::Friends(true))
+    );
+    assert_eq!(
+        page_request(&frame(r#"{"do":"friendAdd","handle":" @Ana "}"#)),
+        Some(PageRequest::FriendAdd(" @Ana ".into()))
+    );
+    assert_eq!(
+        page_request(&frame(r#"{"do":"friendRemove","handle":"test-ab12"}"#)),
+        Some(PageRequest::FriendRemove("test-ab12".into()))
+    );
+    assert_eq!(
+        page_request(&frame(r#"{"do":"friendHide","id":"fr_1"}"#)),
+        Some(PageRequest::FriendHide("fr_1".into()))
+    );
+    assert_eq!(
+        page_request(&frame(r#"{"do":"open"}"#)),
+        Some(PageRequest::Open(None))
+    );
+    assert_eq!(
+        page_request(&frame(r#"{"do":"open","handle":"ana"}"#)),
+        Some(PageRequest::Open(Some("ana".into())))
+    );
+    for bad in [
+        r#"{"do":"friends"}"#,
+        r#"{"do":"friendRemove","handle":"../me"}"#,
+        r#"{"do":"friendRemove","handle":"Ana"}"#,
+        r#"{"do":"friendHide","id":"a/b"}"#,
+        r#"{"do":"open","handle":"https://x.example"}"#,
+        r#"{"do":"open","id":"x"}"#,
+        r#"{"do":"signIn","handle":"ana"}"#,
+        r#"{"do":"tz","minutes":5,"handle":"ana"}"#,
+    ] {
+        assert_eq!(page_request(&frame(bad)), None, "{bad}");
+    }
+    let long = "a".repeat(65);
+    assert_eq!(
+        page_request(&frame(&format!(
+            r#"{{"do":"friendAdd","handle":"{long}"}}"#
+        ))),
+        None
+    );
+    assert_eq!(friends::handle(" @Ana_1 ").as_deref(), Some("ana_1"));
+    for bad in ["a", "ana smith", "ana/x", "ána", &"a".repeat(21)] {
+        assert_eq!(friends::handle(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn what_the_site_says_of_friends_is_checked_before_the_page_sees_it() {
+    let value = serde_json::json!({"friends": [
+        {"handle": "ana", "name": "Ana\u{202e}\u{0007} Lima", "picture": "https://evil.example/p.png",
+         "song": {"id": "k3v9x2m1qa", "title": "Song", "artist": "Band"}},
+        {"handle": "bo", "name": "", "song": {"id": "NOT/AN/ID", "title": "Other", "artist": "X"}},
+        {"handle": "../x", "name": "Bad", "song": {"title": "T", "artist": "A"}},
+        {"handle": "cy", "name": "Cy", "song": {"title": "", "artist": "A"}},
+        {"handle": "di", "name": "Di"},
+    ]});
+    let list = friends::parse_now(&value);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].song.id.as_deref(), Some("k3v9x2m1qa"));
+    assert!(!list[0].name.chars().any(char::is_control));
+    assert_eq!(
+        list[1].name, "bo",
+        "a friend without a name shows the handle"
+    );
+    assert_eq!(list[1].song.id, None, "an id that isn't one is dropped");
+    let json = serde_json::to_string(&list).unwrap();
+    assert!(
+        !json.contains("evil.example"),
+        "no picture address reaches the page"
+    );
+
+    let many: Vec<serde_json::Value> = (0..300)
+        .map(|n| serde_json::json!({"handle": format!("f{n}"), "name": "F", "song": {"title": "T", "artist": "A"}}))
+        .collect();
+    assert_eq!(
+        friends::parse_now(&serde_json::json!({ "friends": many })).len(),
+        friends::MAX_FRIENDS
+    );
+    let requests = friends::parse_requests(&serde_json::json!({"incoming": [
+        {"id": "fr_1", "handle": "ana", "name": "Ana"},
+        {"id": "x y", "handle": "bo", "name": "Bo"},
+    ]}));
+    assert_eq!(requests.len(), 1);
+}
+
+fn answer(account: &mut Account, router: &mut Router, kind: Kind, status: u16, body: &str) {
+    account.done(
+        Done::Answer {
+            kind,
+            status,
+            body: body.to_owned(),
+            etag: None,
+        },
+        router,
+    );
+}
+
+fn playing(account: &mut Account, heard: u64) {
+    let song = Song::new(
+        "Title",
+        "Artist",
+        Some("Album"),
+        Some(200_000),
+        Source::Pc,
+        None,
+    )
+    .unwrap();
+    account.following = Some(Following {
+        listen_play: 1,
+        play: Play::new("p".into(), song.clone(), 1_000, 0),
+        heard,
+        song,
+        playing: true,
+    });
+}
+
+fn call_of(
+    jobs: &mpsc::Receiver<net::Job>,
+) -> Option<(Kind, &'static str, String, Option<String>)> {
+    match jobs.try_recv().ok()? {
+        net::Job::Call {
+            kind,
+            method,
+            path,
+            body,
+            ..
+        } => Some((kind, method, path, body)),
+        net::Job::SignIn { .. } => None,
+    }
+}
+
+#[test]
+fn the_song_playing_now_goes_only_when_the_site_allows_it_and_after_ten_seconds() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    playing(&mut account, 20_000);
+    // The site's setting isn't known yet: nothing goes.
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none());
+
+    account.share_now = true;
+    playing(&mut account, 9_000);
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none(), "a quick skip sends nothing");
+
+    playing(&mut account, 10_000);
+    assert_eq!(account.wake(now), Some(now));
+    account.step(&mut router, now);
+    let (kind, method, path, body) = call_of(&jobs).expect("a call");
+    assert_eq!(
+        (kind, method, path.as_str()),
+        (Kind::NowPut, "PUT", "/api/v1/me/now")
+    );
+    let body: serde_json::Value = serde_json::from_str(&body.unwrap()).unwrap();
+    assert_eq!(body["song"]["title"], "Title");
+    assert_eq!(
+        body.get("startedAt"),
+        None,
+        "the site doesn't use it, so it isn't sent"
+    );
+    assert_eq!(body["song"].get("ref"), None);
+    answer(
+        &mut account,
+        &mut router,
+        Kind::NowPut,
+        200,
+        r#"{"ok":true}"#,
+    );
+
+    // Renewed after a minute, not before.
+    account.step(&mut router, now + Duration::from_secs(30));
+    assert!(call_of(&jobs).is_none());
+    assert_eq!(account.wake(now), Some(now + NOW_EVERY));
+    account.step(&mut router, now + NOW_EVERY);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+    answer(&mut account, &mut router, Kind::NowPut, 200, "{}");
+
+    // A pause clears it at once.
+    account.following.as_mut().unwrap().playing = false;
+    assert_eq!(account.wake(now), Some(now));
+    account.step(&mut router, now + NOW_EVERY);
+    let (kind, method, ..) = call_of(&jobs).expect("a call");
+    assert_eq!((kind, method), (Kind::NowClear, "DELETE"));
+    answer(&mut account, &mut router, Kind::NowClear, 200, "{}");
+    account.step(&mut router, now + NOW_EVERY);
+    assert!(call_of(&jobs).is_none(), "cleared once");
+}
+
+#[test]
+fn sync_off_or_no_one_clears_the_song_and_a_refusal_waits_for_the_state() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.share_now = true;
+    playing(&mut account, 15_000);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+    answer(&mut account, &mut router, Kind::NowPut, 200, "{}");
+
+    // Sync off: the song is cleared before the site hears of the switch, and nothing else goes.
+    account.page(PageRequest::Sync(false), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowClear));
+    answer(&mut account, &mut router, Kind::NowClear, 200, "{}");
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::SetSync));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::SetSync,
+        200,
+        r#"{"sync":"off","listeningNow":"friends"}"#,
+    );
+    playing(&mut account, 15_000);
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none());
+
+    // Sync on again, but the site says "No one".
+    account.page(PageRequest::Sync(true), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::SetSync));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::SetSync,
+        200,
+        r#"{"sync":"on","listeningNow":"no-one","historyPaused":false}"#,
+    );
+    playing(&mut account, 15_000);
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none());
+
+    // Allowed, then refused by the site: nothing more until the next state answer.
+    account.share_now = true;
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::NowPut,
+        409,
+        r#"{"error":"conflict","reason":"notShared"}"#,
+    );
+    assert!(account.failures == 0, "a refusal is not a failure");
+    account.step(&mut router, now + NOW_EVERY);
+    assert!(call_of(&jobs).is_none());
+    answer(
+        &mut account,
+        &mut router,
+        Kind::State,
+        200,
+        r#"{"sync":"on","listeningNow":"everyone","historyPaused":false}"#,
+    );
+    account.step(&mut router, now + NOW_EVERY);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+}
+
+#[test]
+fn the_friends_list_is_read_only_while_it_shows_and_at_most_every_30_seconds() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none(), "closed: no list");
+
+    account.friends.set_open(true, now);
+    account.step(&mut router, now);
+    let (kind, method, path, _) = call_of(&jobs).expect("a call");
+    assert_eq!(
+        (kind, method, path.as_str()),
+        (Kind::FriendsNow, "GET", "/api/v1/me/friends/now")
+    );
+    account.done(
+        Done::Answer {
+            kind: Kind::FriendsNow,
+            status: 200,
+            body: r#"{"friends":[{"handle":"ana","name":"Ana","song":{"id":null,"title":"T","artist":"A"}}]}"#.into(),
+            etag: Some("\"v1\"".into()),
+        },
+        &mut router,
+    );
+    assert_eq!(account.friends.list.len(), 1);
+    // Requests and the friends count follow, one call at a time.
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendRequests));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendRequests,
+        200,
+        r#"{"incoming":[{"id":"fr_1","handle":"bo","name":"Bo"}],"outgoing":[]}"#,
+    );
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendsAll));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendsAll,
+        200,
+        r#"{"friends":[{"handle":"ana","name":"Ana"}]}"#,
+    );
+
+    // Closed and opened again at once: the list isn't asked for again within 30 seconds.
+    account.friends.set_open(false, now);
+    account.friends.set_open(true, now + Duration::from_secs(5));
+    account.step(&mut router, now + Duration::from_secs(5));
+    assert!(call_of(&jobs).is_none());
+    account.step(&mut router, now + friends::LIST_EVERY);
+    match jobs.try_recv() {
+        Ok(net::Job::Call {
+            kind: Kind::FriendsNow,
+            etag,
+            ..
+        }) => {
+            assert_eq!(etag.as_deref(), Some("\"v1\""));
+        }
+        other => panic!("{other:?}"),
+    }
+    // Unchanged: the list stays.
+    answer(&mut account, &mut router, Kind::FriendsNow, 304, "");
+    assert_eq!(account.friends.list.len(), 1);
+
+    // "Not now" hides the request in the app; with Sync off the page gets no friends at all.
+    account.page(PageRequest::FriendHide("fr_1".into()), &mut router);
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    assert_eq!(
+        status["friends"]["incoming"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert_eq!(status["friends"]["count"], 1);
+    account.saved.sync = false;
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    assert!(status.get("friends").is_none());
+}
+
+#[test]
+fn a_friend_request_goes_once_and_the_answer_is_told_without_saying_who_exists() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account.page(PageRequest::FriendAdd("not a name".into()), &mut router);
+    assert_eq!(
+        account.friends.note.as_ref().map(|n| n.1),
+        Some(Note::NoOne)
+    );
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none());
+
+    account.page(PageRequest::FriendAdd("@Ana".into()), &mut router);
+    account.step(&mut router, now);
+    let (kind, method, path, body) = call_of(&jobs).expect("a call");
+    assert_eq!(
+        (kind, method, path.as_str()),
+        (Kind::FriendAdd, "POST", "/api/v1/me/friends/requests")
+    );
+    assert_eq!(body.as_deref(), Some(r#"{"handle":"ana"}"#));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendAdd,
+        200,
+        r#"{"sent":true}"#,
+    );
+    assert_eq!(account.friends.note.as_ref().map(|n| n.1), Some(Note::Sent));
+    assert!(account.friends.ops.is_empty());
+
+    account.page(PageRequest::FriendAdd("bo".into()), &mut router);
+    account.step(&mut router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::FriendAdd));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendAdd,
+        429,
+        r#"{"error":"slowDown","reason":"newAccount"}"#,
+    );
+    assert_eq!(
+        account.friends.note.as_ref().map(|n| n.1),
+        Some(Note::NewAccount)
+    );
+    assert_eq!(account.failures, 0);
+
+    account.friends.list = friends::parse_now(&serde_json::json!({"friends": [
+        {"handle": "ana", "name": "Ana", "song": {"title": "T", "artist": "A"}}]}));
+    account.page(PageRequest::FriendRemove("ana".into()), &mut router);
+    account.step(&mut router, now);
+    let (kind, method, path, _) = call_of(&jobs).expect("a call");
+    assert_eq!(
+        (kind, method, path.as_str()),
+        (Kind::FriendRemove, "DELETE", "/api/v1/me/friends/ana")
+    );
+    answer(
+        &mut account,
+        &mut router,
+        Kind::FriendRemove,
+        200,
+        r#"{"ok":true}"#,
+    );
+    assert!(account.friends.list.is_empty());
+}
+
+#[test]
+fn a_new_friend_is_told_once() {
+    let mut friends = friends::Friends::default();
+    friends.take_all(&serde_json::json!({"friends": [{"handle": "ana", "name": "Ana"}]}));
+    assert!(friends.note.is_none(), "the first list is what there was");
+    friends.take_all(&serde_json::json!({"friends": [{"handle": "ana", "name": "Ana"}, {"handle": "bo", "name": "Bo"}]}));
+    assert_eq!(
+        friends.note.as_ref().map(|n| (n.1, n.2.as_deref())),
+        Some((Note::NewFriend, Some("Bo")))
+    );
+    let n = friends.note.as_ref().map(|n| n.0);
+    friends.take_all(&serde_json::json!({"friends": [{"handle": "ana", "name": "Ana"}, {"handle": "bo", "name": "Bo"}]}));
+    assert_eq!(friends.note.as_ref().map(|n| n.0), n);
+}
+
+#[test]
+fn opening_the_site_goes_only_to_its_own_pages() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    account.page(PageRequest::Open(Some("ana".into())), &mut router);
+    assert_eq!(
+        account.opened.as_deref(),
+        Some("http://localhost:8080/u/ana")
+    );
+    account.page(PageRequest::Open(None), &mut router);
+    assert_eq!(
+        account.opened.as_deref(),
+        Some("http://localhost:8080/friends")
+    );
+}
+
+/// Takes the next call and gives its answer. Returns its method and path, or `None` when no call waits.
+fn reply(
+    account: &mut Account,
+    jobs: &mpsc::Receiver<net::Job>,
+    router: &mut Router,
+    status: u16,
+    body: &str,
+) -> Option<String> {
+    account.step(router, Instant::now());
+    let Ok(net::Job::Call {
+        kind, method, path, ..
+    }) = jobs.try_recv()
+    else {
+        return None;
+    };
+    account.done(
+        Done::Answer {
+            kind,
+            status,
+            body: body.to_owned(),
+            etag: None,
+        },
+        router,
+    );
+    Some(format!("{method} {path}"))
+}
+
+fn deletion(account: &mut Account) -> serde_json::Value {
+    account.shown = None;
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    status["deletion"].clone()
+}
+
+const LEAVING: &str = r#"{"historyPaused":false,"sync":"on","handle":"ana","name":"Ana","deletion":{"at":"2026-12-24T16:54:53.785Z","from":"2027-01-07T16:54:53.785Z"}}"#;
+const STAYING: &str = r#"{"historyPaused":false,"sync":"on","handle":"ana","name":"Ana"}"#;
+
+#[test]
+fn a_waiting_deletion_is_shown_and_keep_my_account_stops_it() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    assert!(deletion(&mut account).is_null());
+    // Nothing waits, so the button's request does nothing.
+    account.page(PageRequest::Keep, &mut router);
+    assert!(!account.saved.keep);
+
+    account.next_state = Some(Instant::now());
+    let state = reply(&mut account, &jobs, &mut router, 200, LEAVING);
+    assert_eq!(state.as_deref(), Some("GET /api/v1/device/state"));
+    let from = parse_iso_ms("2027-01-07T16:54:53.785Z").unwrap();
+    assert_eq!(
+        deletion(&mut account),
+        serde_json::json!({"from": from, "keep": ""})
+    );
+
+    // Pressed: it goes before everything else, and a quit in between doesn't lose it.
+    account.next_state = Some(Instant::now());
+    account.page(PageRequest::Keep, &mut router);
+    assert_eq!(deletion(&mut account)["keep"], "sending");
+    let saved: Saved =
+        serde_json::from_str(&serde_json::to_string(&account.saved).unwrap()).unwrap();
+    assert!(saved.keep && saved.deletes_at == Some(from));
+    let keep = reply(&mut account, &jobs, &mut router, 200, r#"{"ok":true}"#);
+    assert_eq!(keep.as_deref(), Some("POST /api/v1/me/keep"));
+    assert!(deletion(&mut account).is_null());
+    assert!(!account.saved.keep);
+}
+
+#[test]
+fn keep_my_account_is_tried_until_the_website_has_it_also_with_sync_off() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.saved.sync = false;
+    account.saved.deletes_at = Some(5);
+    account.page(PageRequest::Keep, &mut router);
+    let now = Instant::now();
+    assert!(account.wake(now).is_some());
+    assert!(reply(&mut account, &jobs, &mut router, 0, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "waiting");
+    // This Banana is too old for the website: the page names the way that still works, and the no is kept.
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 426, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "tooOld");
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 0, "").is_some());
+    // It waits a minute, unless the button is pressed again.
+    assert!(reply(&mut account, &jobs, &mut router, 200, "{}").is_none());
+    assert!(account.wake(now).unwrap() >= now + Duration::from_secs(59));
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 503, "").is_some());
+    assert!(account.saved.keep);
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 200, r#"{"ok":true}"#).is_some());
+    assert!(deletion(&mut account).is_null());
+    // With Sync off the website hears nothing more.
+    assert!(reply(&mut account, &jobs, &mut router, 200, "{}").is_none());
+}
+
+#[test]
+fn a_no_from_the_website_holds_nothing_back_and_the_page_says_so() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.saved.deletes_at = Some(5);
+    account.page(PageRequest::Keep, &mut router);
+    assert!(reply(&mut account, &jobs, &mut router, 404, "").is_some());
+    assert_eq!(deletion(&mut account)["keep"], "refused");
+    account.next_state = Some(Instant::now());
+    let next = reply(&mut account, &jobs, &mut router, 200, STAYING);
+    assert_eq!(next.as_deref(), Some("GET /api/v1/device/state"));
+    assert!(
+        deletion(&mut account).is_null(),
+        "stopped on the website meanwhile"
+    );
+}
+
+#[test]
+fn a_deletion_whose_day_cannot_be_read_is_still_shown_and_signing_out_forgets_it() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    account.next_state = Some(Instant::now());
+    reply(
+        &mut account,
+        &jobs,
+        &mut router,
+        200,
+        r#"{"deletion":{"from":"next week"}}"#,
+    );
+    assert_eq!(deletion(&mut account)["from"], 0);
+    // The key doesn't open the site any more: the account is gone, or this PC was disconnected.
+    account.next_state = Some(Instant::now());
+    reply(&mut account, &jobs, &mut router, 401, "");
+    assert!(deletion(&mut account).is_null());
+    assert_eq!(account.saved.deletes_at, None);
+}
+
+#[test]
+fn a_list_that_can_t_be_read_says_so_and_goes_once_the_site_would_have_forgotten_it() {
+    let mut friends = friends::Friends::default();
+    let now = Instant::now();
+    let body = || serde_json::json!({"friends": [{"handle": "ana", "name": "Ana", "song": {"title": "T", "artist": "A"}}]});
+    friends.take_now(200, body, None, now);
+    assert_eq!((friends.list.len(), friends.offline), (1, false));
+    // A failure soon after: the list stays, and the view says the site can't be reached.
+    friends.take_now(
+        0,
+        serde_json::Value::default,
+        None,
+        now + Duration::from_secs(60),
+    );
+    assert_eq!((friends.list.len(), friends.offline), (1, true));
+    // Past the 3 minutes the site keeps a song: it goes.
+    friends.take_now(
+        503,
+        serde_json::Value::default,
+        None,
+        now + friends::LIST_KEPT,
+    );
+    assert!(friends.list.is_empty());
+    // Asked too often is no failure.
+    let mut fresh = friends::Friends::default();
+    fresh.take_now(429, serde_json::Value::default, None, now);
+    assert!(!fresh.offline);
+    friends.take_now(
+        304,
+        serde_json::Value::default,
+        None,
+        now + friends::LIST_KEPT,
+    );
+    assert!(!friends.offline && friends.loaded);
 }

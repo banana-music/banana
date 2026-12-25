@@ -29,7 +29,7 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
-use banana_core::track::PlainText;
+use banana_core::track::{PlainText, TrackMeta};
 use banana_host::AddonRequest;
 use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
@@ -271,6 +271,8 @@ pub struct Addons {
     install_problems: BTreeMap<String, &'static str>,
     /// Add-ons an install found nothing to do for, until the next request about add-ons.
     up_to_date: BTreeSet<String>,
+    /// The answers to [Addons::look_up] since the last [Addons::take_looked].
+    looked: Vec<(u32, Looked)>,
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
@@ -424,6 +426,9 @@ enum Request {
     ArtistTracks(u32),
     /// The songs similar to one track, with the page's query id.
     Related(u32),
+    /// A song looked up for Listen together, with its own number. The answer goes to [Addons::take_looked], never to
+    /// the page.
+    Lookup(u32),
     /// A page of the signed-in account's library, with the page's query id. The answer counts only while `epoch` is still the
     /// account's, so nothing of an account that was signed out reaches the page.
     Library {
@@ -599,6 +604,7 @@ impl Running {
                         | Request::Collection { .. }
                         | Request::ArtistTracks(_)
                         | Request::Related(_)
+                        | Request::Lookup(_)
                 )
             })
             .count()
@@ -719,6 +725,7 @@ impl Running {
             | Request::Collection { .. }
             | Request::ArtistTracks(_)
             | Request::Related(_)
+            | Request::Lookup(_)
             | Request::Library { .. }
             | Request::Home { .. } => false,
         })
@@ -957,6 +964,7 @@ impl Addons {
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
+            looked: Vec::new(),
             start_on: BTreeSet::new(),
             new_soundcloud: false,
             soundcloud_change: None,
@@ -1227,6 +1235,38 @@ impl Addons {
             .get(id)
             .and_then(|slot| slot.running.as_ref())
             .is_some_and(|running| running.verified)
+    }
+
+    /// Looks up the song `target` of `source` for Listen together, through the listener's own add-on: a Spotify track
+    /// reference or a SoundCloud link. Only an add-on that resolves links is asked, one song at a time, and the answer
+    /// comes from [Addons::take_looked] under `lookup`. A SoundCloud song plays in Banana's own SoundCloud player, so its
+    /// add-on needs no `play`; a song of an add-on without `play` is left out on the way, and is then not here.
+    pub fn look_up(&mut self, lookup: u32, source: &str, target: String, now: Instant) {
+        let running = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Resolve)
+            })
+        });
+        let Some(running) = running else {
+            self.looked.push((lookup, Looked::NoService));
+            return;
+        };
+        let busy = running.searches_out() >= MAX_IN_FLIGHT
+            || running
+                .pending
+                .values()
+                .any(|pending| matches!(pending.request, Request::Lookup(_)));
+        let message = |id| HostMessage::Resolve { id, url: target };
+        if busy || !running.send(Request::Lookup(lookup), message, now) {
+            self.looked.push((lookup, Looked::Failed));
+        }
+    }
+
+    /// The songs [Addons::look_up] found, or why not, in the order they came.
+    pub fn take_looked(&mut self) -> Vec<(u32, Looked)> {
+        std::mem::take(&mut self.looked)
     }
 
     /// The sign-in link to open in the user's browser, once, after they asked for it.
@@ -1723,6 +1763,7 @@ impl Addons {
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
                     }
+                    Request::Lookup(lookup) => self.looked.push((lookup, Looked::Failed)),
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_library(&running.source, query_id, list, why));
@@ -2326,7 +2367,7 @@ impl Addons {
     /// Takes add-on `id` out of its slot, with the answers to its open requests.
     fn take_running(&mut self, id: &str) -> Option<(Running, Vec<Outbound>)> {
         let mut running = self.slots.get_mut(id)?.running.take()?;
-        let failed = fail_open(&mut running);
+        let failed = fail_open(&mut running, &mut self.looked);
         Some((running, failed))
     }
 
@@ -2584,7 +2625,7 @@ impl Addons {
         };
         slot.state = SlotState::failed(problem);
         running.process.kill();
-        let mut out = fail_open(&mut running);
+        let mut out = fail_open(&mut running, &mut self.looked);
         self.start_ready(now);
         out.extend(self.views());
         out
@@ -3148,6 +3189,23 @@ impl Addons {
             (Request::Related(query_id), Reply::Error(_)) => {
                 out.push(failed_related(&source, query_id));
             }
+            (Request::Lookup(lookup), Reply::Tracks(tracks)) => {
+                let listed = listed::from_addon(&source, tracks, plays);
+                let found = listed::for_page(&listed).tracks.into_iter().next();
+                self.looked
+                    .push((lookup, found.map_or(Looked::NotHere, Looked::Found)));
+            }
+            (Request::Lookup(lookup), Reply::Error(code)) => {
+                let looked = match running.browse_problem(code) {
+                    Some(BrowseProblem::SignedOut) => Looked::SignedOut,
+                    Some(BrowseProblem::RateLimited) => Looked::Limited,
+                    _ if matches!(code, ErrorCode::NotFound | ErrorCode::Unsupported) => {
+                        Looked::NotHere
+                    }
+                    _ => Looked::Failed,
+                };
+                self.looked.push((lookup, looked));
+            }
             (
                 Request::Library {
                     query_id,
@@ -3413,6 +3471,23 @@ fn browse_covers(
     sink: &EventSink,
 ) -> Option<Outbound> {
     covers?.start_browse(source, query_id, wanted, sink)
+}
+
+/// What a Listen together lookup ([Addons::look_up]) found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// The listener's own add-on gave this song. It has passed the same checks as a search result.
+    Found(TrackMeta),
+    /// No add-on of that service is on, or it doesn't resolve links or play.
+    NoService,
+    /// Its add-on is on, but nobody is signed in.
+    SignedOut,
+    /// The add-on knows no song there it can play here.
+    NotHere,
+    /// The service asked to slow down.
+    Limited,
+    /// Busy, offline, slow or out of time: worth another try.
+    Failed,
 }
 
 /// What an add-on sent back for a request.
@@ -3696,7 +3771,7 @@ impl Drop for Addons {
 }
 
 /// Answers every open and waiting request of a stopping add-on as failed.
-fn fail_open(running: &mut Running) -> Vec<Outbound> {
+fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outbound> {
     let source = running.source.clone();
     let mut out: Vec<Outbound> = std::mem::take(&mut running.pending)
         .into_values()
@@ -3716,6 +3791,10 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 Some(BrowseProblem::Off),
             )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
+            Request::Lookup(lookup) => {
+                looked.push((lookup, Looked::NoService));
+                None
+            }
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))

@@ -61,6 +61,11 @@ impl Code {
         format!("{}-{}", &text[..3], &text[3..])
     }
 
+    /// The six characters with no dash, for the internet code `ROOM-SECRET`.
+    pub fn plain(&self) -> String {
+        self.0.iter().map(|b| char::from(*b)).collect()
+    }
+
     /// The bytes SPAKE2 uses.
     pub(crate) fn secret(&self) -> &[u8] {
         &self.0[..]
