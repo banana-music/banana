@@ -1371,6 +1371,62 @@ mod tests {
         ServiceSong::new(Service::Spotify, &format!("spotify:track:{n:0>22}")).unwrap()
     }
 
+    /// A Spotify song the guest loaded may take seconds to start. Until its add-on says it plays, the guest reads no place
+    /// in it, so `follow` waits ("nothing to decide until it is heard") instead of taking it for paused and toggling it.
+    #[test]
+    fn an_add_on_song_that_has_not_started_has_no_place_for_the_guest() {
+        use banana_core::ids::AddonTrackRef;
+        use banana_core::player::{PlayerCommand, PlayerReport};
+        let track = TrackMeta {
+            identity: TrackIdentity::Addon(
+                AddonTrackRef::new("spotify", "spotify:track:4uLU6hMCjMI75M1A2tKUQC").unwrap(),
+            ),
+            library_id: None,
+            title: "Night Drive".to_owned().into(),
+            artist: "Band".to_owned().into(),
+            album: None,
+            duration_ms: Some(200_000),
+        };
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        router.allow_addon_track(&track);
+        router.relay(Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: Origin::Pick,
+        }));
+        let commands = router.take_addon_commands();
+        let Some(PlayerCommand::LoadWindow(window)) = commands
+            .iter()
+            .find(|command| matches!(command, PlayerCommand::LoadWindow(_)))
+        else {
+            panic!("expected an add-on load, got {commands:?}");
+        };
+        let entry = window.current.as_ref().unwrap().entry;
+        router.report_addon(PlayerReport::Accepted {
+            rev: window.rev,
+            entry,
+        });
+        // Well past the 0.6 s after which a guest would toggle a song it takes for paused.
+        let later = Instant::now() + Duration::from_secs(2);
+        let waiting = now_of(&router, later);
+        assert_eq!(waiting.entry.as_ref().map(|(id, _)| *id), Some(entry));
+        assert!(
+            waiting.head.is_none(),
+            "loading: no place, so the guest waits"
+        );
+
+        router.report_addon(PlayerReport::Started { entry });
+        router.report_addon(PlayerReport::Position {
+            entry,
+            position_ms: 1000,
+        });
+        let head = now_of(&router, Instant::now())
+            .head
+            .expect("heard once it plays");
+        assert!(head.playing);
+        assert_eq!(head.heard_ms, 1000);
+    }
+
     #[test]
     fn a_song_named_after_its_file_is_never_sent() {
         let path = Path::new("Holiday at Sam's 2026.flac");

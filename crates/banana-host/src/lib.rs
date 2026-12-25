@@ -2020,9 +2020,19 @@ impl Router {
     }
 
     /// Dates what the other player last said. Such a player gives no playhead of its own, and listen together needs to know
-    /// where its song is: a host sends it to the guest, and a guest compares it with the host's.
+    /// where its song is: a host sends it to the guest, and a guest compares it with the host's. A song that is asked to
+    /// play but hasn't started, or whose sound stands still, has no place yet: a guest waits for it instead of taking it
+    /// for paused, and a host sends nothing until it is heard.
     fn note_heard(&mut self, placed: bool) {
         if !self.other_player() {
+            self.heard = None;
+            return;
+        }
+        if let QueueSnapshot::Open {
+            play_pending, held, ..
+        } = self.session.snapshot_of_current()
+            && (play_pending || held)
+        {
             self.heard = None;
             return;
         }
@@ -2034,11 +2044,11 @@ impl Router {
             self.heard = None;
             return;
         };
-        // Nothing new about this song, and it neither started, stopped nor went on: the date stays.
+        // Nothing new about this song: it neither started, stopped, went on nor moved (a Previous starts it again at 0).
         if !placed
-            && self
-                .heard
-                .is_some_and(|heard| heard.entry == entry && heard.playing == playing)
+            && self.heard.is_some_and(|heard| {
+                heard.entry == entry && heard.playing == playing && heard.position_ms == position_ms
+            })
         {
             return;
         }

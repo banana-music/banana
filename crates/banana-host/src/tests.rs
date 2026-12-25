@@ -3538,10 +3538,8 @@ fn an_add_on_song_is_heard_where_its_last_report_put_it() {
         rev: window.rev,
         entry,
     });
-    assert!(
-        router.playhead().is_none_or(|head| !head.playing),
-        "not heard playing before it starts"
-    );
+    // Accepted but not started (a slow start): no place yet, so a guest waits instead of taking it for paused.
+    assert_eq!(router.playhead(), None, "no place before it starts");
 
     let before = std::time::Instant::now();
     router.report_addon(PlayerReport::Started { entry });
@@ -3567,11 +3565,20 @@ fn an_add_on_song_is_heard_where_its_last_report_put_it() {
     assert_eq!((paused.position_ms, paused.playing), (4000, false));
     std::thread::sleep(std::time::Duration::from_millis(20));
     router.relay(Inbound::Command(Command::TogglePlay));
+    assert_eq!(router.playhead(), None, "no place until it plays again");
     router.report_addon(PlayerReport::Started { entry });
     let going = router.playhead().unwrap();
     assert_eq!(going.position_ms, 4000);
     assert!(going.playing);
     assert!(going.at > paused.at);
+
+    // Previous past the first seconds starts the song again: its place is 0 at once, not where the last report put it.
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 9000,
+    });
+    router.relay(Inbound::Command(Command::Previous));
+    assert_eq!(router.playhead().map(|head| head.position_ms), Some(0));
 }
 
 #[test]

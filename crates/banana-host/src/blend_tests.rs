@@ -228,6 +228,8 @@ fn a_soundcloud_song_is_heard_where_its_widget_last_put_it() {
     let mut t = Test::new(&["sc1", "sc2"]);
     let (entry, ..) = t.current();
     t.says(|entry| PlayerReport::Started { entry });
+    // The widget says play up to a second or more before its sound moves: no place until it does.
+    assert_eq!(t.router.playhead(), None, "no place before the sound moves");
     t.says(|entry| PlayerReport::Position {
         entry,
         position_ms: 2500,
