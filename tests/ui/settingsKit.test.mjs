@@ -130,3 +130,10 @@ test('focus comes back to the new control after a menu choice or a Playing/Pause
   assert.match(src, /a\.dataset\.act \? '\[data-act="' \+ CSS\.escape\(a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused keeps the focus on Paused');
   assert.match(src, /a\.classList\?\.contains\('kmark'\) \? '\.kmark\[aria-label="'/, 'a mark keeps the focus too');
 });
+
+test('the Last.fm and Live lyrics switches point to their help text', () => {
+  const src = read('ui/js/views/integrations.js');
+  assert.match(src, /aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm"/);
+  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
+  assert.match(src, /'<span class="sr" id="dsc-' \+ esc\(k\) \+ '">' \+ esc\(info\)/);
+});
