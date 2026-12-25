@@ -37,9 +37,15 @@ fn looking(message: &Value) -> Vec<Value> {
     }
 }
 
-/// The same add-on with `resolve` in its manifest, on, signed in and ready.
+/// The same add-on with `resolve` in its manifest, on, signed in and ready. Each gets a folder of its own, since the tests
+/// run side by side.
 fn ready() -> Harness {
-    let mut harness = Harness::new("listen-lookup", &[(ID, "spotify", looking)]);
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tag = format!(
+        "listen-lookup-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let mut harness = Harness::new(&tag, &[(ID, "spotify", looking)]);
     let manifest = json!({
         "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
