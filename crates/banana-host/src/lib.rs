@@ -48,7 +48,10 @@ pub enum GalleryAsk {
     Install(String),
     Remove(String),
 }
-pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use apple::{
+    APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
+    AppleRequest,
+};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -1127,6 +1130,14 @@ impl Router {
                 });
                 return Vec::new();
             }
+            Inbound::ProviderLookup { source, target } if self.addons.enabled => {
+                self.addons.requests.push(AddonRequest::Lookup {
+                    query_id: id,
+                    source,
+                    target,
+                });
+                return Vec::new();
+            }
             Inbound::ProviderArtist {
                 source,
                 target,
@@ -1398,6 +1409,7 @@ impl Router {
             | Inbound::AppleArtMiss(_)
             | Inbound::ProviderSearch { .. }
             | Inbound::ProviderSearchCatalog { .. }
+            | Inbound::ProviderLookup { .. }
             | Inbound::ProviderArtist { .. }
             | Inbound::ProviderCollection { .. }
             | Inbound::ProviderArtistTracks { .. }
