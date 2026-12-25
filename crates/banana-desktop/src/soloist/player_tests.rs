@@ -698,7 +698,7 @@ fn soloist_s_own_repeat_goes_off_once_the_song_plays() {
 }
 
 #[test]
-fn soloist_s_repeat_turned_on_during_a_song_goes_off_again_but_another_device_keeps_its_own() {
+fn soloist_s_repeat_turned_on_during_a_song_goes_off_once_and_another_device_keeps_its_own() {
     let (mut player, mut sent, now) = playing_a();
     let hear = |player: &mut SoloistPlayer, sent: &mut Sent, text: &str| {
         player.heard(events(&[text]), sent, now, NOW_MS);
@@ -709,8 +709,20 @@ fn soloist_s_repeat_turned_on_during_a_song_goes_off_again_but_another_device_ke
     assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
     assert_eq!(
         hear(&mut player, &mut sent, &options("context")),
-        REPEAT_OFF
+        [],
+        "once for a song, so that Banana and a phone don't take turns"
     );
+    // Going on after a pause is still the same song.
+    player.player(&PlayerCommand::Pause, &mut sent, now, NOW_MS);
+    player.player(&PlayerCommand::Play, &mut sent, now, NOW_MS);
+    sent.take();
+    assert_eq!(hear(&mut player, &mut sent, &status("playing")), []);
+    // The next song starts with it off.
+    player.player(&load(window(2, 2, B, true)), &mut sent, now, NOW_MS);
+    sent.take();
+    assert_eq!(hear(&mut player, &mut sent, &track(B)), []);
+    assert_eq!(hear(&mut player, &mut sent, &status("playing")), REPEAT_OFF);
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
     // A phone takes over and repeats: that is the listener's choice there.
     let away = r#"{"type":"device_changed","is_active":false}"#;
     assert_eq!(hear(&mut player, &mut sent, away), []);

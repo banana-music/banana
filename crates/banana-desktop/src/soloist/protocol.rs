@@ -82,6 +82,17 @@ pub enum Repeat {
 }
 
 impl Repeat {
+    /// The word for the log.
+    pub fn word(repeat: Option<Self>) -> &'static str {
+        match repeat {
+            Some(Self::Off) => "off",
+            Some(Self::Context) => "context",
+            Some(Self::Track) => "track",
+            Some(Self::Unknown) => "unknown",
+            None => "none",
+        }
+    }
+
     /// `options` of a snapshot or of `options_changed`. `None` when it doesn't name repeat.
     fn parse(options: Option<&Value>) -> Option<Self> {
         Some(match options?.get("repeat")?.as_str()? {

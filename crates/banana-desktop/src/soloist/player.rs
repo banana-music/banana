@@ -96,6 +96,9 @@ struct Play {
     /// Where the song was at a wall-clock moment, for the position between Soloist's rare reports.
     anchor: Option<Position>,
     reported_at: Option<Instant>,
+    /// Soloist's repeat was looked at when the song started, and turned off once more when it came on later.
+    repeat_checked: bool,
+    repeat_again: bool,
 }
 
 /// Banana's player for Soloist.
@@ -302,6 +305,8 @@ impl SoloistPlayer {
             seek_sent_ms: None,
             anchor: None,
             reported_at: None,
+            repeat_checked: false,
+            repeat_again: false,
         });
         if !taken_over {
             self.reports.push(PlayerReport::Accepted {
@@ -332,6 +337,8 @@ impl SoloistPlayer {
         play.before.clone_from(&self.last_item);
         play.activating = activate;
         play.ask_again_at = None;
+        play.repeat_checked = false;
+        play.repeat_again = false;
         play.seek_on_start = (play.position_ms > 0).then_some(play.position_ms);
         play.answer_by = Some(now + PLAY_TIMEOUT);
         let uri = play.uri.clone();
@@ -416,10 +423,13 @@ impl SoloistPlayer {
                 repeat,
                 ..
             } => format!(
-                "playback_state status={status:?} song={} active={is_active:?} repeat={repeat:?}",
-                song(item)
+                "playback_state status={status:?} song={} active={is_active:?} repeat={}",
+                song(item),
+                Repeat::word(*repeat)
             ),
-            Event::OptionsChanged(repeat) => format!("options_changed repeat={repeat:?}"),
+            Event::OptionsChanged(repeat) => {
+                format!("options_changed repeat={}", Repeat::word(*repeat))
+            }
             Event::TrackChanged(item) => format!("track_changed song={}", song(item)),
             Event::PlaybackChanged(status) => format!("playback_changed status={status:?}"),
             Event::DeviceChanged { is_active } => format!("device_changed active={is_active}"),
@@ -432,15 +442,18 @@ impl SoloistPlayer {
         }
     }
 
-    /// Soloist's own repeat. Turned on while the song plays, it goes off again. Not while another device plays, whose repeat
-    /// is its own.
+    /// Soloist's own repeat. Turned on while the song plays, it goes off again, once for a song: somebody who turns it on
+    /// again wins until the next one. Not while another device plays, whose repeat is its own.
     fn repeat(&mut self, repeat: Option<Repeat>, remote: &mut dyn Remote) {
         let Some(repeat) = repeat else {
             return;
         };
-        // The same again is no news: a refused command isn't sent over and over.
+        // The same again is no news.
         if self.repeat.replace(repeat) != Some(repeat)
-            && self.play.as_ref().is_some_and(|play| play.started)
+            && repeat != Repeat::Off
+            && let Some(play) = &mut self.play
+            && play.started
+            && !std::mem::replace(&mut play.repeat_again, true)
         {
             self.repeat_off(remote);
         }
@@ -454,8 +467,8 @@ impl SoloistPlayer {
         }
         let sent = remote.send(&Command::RepeatTrackOff) && remote.send(&Command::RepeatContextOff);
         self.log.line(&format!(
-            "asked to turn soloist's repeat off sent={sent} was={:?}",
-            self.repeat
+            "asked to turn soloist's repeat off sent={sent} was={}",
+            Repeat::word(self.repeat)
         ));
     }
 
@@ -546,7 +559,9 @@ impl SoloistPlayer {
                     self.reports.push(PlayerReport::Started { entry });
                     self.reports
                         .push(PlayerReport::Position { entry, position_ms });
-                    self.repeat_off(remote);
+                    if !std::mem::replace(&mut play.repeat_checked, true) {
+                        self.repeat_off(remote);
+                    }
                 }
             }
             Status::Playing => {
