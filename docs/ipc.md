@@ -93,10 +93,6 @@ Those two players are web pages and cannot take a Windows device id, so the rout
 
 A `snapshot` carries `crossfade_ms` while the current local song fades in over the end of the one before it: how long that mix lasts, counted from the start of the song. The audio engine reports it as the listener hears the mix begin, so the first snapshot of the new song already has it. The field goes away when the mix is over, on a seek and when Crossfade is switched off. The page fades the covers with it and keeps no clock of its own.
 
-## Sleep timer
-
-`sleepAt { at }` gives the host the time, in milliseconds since 1970, at which to pause, or `null` to drop it. The host checks it on its own clock and pauses only music that is playing, because the timers of a minimised page can run a minute late. The page keeps the countdown, and hands the time over again after a restart. There is no reply. End of track stays in the page, which checks it as each snapshot arrives.
-
 ## Covers of liked SoundCloud songs
 
 Banana keeps no picture address for a liked SoundCloud song, so the page sends `soundCloudCover {link}` for each such row on screen that has no cover. The answer is `soundCloudCover {link, art_url}`, where `art_url` is a local art path, or null when the song gets no cover. The host reads three at a time and holds at most 32 more.

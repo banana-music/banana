@@ -289,8 +289,7 @@ fn the_pause_that_the_player_reports_at_the_end_of_a_song_is_no_pause() {
     assert_eq!(seen, [PlayerReport::Ended { entry: entry(1) }]);
 }
 
-/// The real queue and the real engine. Before, the song played again while Banana showed it paused, and the sleep timer had
-/// nothing to pause.
+/// The real queue and the real engine. Before, the song played again while Banana showed it paused.
 #[test]
 fn repeat_one_goes_on_playing_and_can_be_paused_at_once() {
     use banana_core::{queue::RepeatMode, session::Command, session::QueueSnapshot};
@@ -357,7 +356,7 @@ fn repeat_one_goes_on_playing_and_can_be_paused_at_once() {
         }
         assert!(world.plays(), "round {round}");
     }
-    // One press, and the sleep timer does the same.
+    // One press pauses it.
     world.command(364_000, Command::TogglePlay);
     assert!(!world.plays());
     assert!(world.2.take().contains(&"pause".to_owned()));

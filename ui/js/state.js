@@ -449,9 +449,6 @@ export function flushSave() {
 /* `held`: the song plays, but its sound waits (Apple Music loading or stalled, a SoundCloud song not moving yet). The clock
    stops with it and the Play button does not change. */
 export const S = {cur: null, playing: false, playPending: false, held: false, fadeMs: 0, posMs: 0, at: performance.now(), up: [], upMore: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false, locked: false, volume: 70, muted: false, volumeEdited: false, source: null, undo: null};
-/* Bumped by user-initiated seek and track-restart controls so the sleep timer can tell a manual jump back to the start from
-   Repeat one restarting the same entry at its end. Never persisted. */
-export const seekMarker = {count: 0};
 export const curSong = () => S.cur ? song(S.cur.song) : null;
 /* The page's song for an identity the host names, if the page already knows it. Never makes one up. */
 export const knownSongOf = ident => ident && typeof ident === 'object' && Lib.byIdent.get(identKey(ident)) || null;

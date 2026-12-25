@@ -3965,34 +3965,6 @@ fn lyrics_offset_is_saved_rounded_and_read_from_reloaded_preferences() {
 }
 
 #[test]
-fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
-    let playing =
-        |router: &Router| matches!(router.snapshot(), QueueSnapshot::Open { playing: true, .. });
-    let (mut router, _) = demo_with_two_picks();
-    if !playing(&router) {
-        router.relay(Inbound::Command(Command::TogglePlay));
-    }
-    assert!(playing(&router));
-
-    router.relay(Inbound::SleepAt { at: Some(u64::MAX) });
-    router.tick(250);
-    assert!(playing(&router), "not yet");
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.relay(Inbound::SleepAt { at: None });
-    router.tick(500);
-    assert!(playing(&router), "cancelled");
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.tick(750);
-    assert!(!playing(&router));
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.tick(1_000);
-    assert!(!playing(&router), "a paused song stays paused");
-}
-
-#[test]
 fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
     // Outbound has no PartialEq, so both sides are compared as their debug text.
     let shown = |messages: Vec<Outbound>| format!("{messages:?}");

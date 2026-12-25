@@ -21,7 +21,6 @@ use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
 const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
@@ -143,8 +142,6 @@ pub struct Router {
     levels_seen: Option<AudioLevels>,
     /// The full screen player is open, so the page wants the audio levels.
     watching_levels: bool,
-    /// When the sleep timer pauses, in milliseconds since 1970.
-    sleep_at: Option<u64>,
     /// The page asked for the color themes; the shell reads the folder.
     themes_asked: bool,
     /// What the page asked of the theme gallery, in order, for the shell.
@@ -284,7 +281,6 @@ impl Router {
             sound_seen: (None, Loudness::default()),
             levels_seen: None,
             watching_levels: false,
-            sleep_at: None,
             themes_asked: false,
             gallery_asked: Vec::new(),
             last_audio_output: None,
@@ -1352,10 +1348,6 @@ impl Router {
             Inbound::RequestThemeGallery => return self.ask_gallery(GalleryAsk::Open),
             Inbound::InstallTheme { id } => return self.ask_gallery(GalleryAsk::Install(id)),
             Inbound::RemoveTheme { id } => return self.ask_gallery(GalleryAsk::Remove(id)),
-            Inbound::SleepAt { at } => {
-                self.sleep_at = at;
-                return Vec::new();
-            }
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -1497,7 +1489,6 @@ impl Router {
             self.last_audio_output = audio_output;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
         }
-        self.pause_for_sleep(&mut outbound);
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.
@@ -1669,21 +1660,6 @@ impl Router {
     /// True while a streaming song fades, so [`Router::advance_stream_fade`] is due every [`FADE_STEP_MS`].
     pub fn stream_fading(&self) -> bool {
         self.stream_fade.moving()
-    }
-
-    /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
-    fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
-        let Some(at) = self.sleep_at else { return };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis());
-        if now < u128::from(at) {
-            return;
-        }
-        self.sleep_at = None;
-        if self.session.wants_to_play() {
-            outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
-        }
     }
 
     /// Wipe completions since the last call, for the app to coordinate.

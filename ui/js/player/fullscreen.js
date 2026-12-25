@@ -38,7 +38,7 @@ import {playMotion} from '../appleArtistMotion.js';
    opened it. While it is open the shell behind it is inert, so Tab stays inside. Reduced motion (the setting or the OS) shows and
    hides it at once. It is drawn only while open: onPlayerChange calls renderFullscreen, which returns at once when closed.
 
-   Hooks for more of the song (lyrics, credits, Song info, a sleep timer):
+   Hooks for more of the song (lyrics, credits, Song info):
    - registerNowPlayingSlot(id, {title, order, render(song)}) adds a titled card under the controls. render returns an HTML string
      (escape what you print) or '' to hide the card for that song. The built-in "Credits" card (order 10) is one of them.
    - registerNowPlayingAction({id, label, icon, run(song)}) adds an icon button to the top bar (with pressed() a toggle).
@@ -72,7 +72,7 @@ function actionHtml(a) {
   (a.menu ? ' aria-haspopup="menu" aria-expanded="false"' : '') + (a.pressed ? ' aria-pressed="' + !!read(a.pressed) + '"' : '') + (a.needsSong && !curSong() ? ' disabled' : '') + '>' + (badge ? '<span class="fs-badge">' + esc(badge) + '</span>' : icon(a.icon, 2)) + '</button>';
 }
 /* Updates the top bar's hook buttons in place (a countdown, a label, enabled or not) without rebuilding them, so a focused
-   button or an open menu is kept. nowplaying.js calls it with the sleep button's own updates. */
+   button or an open menu is kept. */
 export function updateNowPlayingActions() {
  if (!open) return;
  const tools = part('tools');

@@ -105,7 +105,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -797,7 +797,6 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::WatchLevels,
-        OpName::SleepAt,
         OpName::RequestLyrics,
         OpName::AddFolder,
         OpName::RemoveFolder,
@@ -4671,36 +4670,6 @@ fn a_position_message_is_small_and_names_its_song() {
         serde_json::to_value(&aged).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250, "age_ms": 140}})
     );
-}
-
-#[test]
-fn sleep_at_takes_a_time_or_null_and_nothing_else() {
-    let decoded = |payload| decode(&input(&envelope("ui", "sleepAt", payload)), Sender::Ui);
-    for (payload, wanted) in [
-        (
-            json!({"at": 1_800_000_000_000_u64}),
-            Some(1_800_000_000_000),
-        ),
-        (json!({"at": null}), None),
-    ] {
-        assert!(matches!(
-            decoded(payload),
-            Ok((7, Inbound::SleepAt { at })) if at == wanted
-        ));
-    }
-    for payload in [
-        json!({}),
-        json!({"at": -1}),
-        json!({"at": 1.5}),
-        json!({"at": "soon"}),
-        json!({"at": 1, "extra": 1}),
-    ] {
-        assert_eq!(
-            decoded(payload.clone()).unwrap_err(),
-            IpcError::Schema,
-            "{payload}"
-        );
-    }
 }
 
 #[test]
