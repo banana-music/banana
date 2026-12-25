@@ -702,7 +702,7 @@ fn the_page_can_ask_for_the_themes_folder_but_never_name_one() {
     let scratch = Scratch::new("themes-folder");
     let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
     let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
-    let opens = |window| {
+    let opens = |window: Duration| {
         let end = Instant::now() + window;
         let mut count = 0;
         while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
