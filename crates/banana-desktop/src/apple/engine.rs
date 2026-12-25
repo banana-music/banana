@@ -82,8 +82,9 @@ impl Settle {
         }
     }
 
-    /// Whether a report of `position_ms` at `now` comes from after the seek. While the song plays, both places move on
-    /// with the time since the seek.
+    /// Whether a report of `position_ms` at `now` comes from after the seek. While the song plays, the old place moved on by
+    /// the time since the seek, and the new one by up to that: by all of it when the sound came at once, by less when it
+    /// came late (a slow seek, a load in the middle of a song, a Play after a seek while paused).
     fn landed(&self, position_ms: u32, now: Duration, playing: bool) -> bool {
         let since = now.saturating_sub(self.at);
         let moved = if playing {
@@ -91,7 +92,11 @@ impl Settle {
         } else {
             0
         };
-        let new = position_ms.abs_diff(self.to.saturating_add(moved));
+        let new = if position_ms < self.to {
+            self.to - position_ms
+        } else {
+            position_ms.saturating_sub(self.to.saturating_add(moved))
+        };
         let old = position_ms.abs_diff(self.from.saturating_add(moved));
         new <= SEEK_LANDED_MS && (self.from == self.to || new < old || since >= SEEK_LANDED_AFTER)
     }
@@ -610,12 +615,14 @@ impl AppleEngine {
                     .is_some_and(|(first, _)| now.saturating_sub(first) >= SEEK_WAIT_MAX))
         {
             self.pending_seek = None;
-            let position_ms = position_ms.saturating_add(self.played_while_waiting(now));
+            let played = self.played_while_waiting(now);
+            let position_ms = position_ms.saturating_add(played);
             if let Some(current) = &mut self.current {
                 // Reports from before it are told apart from the ones after it from now on, by where the song was before it.
-                let from = self
-                    .seek_settle
-                    .map_or(current.position_ms, |settle| settle.from);
+                // The song played on while the seek waited, so the old place moved on as much as the new one.
+                let from = self.seek_settle.map_or(current.position_ms, |settle| {
+                    settle.from.saturating_add(played)
+                });
                 current.position_ms = position_ms;
                 self.seek_settle = Some(Settle::new(from, position_ms, now));
             }

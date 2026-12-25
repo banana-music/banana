@@ -248,6 +248,14 @@ fn a_seek_after_which_musickit_keeps_waiting_is_sent_again_where_the_song_should
     engine.tick(ms(15_000), &mut helper);
     assert!(seeks(&mut helper).is_empty());
 }
+/// The seeks sent to the helper since the last look.
+fn seeks_sent(helper: &mut FakeHelper) -> Vec<String> {
+    helper
+        .take()
+        .into_iter()
+        .filter(|line| line.starts_with("seek"))
+        .collect()
+}
 /// How many of `n` reports, 0.26 s apart from `from` and starting at `start` seconds, reach the core.
 fn reports_shown(
     engine: &mut AppleEngine,
@@ -343,6 +351,103 @@ fn a_second_seek_while_one_waits_goes_on_only_by_the_time_since_itself() {
         .filter(|line| line.starts_with("seek"))
         .collect();
     assert_eq!(seeks, ["seek 90.3"]);
+}
+
+#[test]
+fn a_seek_whose_sound_comes_late_lands_with_its_first_report() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(50_000), time(50.0), &mut helper);
+    engine.player(
+        ms(50_100),
+        PlayerCommand::Seek {
+            position_ms: 100_000,
+        },
+        &mut helper,
+    );
+    engine.notice(ms(50_150), state(Playback::Seeking), &mut helper);
+    engine.notice(ms(50_200), state(Playback::Waiting), &mut helper);
+    engine.notice(ms(52_600), state(Playback::Playing), &mut helper);
+    assert_eq!(
+        reports_shown(&mut engine, &mut helper, 52_700, 100.1, 30),
+        30
+    );
+}
+
+#[test]
+fn a_load_in_the_middle_of_a_song_whose_sound_comes_late_lands_with_its_first_report() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.player(
+        ms(0),
+        window(1, Some(slot(1, "a1")), [None, None], true, 60_000),
+        &mut helper,
+    );
+    engine.notice(ms(200), now_playing("a1"), &mut helper);
+    engine.notice(ms(300), state(Playback::Loading), &mut helper);
+    engine.notice(ms(4_000), state(Playback::Playing), &mut helper);
+    assert_eq!(reports_shown(&mut engine, &mut helper, 4_100, 60.1, 30), 30);
+}
+
+#[test]
+fn a_seek_while_paused_lands_with_the_first_report_after_play() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(50_000), time(50.0), &mut helper);
+    engine.player(ms(50_100), PlayerCommand::Pause, &mut helper);
+    engine.notice(ms(50_200), state(Playback::Paused), &mut helper);
+    engine.player(
+        ms(55_000),
+        PlayerCommand::Seek {
+            position_ms: 100_000,
+        },
+        &mut helper,
+    );
+    engine.player(ms(58_000), PlayerCommand::Play, &mut helper);
+    engine.notice(ms(58_200), state(Playback::Playing), &mut helper);
+    assert_eq!(
+        reports_shown(&mut engine, &mut helper, 58_300, 100.1, 30),
+        30
+    );
+}
+
+#[test]
+fn a_late_old_report_after_a_waited_seek_does_not_stop_it_being_sent_again() {
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(0), state(Playback::Loading), &mut helper);
+    engine.notice(ms(1_000), state(Playback::Playing), &mut helper);
+    for i in 0..12u64 {
+        engine.notice(
+            ms(1_100 + i * 250),
+            time(0.1 + i as f64 * 0.25),
+            &mut helper,
+        );
+    }
+    engine.player(
+        ms(4_000),
+        PlayerCommand::Seek { position_ms: 3_500 },
+        &mut helper,
+    );
+    for i in 0..4u64 {
+        engine.notice(
+            ms(4_100 + i * 250),
+            time(3.1 + i as f64 * 0.25),
+            &mut helper,
+        );
+    }
+    helper.take();
+    engine.tick(ms(5_000), &mut helper);
+    assert_eq!(seeks_sent(&mut helper).len(), 1);
+    assert!(
+        reports(&engine.notice(ms(5_050), time(4.05), &mut helper)).is_empty(),
+        "4.05 s is from before the seek"
+    );
+    engine.notice(ms(5_100), state(Playback::Waiting), &mut helper);
+    for at in (5_200..30_000).step_by(100) {
+        engine.tick(ms(at), &mut helper);
+    }
+    assert!(
+        !seeks_sent(&mut helper).is_empty(),
+        "the hung seek is sent again"
+    );
 }
 #[test]
 fn after_a_short_seek_a_time_nearer_the_old_place_is_still_from_before() {
