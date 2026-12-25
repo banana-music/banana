@@ -1055,6 +1055,46 @@ mod settings_wiring {
     }
 
     #[test]
+    fn held_lyrics_timing_presses_write_once_about_a_second_after_the_last() {
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        // Twelve presses 40 ms apart, like `]` held down.
+        for step in 1..=12 {
+            core.send(ui_frame(
+                "setLyricsOffset",
+                json!({"key": "spotify:0123456789abcdefABCDEF", "ms": step * 250}),
+            ))
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(store.writes(), 0, "no write while the key is held");
+        wait_for_writes(&store, 1);
+        assert_eq!(
+            load_prefs(&store).0.lyrics_offsets,
+            [("spotify:0123456789abcdefABCDEF".to_owned(), 3_000)]
+        );
+        // Any other setting still goes at once, with the waiting timing in it.
+        core.send(ui_frame(
+            "setLyricsOffset",
+            json!({"key": "spotify:0123456789abcdefABCDEF", "ms": 500}),
+        ))
+        .unwrap();
+        core.send(ui_frame(
+            "setSetting",
+            json!({"key": "mediaKeys", "value": false}),
+        ))
+        .unwrap();
+        wait_for_writes(&store, 2);
+        let (saved, _) = load_prefs(&store);
+        assert!(!saved.media_keys);
+        assert_eq!(saved.lyrics_offsets[0].1, 500);
+        core.shutdown().unwrap();
+        worker.join().unwrap();
+        assert_eq!(store.writes(), 2);
+    }
+
+    #[test]
     fn a_pending_volume_change_is_written_on_quit_and_shutdown() {
         // Shell quit, before the one-second wait runs out.
         let store = CountingBackend::default();

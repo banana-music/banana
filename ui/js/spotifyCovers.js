@@ -4,7 +4,7 @@
    comes, the songs don't) and keeps it in `SPP.covers`. Only the playlists on Home and in the visible part of the sidebar are
    read, also as it is scrolled: one after another with a pause between them, each once, and MAX_READS at most for a sign-in.
    They wait until everything else asked of Spotify has answered. Once Spotify asks Banana to slow down or refuses the
-   sign-in, no more are read until the next sign-in. */
+   sign-in, no more are read until the next sign-in. None are read while a Listen together session is followed. */
 import {SPOTIFY_BROWSE, providerCollectionState, spotifyBrowseRound, spotifyPagesLoading} from './addons.js';
 import {send} from './host.js';
 import {artPath} from './logic/clean.js';
@@ -58,7 +58,7 @@ function nextId() {
 /* One look. True when there is a reason to look again soon; otherwise the next call of wantSpotifyCovers decides. */
 function step() {
  const round = spotifyBrowseRound();
- if (!SPP.key || !round) return false;
+ if (!SPP.key || !round || SPOTIFY_BROWSE.following) return false;
  const failures = [SPL, SPP].filter(list => list.state === 'failed').map(list => list.problem);
  if (SPOTIFY_BROWSE.refusedIn === round || failures.some(problem => STOPPING.has(problem))) { SPP.coverStop = true; return false; }
  if (failures.includes('offline')) return false;

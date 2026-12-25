@@ -90,10 +90,11 @@ function endWait() {
  if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set()}); }
 }
 
-/* Asks for the next artist page that is wanted, unless one is on its way already. */
+/* Asks for the next artist page that is wanted, unless one is on its way already. Not while a Listen together session is
+   followed: its songs come first, and they spend the same limit at Spotify. */
 function pump(artists) {
  if (SPOTIFY_BROWSE.refusedIn === SPH.key) SPH.stopped = true;
- if (halted()) return;
+ if (halted() || SPOTIFY_BROWSE.following) return;
  const refs = artists.map(a => refOf(a.id));
  const states = refs.map(ref => providerArtistState('spotify', ref));
  const refusedBefore = (e, i) => e?.state === 'failed' && (SPH.again || STOPPING.has(e.problem)) && !SPH.asked.has(refs[i]);
@@ -140,8 +141,8 @@ function playlistsShelf() {
 function shelfOf(artist, n) {
  const entry = providerArtistState('spotify', refOf(artist.id)), key = 'spm:' + artist.id;
  const head = (name, face) => artistShelfHead({route: 'spotifyArtist', id: artist.id, key, by: 'More from', name, face});
- // A page that is still to come has its place held, so nothing moves when it is there.
- if (!entry || entry.state === 'loading') return halted() ? '' : skeletonShelf('spshk' + n, 'More from ' + artist.name, false, head(artist.name, spotifyArtistFace({art: []}, artist.id)));
+ // A page that is still to come has its place held, so nothing moves when it is there. One that isn't asked for has none.
+ if (!entry || entry.state === 'loading') return halted() || (!entry && SPOTIFY_BROWSE.following) ? '' : skeletonShelf('spshk' + n, 'More from ' + artist.name, false, head(artist.name, spotifyArtistFace({art: []}, artist.id)));
  if (entry.state !== 'done') return '';
  const releases = spotifyReleases(entry).slice(0, HOME_SHELF_ITEMS);
  if (!releases.length) return '';
@@ -169,18 +170,24 @@ export function spotifyHomeDraw() {
  if (status === 'checking' && spotifyLibraryChosen()) return {body: skeletonShelf('spshl', 'Liked songs'), busy: true};
  if (status !== 'ready') return null;
  // An add-on from before the library has nothing to choose, so it gets no section.
- if (!spotifyLibraryChosen()) return spotifyLibraryAsk() ? {body: serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show), busy: false} : null;
+ if (!spotifyLibraryChosen()) {
+  SPOTIFY_BROWSE.home = [];
+  return spotifyLibraryAsk() ? {body: serviceLineHtml('Your Spotify playlists and liked songs can show in Banana too.', 'showSpotifyLibrary', SP.show), busy: false} : null;
+ }
  const key = spotifyBrowseRound();
  if (key !== SPH.key) Object.assign(SPH, {key, stopped: false, asked: new Set(), again: false});
  endWait();
  const waiting = likesFirst(), artists = homeArtists();
+ // Before the next page is asked for, which may drop an old one (dropPages in addons.js).
+ SPOTIFY_BROWSE.home = artists.map(a => refOf(a.id));
  if (!waiting) pump(artists);
  wantSpotifyCovers();
  const shelves = [waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf(), playlistsShelf(), ...artists.map(shelfOf)].filter(Boolean);
  let body = shelves.join('');
  body += failedLine(shelves.length > 0, artists);
  // An add-on that lists no library: Home's own line points to Search then (home.js).
- if (!body && !spotifyLikesOn()) return null;
+ // The same while a followed session holds the shelves back and nothing else is there.
+ if (!body && (!spotifyLikesOn() || (SPOTIFY_BROWSE.following && artists.length))) return null;
  // Nothing liked and nothing played: the way in is Search.
  if (!body) body = serviceLineHtml('Nothing from Spotify here yet. Play a song and its artist shows here.', 'focusSearch', 'Search', 'spsh:search');
  return {body, busy: waiting || (!halted() && artists.some(a => providerArtistState('spotify', refOf(a.id))?.state === 'loading'))};
