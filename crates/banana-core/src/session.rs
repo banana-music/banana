@@ -2113,6 +2113,10 @@ impl Session {
         let mut lane = Vec::with_capacity(songs.len());
         for song in songs {
             let entry = self.new_entry(song.track, song.origin);
+            // The page's rows still list the id from before Apple moved the song, in every round.
+            if let Some(from) = self.moved_from.get(&song.id).cloned() {
+                self.remember_moved_from(entry.id, &from);
+            }
             self.next_round.insert(entry.id, song.id);
             lane.push(entry);
         }
@@ -2478,18 +2482,16 @@ impl Session {
             }
             ids
         });
-        // The first id is the one the page's rows list, also when Apple moves the song a second time.
-        for id in moved.iter().chain(&played_moved) {
-            self.moved_from.entry(*id).or_insert_with(|| from.clone());
-        }
-        // Entries that left keep theirs, so an Undo that brings them back finds it. The oldest go past the limit.
-        while self.moved_from.len() > MOVED_FROM_CAP {
-            self.moved_from.pop_first();
-        }
+        // A song of this round can be gone from the history already. The next round still takes the old id from it.
+        let mut in_round = Vec::new();
         for entry in &mut self.round.songs {
             if entry.track.identity == *from {
                 entry.track.identity = to.clone();
+                in_round.push(entry.id);
             }
+        }
+        for id in moved.iter().chain(&played_moved).chain(&in_round) {
+            self.remember_moved_from(*id, from);
         }
         self.unavailable.remove(from);
         if is_current {
@@ -2497,6 +2499,15 @@ impl Session {
         }
         if !moved.is_empty() {
             changes.load();
+        }
+    }
+
+    /// The first id is the one the page's rows list, also when Apple moves the song a second time. Entries that left keep
+    /// theirs, so an Undo that brings them back finds it. The oldest go past the limit.
+    fn remember_moved_from(&mut self, id: EntryId, from: &TrackIdentity) {
+        self.moved_from.entry(id).or_insert_with(|| from.clone());
+        while self.moved_from.len() > MOVED_FROM_CAP {
+            self.moved_from.pop_first();
         }
     }
 
