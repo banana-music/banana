@@ -116,6 +116,7 @@ fn collection(query_id: u32, target: &str) -> AddonRequest {
         query_id,
         source: "spotify".into(),
         target: target.into(),
+        cover_only: false,
     }
 }
 

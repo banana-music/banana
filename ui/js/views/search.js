@@ -16,7 +16,7 @@ import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, stoppedSearchAddon} from '../addons.js';
+import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, stoppedSearchAddon} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {purgeLeftSongs} from '../browse/collections.js';
@@ -24,6 +24,7 @@ import {clipQuery} from '../logic/appleWire.js';
 import {appleArtistOf, ensureAppleArtist} from '../appleArtist.js';
 import {appleConnected, appleSearch, appleSearchHtml, appleStarting, searchOf} from '../apple.js';
 import {appleGenreBrowseHtml} from './appleBrowse.js';
+import {appleNeverUsed, noServiceSearchHtml} from './connectMusic.js';
 
 const tabs = ['all','songs','artists','playlists','albums'];
 const cap = s => s[0].toUpperCase() + s.slice(1);
@@ -786,12 +787,16 @@ function localGenreHtml() {
  const chips = genres.map(g => '<button class="genrechip" data-act="findGenre" data-id="' + esc(g.name) + '" data-fk="genre-search-' + esc(g.key) + '" aria-label="Browse ' + esc(g.name) + ' in search">' + esc(g.name) + '<span>' + g.count + '</span></button>').join('');
  return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this PC</h2></div><div class="genrechips" role="group" aria-label="Browse on this PC genres">' + chips + '</div></section>';
 }
-/* Spotify and SoundCloud have no search in Banana yet (a SoundCloud link can still be pasted), and Apple Music search needs
-   the connected account. Picking one of them says so instead of looking like a search that found nothing. */
+/* Spotify and SoundCloud are searched through their add-on (a SoundCloud link can still be pasted), and Apple Music search
+   needs the connected account. Picking one of them says so instead of looking like a search that found nothing. */
 function noSearchYet(id) {
  if (canProviderSearch(id)) return '';
  if (stoppedSearchAddon(id)) return 'The ' + sourceName(id) + ' add-on stopped. ';
- if (id === 'spotify' || id === 'soundcloud') return 'Banana can\'t search ' + sourceName(id) + ' yet. ';
+ if (id === 'spotify' || id === 'soundcloud') {
+  const need = searchAddonNeed(id);
+  if (need === 'starting') return 'The ' + sourceName(id) + ' add-on is still starting. ';
+  return need ? (need === 'off' ? 'Turn on' : 'Install') + ' the ' + sourceName(id) + ' add-on in Settings to search it. ' : 'Banana can\'t search ' + sourceName(id) + ' yet. ';
+ }
  if (id === 'apple' && appleStarting()) return 'Apple Music is still starting. ';
  if (id === 'apple' && !appleConnected()) return 'Apple Music isn\'t connected. ';
  return '';
@@ -861,7 +866,7 @@ export function viewSearch(query) {
  if (providerTerm) {
   for (const src of providerSources) scheduleProviderSearch(src, providerTerm);
  }
- const appleStatus = allowsApple() ? (viewOn('search') ? catalogStatus(q) : appleSearchHtml(q)) : '';
+ const appleStatus = !allowsApple() ? '' : viewOn('search') ? catalogStatus(q) : source === 'all' && appleNeverUsed() ? noServiceSearchHtml() : appleSearchHtml(q);
  const providerStatus = providerTerm
   ? providerSources.map(src => providerSearchStatusHtml(src, providerTerm, source === src)).filter(Boolean).join('')
   : '';

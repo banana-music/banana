@@ -823,6 +823,7 @@ mod tests {
                 query_id: 7,
                 list: banana_ipc::LibraryList::Likes,
                 tracks: songs.clone(),
+                credits: Vec::new(),
                 collections: Vec::new(),
                 artists: Vec::new(),
                 next: None,

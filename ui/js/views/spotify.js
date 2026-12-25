@@ -251,7 +251,9 @@ export function viewSpotifyPlaylist(id) {
  if (quad) noteSpotifyPlaylistCovers(id, quad);
  const cover = {...coverOf(entry, id), quad};
  setTint(coverTint(cover));
- const ctx = {key: 'spotifyPlaylist:' + id, ids, src: {kind: 'spotifyPlaylist', id, title}};
+ // `all` keeps the playlist's own order after the table puts the shown, filtered or sorted songs in `ids`, so Play can tell
+ // whether the whole playlist is shown.
+ const ctx = {key: 'spotifyPlaylist:' + id, ids, all: ids, src: {kind: 'spotifyPlaylist', id, title}};
  ctxs.set(ctx.key, ctx);
  const account = spotifyPlaylistsAddon()?.account?.display;
  const byline = owner && owner !== account ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';

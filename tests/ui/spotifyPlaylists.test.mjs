@@ -37,7 +37,7 @@ const bridge = globalThis.window.banana;
 for (const op of ['providerLibrary', 'providerCollection', 'providerArtist', 'providerArtistTracks']) bridge[op] = p => { env.calls.push([op, p]); return ++nextRequest; };
 
 function start(chosen = true, list = [spotify()]) {
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  settings(chosen);
@@ -70,7 +70,7 @@ test('the playlists come a page at a time, one after another, up to 300, as side
  const [first, second] = rows();
  assert.deepEqual([first.id, first.source, first.ref, first.trackCount], ['spl:' + id22(1), 'spotify', id22(1), 11]);
  assert.equal(second.title, 'Playlist 2');
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
  renderPlaylists();
  const html = env.el('#pllist').innerHTML;
  assert.match(html, new RegExp('data-act="go" data-route="spotifyPlaylist" data-id="' + id22(1) + '"'));
@@ -101,7 +101,7 @@ test('turning the choice off, another account or a sign-out drops the rows and t
  assert.deepEqual(rows(), []);
  addons([spotify({account: {state: 'signedOut'}})]);
  assert.equal(SIDEBAR.spotify.on, false);
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
 
 test('a failure shows a card with Retry, and a lost place starts the list again once', () => {
@@ -175,7 +175,7 @@ test('a playlist page comes with its first songs; more are read only after Show 
  assert.match(html, /Showing 100 of 120 songs\./);
  assert.equal(ctxs.get('spotifyPlaylist:' + id22(1)).ids.length, 100);
  assert.deepEqual(ops('providerArtistTracks'), [], 'and no further page without a click');
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
 
 test('once the last page is in, a playlist counts the songs that came, not the episodes and songs that can\'t play here', () => {
@@ -215,7 +215,7 @@ test('a followed playlist names its owner, and one without a picture shows four 
  html = viewSpotifyPlaylist(id22(2));
  assert.match(html, /class="art quad cover"/);
  assert.equal(rows()[0].quad.length, 4, 'the sidebar row shows them too');
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
 
 test('playing a playlist saves nothing of it', () => {
@@ -235,5 +235,5 @@ test('playing a playlist saves nothing of it', () => {
  assert.doesNotMatch(doc, new RegExp(id22(1)));
  assert.doesNotMatch(doc, /Playlist 1/);
  assert.equal(SPP.pages.length, 1);
- setRoute({name: 'home'});
+ setRoute({name: 'search'});
 });
