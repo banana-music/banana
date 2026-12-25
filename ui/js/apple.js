@@ -71,8 +71,9 @@ export function onAppleStatus(p) {
  clearWait();
  if (!store.appleUsed && (st.state === 'connected' || st.reason === 'backupSignIn')) { store.appleUsed = true; save(); }
  // With recently played from every source on, its Apple Music songs go, saved ones too, once Apple Music is signed out or
- // not set up. Starting, recovering or a passing failure keeps them. This comes first, so the songs go with the lists below.
- if (RECENT_SONGS.on && APPLE_ENDED.has(st.state)) forgetRecentSongs(s => !!s?.apple);
+ // not set up. Starting, recovering or a passing failure keeps them, and so does the backup connection's request to sign in
+ // once more, because the earlier sign-in is kept then. This comes first, so the songs go with the lists below.
+ if (RECENT_SONGS.on && APPLE_ENDED.has(st.state) && st.reason !== 'backupSignIn') forgetRecentSongs(s => !!s?.apple);
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }

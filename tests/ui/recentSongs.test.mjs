@@ -218,6 +218,13 @@ test('its Apple Music songs go, saved ones too, when Apple Music is signed out o
   onBridge({op: 'appleStatus', payload: {state}});
   assert.deepEqual([store.recent, saved().recentSongs], [[localId(1)], [localId(1)]], state);
  }
+ // Signed out with the backup connection: the earlier sign-in is kept, so the songs stay.
+ start();
+ onBridge({op: 'appleStatus', payload: {state: 'connected'}});
+ const ap = appleSong('x-apple11', '555');
+ played(ap);
+ onBridge({op: 'appleStatus', payload: {state: 'signedOut', reason: 'backupSignIn'}});
+ assert.deepEqual([store.recent, saved().recentSongs[0]?.apple], [[ap], '555'], 'backupSignIn');
 });
 
 test('Undo after Clear leaves out the songs of a service that stopped in between', () => {

@@ -277,6 +277,7 @@ export function clearRecent() {
   const back = was.filter(id => !store.recent.includes(id) && song(id) && !stopped.some(gone => gone(song(id))));
   store.recent = store.recent.concat(back);
   save();
+  if (forgottenSinceClear === stopped) forgottenSinceClear = null;
  };
 }
 /* A like made before the host knew the song's length is kept with 0. The first length known for its link corrects it. */
