@@ -839,7 +839,7 @@ impl Account {
             PageRequest::MashInvite(handle)
                 if self.signed_in() && self.saved.sync && self.mash_able && !self.mash_busy =>
             {
-                if self.mash.want(handle) {
+                if self.mash.want(handle, now) {
                     self.host_wish = true;
                 }
             }
@@ -1349,6 +1349,7 @@ impl Account {
                 self.now_shared = None;
                 self.next_now = None;
             }
+            Kind::MashInvite if !ok => self.mash.invite_failed(),
             Kind::MashOpen => {
                 let me = self.saved.handle.clone();
                 self.mash.opened(status, body, &me, self.mash_busy, now);
@@ -2014,7 +2015,6 @@ impl Account {
     }
 }
 
-/// Whether `title` is a song's own and not the name of its file (or the library's "Unknown Title").
 /// Mash, between the account and Listen together. The core thread passes each side's news to the other.
 #[cfg(feature = "listen-together")]
 impl Account {
@@ -2037,7 +2037,7 @@ impl Account {
             MashPhase::Waiting(code) => {
                 if !self.mash.wanted.is_empty() {
                     let me = self.saved.handle.clone();
-                    self.mash.code_ready(&me, code);
+                    self.mash.code_ready(&me, code, Instant::now());
                 }
                 self.mash_busy = false;
             }
@@ -2063,6 +2063,7 @@ impl Account {
     }
 }
 
+/// Whether `title` is a song's own and not the name of its file (or the library's "Unknown Title").
 fn has_own_title(path: &Path, title: &str) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     let title = fold(title);

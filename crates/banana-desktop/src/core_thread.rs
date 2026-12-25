@@ -1741,7 +1741,6 @@ fn run(
             supervisor.allow_auto_checks(router.preferences().auto_update);
         }
 
-        // The account follows the song and makes its calls after every message too, not only on the player's tick.
         // Mash: an invite starts a session or joins one, and the session's state goes back to the invites.
         #[cfg(all(feature = "accounts", windows, feature = "listen-together"))]
         {
@@ -1754,6 +1753,7 @@ fn run(
             }
             account.mash_phase(listen.mash_phase());
         }
+        // The account follows the song and makes its calls after every message too, not only on the player's tick.
         #[cfg(all(feature = "accounts", windows))]
         {
             account.step(&mut router, Instant::now());

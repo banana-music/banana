@@ -30,8 +30,8 @@ fn two() -> (Mash, Mash) {
 
 /// Robin invites Ana; returns what the site would hand Ana.
 fn invite(robin: &mut Mash) -> serde_json::Value {
-    assert!(robin.want("ana".to_owned()));
-    robin.code_ready("robin", CODE);
+    assert!(robin.want("ana".to_owned(), Instant::now()));
+    robin.code_ready("robin", CODE, Instant::now());
     let Some(Call::Invite(body)) = robin.next_call("robin", Instant::now()) else {
         panic!("invite")
     };
@@ -137,9 +137,12 @@ fn not_now_keeps_that_friend_away_for_ten_minutes() {
 #[test]
 fn only_online_friends_can_be_invited_and_a_mash_that_ends_takes_its_invites_back() {
     let (mut robin, _) = two();
-    assert!(!robin.want("mila".to_owned()), "offline");
+    assert!(!robin.want("mila".to_owned(), Instant::now()), "offline");
     let _ = invite(&mut robin);
-    assert!(!robin.want("ana".to_owned()), "invited already");
+    assert!(
+        !robin.want("ana".to_owned(), Instant::now()),
+        "invited already"
+    );
     assert_eq!(
         serde_json::to_value(robin.status(true, Instant::now())).unwrap()["invited"],
         serde_json::json!(["ana"])
@@ -148,7 +151,10 @@ fn only_online_friends_can_be_invited_and_a_mash_that_ends_takes_its_invites_bac
     assert!(
         matches!(robin.next_call("robin", Instant::now()), Some(Call::TakeBack(h)) if h == "ana")
     );
-    assert!(robin.want("ana".to_owned()), "a new Mash may invite again");
+    assert!(
+        robin.want("ana".to_owned(), Instant::now()),
+        "a new Mash may invite again"
+    );
 }
 
 #[test]
@@ -202,4 +208,32 @@ fn keys_that_are_not_keys_make_a_friend_offline() {
         { "handle": "ana", "keys": ["short"] }, { "handle": "Bad Name", "keys": [] }, { "handle": "mila" },
     ] }));
     assert!(!robin.is_online("ana") && !robin.is_online("mila"));
+}
+
+#[test]
+fn an_invite_the_site_refused_or_forgot_can_be_sent_again() {
+    let (mut robin, _) = two();
+    let _ = invite(&mut robin);
+    let now = Instant::now();
+    // Offline, too many or no answer: the + is back at once.
+    robin.invite_failed();
+    assert!(
+        serde_json::to_value(robin.status(true, now)).unwrap()["invited"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(robin.want("ana".to_owned(), now));
+    // Two minutes on, the site forgot the invite; the friend may have missed it.
+    let (mut robin, _) = two();
+    let _ = invite(&mut robin);
+    assert!(!robin.want("ana".to_owned(), now + SHOWN_FOR - Duration::from_secs(1)));
+    let later = now + SHOWN_FOR + Duration::from_secs(1);
+    assert!(
+        serde_json::to_value(robin.status(true, later)).unwrap()["invited"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(robin.want("ana".to_owned(), later));
 }

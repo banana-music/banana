@@ -239,3 +239,15 @@ test('a person reads "Mash", never the older name or "session"', () => {
   assert.ok(said.includes('Start a Mash') && said.includes('Listen to the same songs with a friend'));
   for (const text of said) assert.doesNotMatch(text, /listen together|\bsession\b/i, text);
 });
+
+test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));
+  assert.doesNotMatch(key, /mash\.(online|invited|loaded)/, 'the whole panel is not drawn again for friends');
+  const onMash = panel.slice(panel.indexOf('addEventListener("banana-mash"'), panel.indexOf('addEventListener("banana-mash-show"'));
+  assert.match(onMash, /drawFriends\(\)/);
+  const redraw = panel.slice(panel.indexOf('function drawFriends'), panel.indexOf('function friendsBox'));
+  assert.match(redraw, /\.lt-fslot/);
+  assert.match(redraw, /scrollTop = top/);
+  assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
+});

@@ -22,7 +22,8 @@ pub const REFUSED_EVERY: Duration = Duration::from_secs(60);
 pub const NOT_NOW: Duration = Duration::from_secs(10 * 60);
 /// An invite card goes by itself after this long; the site forgets it then too.
 pub const SHOWN_FOR: Duration = Duration::from_secs(120);
-/// Invites shown at once; more wait on the site, which keeps at most a few anyway.
+/// Invites shown at once. One more that comes meanwhile isn't marked as seen, so it shows once a card goes, while the
+/// site still repeats it.
 pub const MAX_SHOWN: usize = 3;
 /// Invite ids remembered, so one the site repeats isn't shown twice.
 const MAX_SEEN: usize = 64;
@@ -83,8 +84,9 @@ pub struct Mash {
     not_now: BTreeMap<String, Instant>,
     /// Friends to invite once the Mash that starts for them has its code.
     pub wanted: Vec<String>,
-    /// Friends invited with the code of the Mash that waits now.
+    /// Friends invited with the code of the Mash that waits now, until the site forgets the invite.
     invited: Vec<String>,
+    invited_until: Option<Instant>,
     out: VecDeque<Call>,
     /// The code an invite brought, for Listen together to join with.
     join: Option<Zeroizing<String>>,
@@ -105,13 +107,11 @@ pub fn unix_now() -> u64 {
 }
 
 impl Mash {
-    /// After a sign-out everything goes except the key, which stays for the run, and the invites already shown: the site
-    /// may still hold one sealed to this key, and its Mash is over.
+    /// After a sign-out everything goes, the key too, so a next account in the same run can't be linked to this one by
+    /// it. The invites already shown stay shown: the site may still hold one with a code that is used up.
     pub fn reset(&mut self) {
-        let key = self.key.take();
         let seen = std::mem::take(&mut self.seen);
         *self = Self {
-            key,
             seen,
             ..Self::default()
         };
@@ -123,6 +123,8 @@ impl Mash {
             return Some(call);
         }
         if self.next_open.is_none_or(|at| at <= now) {
+            // Also when nothing can be sent, so the core thread doesn't wake again at once.
+            self.next_open = Some(now + OPEN_EVERY);
             if self.key.is_none() {
                 self.key = InviteKey::new();
             }
@@ -130,7 +132,6 @@ impl Mash {
             if !exact_handle(handle) {
                 return None;
             }
-            self.next_open = Some(now + OPEN_EVERY);
             return Some(Call::Open(
                 serde_json::json!({ "key": key.public() }).to_string(),
             ));
@@ -188,6 +189,10 @@ impl Mash {
             if self.seen.iter().any(|s| s == id) {
                 continue;
             }
+            // No room now: not marked as seen, so it shows once a card goes.
+            if self.came.len() >= MAX_SHOWN {
+                continue;
+            }
             if self.seen.len() >= MAX_SEEN {
                 self.seen.pop_front();
             }
@@ -200,8 +205,8 @@ impl Mash {
             else {
                 continue;
             };
-            // Already in a Mash, said Not now to this friend, or no room: dropped without a word.
-            if busy || self.not_now.contains_key(handle) || self.came.len() >= MAX_SHOWN {
+            // Already in a Mash, or said Not now to this friend: dropped without a word.
+            if busy || self.not_now.contains_key(handle) {
                 continue;
             }
             let Some(data) = invite.get("data").and_then(serde_json::Value::as_str) else {
@@ -260,7 +265,8 @@ impl Mash {
     }
 
     /// "Start a Mash" or `+` for a friend who is online. Returns whether a Mash has to start for it.
-    pub fn want(&mut self, handle: String) -> bool {
+    pub fn want(&mut self, handle: String, now: Instant) -> bool {
+        self.expire(now);
         // One friend per Mash: while one is invited, nobody else is.
         if !self.is_online(&handle) || !self.invited.is_empty() || !self.wanted.is_empty() {
             return false;
@@ -270,7 +276,7 @@ impl Mash {
     }
 
     /// The Mash that waits for a guest has its code: the friends wanted get their invites, sealed to each of their keys.
-    pub fn code_ready(&mut self, me: &str, code: &str) {
+    pub fn code_ready(&mut self, me: &str, code: &str, at: Instant) {
         let now = unix_now();
         for handle in std::mem::take(&mut self.wanted) {
             let Some(keys) = self.online.get(&handle) else {
@@ -290,13 +296,29 @@ impl Mash {
                 serde_json::json!({ "to": handle, "sealed": sealed }).to_string(),
             ));
             self.invited.push(handle);
+            self.invited_until = Some(at + SHOWN_FOR);
         }
+    }
+
+    /// An invite the site forgot can be sent again: the friend may have missed it.
+    fn expire(&mut self, now: Instant) {
+        if self.invited_until.is_some_and(|until| until <= now) {
+            self.invited.clear();
+            self.invited_until = None;
+        }
+    }
+
+    /// The site didn't take the invite (offline, too many, or no answer): the friend can be invited again.
+    pub fn invite_failed(&mut self) {
+        self.invited.clear();
+        self.invited_until = None;
     }
 
     /// The Mash that waited for a guest is over, or the guest came: the invites are taken back, so the site doesn't hand
     /// one out again with a code that is used up.
     pub fn mash_over(&mut self) {
         self.wanted.clear();
+        self.invited_until = None;
         for handle in std::mem::take(&mut self.invited) {
             if self.out.len() < MAX_OUT {
                 self.out.push_back(Call::TakeBack(handle));
@@ -347,7 +369,11 @@ impl Mash {
             } else {
                 Vec::new()
             },
-            invited: &self.invited,
+            invited: if self.invited_until.is_some_and(|until| until > now) {
+                &self.invited
+            } else {
+                &[]
+            },
             invites: self
                 .came
                 .iter()

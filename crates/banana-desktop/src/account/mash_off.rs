@@ -31,10 +31,11 @@ impl Mash {
     pub fn opened(&mut self, _status: u16, _body: &str, _me: &str, _busy: bool, _now: Instant) {}
     pub fn take_online(&mut self, _value: &serde_json::Value) {}
     pub fn forget_online(&mut self) {}
-    pub fn want(&mut self, _handle: String) -> bool {
+    pub fn want(&mut self, _handle: String, _now: Instant) -> bool {
         false
     }
     pub fn join(&mut self, _id: &str, _now: Instant) {}
+    pub fn invite_failed(&mut self) {}
     pub fn not_now(&mut self, _id: &str, _now: Instant) {}
     pub fn close_call(&mut self) -> Option<Call> {
         None

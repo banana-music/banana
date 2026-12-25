@@ -109,6 +109,8 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
     let mash = null;
     let card = null;
     let cardFor = null;
+    // Invites answered here with Join or Not now: a status already on its way may still list one.
+    const answered = new Set();
     const PLUS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
     // The same colour and initial as each friend has in the Friends panel.
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
@@ -196,7 +198,30 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
     }
 
     // Friends online, each with a + that invites them; one friend per Mash, so the others wait while one is invited.
+    // They sit in a slot of their own, drawn again by itself when only they change, so a typed code, the list's scroll
+    // and the focus stay put.
     function friendsPart() {
+        const slot = el("div", "lt-fslot");
+        slot.append(...friendsBox());
+        return [slot];
+    }
+
+    function drawFriends() {
+        const slot = isOpen() && panel.querySelector(".lt-fslot");
+        if (!slot) return;
+        const top = slot.querySelector(".lt-flist")?.scrollTop || 0;
+        const active = document.activeElement;
+        const had = active && slot.contains(active) ? active.dataset.handle || "" : null;
+        slot.replaceChildren(...friendsBox());
+        const list = slot.querySelector(".lt-flist");
+        if (list) list.scrollTop = top;
+        if (had !== null) {
+            const again = [...slot.querySelectorAll(".lt-add")].find((b) => b.dataset.handle === had);
+            (again || panel).focus();
+        }
+    }
+
+    function friendsBox() {
         if (!mash || !Array.isArray(mash.online)) return [];
         const box = el("div", "lt-friends");
         box.append(el("div", "mh", "Friends online"));
@@ -222,6 +247,7 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
                 const add = el("button", "lt-add");
                 add.type = "button";
                 add.innerHTML = PLUS;
+                add.dataset.handle = f.handle;
                 add.title = "Invite " + f.name;
                 add.setAttribute("aria-label", "Invite " + f.name);
                 if (busy) add.setAttribute("aria-disabled", "true");
@@ -236,7 +262,7 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
 
     // An invite that came: a small card at the top, over the player but clear of its controls, with Join and Not now.
     function drawCard() {
-        const invite = mash && Array.isArray(mash.invites) ? mash.invites[0] : null;
+        const invite = mash && Array.isArray(mash.invites) ? mash.invites.find((i) => !answered.has(i.id)) || null : null;
         if (!invite) {
             card?.remove();
             card = null;
@@ -255,11 +281,12 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
         const id = invite.id;
         const gone = () => { card?.remove(); card = null; };
         const join = btn("Join", "primary", () => {
+            answered.add(id);
             sendAccount({ do: "mashJoin", id });
             gone();
             if (!covered()) open();
         });
-        const later = btn("Not now", "ghost", () => { sendAccount({ do: "mashNotNow", id }); gone(); });
+        const later = btn("Not now", "ghost", () => { answered.add(id); sendAccount({ do: "mashNotNow", id }); gone(); });
         card.append(pic, el("span", "mc-t", text), join, later);
         const message = document.querySelector("body > #toast");
         if (message) message.before(card); else document.body.append(card);
@@ -353,7 +380,8 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
         status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
-        status.state === "together" || !mash ? null : [mash.loaded, mash.online, mash.invited]]);
+        // Whether friends show at all; what they show is drawn by drawFriends alone.
+        !!mash]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -524,6 +552,7 @@ html.mini-mode .mashcard .btn{height:28px;padding:0 10px;font-size:12px}
             mash = event.detail && typeof event.detail === "object" ? event.detail : null;
             drawCard();
             draw(false);
+            drawFriends();
         });
         // The list of friends is read only while the pop-up shows in a window that shows.
         document.addEventListener("visibilitychange", () => { if (isOpen()) sendAccount({ do: "mashPopup", on: document.visibilityState !== "hidden" }); });
