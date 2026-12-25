@@ -26,8 +26,9 @@ const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'ti
 
 const idle = () => ({state: 'idle', pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false, movedAt: 0});
 /* What is known of covers. It outlives a list that starts over: `covers` holds, by playlist id, the picture of a playlist's own
-   page, and the rest is the work of spotifyCovers.js: the playlists it asked for, the one it reads now, and whether it stopped. */
-const noCovers = () => ({quads: new Map(), covers: new Map(), coverAsked: new Set(), coverRead: null, coverStop: false});
+   page, and the rest is the work of spotifyCovers.js: the playlists it asked for, the one it reads now, when the next may be
+   read, and whether it stopped. */
+const noCovers = () => ({quads: new Map(), covers: new Map(), coverAsked: new Set(), coverRead: null, coverNext: 0, coverStop: false});
 /* `quads` holds, by playlist id, the covers of the first songs of a playlist that was opened and has no picture of its own. */
 /* `round` goes up whenever the account or the choice to show the library changes, also back to the same name, so Play on
    a playlist of the account before adds nothing more (spotifyRun.js). The list starting over after `notFound` keeps it. */

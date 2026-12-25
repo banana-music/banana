@@ -1137,7 +1137,7 @@ impl Router {
             }
             // A Spotify playlist is part of the account's library: while the listener does not let Banana show it, neither the
             // playlist nor its songs are asked for.
-            Inbound::ProviderCollection { source, target }
+            Inbound::ProviderCollection { source, target, .. }
                 if self.addons.enabled && self.spotify_playlist_held(&source, &target) =>
             {
                 return vec![Outbound::ProviderCollection {
@@ -1164,11 +1164,16 @@ impl Router {
                     failed: true,
                 }];
             }
-            Inbound::ProviderCollection { source, target } if self.addons.enabled => {
+            Inbound::ProviderCollection {
+                source,
+                target,
+                cover_only,
+            } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Collection {
                     query_id: id,
                     source,
                     target,
+                    cover_only,
                 });
                 return Vec::new();
             }

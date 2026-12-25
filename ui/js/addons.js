@@ -7,6 +7,7 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
+import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
 import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
@@ -1199,8 +1200,7 @@ export function spotifyBrowseRound() {
 }
 export function dropPages(source, keep = 0) {
  const held = [providerArtists, providerCollections].flatMap(map => [...map].filter(([, e]) => e.source === source).map(([key, e]) => ({map, key, e})));
- // Pages read only for a playlist's cover go before those the listener opened.
- held.sort((a, b) => !!b.e.quiet - !!a.e.quiet || a.e.at - b.e.at);
+ held.sort((a, b) => a.e.at - b.e.at);
  for (const {map, key, e} of held.slice(0, Math.max(0, held.length - keep))) { clearProviderEntry(e); map.delete(key); }
 }
 /* The pages of the Spotify account's playlists belong to that account and to the listener's choice to show its library: when
@@ -1211,15 +1211,6 @@ export function dropSpotifyPlaylistPages() {
 }
 /* For the covers of playlists (spotifyCovers.js). Whether a Spotify page, or more of a list on one, is on its way. */
 export const spotifyPagesLoading = () => feedOwners().some(e => e.source === 'spotify' && (e.state === 'loading' || e.feed?.state === 'loading'));
-export function requestSpotifyPlaylistCover(id) {
- const entry = requestProviderCollection('spotify', 'spotify:playlist:' + id);
- if (entry) entry.quiet = true;
-}
-/* A page that failed while nobody looked at it is let go. */
-export function forgetSpotifyPlaylistPage(id) {
- const key = browseKey('spotify', 'spotify:playlist:' + id), entry = providerCollections.get(key);
- if (entry?.quiet) { clearProviderEntry(entry); providerCollections.delete(key); }
-}
 let pagesAsked = 0;
 
 function browseKey(source, ref) {
@@ -1434,7 +1425,7 @@ export function onProviderArtist(payload) {
 }
 
 export function onProviderCollection(payload) {
- if (!payload || typeof payload !== 'object') return;
+ if (!payload || typeof payload !== 'object' || onSpotifyCover(payload)) return;
  const entry = [...providerCollections.values()].find(
   e => e.source === payload.source && e.request !== null && e.request === payload.query_id
  );
@@ -1495,7 +1486,7 @@ function homeArt() {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload) || onSpotifyCoverArt(payload)) return;
  // The account's lists and an artist's page also give SoundCloud on Home its pictures.
  if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;
