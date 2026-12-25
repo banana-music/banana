@@ -3502,6 +3502,78 @@ fn page_commands_cannot_play_an_add_on_identity() {
     }
 }
 
+/// Listen together reads where the song is from the router's playhead. An add-on gives none of its own, so its reports are
+/// dated: without that a host never told its guest where a Spotify song was, and the guest never started it.
+#[test]
+fn an_add_on_song_is_heard_where_its_last_report_put_it() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        player::PlayerReport,
+        track::TrackMeta,
+    };
+    let found = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Night Drive".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    router.allow_addon_track(&found);
+    router.relay(Inbound::Command(Command::PlayNow {
+        track: found,
+        origin: banana_core::queue::Origin::Pick,
+    }));
+    let commands = router.take_addon_commands();
+    let Some(PlayerCommand::LoadWindow(window)) = commands
+        .iter()
+        .find(|command| matches!(command, PlayerCommand::LoadWindow(_)))
+    else {
+        panic!("expected an add-on load, got {commands:?}");
+    };
+    let entry = window.current.as_ref().unwrap().entry;
+    router.report_addon(PlayerReport::Accepted {
+        rev: window.rev,
+        entry,
+    });
+    assert!(
+        router.playhead().is_none_or(|head| !head.playing),
+        "not heard playing before it starts"
+    );
+
+    let before = std::time::Instant::now();
+    router.report_addon(PlayerReport::Started { entry });
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 3000,
+    });
+    let head = router.playhead().expect("the add-on's song has a playhead");
+    assert_eq!(
+        (head.entry, head.position_ms, head.playing),
+        (entry, 3000, true)
+    );
+    assert!(head.at >= before, "dated when the report came");
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 4000,
+    });
+    assert_eq!(router.playhead().unwrap().position_ms, 4000);
+
+    // A pause stops it where it was; going on dates it again once the add-on plays, so the time paused is not counted.
+    router.relay(Inbound::Command(Command::TogglePlay));
+    let paused = router.playhead().unwrap();
+    assert_eq!((paused.position_ms, paused.playing), (4000, false));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    router.relay(Inbound::Command(Command::TogglePlay));
+    router.report_addon(PlayerReport::Started { entry });
+    let going = router.playhead().unwrap();
+    assert_eq!(going.position_ms, 4000);
+    assert!(going.playing);
+    assert!(going.at > paused.at);
+}
+
 #[test]
 fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
     use banana_core::{
