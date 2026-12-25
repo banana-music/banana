@@ -9,6 +9,8 @@ description = "Listen together on one network: pairing with a one-time code, the
 
 [dependencies]
 banana-core.workspace = true
+# The internet session's frames go to Banana's server as base64 inside small JSON messages.
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

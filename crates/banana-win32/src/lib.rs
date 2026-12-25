@@ -43,6 +43,8 @@ mod job;
 #[cfg(not(windows))]
 #[path = "job_stub.rs"]
 mod job;
+#[cfg(windows)]
+pub mod link;
 mod message_box;
 #[cfg(windows)]
 pub mod sandbox;
@@ -80,7 +82,9 @@ mod tests;
 
 #[cfg(windows)]
 pub use activation::is_message_ref;
-pub use activation::{activate_message_id, install_activation_hook, is_message, is_message_id};
+pub use activation::{
+    activate_message_id, guard_loop_window, install_activation_hook, is_message, is_message_id,
+};
 pub use browser::open_https_url;
 pub use credential::{
     MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, random_bytes,

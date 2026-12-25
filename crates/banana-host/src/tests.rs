@@ -2818,6 +2818,94 @@ fn demo_search_includes_library_tracks_and_deduplicates_catalog_hits() {
     }
 }
 
+/// Apple's look for Spotify and SoundCloud artist pages reaches the desktop only after the listener's yes, and only when the
+/// desktop can ask. Everything else is answered with nothing at once.
+#[test]
+fn an_artist_look_is_asked_for_only_after_the_listener_s_yes() {
+    use banana_host::ArtistLookRequest;
+    let look = |id: u32| {
+        wire(
+            "ui",
+            id,
+            "artistLook",
+            r#"{"source":"spotify","artist":"spotify:artist:00FQb4jTyendYWaN8pK0wa","name":"Made Up","songs":[{"title":"Song"}]}"#,
+        )
+    };
+    let nothing = |reply: Vec<Outbound>, id: u32| matches!(reply.as_slice(), [Outbound::ArtistLook { request, banner: None, logo: None, motion: false }] if *request == id);
+    let set = |router: &mut Router, id, on: bool| {
+        let frame = wire(
+            "ui",
+            id,
+            "setSetting",
+            &format!(r#"{{"key":"appleArtistLook","value":{on}}}"#),
+        );
+        settings_of(&router.handle(Sender::Ui, &frame))
+    };
+    let mut router = Router::new(HostMode::Live);
+    assert!(nothing(router.handle(Sender::Ui, &look(1)), 1));
+    // A desktop that can ask still waits for the yes.
+    router.enable_artist_look();
+    assert!(nothing(router.handle(Sender::Ui, &look(2)), 2));
+    assert_eq!(set(&mut router, 3, true)["appleArtistLook"], true);
+    assert!(router.handle(Sender::Ui, &look(4)).is_empty());
+    let motion = wire("ui", 5, "artistLookMotion", r#"{"request":4,"wide":true}"#);
+    assert!(router.handle(Sender::Ui, &motion).is_empty());
+    let leave = wire("ui", 6, "artistLookMotion", "{}");
+    assert!(router.handle(Sender::Ui, &leave).is_empty());
+    let requests = router.take_artist_look_requests();
+    assert!(matches!(
+        requests.as_slice(),
+        [
+            ArtistLookRequest::Look { request: 4, ask },
+            ArtistLookRequest::Motion { request: 5, look: 4, wide: true, still_only: false },
+            ArtistLookRequest::CancelMotion,
+        ] if ask.name == "Made Up"
+    ));
+    // No: what was kept goes, and nothing more is asked.
+    assert_eq!(set(&mut router, 7, false)["appleArtistLook"], false);
+    assert_eq!(
+        router.take_artist_look_requests(),
+        [ArtistLookRequest::Forget]
+    );
+    assert!(nothing(router.handle(Sender::Ui, &look(8)), 8));
+    let motion = wire("ui", 9, "artistLookMotion", r#"{"request":4}"#);
+    assert!(matches!(
+        router.handle(Sender::Ui, &motion).as_slice(),
+        [Outbound::ArtistLookMotion {
+            request: 9,
+            still: None,
+            video: None
+        }]
+    ));
+}
+
+/// The page cannot fill the desktop's queue: past a few waiting looks, the next is answered with nothing.
+#[test]
+fn waiting_artist_looks_are_bounded() {
+    let mut router = Router::new(HostMode::Live);
+    router.enable_artist_look();
+    let yes = wire(
+        "ui",
+        1,
+        "setSetting",
+        r#"{"key":"appleArtistLook","value":true}"#,
+    );
+    router.handle(Sender::Ui, &yes);
+    let answered = (2..40)
+        .filter(|id| {
+            let frame = wire(
+                "ui",
+                *id,
+                "artistLook",
+                r#"{"source":"soundcloud","artist":"https://soundcloud.com/made-up","name":"Made Up"}"#,
+            );
+            !router.handle(Sender::Ui, &frame).is_empty()
+        })
+        .count();
+    assert_eq!(router.take_artist_look_requests().len() + answered, 38);
+    assert!(answered >= 30);
+}
+
 fn settings_of(reply: &[Outbound]) -> serde_json::Value {
     let [message @ Outbound::Settings(_)] = reply else {
         panic!("expected one settings message, got {reply:?}");
@@ -2855,6 +2943,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "spotifyLibrary": false,
                 "soundcloudHome": false,
                 "soundcloudHomeHidden": false,
+                "appleArtistLook": null,
                 "volume": 70,
                 "muted": false,
                 "locked": ["openAtStartup", "discord", "autoUpdate"],
@@ -3502,6 +3591,191 @@ fn page_commands_cannot_play_an_add_on_identity() {
     }
 }
 
+/// Listen together reads where the song is from the router's playhead. An add-on gives none of its own, so its reports are
+/// dated: without that a host never told its guest where a Spotify song was, and the guest never started it.
+#[test]
+fn an_add_on_song_is_heard_where_its_last_report_put_it() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        player::PlayerReport,
+        track::TrackMeta,
+    };
+    let found = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", "spotify:track:abc").unwrap()),
+        library_id: None,
+        title: "Night Drive".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    router.allow_addon_track(&found);
+    router.relay(Inbound::Command(Command::PlayNow {
+        track: found,
+        origin: banana_core::queue::Origin::Pick,
+    }));
+    let commands = router.take_addon_commands();
+    let Some(PlayerCommand::LoadWindow(window)) = commands
+        .iter()
+        .find(|command| matches!(command, PlayerCommand::LoadWindow(_)))
+    else {
+        panic!("expected an add-on load, got {commands:?}");
+    };
+    let entry = window.current.as_ref().unwrap().entry;
+    router.report_addon(PlayerReport::Accepted {
+        rev: window.rev,
+        entry,
+    });
+    // Accepted but not started (a slow start): no place yet, so a guest waits instead of taking it for paused.
+    assert_eq!(router.playhead(), None, "no place before it starts");
+
+    let before = std::time::Instant::now();
+    router.report_addon(PlayerReport::Started { entry });
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 3000,
+    });
+    let head = router.playhead().expect("the add-on's song has a playhead");
+    assert_eq!(
+        (head.entry, head.position_ms, head.playing),
+        (entry, 3000, true)
+    );
+    assert!(head.at >= before, "dated when the report came");
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 4000,
+    });
+    assert_eq!(router.playhead().unwrap().position_ms, 4000);
+
+    // A pause stops it where it was; going on dates it again once the add-on plays, so the time paused is not counted.
+    router.relay(Inbound::Command(Command::TogglePlay));
+    let paused = router.playhead().unwrap();
+    assert_eq!((paused.position_ms, paused.playing), (4000, false));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    router.relay(Inbound::Command(Command::TogglePlay));
+    assert_eq!(router.playhead(), None, "no place until it plays again");
+    router.report_addon(PlayerReport::Started { entry });
+    let going = router.playhead().unwrap();
+    assert_eq!(going.position_ms, 4000);
+    assert!(going.playing);
+    assert!(going.at > paused.at);
+
+    // Previous past the first seconds starts the song again: its place is 0 at once, not where the last report put it.
+    router.report_addon(PlayerReport::Position {
+        entry,
+        position_ms: 9000,
+    });
+    router.relay(Inbound::Command(Command::Previous));
+    assert_eq!(router.playhead().map(|head| head.position_ms), Some(0));
+}
+
+#[test]
+fn a_kept_song_is_looked_up_by_its_add_on_and_plays_once_the_answer_named_it() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        track::TrackMeta,
+    };
+    use banana_host::AddonRequest;
+    const SONG: &str = "spotify:track:4cOdK2wGLETKBW3PvgPWqT";
+    let kept = TrackMeta {
+        identity: TrackIdentity::Addon(AddonTrackRef::new("spotify", SONG).unwrap()),
+        library_id: None,
+        title: "Long Road".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let play = |track: &TrackMeta| {
+        Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: banana_core::queue::Origin::Pick,
+        })
+    };
+    let lookup = wire(
+        "ui",
+        41,
+        "providerLookup",
+        &format!(r#"{{"source":"spotify","ref":"{SONG}"}}"#),
+    );
+
+    // Without add-ons there is nothing to ask.
+    let mut plain = Router::new(HostMode::Demo);
+    assert_eq!(
+        error_code(&plain.handle(Sender::Ui, &lookup)),
+        Some(IpcError::NotAllowed)
+    );
+
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let _ = router.take_addon_commands();
+    // Kept from an earlier run, the song is no add-on's answer yet: the host refuses it.
+    assert!(matches!(
+        router.relay(play(&kept))[..],
+        [Outbound::Error {
+            code: IpcError::NotAllowed,
+            ..
+        }]
+    ));
+    assert!(router.handle(Sender::Ui, &lookup).is_empty());
+    assert_eq!(
+        router.take_addon_requests(),
+        vec![AddonRequest::Lookup {
+            query_id: 41,
+            source: "spotify".into(),
+            target: SONG.into(),
+        }]
+    );
+    // An answer without a song allows nothing; the add-on's song plays as the add-on gave it.
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "spotify".into(),
+        query_id: 41,
+        track: None,
+        problem: Some(banana_ipc::BrowseProblem::NotFound),
+    }]);
+    assert!(matches!(
+        router.relay(play(&kept))[..],
+        [Outbound::Error {
+            code: IpcError::NotAllowed,
+            ..
+        }]
+    ));
+    let found = TrackMeta {
+        title: "Long Road (Remastered)".to_owned().into(),
+        ..kept.clone()
+    };
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "spotify".into(),
+        query_id: 41,
+        track: Some(found.clone()),
+        problem: None,
+    }]);
+    router.relay(play(&kept));
+    match router.snapshot() {
+        QueueSnapshot::Open {
+            current: Some(current),
+            ..
+        } => assert_eq!(
+            current.entry.track, found,
+            "the add-on's copy, not the page's"
+        ),
+        other => panic!("expected a current entry, got {other:?}"),
+    }
+
+    // A reference that is no reference is refused before it reaches the host.
+    let bad = wire(
+        "ui",
+        42,
+        "providerLookup",
+        r#"{"source":"spotify","ref":"<no>"}"#,
+    );
+    assert_eq!(
+        error_code(&router.handle(Sender::Ui, &bad)),
+        Some(IpcError::Bounds)
+    );
+    assert!(router.take_addon_requests().is_empty());
+}
+
 #[test]
 fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
     use banana_core::{
@@ -3953,6 +4227,21 @@ fn a_spotify_playlist_and_its_songs_are_held_back_with_the_library() {
     assert!(router.handle(Sender::Ui, &page(94)).is_empty());
     assert!(router.handle(Sender::Ui, &songs(95)).is_empty());
     assert_eq!(router.take_addon_requests().len(), 2);
+    let cover = wire(
+        "ui",
+        96,
+        "providerCollection",
+        &format!(r#"{{{playlist},"cover":true}}"#),
+    );
+    assert!(router.handle(Sender::Ui, &cover).is_empty());
+    assert!(matches!(
+        router.take_addon_requests().as_slice(),
+        [banana_host::AddonRequest::Collection {
+            query_id: 96,
+            cover_only: true,
+            ..
+        }]
+    ));
 }
 
 /// A Spotify playlist that is longer than its page (ui/js/spotifyRun.js): the list starts with the page's songs and the rest
@@ -3991,6 +4280,7 @@ mod spotify_whole_playlist {
                 next: None,
                 partial: false,
                 failed: false,
+                problem: None,
             })
             .collect();
         router.allow_addon_tracks(&pages);

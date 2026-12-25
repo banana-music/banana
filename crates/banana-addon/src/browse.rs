@@ -61,6 +61,10 @@ pub struct AddonArtist {
     pub permalink: String,
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// The wide picture of the artist's own page. Needs `artistBanner` in [`crate::FEATURES`]. Only an artist's page shows
+    /// it, and any other answer may leave it in.
+    #[serde(default)]
+    pub banner_url: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -155,6 +159,9 @@ pub struct ProviderArtistView {
     pub playlist_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verified: Option<bool>,
+    /// The artist's page has a wide picture, which comes after its answer like the other pictures.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub banner: bool,
 }
 
 /// Sanitized collection summary sent to the page inside an artist answer.
@@ -453,6 +460,7 @@ pub fn to_artist_view(source: &str, artist: &AddonArtist) -> Option<ProviderArti
         track_count: artist.track_count,
         playlist_count: artist.playlist_count,
         verified: artist.verified,
+        banner: false,
     })
 }
 

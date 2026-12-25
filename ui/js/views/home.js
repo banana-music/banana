@@ -1,7 +1,8 @@
 import {streamingReady} from '../addons.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
+import {RECENT_ASK, RECENT_SONGS} from '../logic/recentSongs.js';
 import {fmtTotal, plural} from '../logic/util.js';
-import {Lib, addonSong, artist, artistName, song, songsOf, store, totalMs} from '../state.js';
+import {Lib, addonSong, artist, artistName, serviceSong, song, songsOf, store, totalMs} from '../state.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
@@ -23,13 +24,22 @@ export function localHomeHtml(h = 'h2', after = '', noRecent = false) {
  const sections = localSections(h, noRecent);
  return sections.length ? sections[0] + after + sections.slice(1).join('') : '';
 }
+/* A song of Jump back in that is not on this PC: one Spotify played, or with recently played from every source switched on
+   (logic/recentSongs.js) one from any service. */
+const awaySong = s => RECENT_SONGS.on ? serviceSong(s) : addonSong(s);
+/* Someone who used an earlier version is asked once whether songs from the services are kept too (state.js), when the row
+   shows one. A Yes or No takes the line away for good; Settings, Playback holds the same choice. */
+function recentAskHtml(ids) {
+ if (!RECENT_SONGS.on || typeof store.settings.keepRecent === 'boolean' || !ids.some(id => serviceSong(song(id)))) return '';
+ return '<div class="amsg recentask" role="group" aria-labelledby="recentAsk"><p id="recentAsk">' + esc(RECENT_ASK) + '</p><span class="askbtns"><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes</button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks</button></span></div>';
+}
 /* Jump back in. Under "On this PC" (h3) it keeps to the songs on this PC; on its own (h2) it holds what any service played
    too. */
 function recentShelfHtml(h) {
- const recent = store.recent.filter(id => song(id) && !song(id).unplayable && (h === 'h2' || !addonSong(song(id)))).slice(0, shelfCols);
+ const recent = store.recent.filter(id => song(id) && !song(id).unplayable && (h === 'h2' || !awaySong(song(id)))).slice(0, shelfCols);
  if (!recent.length) return '';
  const libLink = Lib.data?.songs?.length ? '<button class="linkbtn" data-act="go" data-route="library">Show library</button>' : '';
- return '<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '>' + libLink + '</div><div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>';
+ return '<section class="sec"><div class="sechead"><' + h + '>Jump back in</' + h + '>' + libLink + '</div>' + recentAskHtml(recent) + '<div class="shelf" data-cols="' + shelfCols + '">' + recent.map(songCard).join('') + '</div></section>';
 }
 function localSections(h, noRecent) {
  const hero = h === 'h2' ? 'h1' : 'h3';
@@ -64,7 +74,7 @@ export function viewHome() {
  if (services.length) {
   // Jump back in holds songs from more than one place once a service played something, so it belongs to no section and
   // sits above them all; "On this PC" then leaves it out.
-  const mixed = store.recent.some(id => song(id) && !song(id).unplayable && addonSong(song(id))) ? recentShelfHtml('h2') : '';
+  const mixed = store.recent.some(id => song(id) && !song(id).unplayable && awaySong(song(id))) ? recentShelfHtml('h2') : '';
   const local = localHomeHtml('h3', '', !!mixed);
   const body = local || '<div class="amsg"><p>' + esc(BROWSE_LINES.noLocal) + '</p><button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button></div>';
   return '<h1 class="sr">' + esc(BROWSE_LINES.home) + '</h1>' + mixed + services.map(x => x.html).join('') + '<section class="src" aria-labelledby="src-local"><div class="srchead"><h2 id="src-local">' + esc(BROWSE_LINES.local) + '</h2></div>' + body + '</section>';

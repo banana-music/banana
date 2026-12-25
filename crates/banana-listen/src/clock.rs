@@ -2,26 +2,70 @@
 //!
 //! No player in Banana can play a little faster or slower (none has a rate control), so the only correction is a seek.
 //! Local songs seek to the sample and report the position actually heard, so one seek usually lands within a few
-//! milliseconds; the guest learns how long its own seeks take ([`Follower::lead_ms`]) and aims that far ahead.
+//! milliseconds; the guest learns how long its own seeks take ([`Follower::lead_ms`]) and aims that far ahead. Other
+//! players start and seek differently: every limit of the step-keeping is in one [`Tuning`] per kind of player.
 
 use std::collections::VecDeque;
 
-/// The guest acts when it is further than this from the host, measured twice in a row.
-pub const THRESHOLD_MS: i64 = 30;
-/// Further than this, it acts at the first measurement.
-pub const FAR_MS: i64 = 400;
-/// After a load, play, pause or seek, the guest waits this long before it measures again.
-pub const SETTLE_US: u64 = 1_200_000;
-/// A playing position older than this means the player is waiting for something; nothing is decided on it.
-pub const STALE_US: u64 = 450_000;
-/// A load that did not start is tried again after this long.
-pub const LOAD_RETRY_US: u64 = 4_000_000;
-/// A seek that missed by more than this landed somewhere odd (a long file without a seek table can do that): it is
-/// corrected, but it teaches nothing about how long seeks take.
-pub const OUTLIER_MS: i64 = 250;
-/// The first guess of how long a seek takes until it is heard.
-pub const FIRST_LEAD_MS: i64 = 80;
 const SAMPLES: usize = 16;
+/// The guest presses Play again this long after a Play that did not make its copy play, and twice as long after each
+/// further one, up to [`PLAY_AGAIN_MAX_US`]. Its copy failed then (the service refused the song, its player went away, or
+/// the network dropped for a moment), and each press asks the service for the song anew. The first press again comes at
+/// once, as it may well work: a player that went away can be back by then.
+const PLAY_AGAIN_US: u64 = 5_000_000;
+/// The longest wait between two such presses.
+const PLAY_AGAIN_MAX_US: u64 = 300_000_000;
+
+/// How the guest keeps step with one kind of player. All the limits are here, so that measurements with real players
+/// change them in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// The guest acts when it is further than this from the host, measured twice in a row.
+    pub threshold_ms: i64,
+    /// Further than this, it acts at the first measurement.
+    pub far_ms: i64,
+    /// After a load, play, pause or seek, the guest waits this long before it measures again.
+    pub settle_us: u64,
+    /// A playing position older than this means the player is waiting for something; nothing is decided on it.
+    pub stale_us: u64,
+    /// A load that did not start is tried again after this long.
+    pub load_retry_us: u64,
+    /// A seek that missed by more than this landed somewhere odd (a long file without a seek table can do that): it is
+    /// corrected, but it teaches nothing about how long seeks take.
+    pub outlier_ms: i64,
+    /// The first guess of how long a seek takes until it is heard.
+    pub first_lead_ms: i64,
+    /// The longest a seek is taken to last.
+    pub max_lead_ms: i64,
+}
+
+impl Tuning {
+    /// Banana's own player: it seeks to the sample and reports the position actually heard.
+    pub const LOCAL: Self = Self {
+        threshold_ms: 30,
+        far_ms: 400,
+        settle_us: 1_200_000,
+        stale_us: 450_000,
+        load_retry_us: 4_000_000,
+        outlier_ms: 250,
+        first_lead_ms: 80,
+        max_lead_ms: 1_000,
+    };
+
+    /// Apple Music's player, careful until it is measured. It starts and seeks over the network, takes at most four seeks a
+    /// second, reports its time more coarsely and holds while it loads, so the guest acts later, less often and on larger
+    /// gaps only.
+    pub const APPLE: Self = Self {
+        threshold_ms: 250,
+        far_ms: 1_500,
+        settle_us: 3_000_000,
+        stale_us: 1_500_000,
+        load_retry_us: 10_000_000,
+        outlier_ms: 1_000,
+        first_lead_ms: 400,
+        max_lead_ms: 3_000,
+    };
+}
 
 /// The host's clock as the guest reads it: host time = guest time + offset. Each ping gives one sample; the one with the
 /// shortest round trip of the last [`SAMPLES`] is used, since a quick answer had the least time to be delayed one way.
@@ -95,14 +139,14 @@ pub struct LocalState {
 }
 
 impl LocalState {
-    /// The position at `now_us`, or `None` while a playing position has not moved for [`STALE_US`].
-    fn now_ms(&self, now_us: u64) -> Option<i64> {
+    /// The position at `now_us`, or `None` while a playing position has not moved for `stale_us`.
+    fn now_ms(&self, now_us: u64, stale_us: u64) -> Option<i64> {
         let pos = i64::from(self.pos_ms);
         if !self.playing {
             return Some(pos);
         }
         let since = now_us.saturating_sub(self.at_us);
-        (since <= STALE_US).then(|| pos + i64::try_from(since / 1000).unwrap_or(0))
+        (since <= stale_us).then(|| pos + i64::try_from(since / 1000).unwrap_or(0))
     }
 }
 
@@ -127,29 +171,67 @@ enum Last {
 /// The guest's decisions, one call per look at both players.
 #[derive(Debug)]
 pub struct Follower {
+    tuning: Tuning,
     lead_ms: i64,
     last: Option<(Last, u64)>,
     over_once: bool,
+    /// When the guest last loaded the song, until it was heard.
+    loaded_at: Option<u64>,
+    learned: Option<Learned>,
+    /// Plays pressed since the guest's copy was last heard playing, or loaded.
+    unheard_plays: u32,
 }
 
 impl Default for Follower {
     fn default() -> Self {
-        Self {
-            lead_ms: FIRST_LEAD_MS,
-            last: None,
-            over_once: false,
-        }
+        Self::new(Tuning::LOCAL)
     }
 }
 
-/// What one look decided, and how far apart the two players were when that could be measured (positive: guest ahead).
+/// What a look learned about how the guest's player starts and seeks. Times only, for the copy's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Learned {
+    /// The song was first heard this long after the guest loaded it.
+    Started { ms: i64 },
+    /// A seek made while playing was aimed `lead_ms` ahead and was heard `missed_ms` off (positive: ahead). It took about
+    /// `lead_ms - missed_ms`.
+    Seeked { lead_ms: i64, missed_ms: i64 },
+}
+
+/// What one look decided, how far apart the two players were when that could be measured (positive: guest ahead), and
+/// what it learned about the guest's player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub action: Option<Action>,
     pub error_ms: Option<i64>,
+    pub learned: Option<Learned>,
 }
 
 impl Follower {
+    pub fn new(tuning: Tuning) -> Self {
+        Self {
+            tuning,
+            lead_ms: tuning.first_lead_ms,
+            last: None,
+            over_once: false,
+            loaded_at: None,
+            learned: None,
+            unheard_plays: 0,
+        }
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        self.tuning
+    }
+
+    /// The guest's match now plays in another kind of player: its limits apply, and its first guess of the lead.
+    pub fn set_tuning(&mut self, tuning: Tuning) {
+        if tuning != self.tuning {
+            self.tuning = tuning;
+            self.lead_ms = tuning.first_lead_ms;
+        }
+    }
+
     /// How far ahead the guest aims a seek made while playing.
     pub fn lead_ms(&self) -> i64 {
         self.lead_ms
@@ -163,9 +245,14 @@ impl Follower {
     fn act(&mut self, last: Last, now_us: u64, action: Action, error_ms: Option<i64>) -> Decision {
         self.last = Some((last, now_us));
         self.over_once = false;
+        if action == Action::Load {
+            self.loaded_at = Some(now_us);
+            self.unheard_plays = 0;
+        }
         Decision {
             action: Some(action),
             error_ms,
+            learned: None,
         }
     }
 
@@ -178,33 +265,74 @@ impl Follower {
         local: &LocalState,
         have: bool,
     ) -> Decision {
+        let mut decision = self.look(now_us, host, offset_us, local, have);
+        decision.learned = self.learned.take();
+        decision
+    }
+
+    fn look(
+        &mut self,
+        now_us: u64,
+        host: &HostState,
+        offset_us: i64,
+        local: &LocalState,
+        have: bool,
+    ) -> Decision {
+        let tuning = self.tuning;
         let idle = Decision {
             action: None,
             error_ms: None,
+            learned: None,
         };
         if !have {
+            self.loaded_at = None;
             // The guest's song from before keeps nobody company: it stops.
-            if local.on_song && local.playing && self.since_last(now_us) > SETTLE_US {
+            if local.on_song && local.playing && self.since_last(now_us) > tuning.settle_us {
                 return self.act(Last::Toggle, now_us, Action::Toggle, None);
             }
             return idle;
         }
         if !local.on_song {
-            let retry = !matches!(self.last, Some((Last::Load, at)) if now_us.saturating_sub(at) < LOAD_RETRY_US);
+            let retry = !matches!(self.last, Some((Last::Load, at)) if now_us.saturating_sub(at) < tuning.load_retry_us);
             return if retry {
                 self.act(Last::Load, now_us, Action::Load, None)
             } else {
                 idle
             };
         }
-        if local.playing != host.playing {
-            return if self.since_last(now_us) > SETTLE_US / 2 {
-                self.act(Last::Toggle, now_us, Action::Toggle, None)
-            } else {
-                idle
-            };
+        if let Some(loaded) = self.loaded_at {
+            if local.playing && local.now_ms(now_us, tuning.stale_us).is_some() {
+                // Heard at `pos_ms` at `at_us`: the first sound came that much earlier.
+                let heard_us = local.at_us.saturating_sub(u64::from(local.pos_ms) * 1000);
+                let ms = i64::try_from(heard_us.saturating_sub(loaded) / 1000).unwrap_or(i64::MAX);
+                self.learned = Some(Learned::Started { ms });
+                self.loaded_at = None;
+            } else if !host.playing {
+                // Loaded while the host pauses: it doesn't start by itself, so there is no start to time.
+                self.loaded_at = None;
+            }
         }
-        let Some(mine) = local.now_ms(now_us) else {
+        if local.playing {
+            self.unheard_plays = 0;
+        }
+        if local.playing != host.playing {
+            // A Play that did not make the copy play is pressed again at once, and then only now and then.
+            let wait = if host.playing && self.unheard_plays > 0 {
+                PLAY_AGAIN_US
+                    .saturating_mul(1u64 << (self.unheard_plays - 1).min(8))
+                    .min(PLAY_AGAIN_MAX_US)
+            } else {
+                tuning.settle_us / 2
+            };
+            if self.since_last(now_us) <= wait {
+                return idle;
+            }
+            if host.playing {
+                self.unheard_plays = self.unheard_plays.saturating_add(1);
+            }
+            return self.act(Last::Toggle, now_us, Action::Toggle, None);
+        }
+        let Some(mine) = local.now_ms(now_us, tuning.stale_us) else {
             return idle;
         };
         let expected = host.expected_ms(now_us, offset_us);
@@ -212,22 +340,27 @@ impl Follower {
         let measured = Decision {
             action: None,
             error_ms: Some(error),
+            learned: None,
         };
-        if self.since_last(now_us) < SETTLE_US {
+        if self.since_last(now_us) < tuning.settle_us {
             return idle;
         }
         if let Some((Last::PlayingSeek, at)) = self.last {
             // The first measurement after a seek says how long the seek really took: aim better next time.
-            if error.abs() <= OUTLIER_MS {
-                self.lead_ms = (self.lead_ms - error).clamp(0, 1_000);
+            self.learned = Some(Learned::Seeked {
+                lead_ms: self.lead_ms,
+                missed_ms: error,
+            });
+            if error.abs() <= tuning.outlier_ms {
+                self.lead_ms = (self.lead_ms - error).clamp(0, tuning.max_lead_ms);
             }
             self.last = Some((Last::Seek, at));
         }
-        if error.abs() <= THRESHOLD_MS {
+        if error.abs() <= tuning.threshold_ms {
             self.over_once = false;
             return measured;
         }
-        if error.abs() < FAR_MS && !self.over_once {
+        if error.abs() < tuning.far_ms && !self.over_once {
             self.over_once = true;
             return measured;
         }
@@ -246,6 +379,7 @@ mod tests {
     use super::*;
 
     const S: u64 = 1_000_000;
+    const LEAD: i64 = Tuning::LOCAL.first_lead_ms;
 
     #[test]
     fn the_quickest_round_trip_gives_the_offset() {
@@ -358,6 +492,48 @@ mod tests {
     }
 
     #[test]
+    fn a_play_that_does_not_take_is_pressed_again_at_once_then_only_now_and_then() {
+        let mut follower = Follower::default();
+        let playing_host = host(true, 0, 0);
+        // The guest's copy failed: it is on the song and does not play. Each press is one more ask to its service.
+        let failed = |at_us| local(true, false, 0, at_us);
+        let mut presses = Vec::new();
+        let mut now = 10 * S;
+        while now < 200 * S {
+            if follower
+                .decide(now, &playing_host, 0, &failed(now), true)
+                .action
+                == Some(Action::Toggle)
+            {
+                presses.push(now / S);
+            }
+            now += S / 10;
+        }
+        // At once, then after 5, 10, 20, 40 and 80 s, where the old way pressed every 0.6 s.
+        assert_eq!(
+            presses,
+            [10, 15, 25, 45, 85, 165],
+            "presses at {presses:?} s"
+        );
+        // Once it plays, the next Play that does not take is pressed again at once.
+        let mut follower = Follower::default();
+        assert_eq!(
+            follower
+                .decide(10 * S, &playing_host, 0, &failed(10 * S), true)
+                .action,
+            Some(Action::Toggle)
+        );
+        let heard = local(true, true, 0, 11 * S);
+        follower.decide(11 * S, &playing_host, 0, &heard, true);
+        assert_eq!(
+            follower
+                .decide(20 * S, &playing_host, 0, &failed(20 * S), true)
+                .action,
+            Some(Action::Toggle)
+        );
+    }
+
+    #[test]
     fn a_small_error_is_measured_and_left_alone() {
         let mut follower = Follower::default();
         let d = follower.decide(
@@ -371,7 +547,8 @@ mod tests {
             d,
             Decision {
                 action: None,
-                error_ms: Some(20)
+                error_ms: Some(20),
+                learned: None,
             }
         );
     }
@@ -385,14 +562,11 @@ mod tests {
         assert_eq!(first.error_ms, Some(100));
         let now = 10 * S + 250_000;
         let second = follower.decide(now, &h, 0, &local(true, true, 5_350, now), true);
-        assert_eq!(
-            second.action,
-            Some(Action::Seek(5_250 + FIRST_LEAD_MS as u32))
-        );
+        assert_eq!(second.action, Some(Action::Seek(5_250 + LEAD as u32)));
 
         let mut follower = Follower::default();
         let far = follower.decide(10 * S, &h, 0, &local(true, true, 9_000, 10 * S), true);
-        assert_eq!(far.action, Some(Action::Seek(5_000 + FIRST_LEAD_MS as u32)));
+        assert_eq!(far.action, Some(Action::Seek(5_000 + LEAD as u32)));
     }
 
     #[test]
@@ -400,11 +574,11 @@ mod tests {
         let mut follower = Follower::default();
         let h = host(true, 0, 0);
         let d = follower.decide(10 * S, &h, 0, &local(true, true, 0, 10 * S), true);
-        assert_eq!(d.action, Some(Action::Seek(10_000 + FIRST_LEAD_MS as u32)));
+        assert_eq!(d.action, Some(Action::Seek(10_000 + LEAD as u32)));
         // Heard 120 ms behind: the seek took 200 ms, not 80.
         let now = 12 * S;
         let d = follower.decide(now, &h, 0, &local(true, true, 11_880, now), true);
-        assert_eq!(follower.lead_ms(), FIRST_LEAD_MS + 120);
+        assert_eq!(follower.lead_ms(), LEAD + 120);
         assert_eq!(d.action, None);
     }
 
@@ -413,11 +587,11 @@ mod tests {
         let mut follower = Follower::default();
         let h = host(true, 0, 0);
         let d = follower.decide(10 * S, &h, 0, &local(true, true, 0, 10 * S), true);
-        assert_eq!(d.action, Some(Action::Seek(10_000 + FIRST_LEAD_MS as u32)));
+        assert_eq!(d.action, Some(Action::Seek(10_000 + LEAD as u32)));
         let now = 12 * S;
         let d = follower.decide(now, &h, 0, &local(true, true, 12_528, now), true);
-        assert_eq!(follower.lead_ms(), FIRST_LEAD_MS);
-        assert_eq!(d.action, Some(Action::Seek(12_000 + FIRST_LEAD_MS as u32)));
+        assert_eq!(follower.lead_ms(), LEAD);
+        assert_eq!(d.action, Some(Action::Seek(12_000 + LEAD as u32)));
     }
 
     #[test]
@@ -437,8 +611,169 @@ mod tests {
             d,
             Decision {
                 action: None,
-                error_ms: None
+                error_ms: None,
+                learned: None,
             }
         );
+    }
+
+    /// A stand-in for a player that starts and seeks late and tells its time coarsely, as Apple Music's does: its position
+    /// moves on only every `tick_ms` and reaches Banana as if it were now.
+    struct StandIn {
+        start_ms: u64,
+        seek_ms: u64,
+        tick_ms: u64,
+        loaded_at: Option<u64>,
+        /// Playing from `from_ms` since `since_us`.
+        playing: Option<(u64, u32)>,
+        /// A seek heard from `at_us` on, at the position it was given.
+        seek: Option<(u64, u32)>,
+        seeks: u32,
+    }
+
+    impl StandIn {
+        fn new(start_ms: u64, seek_ms: u64, tick_ms: u64) -> Self {
+            Self {
+                start_ms,
+                seek_ms,
+                tick_ms,
+                loaded_at: None,
+                playing: None,
+                seek: None,
+                seeks: 0,
+            }
+        }
+
+        fn act(&mut self, now_us: u64, action: Action) {
+            match action {
+                Action::Load => self.loaded_at = Some(now_us),
+                Action::Seek(ms) => {
+                    self.seek = Some((now_us + self.seek_ms * 1000, ms));
+                    self.seeks += 1;
+                }
+                Action::Toggle => panic!("the host plays all along"),
+            }
+        }
+
+        fn advance(&mut self, now_us: u64) {
+            if let Some(at) = self.loaded_at
+                && now_us >= at + self.start_ms * 1000
+            {
+                self.playing = Some((at + self.start_ms * 1000, 0));
+                self.loaded_at = None;
+            }
+            if let Some((at, ms)) = self.seek
+                && now_us >= at
+            {
+                self.playing = Some((at, ms));
+                self.seek = None;
+            }
+        }
+
+        /// What Banana reads of it; `None` while it loads, as the engine reports nothing then.
+        fn local(&self, now_us: u64) -> Option<LocalState> {
+            match self.playing {
+                None if self.loaded_at.is_some() => None,
+                None => Some(local(false, false, 0, now_us)),
+                Some((since, from)) => {
+                    let played = now_us - since;
+                    let told = played - played % (self.tick_ms * 1000);
+                    let pos = from + u32::try_from(told / 1000).unwrap();
+                    Some(local(true, true, pos, now_us))
+                }
+            }
+        }
+    }
+
+    /// The guest follows a host that plays from 0 at time 0 for `seconds`, looking every 100 ms.
+    fn follow_for(tuning: Tuning, player: &mut StandIn, seconds: u64) -> Vec<(u64, Decision)> {
+        let mut follower = Follower::new(tuning);
+        let h = host(true, 0, 0);
+        let mut seen = Vec::new();
+        let mut now = 0;
+        while now < seconds * S {
+            player.advance(now);
+            if let Some(l) = player.local(now) {
+                let decision = follower.decide(now, &h, 0, &l, true);
+                if let Some(action) = decision.action {
+                    player.act(now, action);
+                }
+                seen.push((now, decision));
+            }
+            now += 100_000;
+        }
+        seen
+    }
+
+    #[test]
+    fn careful_values_keep_step_with_a_slow_coarse_player_and_learn_its_delays() {
+        let mut player = StandIn::new(1_500, 700, 250);
+        let seen = follow_for(Tuning::APPLE, &mut player, 90);
+        let learned: Vec<Learned> = seen.iter().filter_map(|(_, d)| d.learned).collect();
+        let Some(Learned::Started { ms }) = learned.first().copied() else {
+            panic!("the start is timed first: {learned:?}");
+        };
+        assert!((1_500..1_600).contains(&ms), "started after {ms} ms");
+        let took: Vec<i64> = learned
+            .iter()
+            .filter_map(|learned| match learned {
+                Learned::Seeked { lead_ms, missed_ms } => Some(lead_ms - missed_ms),
+                Learned::Started { .. } => None,
+            })
+            .collect();
+        assert!(!took.is_empty(), "a seek is timed");
+        for ms in &took {
+            assert!((700..=950).contains(ms), "a seek took {ms} ms: {took:?}");
+        }
+        assert!(player.seeks <= 4, "{} seeks", player.seeks);
+        // After the first half minute it stays with the host and leaves the player alone.
+        let late: Vec<&(u64, Decision)> = seen.iter().filter(|(at, _)| *at >= 30 * S).collect();
+        assert!(late.iter().all(|(_, d)| d.action.is_none()), "{late:?}");
+        assert!(
+            late.iter()
+                .filter_map(|(_, d)| d.error_ms)
+                .all(|error| error.abs() <= Tuning::APPLE.threshold_ms),
+            "{late:?}"
+        );
+    }
+
+    #[test]
+    fn local_values_would_chase_that_players_coarse_time() {
+        let mut careful = StandIn::new(1_500, 700, 250);
+        follow_for(Tuning::APPLE, &mut careful, 90);
+        let mut eager = StandIn::new(1_500, 700, 250);
+        follow_for(Tuning::LOCAL, &mut eager, 90);
+        assert!(
+            eager.seeks > 5 * careful.seeks,
+            "{} seeks with local values, {} with careful ones",
+            eager.seeks,
+            careful.seeks
+        );
+    }
+
+    #[test]
+    fn a_change_of_player_brings_its_own_first_lead() {
+        let mut follower = Follower::default();
+        assert_eq!(follower.tuning(), Tuning::LOCAL);
+        follower.set_tuning(Tuning::APPLE);
+        assert_eq!(follower.lead_ms(), Tuning::APPLE.first_lead_ms);
+        // The same player again keeps what was learned.
+        follower.lead_ms = 900;
+        follower.set_tuning(Tuning::APPLE);
+        assert_eq!(follower.lead_ms(), 900);
+    }
+
+    #[test]
+    fn a_song_loaded_while_the_host_pauses_has_no_start_to_time() {
+        let mut follower = Follower::default();
+        let paused = host(false, 0, 0);
+        let d = follower.decide(S, &paused, 0, &local(false, false, 0, S), true);
+        assert_eq!(d.action, Some(Action::Load));
+        let d = follower.decide(3 * S, &paused, 0, &local(true, false, 0, 3 * S), true);
+        assert_eq!(d.learned, None);
+        // Played later by hand: still no start time, since nothing waits for one.
+        let playing = host(true, 0, 4 * S);
+        let d = follower.decide(9 * S, &playing, 0, &local(true, true, 5_000, 9 * S), true);
+        assert_eq!(d.learned, None);
     }
 }

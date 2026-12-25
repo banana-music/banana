@@ -93,6 +93,13 @@ pub struct Preferences {
         skip_serializing_if = "Option::is_none"
     )]
     pub apple_signed_in: Option<bool>,
+    /// Whether Banana may ask Apple Music for the video, logo and banner of the Spotify and SoundCloud artists the
+    /// listener opens: yes, no, or not asked yet. Not asked yet in files written before it existed. Yes or no only.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub apple_artist_look: Option<bool>,
 }
 
 impl Default for Preferences {
@@ -123,6 +130,7 @@ impl Default for Preferences {
             lyrics_offsets: Vec::new(),
             apple_sign_out_owed: false,
             apple_signed_in: None,
+            apple_artist_look: None,
         }
     }
 }

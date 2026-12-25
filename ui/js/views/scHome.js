@@ -106,7 +106,7 @@ function pump() {
    const entry = providerArtistState('soundcloud', ref);
    if (entry?.state === 'loading') return false;
    // An add-on that lists no artist pages is asked for none.
-   if (!entry) { if (!requestProviderArtist('soundcloud', ref)) continue; return true; }
+   if (!entry) { if (!requestProviderArtist('soundcloud', ref, false, true)) continue; return true; }
   } else if (!shelf(step)) {
    // An account shelf that found nobody signed in means the other account shelves would find the same.
    if (ACCOUNT_SHELVES.includes(step) && ACCOUNT_SHELVES.some(n => shelf(n)?.problem === 'signedOut')) continue;

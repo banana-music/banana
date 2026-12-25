@@ -8,6 +8,8 @@ use std::fmt;
 
 pub mod art;
 pub use art::*;
+pub mod artist_look;
+pub use artist_look::*;
 
 pub mod bridge;
 pub use bridge::*;
@@ -111,6 +113,8 @@ pub enum OpName {
     AppleArtist,
     AppleArtistPlay,
     AppleArtistMotion,
+    ArtistLook,
+    ArtistLookMotion,
     AppleMix,
     AppleStation,
     AppleFavorite,
@@ -121,6 +125,9 @@ pub enum OpName {
     AppleArtMiss,
     ProviderSearch,
     ProviderSearchCatalog,
+    /// One song of an add-on by its reference, when the listener presses a song kept from an earlier run. Answered by
+    /// `providerLookup`.
+    ProviderLookup,
     ProviderArtist,
     ProviderCollection,
     ProviderArtistTracks,
@@ -357,6 +364,16 @@ pub enum Inbound {
         wide: bool,
         still: bool,
     },
+    /// The page opened a Spotify or SoundCloud artist. Only while `appleArtistLook` is on may the host ask Apple Music for
+    /// that artist's video, logo and banner. The answer is one `artistLook` with this message's id.
+    ArtistLook(ArtistLookAsk),
+    /// The video of the look answered to `artistLook` id `look`, as `appleArtistMotion` asks for Apple's own artist pages.
+    /// Without `look` the page shows none any more, and the host drops the clip.
+    ArtistLookMotion {
+        look: Option<u32>,
+        wide: bool,
+        still: bool,
+    },
     /// A Banana-built "Similar artists mix": the seed song's catalog id and its credited artist. Both must be ids the host
     /// already gave the page.
     AppleMix {
@@ -398,15 +415,25 @@ pub enum Inbound {
         source: String,
         query: String,
     },
-    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`.
-    ProviderArtist {
+    /// One song of an add-on by its reference (`target`, such as a `spotify:track:` reference), for a song recently played
+    /// on an earlier day that the listener pressed. Answered by `providerLookup`.
+    ProviderLookup {
         source: String,
         target: String,
     },
-    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`.
+    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`. `shelf` marks one that
+    /// Home asked for by itself, for a shelf, never one the listener opened or a Try again.
+    ProviderArtist {
+        source: String,
+        target: String,
+        shelf: bool,
+    },
+    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`. With
+    /// `cover_only` the answer leaves out the tracks, and only the page's own picture follows.
     ProviderCollection {
         source: String,
         target: String,
+        cover_only: bool,
     },
     /// One page of all an artist's tracks, for an add-on whose hello listed `browseTracks`. `cursor` is absent for the first
     /// page and otherwise the `next` of the page before. Answered by `providerArtistTracks`.
@@ -554,6 +581,8 @@ impl fmt::Debug for Inbound {
                 .finish(),
             Self::AppleArtistPlay { .. } => f.write_str("AppleArtistPlay"),
             Self::AppleArtistMotion { .. } => f.write_str("AppleArtistMotion"),
+            Self::ArtistLook(ask) => f.debug_tuple("ArtistLook").field(ask).finish(),
+            Self::ArtistLookMotion { .. } => f.write_str("ArtistLookMotion"),
             Self::AppleMix { seed, artist } => f
                 .debug_struct("AppleMix")
                 .field("seed", seed)
@@ -591,15 +620,30 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
-            Self::ProviderArtist { source, target } => f
-                .debug_struct("ProviderArtist")
+            Self::ProviderLookup { source, target } => f
+                .debug_struct("ProviderLookup")
                 .field("source", source)
                 .field("target_len", &target.len())
                 .finish(),
-            Self::ProviderCollection { source, target } => f
+            Self::ProviderArtist {
+                source,
+                target,
+                shelf,
+            } => f
+                .debug_struct("ProviderArtist")
+                .field("source", source)
+                .field("target_len", &target.len())
+                .field("shelf", shelf)
+                .finish(),
+            Self::ProviderCollection {
+                source,
+                target,
+                cover_only,
+            } => f
                 .debug_struct("ProviderCollection")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("cover_only", cover_only)
                 .finish(),
             Self::ProviderArtistTracks {
                 source,
@@ -965,6 +1009,13 @@ pub enum Outbound {
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         failed: bool,
     },
+    /// The answer to `providerLookup`: the song the add-on gave, which may play from now on, or why there is none.
+    ProviderLookup {
+        source: String,
+        query_id: u32,
+        track: Option<banana_core::track::TrackMeta>,
+        problem: Option<BrowseProblem>,
+    },
     /// Covers of a `providerSearchResults` or `providerSearchCatalog` sent before, as they arrive. Each names its result
     /// by its place in `tracks`, or in `artists` or `collections` when it says so in `of`.
     ProviderSearchArt {
@@ -974,7 +1025,8 @@ pub enum Outbound {
     },
     /// Pictures of a `providerArtist` or `providerCollection` sent before, as they arrive. A cover's `index` names what it
     /// is for: 0 is the page's own picture (the avatar, or the release's cover), then come the `tracks` in order, then an
-    /// artist's `collections` in order.
+    /// artist's `collections` in order, and last the wide picture of an `artist` with `banner`, the only one that may be
+    /// a `.webp`.
     ProviderBrowseArt {
         source: String,
         query_id: u32,
@@ -1016,7 +1068,8 @@ pub enum Outbound {
     /// for the page after it, and is absent after the last page. `failed` is true when the page could not be loaded. Its
     /// pictures follow in a `providerBrowseArt` with the same `query_id`, where `index` 1 is the first of `tracks`.
     /// `partial` is true when some tracks of the page were left out to fit one message, so the list has a gap the page cannot
-    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`.
+    /// fill: such a page has no `next`. It is left out when false. `dates` is as in `providerSearchResults`, `problem` as in
+    /// `providerArtist`.
     ProviderArtistTracks {
         source: String,
         query_id: u32,
@@ -1028,6 +1081,8 @@ pub enum Outbound {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
         failed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<BrowseProblem>,
     },
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
@@ -1149,6 +1204,28 @@ pub enum Outbound {
     /// The motion header asked for by the `appleArtistMotion` with id `request`: first the still frame's `/art/` path,
     /// then the same message again with the clip's `/media/` path. Neither means there is none to show.
     AppleArtistMotion {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        still: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        video: Option<String>,
+    },
+    /// Apple Music's look for the artist of the `artistLook` with id `request`: `/art/` paths of its banner and logo, and
+    /// whether a video can be asked for with `artistLookMotion` (then `banner` is left out). Exactly one comes for each
+    /// `artistLook`. One with none of them means the page stays as it is: off, not the same artist for sure, or no answer.
+    ArtistLook {
+        request: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        banner: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        logo: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        motion: bool,
+    },
+    /// The video asked for by the `artistLookMotion` with id `request`, like `appleArtistMotion`: first the still frame's
+    /// `/art/` path, then the same message again with the clip's `/media/` path. When the video can't be had, `still` is the
+    /// banner's path if Apple has one. Neither means there is nothing to show.
+    ArtistLookMotion {
         request: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         still: Option<String>,
@@ -1466,7 +1543,7 @@ pub enum BrowseProblem {
 pub struct ProviderCover {
     /// The result's place in its list: `tracks`, unless `of` names another.
     pub index: u32,
-    /// A local art route path (`/art/<32 hex>.jpg|png`), never a remote address.
+    /// A local art route path (`/art/<32 hex>.jpg|png|webp`), never a remote address.
     pub art_url: String,
     /// Left out for a track's cover.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2298,6 +2375,8 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtist
                 | AppleArtistPlay
                 | AppleArtistMotion
+                | ArtistLook
+                | ArtistLookMotion
                 | AppleMix
                 | AppleStation
                 | AppleFavorite
@@ -2308,6 +2387,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | AppleArtMiss
                 | ProviderSearch
                 | ProviderSearchCatalog
+                | ProviderLookup
                 | ProviderArtist
                 | ProviderCollection
                 | ProviderArtistTracks
@@ -2511,6 +2591,17 @@ struct AppleArtistMotionPayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ArtistLookMotionPayload {
+    #[serde(default)]
+    request: Option<u32>,
+    #[serde(default)]
+    wide: bool,
+    #[serde(default)]
+    still: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppleFavoritePayload {
     song: String,
 }
@@ -2541,6 +2632,26 @@ struct ProviderBrowsePayload {
     source: String,
     #[serde(rename = "ref")]
     target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderArtistPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default)]
+    shelf: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderCollectionPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default, rename = "cover")]
+    cover_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -2736,6 +2847,25 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 still,
             }
         }
+        ArtistLook => {
+            let ask: ArtistLookAsk = parse(payload)?;
+            if !ask.is_valid() {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ArtistLook(ask)
+        }
+        ArtistLookMotion => {
+            let ArtistLookMotionPayload {
+                request,
+                wide,
+                still,
+            } = parse(payload)?;
+            Inbound::ArtistLookMotion {
+                look: request,
+                wide,
+                still,
+            }
+        }
         AppleMix => {
             let AppleMixPayload { seed, artist } = parse(payload)?;
             if !is_apple_path_id(&seed) || !is_apple_path_id(&artist) {
@@ -2807,16 +2937,45 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderSearchCatalog { source, query }
             }
         }
-        ProviderArtist | ProviderCollection => {
+        ProviderLookup => {
             let ProviderBrowsePayload { source, target } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
+            Inbound::ProviderLookup {
+                source,
+                target: target.trim().to_owned(),
+            }
+        }
+        ProviderArtist => {
+            let ProviderArtistPayload {
+                source,
+                target,
+                shelf,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
             let target = target.trim().to_owned();
-            if op == ProviderArtist {
-                Inbound::ProviderArtist { source, target }
-            } else {
-                Inbound::ProviderCollection { source, target }
+            Inbound::ProviderArtist {
+                source,
+                target,
+                shelf,
+            }
+        }
+        ProviderCollection => {
+            let ProviderCollectionPayload {
+                source,
+                target,
+                cover_only,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderCollection {
+                source,
+                target: target.trim().to_owned(),
+                cover_only,
             }
         }
         ProviderArtistTracks => {

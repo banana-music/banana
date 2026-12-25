@@ -89,6 +89,8 @@ pub(super) fn write_message(
         | Outbound::AppleArtistFailed { .. }
         | Outbound::AppleArtistPlay { .. }
         | Outbound::AppleArtistMotion { .. }
+        | Outbound::ArtistLook { .. }
+        | Outbound::ArtistLookMotion { .. }
         | Outbound::AppleMix { .. }
         | Outbound::AppleMixFailed { .. }
         | Outbound::AppleStation { .. }
@@ -112,6 +114,7 @@ pub(super) fn write_message(
         | Outbound::UpdateStatus { .. }
         | Outbound::ProviderSearchResults { .. }
         | Outbound::ProviderSearchCatalog { .. }
+        | Outbound::ProviderLookup { .. }
         | Outbound::ProviderSearchArt { .. }
         | Outbound::ProviderBrowseArt { .. }
         | Outbound::ProviderArtist { .. }

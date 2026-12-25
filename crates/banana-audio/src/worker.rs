@@ -59,6 +59,23 @@ fn open_output(
     output::open_output(request, allow_fallback, controls)
 }
 
+/// Why no output opened: another app holds the system default for itself, or there is none to use. The system default
+/// is the one tried last, because a chosen device that fails falls back to it.
+fn output_failure(settings: &Mutex<OutputSettings>) -> UnavailableReason {
+    #[cfg(test)]
+    let busy = settings.lock().unwrap().test_output_busy;
+    #[cfg(not(test))]
+    let busy = {
+        let _ = settings;
+        output::default_output_busy()
+    };
+    if busy {
+        UnavailableReason::OutputBusy
+    } else {
+        UnavailableReason::OutputUnavailable
+    }
+}
+
 struct Slot {
     entry: EntryId,
     decoder: Decoder,
@@ -869,7 +886,8 @@ impl Worker {
             self.retry = Some((Instant::now() + Duration::from_millis(ms), attempt + 1));
         } else {
             self.retry = None;
-            self.decode_failed(entry, UnavailableReason::OutputUnavailable);
+            let reason = output_failure(&settings);
+            self.decode_failed(entry, reason);
         }
         false
     }

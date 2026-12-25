@@ -231,6 +231,8 @@ pub struct Soloist {
     signed_out: bool,
     /// Set while a Soloist that was signed in signs in again.
     login_by: Option<Instant>,
+    /// This run ended by itself with an error: not a normal shutdown, not an old build, not stopped by Banana.
+    failed: bool,
     events: VecDeque<Event>,
     volume: u8,
     /// The state and problem in the last log line.
@@ -267,6 +269,7 @@ impl Soloist {
             reconnected: false,
             signed_out: false,
             login_by: None,
+            failed: false,
             events: VecDeque::new(),
             volume: 40,
             noted: (State::NotSetUp, None),
@@ -307,6 +310,12 @@ impl Soloist {
     /// Whether Soloist is connected and signed in.
     pub fn is_ready(&self) -> bool {
         self.state == State::Ready
+    }
+
+    /// Whether the last run went away on its own, with an error: it ended with a code other than a normal shutdown's
+    /// or an old build's, or Banana lost its connection twice. Not when it was stopped, turned off or quit normally.
+    pub fn went_wrong(&self) -> bool {
+        self.failed || self.state == State::NoWebSocket
     }
 
     /// Whether everything is in place to start it: a program, a key and a pairing.
@@ -527,6 +536,7 @@ impl Soloist {
         self.reconnected = false;
         self.signed_out = false;
         self.login_by = None;
+        self.failed = false;
         self.note_state();
         Ok(())
     }
@@ -536,6 +546,7 @@ impl Soloist {
         self.connection = None;
         self.port = None;
         self.events.clear();
+        self.failed = false;
         if let Some(mut job) = self.job.take() {
             self.log
                 .line(&format!("ended by Banana in state={:?}", self.state));
@@ -653,6 +664,8 @@ impl Soloist {
                 Some(code) => {
                     self.log.line(&format!("ended by itself code={code}"));
                     self.connection = None;
+                    // 0 is a normal shutdown, such as somebody quitting it.
+                    self.failed = code != 0 && code != EXPIRED_EXIT;
                     if code == EXPIRED_EXIT {
                         self.expired();
                     } else {

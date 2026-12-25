@@ -16,6 +16,10 @@
 //!
 //! Soloist stops after [`IDLE_LIMIT`] without a song playing on it, so that its open port doesn't stay. A song left
 //! paused keeps its position, and Play starts Soloist again.
+//!
+//! When Soloist goes away by itself under a playing song (it ends with an error, or its connection is lost twice), it is
+//! started once more for that song, which goes on from where it was. If that fails too, or it goes away again during the
+//! same song, the song fails. A paused song, a normal quit and "Use Soloist" turned off start nothing.
 
 use super::player::SoloistPlayer;
 use super::runner::{Launcher, Soloist, State, View};
@@ -149,6 +153,9 @@ pub struct SpotifyRoute {
     tried: Option<EntryId>,
     /// When a song last waited in vain.
     failed_at: Option<Instant>,
+    /// The song for which Soloist was started again by itself after it went away. Once per song, so that a Soloist that
+    /// keeps going away doesn't start over and over.
+    started_again: Option<EntryId>,
     log: super::Notes,
     reports: Vec<PlayerReport>,
     shown: Option<RouteView>,
@@ -188,6 +195,7 @@ impl SpotifyRoute {
             waiting: None,
             tried: None,
             failed_at: None,
+            started_again: None,
             log,
             reports: Vec::new(),
             shown: None,
@@ -594,6 +602,25 @@ impl SpotifyRoute {
                     self.player.stop(&mut self.soloist);
                     if !self.parked {
                         self.wait(entry, false, now);
+                    }
+                } else if self.player.is_playing()
+                    && self.soloist.went_wrong()
+                    && self.soloist.wanted()
+                    && self.soloist.is_set_up()
+                    && let Some(entry) = self.player.entry()
+                    && self.started_again != Some(entry)
+                    && let Some(window) = &mut self.window
+                {
+                    // It went away by itself under a playing song: it is started once more for that song, which goes
+                    // on from where it was. A song that waits for it in vain fails as before, without the add-on.
+                    self.log
+                        .line("song waits: soloist went away, started once more");
+                    self.started_again = Some(entry);
+                    window.position_ms = self.player.position_ms();
+                    window.playing = true;
+                    self.player.stop(&mut self.soloist);
+                    if !self.wait(entry, true, now) {
+                        self.reports.push(failed(entry));
                     }
                 } else {
                     self.log.line("song failed: soloist went away");
