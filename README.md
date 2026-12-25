@@ -81,4 +81,4 @@ npm test
 
 See [Terms of Service](TERMS.md) and [Privacy Policy](PRIVACY.md), which describe the released version and the main branch at their dates.
 
-See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes). Announced on December 26, 2026: what Banana 0.2.0 adds, and a new rule for optional features.
+See the [advance notice of coming privacy changes](PRIVACY.md#coming-changes). Announced on December 26, 2026: a new rule for optional features.
