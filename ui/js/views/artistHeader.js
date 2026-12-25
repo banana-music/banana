@@ -30,16 +30,16 @@ export function motionMedia(key) {
  const still = AM.artist === key && AM.still ? '<img alt="" src="' + esc(AM.still) + '">' : '';
  return '<div class="heromedia" aria-hidden="true">' + still + '<div class="motionslot"></div></div>';
 }
-export function bannerMedia(src, cls = '') {
+export function bannerMedia(src) {
  const picture = src.art ? artHtml(src, 'heroart', {tint: false}) : '';
- return '<div class="heromedia' + cls + '" aria-hidden="true">' + picture + '</div>';
+ return '<div class="heromedia" aria-hidden="true">' + picture + '</div>';
 }
 
 /* The header of a Spotify or SoundCloud page: Apple's picture, the service's own or none (artistLook.js). `parts` are the
    parts above that the page fills itself. */
 export function serviceArtistHeader(source, ref, entry, parts) {
  const head = headerLook(source, ref, entry), key = source + '\u0000' + ref;
- const media = head.mode === 'motion' ? motionMedia(key) : head.mode === 'banner' ? bannerMedia({art: head.banner}, head.from === 'own' ? ' own' : '') : '';
+ const media = head.mode === 'motion' ? motionMedia(key) : head.mode === 'banner' ? bannerMedia({art: head.banner}) : '';
  return {
   plain: head.mode === 'plain',
   html: artistHeader({...parts, media, motion: head.mode === 'motion', hold: head.mode === 'hold', roomy: head.roomy, logo: head.logo ? {art: head.logo} : null, look: [ref, head.mode, head.from, head.logo ? 'logo' : ''].join(' ')}) + questionHtml()

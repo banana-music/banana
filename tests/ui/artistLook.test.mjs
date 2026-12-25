@@ -1,0 +1,221 @@
+// The header of a Spotify or SoundCloud artist page: whose picture it shows, how long it waits, and that nothing goes to the
+// host about Apple before the listener has said yes. The host data here is made up.
+import test, {beforeEach} from 'node:test';
+import assert from 'node:assert/strict';
+import {installEnv} from './env.mjs';
+
+const env = installEnv();
+const {onAddons, resetAddons} = await import('../../ui/js/addons.js');
+const {AM, syncArtistMotion} = await import('../../ui/js/appleArtistMotion.js');
+const {HOLD_MS, LK, headerLook, lookQuestion} = await import('../../ui/js/artistLook.js');
+const {onBridge} = await import('../../ui/js/host.js');
+const {setRoute} = await import('../../ui/js/router.js');
+const {H} = await import('../../ui/js/state.js');
+const {markArtBroken} = await import('../../ui/js/ui/art.js');
+const {viewScArtist} = await import('../../ui/js/views/scArtist.js');
+const {viewSpotifyArtist} = await import('../../ui/js/views/spotify.js');
+const {providerArtistState} = await import('../../ui/js/addons.js');
+
+const LINK = 'https://soundcloud.com/someone', BAND = '0OdUWJ0sBjDrqHygGUXeCF';
+const art = (n, type = 'jpg') => '/art/' + String(n).padStart(32, '0') + '.' + type;
+const video = '/media/' + '7'.repeat(32) + '.mp4';
+const settings = look => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, ...(look === undefined ? {} : {appleArtistLook: look})}});
+const addon = (source, extra) => ({id: source, name: source, version: '1.0.0', kind: 'provider', source, official: true, capabilities: ['search', 'browse', 'account'], state: 'on', ...extra});
+const track = i => ({identity: {soundCloud: LINK + '/s' + i}, title: 'Song ' + i, artist: 'Someone', album: null, durationMs: 180000 + i});
+
+let id = 1000, asked;
+const calls = op => asked.filter(call => call[0] === op).map(call => call[1]);
+for (const op of ['providerArtist', 'artistLook', 'artistLookMotion', 'setSetting']) window.banana[op] = payload => { asked.push([op, payload]); return ++id; };
+
+/* Opens the page and gives it the service's own answer: two songs, and a banner when `banner`. */
+function open({look, banner = false, verified} = {}) {
+ settings(look);
+ onAddons({addons: [addon('soundcloud')]});
+ setRoute({name: 'scArtist', id: LINK});
+ viewScArtist(LINK);
+ onBridge({op: 'providerArtist', payload: {source: 'soundcloud', query_id: id, failed: false,
+  artist: {id: 'soundcloud:users:1', name: 'Someone', permalink: LINK, ...(banner ? {banner: true} : {}), ...(verified ? {verified} : {})}, tracks: [track(1), track(2)], collections: []}});
+ return providerArtistState('soundcloud', LINK);
+}
+const answered = () => providerArtistState('soundcloud', LINK).answered;
+const ownBanner = (path = art(9, 'webp')) => onBridge({op: 'providerBrowseArt', payload: {source: 'soundcloud', query_id: answered(), covers: [{index: 3, art_url: path}]}});
+const lookId = () => [...LK.looks.values()].at(-1).request;
+const answer = payload => onBridge({op: 'artistLook', payload: {request: lookId(), ...payload}});
+const over = () => { LK.visit.until = performance.now() - 1; };
+const mode = () => { const head = headerLook('soundcloud', LINK, providerArtistState('soundcloud', LINK)); return [head.mode, head.from].filter(Boolean).join(' '); };
+
+beforeEach(() => {
+ asked = [];
+ setRoute({name: 'home'});
+ syncArtistMotion({});
+ LK.looks.clear(); LK.visit = null;
+ resetAddons();
+ H.settings = null;
+ asked = [];
+});
+
+test('nothing is asked of the host until the listener says yes, and a Banana without the Apple part never asks', () => {
+ for (const look of [undefined, null, false]) {
+  open({look});
+  const html = viewScArtist(LINK);
+  assert.deepEqual(calls('artistLook'), [], String(look));
+  assert.equal(html.includes('class="lookask"'), look === null);
+  assert.equal(lookQuestion(), look === null);
+  assert.match(html, /<h1>Someone<\/h1>/);
+  resetAddons(); LK.visit = null;
+ }
+});
+
+test('yes sends the name and the songs of the artist on screen, once a visit, and the question goes', () => {
+ open({look: true, verified: true});
+ const html = viewScArtist(LINK);
+ viewScArtist(LINK);
+ assert.deepEqual(calls('artistLook'), [{source: 'soundcloud', artist: LINK, name: 'Someone', songs: [{title: 'Song 1', durationMs: 180001}, {title: 'Song 2', durationMs: 180002}], verified: true}]);
+ assert.doesNotMatch(html, /lookask/);
+});
+
+test('the place of the header stays empty for a moment, then the page shows what it has', () => {
+ open({look: true});
+ const held = viewScArtist(LINK);
+ // Only the heading is there, and the songs are not held up.
+ assert.match(held, /<div class="arthead roomy"[^>]*><h1 class="sr">Someone<\/h1><\/div>/);
+ assert.match(held, /Song 1/);
+ over();
+ const shown = viewScArtist(LINK);
+ assert.match(shown, /class="arthead roomy"/);
+ assert.match(shown, /class="art avatar"/);
+ assert.ok(HOLD_MS <= 1500);
+});
+
+test('Apple comes first, whichever arrives first, and never gives way again', () => {
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ ownBanner();
+ assert.equal(mode(), 'hold', 'Apple may still answer');
+ answer({banner: art(1), logo: art(2, 'png')});
+ assert.equal(mode(), 'banner apple');
+ over();
+ assert.equal(mode(), 'banner apple');
+ const html = viewScArtist(LINK);
+ assert.match(html, new RegExp('class="heromedia"[^>]*>.*' + art(1).replace('.', '\\.')));
+ assert.match(html, /<h1><span class="sr">Someone<\/span><span class="wordmark"/);
+ assert.doesNotMatch(html, /class="art avatar"/);
+});
+
+test('a late Apple answer takes over from the service\'s own banner', () => {
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ ownBanner();
+ over();
+ assert.equal(mode(), 'banner own');
+ answer({banner: art(1)});
+ assert.equal(mode(), 'banner apple');
+});
+
+test('an answer with nothing leaves the service\'s own banner, or the page as it was', () => {
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ answer({});
+ assert.equal(mode(), 'hold', 'its own banner is still on the way');
+ ownBanner();
+ assert.equal(mode(), 'banner own');
+ LK.visit = null; resetAddons();
+ open({look: true});
+ viewScArtist(LINK);
+ answer({});
+ assert.equal(mode(), 'plain', 'nothing left to wait for');
+});
+
+test('Apple\'s logo sits on the service\'s own banner', () => {
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ ownBanner();
+ answer({logo: art(2, 'png')});
+ assert.equal(mode(), 'banner own');
+ assert.match(viewScArtist(LINK), /class="wordmark"/);
+});
+
+test('the service\'s own banner needs no yes, and one that never comes leaves the round picture', () => {
+ open({look: false, banner: true});
+ assert.equal(mode(), 'hold');
+ over();
+ assert.equal(mode(), 'plain');
+ ownBanner();
+ assert.equal(mode(), 'banner own');
+ markArtBroken(art(9, 'webp'));
+ assert.equal(mode(), 'plain');
+ assert.deepEqual(calls('artistLook'), []);
+});
+
+test('the video: its first picture ends the wait, one that cannot be had gives the page back, and leaving drops it', () => {
+ const view = {querySelector: () => null};
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ ownBanner();
+ answer({motion: true});
+ syncArtistMotion({querySelector: s => s === '.arthead' ? {clientWidth: 1200, querySelector: () => null} : null});
+ const motion = calls('artistLookMotion');
+ assert.deepEqual(motion, [{request: lookId(), wide: false, still: false}]);
+ assert.equal(mode(), 'hold');
+ over();
+ assert.equal(mode(), 'banner own', 'the video is late');
+ onBridge({op: 'artistLookMotion', payload: {request: AM.request, still: art(4)}});
+ assert.equal(mode(), 'motion apple');
+ onBridge({op: 'artistLookMotion', payload: {request: AM.request, still: art(4), video}});
+ const html = viewScArtist(LINK);
+ assert.match(html, /class="arthead wide motion"/);
+ assert.match(html, /class="motionslot"/);
+ setRoute({name: 'home'});
+ syncArtistMotion(view);
+ assert.deepEqual(calls('artistLookMotion').at(-1), {wide: false, still: false});
+ // The next visit: Apple's picture was shown here, so nothing else is shown in its place while it loads again.
+ setRoute({name: 'scArtist', id: LINK});
+ viewScArtist(LINK);
+ over();
+ assert.equal(mode(), 'motion apple');
+ syncArtistMotion({querySelector: s => s === '.arthead' ? {clientWidth: 1200, querySelector: () => null} : null});
+ onBridge({op: 'artistLookMotion', payload: {request: AM.request}});
+ assert.equal(mode(), 'banner own');
+});
+
+test('no turns everything of Apple\'s off at once, and an answer from before is not taken', () => {
+ open({look: true, banner: true});
+ viewScArtist(LINK);
+ ownBanner();
+ const request = lookId();
+ answer({banner: art(1), logo: art(2, 'png')});
+ assert.equal(mode(), 'banner apple');
+ settings(false);
+ assert.equal(mode(), 'banner own');
+ assert.doesNotMatch(viewScArtist(LINK), /wordmark/);
+ onBridge({op: 'artistLook', payload: {request, banner: art(1)}});
+ assert.equal(mode(), 'banner own');
+});
+
+test('only the app\'s own picture paths are drawn, and only the answer that was asked for counts', () => {
+ open({look: true});
+ viewScArtist(LINK);
+ onBridge({op: 'artistLook', payload: {request: lookId() + 1, banner: art(1)}});
+ over();
+ assert.equal(mode(), 'plain');
+ answer({banner: 'https://evil.test/a.jpg', logo: '"><img src=x>'});
+ assert.equal(mode(), 'plain');
+ for (const bad of [null, 'x', [], {}, {request: 'x'}]) onBridge({op: 'artistLook', payload: bad});
+ assert.equal(mode(), 'plain');
+});
+
+test('a Spotify page has the same header, with its Follow button', () => {
+ settings(true);
+ onAddons({addons: [addon('spotify', {account: {state: 'signedIn', display: 'someone'}})]});
+ setRoute({name: 'spotifyArtist', id: BAND});
+ viewSpotifyArtist(BAND);
+ onBridge({op: 'providerArtist', payload: {source: 'spotify', query_id: id, failed: false,
+  artist: {id: 'spotify:artist:' + BAND, name: 'Band', permalink: 'https://open.spotify.com/artist/' + BAND},
+  tracks: [{identity: {addon: {source: 'spotify', id: 'spotify:track:2TpxZ7JUBn3uw46aR7qd6V'}}, title: 'One', artist: 'Band', album: 'First', durationMs: 200000}], credits: [[]], collections: []}});
+ viewSpotifyArtist(BAND);
+ assert.deepEqual(calls('artistLook'), [{source: 'spotify', artist: 'spotify:artist:' + BAND, name: 'Band', songs: [{title: 'One', durationMs: 200000}]}]);
+ answer({banner: art(1), logo: art(2, 'png')});
+ const html = viewSpotifyArtist(BAND);
+ assert.match(html, /class="arthead wide"[^>]*data-artist-source="spotify"/);
+ assert.match(html, /class="heroline"><h1>.*wordmark.*data-act="follow"/s);
+});
