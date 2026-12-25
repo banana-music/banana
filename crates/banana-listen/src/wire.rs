@@ -141,6 +141,65 @@ pub enum ToGuest {
         at: u64,
     },
     Bye,
+    /// Part of the host's songs up next, numbered `rev`: `songs` are the ones from place `from` on, of `total` in all.
+    /// A queue goes in as many parts as its frames need; an empty queue is one part with no songs.
+    Queue {
+        rev: u32,
+        from: u16,
+        total: u16,
+        songs: Vec<QueueSong>,
+    },
+    /// Who may add songs and invite people, and the host's Repeat.
+    Rules {
+        add: Who,
+        invite: Who,
+        repeat: Repeat,
+    },
+    /// The answer to the guest's `add` `ask`: the song is in the host's queue, or why not.
+    Added {
+        ask: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<Refused>,
+    },
+}
+
+/// A song up next at the host. `id` stays the same while the song waits, so the guest can tell a move from a new song;
+/// `by` names the guest who added it, by place in the people list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct QueueSong {
+    pub id: u32,
+    pub song: Song,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u8>,
+}
+
+/// Only the host, or everybody in the Mash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Who {
+    Host,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repeat {
+    Off,
+    One,
+    All,
+}
+
+/// Why the host didn't take a guest's song. Nothing of the host's accounts: only what the guest can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Refused {
+    /// Only the host adds songs now.
+    HostOnly,
+    /// The host has none of its services for this song.
+    NotFound,
+    /// This guest added as many as it may for now.
+    TooMany,
 }
 
 /// From guest to host.
@@ -165,11 +224,56 @@ pub enum ToHost {
         ms: i32,
     },
     Bye,
+    /// The guest's "Add to queue": song `song`, asked as number `ask`. The host decides and answers with `added`.
+    Add {
+        ask: u32,
+        song: Song,
+    },
 }
 
-/// 2: songs may name their Spotify or SoundCloud song. 3: and their ISRC. A side of an older version would refuse those
-/// fields, so the two don't pair.
-pub const VERSION: u16 = 3;
+/// 2: songs may name their Spotify or SoundCloud song. 3: and their ISRC. 4: the host's queue, rules and Repeat, and a
+/// guest's songs for it. A side of an older version would refuse those, so the two don't pair.
+pub const VERSION: u16 = 4;
+/// At most this many of the host's songs up next cross.
+pub const MAX_QUEUE: usize = 50;
+
+/// The host's songs up next as `queue` parts, each one frame, the first `MAX_QUEUE` only.
+pub fn queue_parts(rev: u32, songs: &[QueueSong]) -> Vec<ToGuest> {
+    let songs = &songs[..songs.len().min(MAX_QUEUE)];
+    let total = u16::try_from(songs.len()).unwrap_or(u16::MAX);
+    let part = |from: usize, songs: Vec<QueueSong>| ToGuest::Queue {
+        rev,
+        from: u16::try_from(from).unwrap_or(u16::MAX),
+        total,
+        songs,
+    };
+    let mut parts = Vec::new();
+    let mut from = 0;
+    let mut current: Vec<QueueSong> = Vec::new();
+    for song in songs {
+        current.push(song.clone());
+        if encode(&part(from, current.clone())).is_err() {
+            let last = current.pop();
+            if !current.is_empty() {
+                let taken = current.len();
+                parts.push(part(from, std::mem::take(&mut current)));
+                from += taken;
+            }
+            // A song too big for a frame by itself (long names in a wide script) is left out.
+            if let Some(last) = last
+                && encode(&part(from, vec![last.clone()])).is_ok()
+            {
+                current.push(last);
+            } else {
+                from += 1;
+            }
+        }
+    }
+    if !current.is_empty() || parts.is_empty() {
+        parts.push(part(from, current));
+    }
+    parts
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireError;
@@ -267,6 +371,32 @@ pub fn decode_to_guest(bytes: &[u8]) -> Result<ToGuest, WireError> {
             song: song.checked()?,
         }),
         ToGuest::State { pos, .. } if pos > MAX_POSITION_MS => Err(WireError),
+        ToGuest::Queue {
+            rev,
+            from,
+            total,
+            songs,
+        } => {
+            let end = usize::from(from) + songs.len();
+            if usize::from(total) > MAX_QUEUE || end > usize::from(total) {
+                return Err(WireError);
+            }
+            let songs = songs
+                .into_iter()
+                .map(|queued| {
+                    Ok(QueueSong {
+                        song: queued.song.checked()?,
+                        ..queued
+                    })
+                })
+                .collect::<Result<_, WireError>>()?;
+            Ok(ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            })
+        }
         other => Ok(other),
     }
 }
@@ -275,7 +405,13 @@ pub fn decode_to_host(bytes: &[u8]) -> Result<ToHost, WireError> {
     if bytes.len() > MAX_FRAME {
         return Err(WireError);
     }
-    serde_json::from_slice(bytes).map_err(|_| WireError)
+    match serde_json::from_slice(bytes).map_err(|_| WireError)? {
+        ToHost::Add { ask, song } => Ok(ToHost::Add {
+            ask,
+            song: song.checked()?,
+        }),
+        other => Ok(other),
+    }
 }
 
 #[cfg(test)]
@@ -443,6 +579,92 @@ mod tests {
             decode_to_host(br#"{"t":"have","n":1,"found":false,"why":"noService"}"#).is_err(),
             "no reason crosses"
         );
+    }
+
+    fn queued(n: u32, title: &str) -> QueueSong {
+        let spotify = ServiceSong::new(Service::Spotify, "spotify:track:4cOdK2wGLETKBW3PvgPWqT");
+        QueueSong {
+            id: n,
+            song: Song::bounded(title, "Band", Some("Album"), Some(200_000)).on(spotify),
+            by: (n % 2 == 0).then_some(1),
+        }
+    }
+
+    #[test]
+    fn the_hosts_queue_crosses_in_parts_that_fit_a_frame_and_at_most_fifty_songs() {
+        // Long names in a wide script: each song is big, so it takes many frames.
+        let wide: Vec<QueueSong> = (0..80)
+            .map(|n| queued(n, &"\u{4e2d}".repeat(MAX_TEXT_CHARS)))
+            .collect();
+        let parts = queue_parts(7, &wide);
+        assert!(parts.len() > 1);
+        let mut seen = Vec::new();
+        for part in &parts {
+            let bytes = encode(part).expect("each part fits a frame");
+            let ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            } = decode_to_guest(&bytes).unwrap()
+            else {
+                panic!("a queue part");
+            };
+            assert_eq!((rev, total), (7, 50));
+            assert_eq!(usize::from(from), seen.len(), "parts follow each other");
+            seen.extend(songs.into_iter().map(|song| song.id));
+        }
+        assert_eq!(seen, (0..50).collect::<Vec<_>>());
+        // Short names: one frame. Nothing waiting: one empty part.
+        let short: Vec<QueueSong> = (0..5).map(|n| queued(n, "Tone")).collect();
+        assert_eq!(queue_parts(1, &short).len(), 1);
+        assert_eq!(
+            queue_parts(2, &[]),
+            [ToGuest::Queue {
+                rev: 2,
+                from: 0,
+                total: 0,
+                songs: Vec::new()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_queue_part_out_of_bounds_and_a_bad_added_song_are_refused() {
+        let song = r#"{"id":1,"song":{"title":"x","artist":"a"}}"#;
+        for bad in [
+            r#"{"t":"queue","rev":1,"from":0,"total":51,"songs":[]}"#.to_owned(),
+            format!(r#"{{"t":"queue","rev":1,"from":50,"total":50,"songs":[{song}]}}"#),
+            format!(r#"{{"t":"queue","rev":1,"from":0,"total":0,"songs":[{song}]}}"#),
+            r#"{"t":"queue","rev":1,"from":0,"total":1,"songs":[{"id":1,"song":{"title":"","artist":"a"}}]}"#.to_owned(),
+            r#"{"t":"queue","rev":1,"from":0,"total":1,"songs":[{"id":1,"song":{"title":"x","artist":"a"},"by":256}]}"#.to_owned(),
+            r#"{"t":"queue","rev":1,"from":0,"total":1,"songs":[{"id":1,"song":{"title":"x","artist":"a"},"path":"C:\\x"}]}"#.to_owned(),
+            r#"{"t":"rules","add":"anyone","invite":"host","repeat":"off"}"#.to_owned(),
+            r#"{"t":"added","ask":1,"refused":"noSpotify"}"#.to_owned(),
+        ] {
+            assert!(decode_to_guest(bad.as_bytes()).is_err(), "{bad}");
+        }
+        let fine = br#"{"t":"rules","add":"all","invite":"host","repeat":"one"}"#;
+        assert_eq!(
+            decode_to_guest(fine).unwrap(),
+            ToGuest::Rules {
+                add: Who::All,
+                invite: Who::Host,
+                repeat: Repeat::One
+            }
+        );
+        let add = ToHost::Add {
+            ask: 3,
+            song: queued(1, "Tone").song,
+        };
+        assert_eq!(decode_to_host(&encode(&add).unwrap()).unwrap(), add);
+        for bad in [
+            r#"{"t":"add","ask":1,"song":{"title":"","artist":"a"}}"#,
+            r#"{"t":"add","ask":1,"song":{"title":"x","artist":"a","file":"x.flac"}}"#,
+            r#"{"t":"add","ask":1,"song":{"title":"x","artist":"a"},"place":0}"#,
+        ] {
+            assert!(decode_to_host(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]
