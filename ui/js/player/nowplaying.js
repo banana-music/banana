@@ -12,6 +12,7 @@ import {renderFullscreen, updateNowPlayingActions} from './fullscreen.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {toast} from '../ui/toast.js';
 import {renderMini} from './mini.js';
+import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
 import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
@@ -307,11 +308,14 @@ function renderNPSong(np, s, side, head) {
  upBeforeLyrics = null;
  const up = S.up.slice(0, upShown.np);
  const notice = autoplayNotice();
- const list = up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued.') + '</div>';
+ // In a Mash a guest's Up next is the host's queue.
+ const mash = mashQueueHtml();
+ const list = mash !== null ? mash : up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
- keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
+ keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length && mash === null ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
  afterQueueRender();
+ fillMashPics(np);
  restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
@@ -376,7 +380,7 @@ export function onPlayerChange(opts = {}) {
   settleSongTransitions();
  } else if (!songId) settleSongTransitions();
  // A SoundCloud playlist renames its entry as the widget moves to the next sound.
- const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : queuedCreditKey(u); }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickKind(e.key) ? '*' + pickKind(e.key) : '')), S.upMore, S.locked, side, autoplayNotice(), npLyricsOn()]);
+ const key = JSON.stringify([shown, s && s.sc ? [s.title, s.artistName, s.albumName, s.sc.sound, s.art] : 0, s && s.apple ? [s.title, s.artistName, s.albumName, appleCreditKey(s)] : spotifyCreditKey(s), S.up.map(e => { const u = song(e.song); return u && u.sc ? u.title + '|' + u.artistName + '|' + u.art : queuedCreditKey(u); }), S.cur && S.cur.key, S.cur && S.cur.song, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext, S.up.map(e => e.key + (e.unavailable ? '!' + e.unavailable : '') + (pickKind(e.key) ? '*' + pickKind(e.key) : '')), S.upMore, S.locked, side, autoplayNotice(), npLyricsOn(), mashQueueKey()]);
  // A cover alone is laid on what is drawn: the rows, their focus, the scroll and a drag stay.
  const covers = [s].concat(S.up.map(e => song(e.song))).map(u => u && u.apple ? artKey(u.art) : '').join('|');
  if (key !== lastNPKey || (covers !== lastNPArt && !patchNP())) { lastNPKey = key; renderNP(); }
