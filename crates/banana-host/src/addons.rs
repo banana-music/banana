@@ -88,8 +88,9 @@ pub enum AddonRequest {
     Uninstall { id: String },
     /// Sign in to, or out of, a running add-on's account. Signing out also cancels a waiting sign-in.
     Account { id: String, sign_in: bool },
-    /// Open the sign-in link a running add-on gave.
-    OpenSignIn { id: String },
+    /// Open the sign-in link a running add-on gave. `auto`: without a click on Open link, which is only for the signed
+    /// Last.fm add-on and Last.fm's own sign-in page.
+    OpenSignIn { id: String, auto: bool },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckUpdates,
     /// Settings opened: look for added or removed add-ons and send the list.

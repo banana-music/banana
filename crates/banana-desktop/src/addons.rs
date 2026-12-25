@@ -155,6 +155,18 @@ pub enum SignInWindowCommand {
 
 /// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
 pub const SPOTIFY_ADDON: &str = "spotify-librespot";
+/// The official Last.fm add-on, whose sign-in page the Last.fm row may open without a click on Open link.
+const LASTFM_ADDON: &str = "lastfm";
+
+/// Last.fm's own sign-in page: `https://www.last.fm/api/auth`, with any query, and no user name or port.
+fn is_lastfm_sign_in(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    authority.eq_ignore_ascii_case("www.last.fm") && path == "/api/auth"
+}
 
 /// What the Spotify add-on said about the signed-in account, taken with [`Addons::take_spotify_news`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1207,16 +1219,20 @@ impl Addons {
                 out
             }
             AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
-            AddonRequest::OpenSignIn { id } => {
-                let account = self
-                    .slots
-                    .get(&id)
-                    .and_then(|slot| slot.running.as_ref())
-                    .and_then(|running| running.account.as_ref());
+            AddonRequest::OpenSignIn { id, auto } => {
+                let running = self.slots.get(&id).and_then(|slot| slot.running.as_ref());
+                let account = running.and_then(|running| running.account.as_ref());
+                let url = account.and_then(|account| account.view.url.clone());
                 if account.is_some_and(Account::wants_window) {
-                    self.window_raise = true;
-                } else {
-                    self.open_link = account.and_then(|account| account.view.url.clone());
+                    self.window_raise |= !auto;
+                } else if !auto {
+                    self.open_link = url;
+                } else if id == LASTFM_ADDON
+                    && running.is_some_and(|running| running.verified)
+                    && url.as_deref().is_some_and(is_lastfm_sign_in)
+                {
+                    // Without a click only for the signed release, and only Last.fm's own page (docs/addons.md).
+                    self.open_link = url;
                 }
                 Vec::new()
             }
@@ -1544,8 +1560,14 @@ impl Addons {
                 let listens = running.capabilities.contains(&Capability::Listen);
                 match running.account.as_mut().filter(|_| listens) {
                     Some(account) => {
+                        let before = (account.view.state, account.view.problem);
                         account.signed_out(Some(RECONNECT));
-                        self.views()
+                        // Said again while already signed out: the page's list stays as it is.
+                        if before == (account.view.state, account.view.problem) {
+                            Vec::new()
+                        } else {
+                            self.views()
+                        }
                     }
                     None => self.stop_failed(&id, STOPPED, now),
                 }

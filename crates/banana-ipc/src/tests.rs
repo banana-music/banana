@@ -4122,8 +4122,17 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     let (_, message) = run("openAddonSignIn", json!({"id": "spotify-librespot"})).unwrap();
     assert!(matches!(
         message,
-        Inbound::OpenAddonSignIn { ref id } if id == "spotify-librespot"
+        Inbound::OpenAddonSignIn { ref id, auto: false } if id == "spotify-librespot"
     ));
+    let (_, message) = run("openAddonSignIn", json!({"id": "lastfm", "auto": true})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::OpenAddonSignIn { ref id, auto: true } if id == "lastfm"
+    ));
+    assert_eq!(
+        run("openAddonSignIn", json!({"id": "lastfm", "auto": "yes"})).unwrap_err(),
+        IpcError::Schema
+    );
     // The page names the add-on only; the address comes from the add-on.
     assert_eq!(
         run(

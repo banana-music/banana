@@ -1721,6 +1721,7 @@ fn open_link(harness: &mut Harness) -> Option<String> {
         harness
             .request(AddonRequest::OpenSignIn {
                 id: "soundcloud-web".into(),
+                auto: false,
             })
             .is_empty()
     );
@@ -3605,5 +3606,103 @@ fn only_a_signed_and_connected_add_on_hears_what_plays() {
             expected.insert(0, ("listenStart".to_owned(), json!(1)));
         }
         assert_eq!(heard, expected, "signed={signed}");
+    }
+}
+
+const LASTFM_AUTH: &str = "https://www.last.fm/api/auth?api_key=made-up&token=Ab3-dE6_gH9";
+const LOOKALIKE_AUTH: &str = "https://www.last.fm.example.test/api/auth?token=Ab3-dE6_gH9";
+
+/// A Last.fm add-on whose sign-in waits at `url` until it is cancelled.
+fn lastfm_sign_in(message: &Value, url: &str) -> Vec<Value> {
+    let id = message["id"].as_u64().unwrap_or_default();
+    let action = message["action"].as_str().unwrap_or_default();
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["account", "listen"]})]
+        }
+        Some("account") if action == "signIn" || (action == "status" && id > 1) => {
+            vec![json!({"type": "account", "id": id, "signedIn": false, "authUrl": url})]
+        }
+        Some("account") => vec![json!({"type": "account", "id": id, "signedIn": false})],
+        _ => Vec::new(),
+    }
+}
+
+fn lastfm_waits(message: &Value) -> Vec<Value> {
+    lastfm_sign_in(message, LASTFM_AUTH)
+}
+
+fn lastfm_lookalike(message: &Value) -> Vec<Value> {
+    lastfm_sign_in(message, LOOKALIKE_AUTH)
+}
+
+#[test]
+fn only_the_signed_last_fm_add_on_opens_last_fm_s_own_page_without_a_click() {
+    let account = |state| {
+        move |out: &[Outbound]| account_of(out, "lastfm").is_some_and(|a| a.state == state)
+    };
+    for (tag, behavior, signed, opens) in [
+        ("lastfm-auto", lastfm_waits as Behavior, true, true),
+        ("lastfm-copied", lastfm_waits, false, false),
+        ("lastfm-lookalike", lastfm_lookalike, true, false),
+    ] {
+        let mut harness = Harness::new(tag, &[("lastfm", "lastfm", behavior)]);
+        std::fs::write(
+            harness.folder("lastfm").join(MANIFEST_FILE),
+            serde_json::to_vec(&json!({
+                "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
+                "disclaimer": "Sends what you play to Last.fm.",
+                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        harness.addons.start(harness.now);
+        if signed {
+            harness.record_release("lastfm");
+        }
+        harness.switch("lastfm", true);
+        harness.until(account(AccountState::SignedOut));
+        harness.request(AddonRequest::Account {
+            id: "lastfm".into(),
+            sign_in: true,
+        });
+        let out = harness.until(account(AccountState::SigningIn));
+        let url = account_of(&out, "lastfm").unwrap().url.clone().unwrap();
+        harness.request(AddonRequest::OpenSignIn {
+            id: "lastfm".into(),
+            auto: true,
+        });
+        assert_eq!(
+            harness.addons.take_sign_in_link(),
+            opens.then(|| url.clone()),
+            "{tag}"
+        );
+        // A click on Open link opens it in every case.
+        harness.request(AddonRequest::OpenSignIn {
+            id: "lastfm".into(),
+            auto: false,
+        });
+        assert_eq!(harness.addons.take_sign_in_link(), Some(url), "{tag}");
+    }
+}
+
+#[test]
+fn last_fm_s_sign_in_page_is_its_own_host_and_path_only() {
+    assert!(is_lastfm_sign_in(LASTFM_AUTH));
+    assert!(is_lastfm_sign_in("https://WWW.LAST.FM/api/auth"));
+    for url in [
+        LOOKALIKE_AUTH,
+        "http://www.last.fm/api/auth?token=x",
+        "https://last.fm/api/auth?token=x",
+        "https://www.last.fm:8443/api/auth?token=x",
+        "https://user@www.last.fm/api/auth?token=x",
+        "https://www.last.fm@example.test/api/auth?token=x",
+        "https://example.test/www.last.fm/api/auth",
+        "https://www.last.fm/api/authorize?token=x",
+        "https://www.last.fm/api/auth/../../settings",
+        "https://www.last.fm/settings?next=/api/auth",
+    ] {
+        assert!(!is_lastfm_sign_in(url), "{url}");
     }
 }

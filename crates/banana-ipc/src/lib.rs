@@ -450,9 +450,11 @@ pub enum Inbound {
         id: String,
         sign_in: bool,
     },
-    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link.
+    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link. `auto` is
+    /// true when the page opens it without a click on Open link, which the host allows only for Last.fm's own page.
     OpenAddonSignIn {
         id: String,
+        auto: bool,
     },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckAddonUpdates,
@@ -645,9 +647,11 @@ impl fmt::Debug for Inbound {
                 .field("id", id)
                 .field("sign_in", sign_in)
                 .finish(),
-            Self::OpenAddonSignIn { id } => {
-                f.debug_struct("OpenAddonSignIn").field("id", id).finish()
-            }
+            Self::OpenAddonSignIn { id, auto } => f
+                .debug_struct("OpenAddonSignIn")
+                .field("id", id)
+                .field("auto", auto)
+                .finish(),
             Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
             Self::CheckForUpdate => f.write_str("CheckForUpdate"),
             Self::DismissUpdate => f.write_str("DismissUpdate"),
@@ -2601,6 +2605,14 @@ enum AddonAccountAction {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct OpenSignInPayload {
+    id: String,
+    #[serde(default)]
+    auto: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AddonEnabledPayload {
     id: String,
     enabled: bool,
@@ -2893,11 +2905,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
         }
         OpenAddonSignIn => {
-            let AddonIdPayload { id } = parse(payload)?;
+            let OpenSignInPayload { id, auto } = parse(payload)?;
             if !banana_addon::is_addon_id(&id) {
                 return Err(IpcError::Bounds);
             }
-            Inbound::OpenAddonSignIn { id }
+            Inbound::OpenAddonSignIn { id, auto }
         }
         InstallTheme | RemoveTheme => {
             let AddonIdPayload { id } = parse(payload)?;

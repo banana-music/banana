@@ -61,7 +61,7 @@ test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s 
  assert.equal(line(), 'Opening Last.fm...');
  assert.match(sw(), /aria-checked="true"/);
  show(lastfm({account: {state: 'signingIn', url: URL}}));
- assert.deepEqual(sent(), [['openAddonSignIn', {id: ID}]]);
+ assert.deepEqual(sent(), [['openAddonSignIn', {id: ID, auto: true}]]);
  // While it waits it says so and offers the page again; nothing more opens by itself.
  assert.equal(line(), 'Waiting for you on Last.fm. <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="lastfm">Open it again</button>');
  show(lastfm({account: {state: 'signingIn', url: URL}}));
@@ -168,7 +168,7 @@ test('a slow Last.fm keeps the row opening until an answer, and the page still o
  assert.equal(line(), 'Opening Last.fm...');
  assert.match(sw(), /aria-checked="true"/);
  show(lastfm({account: {state: 'signingIn', url: URL}}));
- assert.deepEqual(sent(), [['openAddonSignIn', {id: ID}]]);
+ assert.deepEqual(sent(), [['openAddonSignIn', {id: ID, auto: true}]]);
  // A problem after the ask is its answer.
  resetAddons();
  show(signedOut());

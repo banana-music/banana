@@ -880,7 +880,8 @@ function lastfmAdvance(heard) {
  }
  if (account?.state === 'signingIn' && account.url && hasOp('openAddonSignIn')) {
   if (lastfmOpensItself(addon, account.url)) {
-   send('openAddonSignIn', {id: addon.id});
+   // `auto`: the host checks the same again, so this page cannot open another address without a click.
+   send('openAddonSignIn', {id: addon.id, auto: true});
    lastfmOpened = account.url;
   }
   lastfmPending = null;
