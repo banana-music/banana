@@ -1335,6 +1335,10 @@ fn run(
     let mut next_app_check: Option<Instant> = None;
     let mut saving = None;
     #[cfg(all(feature = "accounts", windows))]
+    let pictures = soundcloud
+        .as_ref()
+        .map(|(art, _)| (Arc::clone(art), account_back.clone()));
+    #[cfg(all(feature = "accounts", windows))]
     let mut account = crate::account::Account::new(
         account_back,
         data_dir.as_deref(),
@@ -1342,6 +1346,10 @@ fn run(
             .as_ref()
             .map(|runtime| Arc::clone(runtime.indexes())),
     );
+    #[cfg(all(feature = "accounts", windows))]
+    if let Some((art, back)) = pictures {
+        account.show_pictures(art, &back);
+    }
     #[cfg(feature = "listen-together")]
     let mut listen = crate::listen::Listen::new(back, data_dir.as_deref());
     #[cfg(feature = "listen-together")]
