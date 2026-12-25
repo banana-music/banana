@@ -398,8 +398,9 @@ function runShortcut(action, target) {
    if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
    toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
-   if (npShown() && first) { first.focus(); return true; }
-   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus(); return true; } }
+   // The panel may still be sliding in from past the window's edge: focus without scrolling the page sideways to it.
+   if (npShown() && first) { first.focus({preventScroll: true}); return true; }
+   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus({preventScroll: true}); return true; } }
    toast('Up next is hidden at this window width.');
    return true;
   }

@@ -4372,6 +4372,7 @@ fn addons_and_provider_results_have_stable_wire_names() {
         query_id: 7,
         list: banana_addon::LibraryList::LikedPlaylists,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: next.map(str::to_owned),
