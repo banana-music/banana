@@ -39,6 +39,8 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(15);
 const PAIRING_DEADLINE: Duration = Duration::from_secs(10);
 /// The server's answer to `open` or `join`, and the upgrade.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+/// A join answered `noRoom` is tried once more after this, past the server's 2 seconds between joins of one room.
+const JOIN_AGAIN_AFTER: Duration = Duration::from_millis(2_300);
 /// One read waits at most this long, so what waits to be sent goes out within it.
 const READ_WAIT: Duration = Duration::from_millis(20);
 
@@ -446,11 +448,31 @@ fn run_guest(
     outgoing: Receiver<Vec<u8>>,
     sink: &Sink<ToGuest>,
 ) -> End {
-    if server.send(&ToServer::Join { room: room_id }).is_err() {
-        return End::Lost;
-    }
-    let deadline = Instant::now() + ANSWER_DEADLINE;
-    match server.wait_for(deadline, stop, true) {
+    // The server takes one join of a room every 2 seconds and answers `noRoom` to a faster one, as to a room that isn't
+    // there. So a code typed again right after a wrong one gets one more try, a moment later, before it counts as no
+    // session.
+    let mut tries = 0;
+    let (deadline, answer) = loop {
+        if server.send(&ToServer::Join { room: room_id }).is_err() {
+            return End::Lost;
+        }
+        tries += 1;
+        let deadline = Instant::now() + ANSWER_DEADLINE;
+        match server.wait_for(deadline, stop, true) {
+            Ok(Some(FromServer::NoRoom {})) if tries == 1 => {
+                let again = Instant::now() + JOIN_AGAIN_AFTER;
+                while Instant::now() < again {
+                    if stop.load(Ordering::Acquire) {
+                        server.bye();
+                        return End::Closed;
+                    }
+                    thread::sleep(READ_WAIT);
+                }
+            }
+            other => break (deadline, other),
+        }
+    };
+    match answer {
         Ok(Some(FromServer::Joined {})) => {}
         Ok(Some(FromServer::NoRoom {})) => {
             server.bye();
