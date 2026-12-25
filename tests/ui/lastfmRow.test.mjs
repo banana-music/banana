@@ -28,19 +28,25 @@ const show = (addon, flags = {}) => {
 const page = () => sectionHtml('integrations');
 // What the page sent, without the Spotify add-on's own question that every add-ons message brings.
 const sent = () => env.take().filter(([op]) => op !== 'soloistState');
-const row = () => (/<div class="igservice" data-addon-row="lastfm"[\s\S]*?<\/button><\/div>/.exec(page()) || [''])[0];
-const line = () => (/<span class="igsub" role="status">([\s\S]*?)<\/span><\/span>/.exec(row()) || ['', ''])[1];
-const sw = () => (/<button class="switch" role="switch" data-act="lastfmSwitch"[^>]*>/.exec(row()) || [''])[0];
+const row = () => (/<div class="krow tall tiled" data-addon-row="lastfm"[\s\S]*?<\/button><\/div>/.exec(page()) || [''])[0];
+// What the row says: a state on the second line, else who is connected after the name, else what the mark says it sends.
+const line = () => {
+ const html = row(), state = /<span class="igstatus" role="status">([\s\S]*?)<\/span><a /.exec(html);
+ if (state) return state[1];
+ const account = /<span class="kacct"><span class="sr">(Connected[^<]*)<\/span>([^]*?)<\/span>/.exec(html);
+ return account ? account[1] + account[2] : (/class="kmark" aria-label="([^"]*)"/.exec(html) || ['', ''])[1];
+};
+const sw = () => (/<button type="button" class="ksw" role="switch" data-act="lastfmSwitch"[^>]*>/.exec(row()) || [''])[0];
 const URL = 'https://www.last.fm/api/auth?api_key=testkey&token=Ab3-dE6_gH9-jK2_mN5-pQ8_sT1-vW4_';
 
-test('the row is a tile, the name, one line and a switch, like Discord\'s, with the credit under it', () => {
+test('the row is a tile, the name, what it sends behind a mark, the credit and a switch', () => {
  resetAddons();
  show(lastfm({state: 'available'}));
- assert.match(row(), /^<div class="igservice" data-addon-row="lastfm" tabindex="-1"><span class="igtile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="igname"><span class="igtitle">Last\.fm<\/span><span class="igsub" role="status">/);
+ assert.match(row(), /^<div class="krow tall tiled" data-addon-row="lastfm" tabindex="-1"><span class="ktile lastfm"><svg[^>]*>.*fm<\/text><\/svg><\/span><span class="ktx"><span class="klb"><span class="kname" id="lbl-lastfm">Last\.fm<\/span><button type="button" class="kmark"/);
  assert.match(line(), /^Sends your (Apple Music and )?Spotify songs, and the one playing now\.$/);
  assert.match(sw(), /aria-checked="false" aria-label="Send what I play to Last\.fm">$/);
  assert.doesNotMatch(page(), /acctrow|Not installed|>Install</, 'no add-on row of its own');
- assert.match(page(), /<p class="ighelp igcredit"><a href="https:\/\/www\.last\.fm\/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last\.fm<\/a><\/p>/);
+ assert.match(page(), /<span class="ksm"><a class="iglink" href="https:\/\/www\.last\.fm\/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last\.fm<\/a><\/span>/);
  assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'one row, one switch');
 });
 
@@ -68,6 +74,7 @@ test('turned on, it installs, turns on, asks for a sign-in and opens Last.fm\'s 
  assert.deepEqual(sent(), []);
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  assert.equal(line(), 'Connected as made-up-listener');
+ assert.match(row(), /<span class="kbdg"/, 'the check on the tile');
  assert.match(sw(), /aria-checked="true"/);
  assert.doesNotMatch(page(), /lastfmNowPlaying|Show what's playing now/, 'nothing more to set once connected');
 });

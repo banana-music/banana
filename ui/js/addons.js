@@ -831,7 +831,7 @@ function lastfmOpensItself(addon, url) {
  } catch { return false; }
 }
 // While it is on, the song playing now shows on Last.fm too.
-const lastfmSends = () => 'Sends your ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs, and the one playing now.';
+export const lastfmSends = () => 'Sends your ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs, and the one playing now.';
 
 // What the row shows now: the switch (on, disabled, busy), its one line, whether it offers the page again, and the menu.
 export function lastfmView() {
@@ -840,7 +840,7 @@ export function lastfmView() {
  const state = addon ? addon.state : 'available';
  const now = Date.now();
  if (lastfmPending && now - lastfmPending.at > LASTFM_PENDING_MS) lastfmPending = null;
- const view = {id, on: !!lastfmPending, disabled: false, busy: false, sub: lastfmSends(), link: false, confirm: false, menu: [], tag: notFromBanana(addon)};
+ const view = {id, on: !!lastfmPending, disabled: false, busy: false, sub: lastfmSends(), account: '', quiet: false, link: false, confirm: false, menu: [], tag: notFromBanana(addon)};
  const update = !!addon && addon.update === true && addon.official === true && hasOp('installAddon');
  // Turn off is the switch's; the update check's own answers belong to Settings > Accounts, not beside a sign-in.
  const menu = (extra = []) => moreItems(addon, [...(update ? [{id: 'update', label: 'Update'}] : []), ...extra]).filter(item => item.id !== 'turnOff');
@@ -868,7 +868,7 @@ export function lastfmView() {
  if (account.state === 'signedIn') {
   view.menu = menu(hasOp('addonAccount') ? [{id: 'disconnect', label: 'Disconnect'}] : []);
   const name = account.display ? 'Connected as ' + account.display : 'Connected';
-  return {...view, on: true, sub: account.problem ? accountProblemText(account) : name};
+  return {...view, on: true, connected: true, account: account.display || '', sub: account.problem ? accountProblemText(account) : name};
  }
  // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
  const asked = lastfmPending?.askedAt;
