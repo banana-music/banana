@@ -271,9 +271,9 @@
 .frview .frscroll{flex:1;min-height:0;overflow-y:auto;margin-right:-12px;padding-right:8px;display:flex;flex-direction:column;gap:4px}
 .frview .frscroll::-webkit-scrollbar{width:4px}
 .frview .frscroll::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
-.frview .frrow{display:flex;align-items:center;gap:14px;padding:10px;border-radius:12px;width:100%}
+.frview .frrow{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;width:100%}
 .frview .frrow:hover{background:var(--row-hover)}
-.frview .pic{flex:none;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;font:600 18px/1 var(--ui);color:#1A1505}
+.frview .pic{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;font:600 16px/1 var(--ui);color:#1A1505}
 .frview .c1{background:#EA6C86}.frview .c2{background:#7C93EE}.frview .c3{background:#58B59F}.frview .c4{background:#F0903F}
 .frview .c5{background:#C88BD6}.frview .c6{background:#5BAFD3}.frview .c7{background:#FFD23F}.frview .c8{background:#EE5A4F}
 .frview .tx{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
@@ -286,12 +286,12 @@
 .frview .eq{flex:none;display:inline-flex;align-items:flex-end;gap:2px;height:10px}
 .frview .eq i{width:2px;border-radius:1px;background:var(--accent-text)}
 .frview .eq i:nth-child(1){height:6px}.frview .eq i:nth-child(2){height:10px}.frview .eq i:nth-child(3){height:4px}
-.frview .cv{flex:none;width:48px;height:48px;border-radius:8px;overflow:hidden}
-.frview .cv .art,.frview .cv img{width:48px;height:48px;border-radius:8px}
+.frview .cv{flex:none;width:44px;height:44px;border-radius:7px;overflow:hidden}
+.frview .cv .art,.frview .cv img{width:44px;height:44px;border-radius:7px}
 .frview .frnote{margin:auto 0;padding:0 12px 40px;text-align:center;color:var(--text2);font-size:14px;line-height:20px}
 .frview .frnote b{display:block;margin-bottom:6px;font:600 16px/22px var(--ui);color:var(--text)}
 .frview .frreq{flex:none;display:flex;flex-direction:column;gap:12px;padding:14px;margin-bottom:12px;border-radius:14px;background:var(--hover2)}
-.frview .frreq .who{display:flex;align-items:center;gap:14px}
+.frview .frreq .who{display:flex;align-items:center;gap:12px}
 .frview .frreq .acts{display:flex;flex-direction:column;gap:8px}
 .frview .frbtn{flex:none;display:grid;place-items:center;white-space:nowrap;height:34px;padding:0 14px;border-radius:17px;font:600 13px/1 var(--ui);border:1px solid var(--b3);color:var(--text);text-align:center}
 .frview .frreq .frbtn{width:100%}
