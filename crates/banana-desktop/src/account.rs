@@ -68,9 +68,7 @@ const NOW_EVERY: Duration = Duration::from_secs(60);
 /// Requests hidden with "Not now" that are remembered.
 const MAX_HIDDEN: usize = 200;
 
-/// The Banana website. A build may name another with `BANANA_ACCOUNT_SITE` (https only), and this is the only place
-/// the address is written.
-const SITE: &str = "https://bananatunes.com";
+use crate::config::SITE;
 
 /// Where the site is. Fixed when Banana is built: [`SITE`], or `BANANA_ACCOUNT_SITE` at build time. A `cdp-test` build
 /// talks only to a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) named in the environment,
