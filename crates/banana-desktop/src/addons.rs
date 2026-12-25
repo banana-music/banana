@@ -55,6 +55,7 @@ pub mod install;
 pub mod launch;
 mod library;
 mod listed;
+mod listen;
 mod playback;
 pub use playback::PLAY_TIMEOUT;
 
@@ -100,6 +101,8 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
+/// An add-on that listens said its service no longer takes the sign-in.
+const RECONNECT: &str = "reconnect";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 /// The row `problem` of an Uninstall that could not move the add-on's folder, because something still uses it.
@@ -152,6 +155,18 @@ pub enum SignInWindowCommand {
 
 /// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
 pub const SPOTIFY_ADDON: &str = "spotify-librespot";
+/// The official Last.fm add-on, whose sign-in page the Last.fm row may open without a click on Open link.
+const LASTFM_ADDON: &str = "lastfm";
+
+/// Last.fm's own sign-in page: `https://www.last.fm/api/auth`, with any query, and no user name or port.
+fn is_lastfm_sign_in(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    authority.eq_ignore_ascii_case("www.last.fm") && path == "/api/auth"
+}
 
 /// What the Spotify add-on said about the signed-in account, taken with [`Addons::take_spotify_news`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,6 +317,8 @@ pub struct Addons {
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
     check_problems: BTreeMap<String, &'static str>,
+    /// Test builds only: a hand-copied folder under an official id may listen ([`Addons::trusting_test_copies`]).
+    trust_test_copies: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
     manual_check: bool,
     /// A sign-in link the user asked to open, for the shell to take.
@@ -403,6 +420,8 @@ struct Running {
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
     events: (Instant, u32),
+    /// The play whose start this listening add-on was told.
+    hearing: Option<u32>,
     /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
     /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
     limited_until: Option<Instant>,
@@ -1024,6 +1043,7 @@ impl Addons {
             auto_checks: true,
             check_failed: false,
             check_problems: BTreeMap::new(),
+            trust_test_copies: false,
             manual_check: false,
             open_link: None,
             window_shown: None,
@@ -1264,16 +1284,20 @@ impl Addons {
                 out
             }
             AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
-            AddonRequest::OpenSignIn { id } => {
-                let account = self
-                    .slots
-                    .get(&id)
-                    .and_then(|slot| slot.running.as_ref())
-                    .and_then(|running| running.account.as_ref());
+            AddonRequest::OpenSignIn { id, auto } => {
+                let running = self.slots.get(&id).and_then(|slot| slot.running.as_ref());
+                let account = running.and_then(|running| running.account.as_ref());
+                let url = account.and_then(|account| account.view.url.clone());
                 if account.is_some_and(Account::wants_window) {
-                    self.window_raise = true;
-                } else {
-                    self.open_link = account.and_then(|account| account.view.url.clone());
+                    self.window_raise |= !auto;
+                } else if !auto {
+                    self.open_link = url;
+                } else if id == LASTFM_ADDON
+                    && running.is_some_and(|running| running.verified)
+                    && url.as_deref().is_some_and(is_lastfm_sign_in)
+                {
+                    // Without a click only for the signed release, and only Last.fm's own page (docs/addons.md).
+                    self.open_link = url;
                 }
                 Vec::new()
             }
@@ -1699,6 +1723,22 @@ impl Addons {
                 self.views()
             }
             _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
+            AddonMessage::SignedOut {} => {
+                let listens = running.capabilities.contains(&Capability::Listen);
+                match running.account.as_mut().filter(|_| listens) {
+                    Some(account) => {
+                        let before = (account.view.state, account.view.problem);
+                        account.signed_out(Some(RECONNECT));
+                        // Said again while already signed out: the page's list stays as it is.
+                        if before == (account.view.state, account.view.problem) {
+                            Vec::new()
+                        } else {
+                            self.views()
+                        }
+                    }
+                    None => self.stop_failed(&id, STOPPED, now),
+                }
+            }
             AddonMessage::Results {
                 id: request,
                 tracks,
@@ -2677,6 +2717,7 @@ impl Addons {
             sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
+            hearing: None,
             limited_until: None,
         })
     }

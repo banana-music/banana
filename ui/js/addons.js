@@ -1,3 +1,4 @@
+import {appleOn} from './apple.js';
 import {pacer} from './logic/pace.js';
 import {hasOp, send} from './host.js';
 import {setSpotifyInstalled, soloistRowHtml, soloistSaved, spotifyAddonChanged} from './soloist.js';
@@ -90,6 +91,7 @@ const NOTICE_TEXT = {
 const ACCOUNT_PROBLEM_TEXT = {
  signInFailed: 'Sign-in did not work. Try again.',
  signOutFailed: 'Sign-out did not work. Try again.',
+ reconnect: 'Last.fm needs you to connect again.',
  sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
 // A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
@@ -174,6 +176,8 @@ export function resetAddons() {
  ADDONS.checking = false;
  pendingUninstall = null;
  installingFocusId = null;
+ lastfmPending = null;
+ lastfmOpened = '';
  postUninstallFocusId = null;
  addonNotices.clear();
  resetProviderSearch();
@@ -322,6 +326,7 @@ export function onAddons(payload) {
  const spotifyAddons = ADDONS.list.filter(a => a.source === 'spotify');
  const soloistChanged = !spotifyAddons.some(a => a.state === 'installing')
   && setSpotifyInstalled(spotifyAddons.some(a => a.state !== 'available'));
+ lastfmAdvance(true);
  refreshSettingsSafe();
  if (trackedInstallId) {
   if (focusMovedElsewhere(active, trackedInstallId)) {
@@ -571,8 +576,8 @@ function sourceInfo(sourceId) {
    small More menu. A hand-copied add-on gets a plain row of its own, marked "Not from Banana". One copied in under an
    official id keeps the service's row, because it takes that add-on's place, with the same mark. */
 const ROW_SOURCES = ['spotify', 'soundcloud'];
-const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud'};
-const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web'};
+const SERVICE_LABEL = {spotify: 'Spotify', soundcloud: 'SoundCloud', lastfm: 'Last.fm'};
+const OFFICIAL_ID = {spotify: 'spotify-librespot', soundcloud: 'soundcloud-web', 'last.fm': 'lastfm'};
 const RISK_FALLBACK = {
  spotify: 'Unofficial. Needs Premium. Use at your own risk.',
  soundcloud: 'Unofficial. Use at your own risk.'
@@ -804,6 +809,125 @@ export function addonRowsHtml() {
  return rows.join('');
 }
 
+/* ---------- Last.fm, on Integrations ----------
+   One row like Discord's: a tile, the name, one line and a switch. Turning it on connects: it installs or turns on the
+   add-on first when it has to, asks for a sign-in and opens Last.fm's page. Turning it off stops sending by turning the
+   add-on off; the sign-in stays for next time. Disconnect and the add-on's other steps sit in the small menu. Only a
+   click of the listener's starts this, and what it started ends after two minutes. */
+const LASTFM_PENDING_MS = 120000;
+/* How long the row says Last.fm is opening after the sign-in was asked for, while no answer came. Above the app's own wait
+   for the add-on (15 s), which itself waits up to 10 s for Last.fm. */
+const LASTFM_ASK_MS = 30000;
+let lastfmPending = null;
+// The sign-in page the row opened by itself, so that its link says "again" only then.
+let lastfmOpened = '';
+/* The row opens a page without a click on it only for Banana's own signed add-on, and only Last.fm's own sign-in page
+   (docs/addons.md, Sign-in). Anything else waits for the listener to press Open link. */
+function lastfmOpensItself(addon, url) {
+ if (addon.official !== true || addon.unverified === true) return false;
+ try {
+  const page = new URL(url);
+  return page.protocol === 'https:' && page.host === 'www.last.fm' && page.pathname === '/api/auth' && !page.username && !page.password;
+ } catch { return false; }
+}
+// While it is on, the song playing now shows on Last.fm too.
+const lastfmSends = () => 'Sends your ' + (appleOn() ? 'Apple Music and Spotify' : 'Spotify') + ' songs, and the one playing now.';
+
+// What the row shows now: the switch (on, disabled, busy), its one line, whether it offers the page again, and the menu.
+export function lastfmView() {
+ const addon = serviceAddon('lastfm');
+ const id = addon ? addon.id : OFFICIAL_ID['last.fm'];
+ const state = addon ? addon.state : 'available';
+ const now = Date.now();
+ if (lastfmPending && now - lastfmPending.at > LASTFM_PENDING_MS) lastfmPending = null;
+ const view = {id, on: !!lastfmPending, disabled: false, busy: false, sub: lastfmSends(), link: false, confirm: false, menu: [], tag: notFromBanana(addon)};
+ const update = !!addon && addon.update === true && addon.official === true && hasOp('installAddon');
+ // Turn off is the switch's; the update check's own answers belong to Settings > Accounts, not beside a sign-in.
+ const menu = (extra = []) => moreItems(addon, [...(update ? [{id: 'update', label: 'Update'}] : []), ...extra]).filter(item => item.id !== 'turnOff');
+ if (!addon || state === 'available') {
+  view.disabled = !(hasOp('installAddon') && addon?.official === true);
+  if (!view.on && addon?.problem) view.sub = rowProblem(addon.problem);
+  return view;
+ }
+ if (state === 'installing') return {...view, on: true, busy: true, sub: 'Downloading and checking the add-on.'};
+ if (pendingUninstall === addon.id) return {...view, confirm: true, sub: 'Remove Last.fm and its saved data?'};
+ view.menu = menu();
+ if (state === 'invalid') return {...view, on: false, disabled: true, sub: rowProblem(addon.problem) || 'This add-on can\'t be loaded.'};
+ if (state === 'failed') return {...view, sub: FAILED_TEXT[addon.problem] || 'Stopped unexpectedly.', disabled: !hasOp('setAddonEnabled')};
+ if (state === 'off' || state === 'changed') {
+  if (state === 'changed' && !view.on) view.sub = 'Changed since you turned it on.';
+  return {...view, disabled: !hasOp('setAddonEnabled')};
+ }
+ if (state === 'starting') return {...view, on: true, busy: true, sub: 'Starting...'};
+ const account = addon.account;
+ if (!account || account.state === 'checking') return {...view, on: true, sub: 'Checking your account...'};
+ if (account.state === 'signingIn') {
+  const link = !!account.url && hasOp('openAddonSignIn') && (lastfmOpened === account.url ? 'again' : 'open');
+  return {...view, on: true, sub: 'Waiting for you on Last.fm.', link};
+ }
+ if (account.state === 'signedIn') {
+  view.menu = menu(hasOp('addonAccount') ? [{id: 'disconnect', label: 'Disconnect'}] : []);
+  const name = account.display ? 'Connected as ' + account.display : 'Connected';
+  return {...view, on: true, sub: account.problem ? accountProblemText(account) : name};
+ }
+ // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
+ const asked = lastfmPending?.askedAt;
+ if (lastfmPending && (!asked || now - asked < LASTFM_ASK_MS)) return {...view, on: true, sub: 'Opening Last.fm...', disabled: !hasOp('addonAccount')};
+ lastfmPending = null;
+ return {...view, on: false, sub: account.problem ? accountProblemText(account) : lastfmSends(), disabled: !hasOp('addonAccount')};
+}
+
+/* The next step of a connect the listener started, as the add-on gets there. `heard` is true for an add-ons message that
+   came after the press: only such a message can say that a step failed, never the list as it was when the switch was
+   pressed (a download that failed before, or an add-on that had stopped). */
+function lastfmAdvance(heard) {
+ if (!lastfmPending) return;
+ const addon = serviceAddon('lastfm');
+ const state = addon ? addon.state : 'available';
+ if (heard && state !== lastfmPending.from) lastfmPending.moved = true;
+ const broken = !addon || state === 'invalid' || state === 'failed' || (state === 'available' && addon.problem);
+ if (broken) { if (heard && lastfmPending.moved) lastfmPending = null; return; }
+ const account = state === 'on' ? addon.account : null;
+ if (account?.state === 'signedIn') { lastfmPending = null; return; }
+ // The app clears the last problem when it asks, so a problem after the ask is its answer.
+ if (heard && account?.state === 'signedOut' && lastfmPending.askedAt && account.problem) { lastfmPending = null; return; }
+ if (account?.state === 'signedOut' && !lastfmPending.askedAt && hasOp('addonAccount')) {
+  send('addonAccount', {id: addon.id, action: 'signIn'});
+  lastfmPending.askedAt = Date.now();
+  setTimeout(refreshSettingsSafe, LASTFM_ASK_MS + 50);
+  return;
+ }
+ if (account?.state === 'signingIn' && account.url && hasOp('openAddonSignIn')) {
+  if (lastfmOpensItself(addon, account.url)) {
+   // `auto`: the host checks the same again, so this page cannot open another address without a click.
+   send('openAddonSignIn', {id: addon.id, auto: true});
+   lastfmOpened = account.url;
+  }
+  lastfmPending = null;
+ }
+}
+
+// The switch, pressed by the listener.
+export function lastfmSwitch(trusted) {
+ if (trusted !== true) return false;
+ const view = lastfmView();
+ if (view.disabled || view.busy || view.confirm) return false;
+ const addon = serviceAddon('lastfm');
+ if (view.on) {
+  lastfmPending = null;
+  if (addon?.state === 'on' && addon.account?.state === 'signingIn') return addonSignOut(addon.id);
+  if (addon && addon.state !== 'off' && addon.state !== 'changed' && addon.state !== 'available') return toggleAddon(addon.id, false);
+  refreshSettingsSafe();
+  return true;
+ }
+ lastfmPending = {at: Date.now(), askedAt: 0, from: addon ? addon.state : 'available', moved: false};
+ const started = !addon || addon.state === 'available' ? installAddon(view.id) : addon.state !== 'on' ? toggleAddon(addon.id, true) : true;
+ if (!started) { lastfmPending = null; return false; }
+ lastfmAdvance(false);
+ refreshSettingsSafe();
+ return true;
+}
+
 export function checkAddonUpdates() {
  if (!ADDONS.canCheck || ADDONS.checking || !hasOp('checkAddonUpdates')) return false;
  installingFocusId = null;
@@ -818,7 +942,7 @@ export function openAddonMore(btn, id) {
  if (!btn || !addon) return false;
  if (btn.getAttribute('aria-expanded') === 'true') { closeMenu(true); return true; }
  const label = addon.official === true && SERVICE_LABEL[addon.source] ? SERVICE_LABEL[addon.source] : addon.name;
- const items = rowModel(addon, label).menu;
+ const items = addon === serviceAddon('lastfm') ? lastfmView().menu : rowModel(addon, label).menu;
  if (!items.length) return false;
  openMenu(btn, items, {align: 'right', onPick: (item, trusted) => pickAddonMore(id, item, trusted)});
  return true;

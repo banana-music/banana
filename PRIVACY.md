@@ -170,7 +170,7 @@ Banana contacts GitHub to see whether a newer Banana is out, and for the optiona
 
 **Add-ons.**
 
-- When you click **Install** or **Update** for a listed add-on in Settings, Banana asks GitHub for that add-on's newest release and downloads the signed file list and files. The repositories are fixed in Banana: `banana-music/banana-soundcloud` and `banana-music/banana-spotify`.
+- When you click **Install** or **Update** for a listed add-on in Settings, Banana asks GitHub for that add-on's newest release and downloads the signed file list and files. The repositories are fixed in Banana: `banana-music/banana-soundcloud`, `banana-music/banana-spotify` and `banana-music/banana-lastfm`.
 - Banana checks each installed add-on folder whose id matches its catalog, such as `soundcloud-web` or `spotify-librespot`. This includes a matching folder even if the add-on is turned off or was copied in by hand. While **Check for updates automatically** in Settings under System is on, it checks once each time it starts, then about once a day while it stays open, and when you open Settings on Accounts or Audio quality if the last check is at least an hour old. A check that got no answer is tried again about an hour later. Turn the switch off to stop these automatic checks. **Check for update** under Settings > Accounts runs the same check when you press it, also while the switch is off. Each check reads the newest release and its signed file list. If the newest version is newer than the installed one, Banana downloads that release's manifest file, then validates and parses it against the list to see whether this Banana can read it.
 
 Banana asks `github.com` release pages, not GitHub's API. Like its other requests, these go through the proxy set in Windows or in `HTTPS_PROXY` when there is one, and that proxy then sees which host Banana contacts. Banana sends these requests with the user agent `Banana`, without a GitHub account token and without information about your library. GitHub receives normal request details such as your IP address, the time and the requested address. With no installed add-on folder matching a catalog id, Banana makes no add-on update request.
@@ -181,11 +181,21 @@ Pressing **Browse** under Settings, Appearance asks GitHub for the newest releas
 
 ### Add-ons you choose to install
 
-An add-on is a separate program. Banana lists two add-ons, and the app labels both **Unofficial**: SoundCloud (use at your own risk) and Spotify (needs Premium, use at your own risk). Banana downloads them from their GitHub releases. Clicking **Install** on one of them also turns it on once its checks pass. An **Update** of an add-on that was already on keeps it on; an update of one that was off leaves it off. You can also copy another add-on's folder into Banana's add-ons folder by hand. Banana does not install or vouch for copied add-ons.
+An add-on is a separate program. Banana lists three add-ons. The app labels two of them **Unofficial**: SoundCloud (use at your own risk) and Spotify (needs Premium, use at your own risk). The third, [Last.fm](#lastfm), uses Last.fm's own API. Banana downloads them from their GitHub releases. Clicking **Install** on one of them also turns it on once its checks pass. An **Update** of an add-on that was already on keeps it on; an update of one that was off leaves it off. You can also copy another add-on's folder into Banana's add-ons folder by hand. Banana does not install or vouch for copied add-ons.
 
 Enabled add-ons start automatically on later launches after the main window has loaded. While an add-on is on, Banana sends it what it needs for the task: search text you type, artist or collection requests, track IDs and playback controls, or account status and sign-in requests. A search across all sources sends your typed search text to every enabled add-on that offers search. The add-on answers with results and status. It runs in its own AppContainer with internet access and one writable folder, so it can contact its own service and keep its own data there. When a proxy is set in Windows or in `HTTPS_PROXY`, Banana passes its address to add-ons, and that proxy can then see which hosts they contact. Banana does not pass on a proxy that runs on your PC, or one whose address contains a user name or password.
 
 An add-on's network activity is between that add-on and the service it talks to. Each add-on shows its own disclaimer in Settings. Read an add-on's own information before using it. Spotify sign-in is described next.
+
+### Last.fm
+
+Scrobbling is an optional add-on, listed in Settings under Integrations as **Last.fm**. Nothing goes to Last.fm unless you turn it on and connect your Last.fm account.
+
+- **What Banana hands to the add-on.** For songs from Apple Music and from the Spotify add-on only: the artist, title, album and length, when you started it, and when you pause, resume, skip ahead or stop. Nothing about songs from your PC, songs you uploaded to your Apple Music library, SoundCloud or the demo. No file paths, account names or other sign-ins. Only the signed release of the add-on that Banana installed is told anything, and only while it is connected.
+- **What goes to Last.fm.** For each song you play for half its length or 4 minutes (songs of 30 seconds or less don't count): the artist, title, album, length and the time you started it, with the key that stands for your Last.fm account. The add-on sends these in groups, so they can arrive late. Each song is also sent once you've heard 30 seconds of it, so your Last.fm profile shows it while it plays. A song you skip earlier isn't sent. Last.fm sees your IP address and ordinary request details, and handles all of this under its own privacy policy.
+- **Signing in.** You sign in and allow the add-on on Last.fm's own page in your browser. Banana and the add-on never see your password.
+- **What stays on your PC.** In the add-on's own data folder: the session key, your Last.fm user name, and the plays that could not be sent yet (the newest 1,400, for at most 14 days). After Last.fm answers that it gets too many requests, also the time when the song playing now may be sent again, a day later.
+- **How to stop it.** Turning the **Last.fm** switch off stops the add-on, so nothing more is sent, the song playing now included. It keeps the sign-in for next time. **Disconnect**, in the row's menu, deletes the session key, the user name and the waiting plays. **Uninstall** removes the add-on and its data. What Last.fm already has stays there until you delete it on Last.fm, where you can also withdraw the add-on's access.
 
 ### Spotify sign-in
 
@@ -315,6 +325,7 @@ These links open the privacy policies of the services named in this policy. They
 - [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
 - [Discord Privacy Policy](https://discord.com/privacy)
 - [Cloudflare Privacy Policy](https://www.cloudflare.com/privacypolicy/)
+- [Last.fm Privacy Policy](https://www.last.fm/legal/privacy)
 - [Proton Privacy Policy](https://proton.me/legal/privacy)
 - [LRCLIB](https://lrclib.net), the lyrics service's own website
 - [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement)

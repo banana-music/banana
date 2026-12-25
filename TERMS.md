@@ -24,7 +24,7 @@ You agree not to use Banana to break the law or to interfere with a service or a
 
 ## Add-ons
 
-Add-ons are optional. Banana lists two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Banana can install both from Settings. Their listings say that both are used at your own risk and that Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+Add-ons are optional. Banana lists three add-ons: SoundCloud and Spotify, which the app marks as unofficial, and Last.fm, which sends your Apple Music and Spotify plays to your Last.fm account under Last.fm's own terms. Banana can install them from Settings. Their listings say that SoundCloud and Spotify are used at your own risk and that Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
 
 For Spotify accounts whose songs do not play through the add-on, Banana can use Spotify Soloist, Spotify's own player. You download it from Spotify and make your own key, and your use of both is under Spotify's terms. Do not share your key or pass Soloist on. Banana does not ship it, and Spotify may change or end it.
 
@@ -36,7 +36,7 @@ Banana does not update itself. It can tell you that a newer version is out and o
 
 ## No affiliation
 
-Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
+Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud, Discord or Last.fm. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
 
 ## No warranty
 
