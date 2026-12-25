@@ -1338,6 +1338,43 @@ fn a_discord_card_change_names_only_known_choices() {
 }
 
 #[test]
+fn an_artist_page_home_asks_for_by_itself_says_so_and_nothing_else_rides_along() {
+    let decoded = |payload: serde_json::Value| {
+        decode(
+            &input(&envelope("ui", "providerArtist", payload)),
+            Sender::Ui,
+        )
+        .map(|(_, inbound)| inbound)
+    };
+    let artist = "spotify:artist:4Z8W4fKeB5YxbusRsdQVPb";
+    for (payload, shelf) in [
+        (json!({"source": "spotify", "ref": artist}), false),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": true}),
+            true,
+        ),
+        (
+            json!({"source": "spotify", "ref": artist, "shelf": false}),
+            false,
+        ),
+    ] {
+        assert!(
+            matches!(
+                decoded(payload.clone()),
+                Ok(Inbound::ProviderArtist { shelf: got, .. }) if got == shelf
+            ),
+            "{payload}"
+        );
+    }
+    for refused in [
+        json!({"source": "spotify", "ref": artist, "shelf": "yes"}),
+        json!({"source": "spotify", "ref": artist, "home": true}),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
 fn set_setting_decodes_only_the_shell_keys_from_the_ui() {
     let set = |sender, payload| input(&envelope(sender, "setSetting", payload));
     for (key, wire) in [

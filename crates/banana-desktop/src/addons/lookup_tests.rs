@@ -185,11 +185,13 @@ fn a_soundcloud_song_is_looked_up_with_nobody_signed_in_and_plays_in_bananas_own
     );
 }
 
-fn artist(harness: &mut Harness, query_id: u32, target: &str) -> Vec<Outbound> {
+/// An artist page, asked by Home for a shelf (`shelf`) or opened by the listener.
+fn artist(harness: &mut Harness, query_id: u32, target: &str, shelf: bool) -> Vec<Outbound> {
     harness.request(AddonRequest::Artist {
         query_id,
         source: "spotify".into(),
         target: target.into(),
+        shelf,
     })
 }
 
@@ -206,12 +208,12 @@ fn a_lookup_has_a_place_of_its_own_so_home_s_pages_never_hold_it_up() {
     // Four artist pages out, the most a page may have at once.
     for query_id in 1..=4 {
         assert!(
-            artist(&mut harness, query_id, HELD).is_empty(),
+            artist(&mut harness, query_id, HELD, true).is_empty(),
             "page {query_id} is asked"
         );
     }
     assert!(
-        !artist(&mut harness, 5, HELD).is_empty(),
+        !artist(&mut harness, 5, HELD, false).is_empty(),
         "a fifth page has no place"
     );
     harness
@@ -223,7 +225,7 @@ fn a_lookup_has_a_place_of_its_own_so_home_s_pages_never_hold_it_up() {
 #[test]
 fn a_slow_down_any_read_gets_holds_lookups_home_s_pages_and_covers_for_a_while() {
     let mut harness = ready();
-    assert!(artist(&mut harness, 1, LIMITED).is_empty());
+    assert!(artist(&mut harness, 1, LIMITED, true).is_empty());
     let out = harness.until(|out| rate_limited(out, 1));
     assert!(rate_limited(&out, 1));
     // Nothing more is asked of the add-on: each answer is the slow-down, at once.
@@ -231,7 +233,9 @@ fn a_slow_down_any_read_gets_holds_lookups_home_s_pages_and_covers_for_a_while()
         .addons
         .look_up(2, "spotify", SONG.into(), harness.now);
     assert_eq!(harness.addons.take_looked(), [(2, Looked::Limited)]);
-    assert!(rate_limited(&artist(&mut harness, 3, HELD), 3));
+    assert!(rate_limited(&artist(&mut harness, 3, HELD, true), 3));
+    // An artist page the listener opens still goes to the add-on, which keeps the time the service gave.
+    assert!(artist(&mut harness, 8, HELD, false).is_empty(), "sent");
     let cover = harness.request(AddonRequest::Collection {
         query_id: 4,
         source: "spotify".into(),
@@ -260,5 +264,5 @@ fn a_slow_down_any_read_gets_holds_lookups_home_s_pages_and_covers_for_a_while()
         .addons
         .look_up(6, "spotify", BUSY.into(), harness.now);
     assert_eq!(answer_to(&mut harness, 6), Looked::Limited);
-    assert!(rate_limited(&artist(&mut harness, 7, HELD), 7));
+    assert!(rate_limited(&artist(&mut harness, 7, HELD, true), 7));
 }

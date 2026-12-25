@@ -387,9 +387,12 @@ test('liked songs read on their own page after a refusal bring Home back without
 });
 
 test('Try again after an artist page was refused asks for the pages that are missing, one at a time', () => {
+ // Each artist request, and whether Home asked for it by itself (so the host may hold it during a slow-down).
+ const sent = () => env.take().filter(([op]) => op === 'providerArtist').map(([, p]) => [p.ref, p.shelf === true]);
  start();
  played(1); played(2); played(3);
  spotifyHomeDraw();
+ assert.deepEqual(sent(), [['spotify:artist:' + ART(3), true]], 'Home\'s own read is marked as a shelf\'s');
  artistPage(3, [album(3, 1, '2020-01-01')]);
  spotifyHomeDraw();
  env.take();
@@ -399,7 +402,7 @@ test('Try again after an artist page was refused asks for the pages that are mis
  assert.match(draw.body, /asked Banana to slow down.*spotifyHomeRetry/);
  assert.deepEqual(asked(), []);
  retrySpotifyHome();
- assert.deepEqual(asked(), ['spotify:artist:' + ART(2)]);
+ assert.deepEqual(sent(), [['spotify:artist:' + ART(2), false]], 'Try again goes to the add-on');
  artistPage(2, [album(2, 1, '2020-01-01')]);
  spotifyHomeDraw();
  assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);

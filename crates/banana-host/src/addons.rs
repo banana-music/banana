@@ -42,11 +42,13 @@ pub enum AddonRequest {
         source: String,
         query: String,
     },
-    /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`.
+    /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`. `shelf`: Home asked for
+    /// it by itself, so it waits out a slow-down of the service.
     Artist {
         query_id: u32,
         source: String,
         target: String,
+        shelf: bool,
     },
     /// Load an album or playlist page from an add-on with `browse`. Answered by `providerCollection` with `query_id`. With
     /// `cover_only` its tracks are left out and only its own picture is downloaded.

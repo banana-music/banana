@@ -1179,7 +1179,8 @@ impl Addons {
                 query_id,
                 source,
                 target,
-            } => self.artist(query_id, &source, target, now),
+                shelf,
+            } => self.artist(query_id, &source, target, shelf, now),
             AddonRequest::Collection {
                 query_id,
                 source,
@@ -2778,6 +2779,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        shelf: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2796,8 +2798,9 @@ impl Addons {
                 Some(BrowseProblem::NotFound),
             )];
         };
-        // The service asked to slow down: answered as the add-on would, without asking it.
-        if running.is_limited(now) {
+        // The service asked to slow down: a page Home asked for by itself is answered as the add-on would, without asking
+        // it. One the listener opens, or Home's Try again, still goes: the add-on keeps the time the service gave.
+        if shelf && running.is_limited(now) {
             let why = Some(BrowseProblem::RateLimited);
             return vec![failed_artist(source, query_id, why)];
         }

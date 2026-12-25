@@ -101,7 +101,8 @@ function pump(artists) {
  const i = states.findIndex((e, n) => !e || refusedBefore(e, n));
  if (i < 0) return;
  SPH.asked.add(refs[i]);
- requestProviderArtist('spotify', refs[i], !!states[i]);
+ // Home's own read waits out a slow-down in the host; Try again asks the add-on.
+ requestProviderArtist('spotify', refs[i], !!states[i], !SPH.again);
 }
 
 /* Try again: what failed is asked for once more, one after another as before. */
