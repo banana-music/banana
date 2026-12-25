@@ -676,39 +676,38 @@ fn run_link<In>(
     }
 }
 
-/// The introducer ends a connection past 20 messages a second. Frames keep under [`FRAMES_PER_SECOND`], leaving room for
-/// pings and the rest.
-const FRAMES_PER_SECOND: u32 = 15;
+/// The introducer ends a connection past 20 messages a second, counted in its own windows, whose edges Banana can't
+/// know. So no second of any kind holds more than [`FRAMES_PER_SECOND`] frames: each send looks back one second. Pings
+/// and the rest still fit under 20.
+const FRAMES_PER_SECOND: usize = 15;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Budget {
-    since: Instant,
-    sent: u32,
-}
-
-impl Default for Budget {
-    fn default() -> Self {
-        Self {
-            since: Instant::now(),
-            sent: 0,
-        }
-    }
+    sent: std::collections::VecDeque<Instant>,
 }
 
 impl Budget {
     fn take(&mut self) -> bool {
-        if self.since.elapsed() >= Duration::from_secs(1) {
-            *self = Self::default();
+        self.take_at(Instant::now())
+    }
+
+    fn take_at(&mut self, now: Instant) -> bool {
+        while self
+            .sent
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+        {
+            self.sent.pop_front();
         }
-        if self.sent >= FRAMES_PER_SECOND {
+        if self.sent.len() >= FRAMES_PER_SECOND {
             return false;
         }
-        self.sent += 1;
+        self.sent.push_back(now);
         true
     }
 
     fn give_back(&mut self) {
-        self.sent = self.sent.saturating_sub(1);
+        self.sent.pop_back();
     }
 }
 

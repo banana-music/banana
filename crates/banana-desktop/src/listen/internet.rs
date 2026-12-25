@@ -16,6 +16,8 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use rustls_platform_verifier::Verifier;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// One write of the running session may take this long.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The proxy's whole answer to `CONNECT` must fit in this.
 const MAX_PROXY_ANSWER: usize = 8 * 1024;
 
@@ -203,12 +205,26 @@ fn tls(
         Some(proxy) => tunnel(&proxy, host, port, deadline)?,
         None => tcp((host, port), deadline)?,
     };
+    // By hand, one read or write at a time, each within what is left of the deadline: rustls' complete_io would loop
+    // on its own, and a path that drips bytes could hold it longer.
     while connection.is_handshaking() {
-        let wait = left(deadline)?;
-        sock.set_read_timeout(Some(wait))?;
-        sock.set_write_timeout(Some(wait))?;
-        connection.complete_io(&mut sock)?;
+        if connection.wants_write() {
+            sock.set_write_timeout(Some(left(deadline)?))?;
+            connection.write_tls(&mut sock)?;
+        } else if connection.wants_read() {
+            sock.set_read_timeout(Some(left(deadline)?))?;
+            if connection.read_tls(&mut sock)? == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            connection.process_new_packets().map_err(io::Error::other)?;
+        }
     }
+    while connection.wants_write() {
+        sock.set_write_timeout(Some(left(deadline)?))?;
+        connection.write_tls(&mut sock)?;
+    }
+    // From here on a write has its own fixed time, not what happened to be left of the deadline.
+    sock.set_write_timeout(Some(WRITE_TIMEOUT))?;
     Ok(Box::new(Tls(StreamOwned::new(connection, sock))))
 }
 

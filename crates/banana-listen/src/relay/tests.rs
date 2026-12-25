@@ -105,14 +105,33 @@ fn every_way_the_server_ends_a_connection_has_an_end() {
 }
 
 #[test]
-fn frames_keep_under_the_server_s_limit_a_second() {
+fn frames_keep_under_the_server_s_limit_in_any_second() {
     let mut budget = Budget::default();
-    let sent = (0..40).filter(|_| budget.take()).count();
-    assert_eq!(sent, usize::try_from(FRAMES_PER_SECOND).unwrap());
-    budget.give_back();
-    assert!(budget.take(), "an unused turn is given back");
-    budget.since = Instant::now() - Duration::from_secs(1);
-    assert!(budget.take(), "a new second, a new budget");
+    let t0 = Instant::now();
+    // 40 tries a second, every 25 ms, for 3 seconds: no second, wherever it starts, holds more than 15.
+    let sent: Vec<Duration> = (0..120u64)
+        .map(|n| Duration::from_millis(n * 25))
+        .filter(|after| budget.take_at(t0 + *after))
+        .collect();
+    for start in (0..2000u64).step_by(5).map(Duration::from_millis) {
+        let in_it = sent
+            .iter()
+            .filter(|at| **at >= start && **at < start + Duration::from_secs(1))
+            .count();
+        assert!(
+            in_it <= FRAMES_PER_SECOND,
+            "{in_it} in the second from {start:?}"
+        );
+    }
+    assert!(
+        sent.len() >= 2 * FRAMES_PER_SECOND,
+        "it keeps sending: {}",
+        sent.len()
+    );
+    let mut fresh = Budget::default();
+    assert!(fresh.take());
+    fresh.give_back();
+    assert!(fresh.sent.is_empty(), "an unused turn is given back");
 }
 
 #[test]
