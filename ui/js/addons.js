@@ -1310,6 +1310,8 @@ export function requestProviderArtistTracks(source, rawRef, fromTop = false) {
  if (!entry || entry.state !== 'done' || !canBrowseTracks(source)) return null;
  const feed = entry.feed || (entry.feed = {state: 'idle', pages: [], next: null, partial: false, request: null, timer: 0});
  if (feed.state === 'loading') return feed;
+ // A read from the top whose first page failed starts at the top again.
+ if (feed.skip > 0 && !feed.next) fromTop = true;
  // Everything is here once a page names no next one, and a catalog stops growing at the page limit.
  if (!fromTop && feed.pages.length && !feedHasMore(feed)) return feed;
  const cursor = feed.pages.length && !fromTop ? feed.next : null;
@@ -1352,6 +1354,8 @@ export function onProviderArtistTracks(payload) {
  } else if (failed) {
   feed.state = 'failed';
   feed.problem = problem;
+  // Retry waits for a click, so a place lost after it may start the list again once more.
+  feed.restarted = false;
  } else if (feed.skip > 0) {
   feed.skip -= 1;
   feed.next = typeof payload.next === 'string' && payload.next ? payload.next : null;

@@ -235,6 +235,54 @@ test('a playlist whose place the add-on lost reads from the top again, once, and
  setRoute({name: 'home'});
 });
 
+test('Retry after a failed read from the top asks again, and a place lost twice starts the list again on the next click', () => {
+ start();
+ list(nextRequest, [playlist(4, {trackCount: 200})]);
+ env.take();
+ const ref = 'spotify:playlist:' + id22(4);
+ const page = (from, extra = {}) => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: Array.from({length: 50}, (_, i) => track(from + i)), failed: false, ...extra}});
+ const failed = problem => onBridge({op: 'providerArtistTracks', payload: {source: 'spotify', query_id: nextRequest, tracks: [], failed: true, problem}});
+ setRoute({name: 'spotifyPlaylist', id: id22(4)});
+ viewSpotifyPlaylist(id22(4));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: {...playlist(4), trackCount: 200}, tracks: Array.from({length: 50}, (_, i) => track(i + 1)), failed: false}});
+ requestProviderArtistTracks('spotify', ref);
+ page(1, {next: 'p2'});
+ viewSpotifyPlaylist(id22(4));
+ page(51, {next: 'p3'});
+ env.take();
+ // Lost, and the first page of the read from the top fails: Retry asks for that first page again.
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'p3'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ failed('rateLimited');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Spotify is busy/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'Retry asks again');
+ // After that click a lost place starts the list once more on its own; lost again in the same read, the list says so,
+ // and the next click starts it again from the top.
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}]);
+ page(1, {next: 'q2'});
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [], 'nothing on its own');
+ assert.match(viewSpotifyPlaylist(id22(4)), /Couldn&#39;t load more songs/);
+ requestProviderArtistTracks('spotify', ref);
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref, cursor: 'q2'}]);
+ failed('notFound');
+ assert.deepEqual(ops('providerArtistTracks'), [{source: 'spotify', ref}], 'from the top again');
+ page(1, {next: 's2'});
+ page(51, {next: 's3'});
+ page(101);
+ const html = viewSpotifyPlaylist(id22(4));
+ assert.equal(ctxs.get('spotifyPlaylist:' + id22(4)).ids.length, 150);
+ assert.doesNotMatch(html, /Couldn&#39;t load more songs/);
+ setRoute({name: 'home'});
+});
+
 test('a followed playlist names its owner, and one without a picture shows four of its songs\' covers', () => {
  start();
  list(nextRequest, [playlist(2)]);
