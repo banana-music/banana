@@ -211,7 +211,7 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 
 - Connect your Last.fm account with the switch. Turn it off to stop sending, or use Disconnect in its menu to remove the sign-in and the scrobbles still waiting.
 - Scrobble songs you play for half their length or 4 minutes. Songs of 30 seconds or less don't count. Scrobbles are sent in groups, so they can reach your profile late.
-- See the song playing now on your Last.fm profile while it plays.
+- See the song playing now on your Last.fm profile while it plays, once you've heard 30 seconds of it.
 
 ## Discord
 - Choose the cover, small image, time display, line order and name in the member list.
