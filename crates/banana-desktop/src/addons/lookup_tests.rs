@@ -30,6 +30,15 @@ fn looking(message: &Value) -> Vec<Value> {
             Some(BUSY) => vec![json!({"type": "error", "id": id, "code": "rateLimited"})],
             _ => vec![json!({"type": "error", "id": id, "code": "offline"})],
         },
+        // A find searches: two songs, one with its ISRC, one with a malformed code that is left out.
+        Some("search") if message["query"].as_str() == Some("Band Song") => {
+            vec![json!({"type": "results", "id": id, "tracks": [
+                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000, "isrc": "USRC11700001"},
+                {"id": GONE, "title": "Song (Live)", "artist": "Band", "durationMs": 260000, "isrc": "usrc-11"}]})]
+        }
+        Some("search") if message["query"].as_str() == Some("Band Busy") => {
+            vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
+        }
         Some("artist") if message["ref"].as_str() == Some(LIMITED) => {
             vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
         }
@@ -395,4 +404,33 @@ fn a_kept_song_pressed_while_its_add_on_starts_is_no_off_add_on() {
         kept_answer(&kept(&mut harness, 1, SONG), 1),
         Some((None, Some(BrowseProblem::TimedOut)))
     );
+}
+
+#[test]
+fn a_find_searches_the_listeners_own_add_on_and_brings_back_each_song_with_its_isrc() {
+    let mut harness = ready();
+    harness
+        .addons
+        .find(40, "spotify", "Band Song".into(), harness.now);
+    let Looked::Candidates(songs) = answer_to(&mut harness, 40) else {
+        panic!("the songs found");
+    };
+    let found: Vec<(&str, Option<&str>)> = songs
+        .iter()
+        .map(|(track, isrc)| (track.title.as_str(), isrc.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [("Song", Some("USRC11700001")), ("Song (Live)", None)]
+    );
+    // A slow-down answers as one.
+    harness
+        .addons
+        .find(41, "spotify", "Band Busy".into(), harness.now);
+    assert_eq!(answer_to(&mut harness, 41), Looked::Limited);
+    // A service without an add-on that searches is off.
+    harness
+        .addons
+        .find(42, "soundcloud", "Band Song".into(), harness.now);
+    assert_eq!(answer_to(&mut harness, 42), Looked::NoService);
 }

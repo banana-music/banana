@@ -109,6 +109,9 @@ struct Answers {
     /// storefronts have.
     equivalents: Vec<Value>,
     equivalents_sent: Vec<String>,
+    /// The songs of an ISRC (`filter[isrc]`), and the codes asked.
+    isrc_songs: Vec<Value>,
+    isrc_sent: Vec<String>,
     elsewhere: Vec<&'static str>,
     /// Library song ids, in API order, and the status of a library read when it fails.
     library: Vec<&'static str>,
