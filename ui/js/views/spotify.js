@@ -251,6 +251,9 @@ export function viewSpotifyPlaylist(id) {
  }
  const fed = feed ? feedIds(feed) : [];
  const ids = fed.length > held.length ? fed : held;
+ // Once the last page is in, the songs that came are the count: Spotify's own counts episodes and songs that can't play here.
+ const whole = !!feed && feed.state === 'ready' && feed.pages.length > 0 && !feed.next && !feed.partial;
+ const count = whole ? ids.length : total;
  const quad = entry.art[0] ? null : firstCovers(ids);
  if (quad) noteSpotifyPlaylistCovers(id, quad);
  const cover = {...coverOf(entry, id), quad};
@@ -261,13 +264,13 @@ export function viewSpotifyPlaylist(id) {
  ctxs.set(ctx.key, ctx);
  const account = spotifyPlaylistsAddon()?.account?.display;
  const byline = owner && owner !== account ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';
- const chips = [total ? plural(total, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
+ const chips = [count ? plural(count, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
  const play = ids.length
   ? '<button class="btn primary" data-act="playCtx" data-ctx="' + ctx.key + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctx.key + '">' + icon('shuffle') + 'Shuffle</button>'
   : '';
  const table = ids.length ? trackTable(ids, ctx, {covers: true, likes: false, label: title + ' songs', counted: true}) : '<div class="empty"><p role="status">Spotify lists no songs you can play here.</p></div>';
- const partial = total > ids.length;
- const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, total) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + total + ' songs.</p>' : '';
+ const partial = count > ids.length;
+ const foot = paged && ids.length ? playlistFoot(feed, id, ids.length, count) : partial && ids.length ? '<p class="scmsg">Showing ' + ids.length + ' of ' + count + ' songs.</p>' : '';
  const length = ids.length && !partial ? '<div class="albfoot">' + esc(fmtTotal(totalMs(ids))) + '</div>' : '';
  // Play and Shuffle bring in the rest of the playlist (spotifyRun.js), up to a limit.
  const capped = paged && total > MAX_RUN_SONGS ? '<p class="scmsg">Play and Shuffle use the first ' + MAX_RUN_SONGS.toLocaleString('en-US') + ' songs.</p>' : '';
