@@ -240,12 +240,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
     const plays = (n) => n + (n === 1 ? " play" : " plays");
     function syncLine() {
-        if (!status.sync) return "Sync is paused";
+        if (!status.sync) return "";
         if (status.historyPaused) return "History is paused on the website";
-        let line = status.problem === "offline" ? "Couldn't reach the website. Trying again soon"
-            : status.waitingPlays > 0 ? "Waiting to send " + plays(status.waitingPlays) : "Sync is on";
-        if (status.droppedPlays > 0) line += ". " + plays(status.droppedPlays) + " couldn't be kept";
-        return line;
+        const lines = [];
+        if (status.problem === "offline") lines.push("Couldn't reach the website. Trying again soon");
+        else if (status.waitingPlays > 0) lines.push("Waiting to send " + plays(status.waitingPlays));
+        if (status.droppedPlays > 0) lines.push(plays(status.droppedPlays) + " couldn't be kept");
+        return lines.join(". ");
     }
     function groupRows() {
         const rows = [];
@@ -263,15 +264,16 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             s.setAttribute("role", "switch");
             s.setAttribute("aria-checked", String(!!status.sync));
             s.setAttribute("aria-labelledby", "lbl-acct-sync");
-            s.setAttribute("aria-describedby", "dsc-acct-sync");
+            const line = syncLine();
+            if (line) s.setAttribute("aria-describedby", "dsc-acct-sync");
             s.dataset.acct = "sync";
-            rows.push(row("Sync", syncLine(), [s], "sync"));
+            rows.push(row("Sync", line, [s], "sync"));
             if (status.askOld) {
-                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link. Plays from before today stay on this PC.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
+                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
             }
         } else {
             const problem = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." }[status.problem];
-            rows.push(row("Banana account", problem || "See your plays and likes on the Banana website. Banana sends the songs you play and like, never your files, folders, searches or other sign-ins.", [btn("Sign in", "signIn", true)], "main"));
+            rows.push(row("Banana account", problem || "See your plays and likes on the Banana website. Banana sends the songs you play and like.", [btn("Sign in", "signIn", true)], "main"));
         }
         return rows;
     }
@@ -571,7 +573,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         return row;
     }
 
-    function note(strong, line) {
+    function note(strong, line = "") {
         const p = el("p", "frnote");
         p.append(el("b", "", strong), document.createTextNode(line));
         return p;
@@ -615,7 +617,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             rows.forEach((f, i) => scroll.append(friendRow(f, i, m)));
             parts.push(scroll);
         } else if (data.offline) {
-            parts.push(note("Couldn't reach the website", "Friends show up again once Banana reaches it."));
+            parts.push(note("Couldn't reach the website"));
         } else if (data.loaded && data.count === 0) {
             parts.push(note("No friends yet", "Add someone by their Banana username to see what they're listening to."));
         }
