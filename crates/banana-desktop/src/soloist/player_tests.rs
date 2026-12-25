@@ -248,6 +248,81 @@ fn spotify_starting_the_same_song_again_by_itself_ends_it() {
 }
 
 #[test]
+fn a_short_song_moving_on_and_a_late_report_after_a_seek_are_no_end() {
+    // A song of 8 s: its last 5 s and its first 5 s overlap, and plain playing on must not read as a restart.
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+    let short = format!(
+        r#"{{"type":"track_changed","item":{{"uri":"{A}","decorations":{{"playback":{{"duration_ms":8000}}}}}}}}"#
+    );
+    player.heard(
+        events(&[&short, &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    for (pos, t) in [(3_000, 3_000), (3_500, 3_500), (4_500, 4_500)] {
+        player.heard(events(&[&at(pos, NOW_MS + t)]), &mut sent, now, NOW_MS + t);
+    }
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Banana jumps back to 10 s in the last seconds; Soloist's report from before the jump comes after it.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_000, end)]), &mut sent, now, end);
+    player.player(
+        &PlayerCommand::Seek {
+            position_ms: 10_000,
+        },
+        &mut sent,
+        now,
+        end + 100,
+    );
+    player.heard(
+        events(&[&at(198_400, end + 400)]),
+        &mut sent,
+        now,
+        end + 400,
+    );
+    player.heard(events(&[&at(500, end + 700)]), &mut sent, now, end + 700);
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+}
+
+#[test]
+fn after_spotify_starts_it_again_banana_s_own_repeat_one_still_plays_it_again() {
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(500, end + 1_500)]),
+        &mut sent,
+        now,
+        end + 1_500,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    sent.take();
+    // Repeat one: the core loads the same entry again in a newer window.
+    player.player(&load(window(2, 1, A, true)), &mut sent, now, end + 1_600);
+    assert!(
+        sent.take().contains(&Command::Play(Some(A.into()))),
+        "the same song is asked for again"
+    );
+}
+
+#[test]
 fn going_back_that_banana_asked_for_or_in_the_middle_of_a_song_is_no_end() {
     // Banana's own seek to the start in the last seconds.
     let (mut player, mut sent, now) = playing_a();

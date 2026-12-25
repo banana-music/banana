@@ -27,6 +27,8 @@ pub const PAUSE_SETTLES: Duration = Duration::from_millis(700);
 /// was started again by Spotify, not by Banana.
 const NEAR_END_MS: u32 = 5_000;
 const RESTARTED_MS: u32 = 5_000;
+/// How long after a seek from Banana a report may still tell the place from before it.
+const SEEK_REPORTS_MS: i64 = 3_000;
 /// Events logged for one song. The first ones tell whether it started.
 const MAX_NOTES: u8 = 30;
 
@@ -87,6 +89,8 @@ struct Play {
     answer_by: Option<Instant>,
     /// Where to seek once the song plays: Soloist starts a song from its beginning.
     seek_on_start: Option<u32>,
+    /// When Banana last sent a seek, in Unix ms: a report from before it may still come.
+    seek_sent_ms: Option<i64>,
     /// Where the song was at a wall-clock moment, for the position between Soloist's rare reports.
     anchor: Option<Position>,
     reported_at: Option<Instant>,
@@ -208,6 +212,7 @@ impl SoloistPlayer {
                                 ..still(u64::from(position_ms), now_ms)
                             });
                             remote.send(&Command::Seek(position_ms));
+                            play.seek_sent_ms = Some(now_ms);
                         } else {
                             play.seek_on_start = Some(position_ms);
                         }
@@ -290,6 +295,7 @@ impl SoloistPlayer {
             pausing: None,
             answer_by: None,
             seek_on_start: None,
+            seek_sent_ms: None,
             anchor: None,
             reported_at: None,
         });
@@ -536,10 +542,17 @@ impl SoloistPlayer {
         }
         // Spotify started the same song again by itself (its own repeat, which Banana's Repeat doesn't change): the song
         // has ended, and the queue goes on. A seek Banana asked for moved `was` with it, so it never looks like this.
+        let back_at = position.at(now_ms);
         if play.started
             && let Some(duration_ms) = play.duration_ms
             && was.saturating_add(NEAR_END_MS) >= duration_ms
-            && position.at(now_ms) < u64::from(RESTARTED_MS)
+            && back_at < u64::from(RESTARTED_MS)
+            // Back by at least half the song: in a song of a few seconds, its last seconds and its first ones overlap.
+            && back_at.saturating_add(u64::from(duration_ms / 2)) < u64::from(was)
+            // Not a report from before a seek Banana sent just now.
+            && play
+                .seek_sent_ms
+                .is_none_or(|sent| now_ms.saturating_sub(sent) >= SEEK_REPORTS_MS)
         {
             self.log
                 .line("song ended: spotify started it again by itself");
