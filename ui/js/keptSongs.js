@@ -8,6 +8,7 @@
    listener starts anything else, and a newer press of another kept song is asked for once the answer that is out is in.
    Once an answer of the service named the song itself it plays at once (songFromMeta drops the mark). */
 import {appleConnected, findAppleSong} from './apple.js';
+import {ADDONS} from './addons.js';
 import {hasOp, send, songStarts} from './host.js';
 import {song, songFromMeta} from './state.js';
 import {toast} from './ui/toast.js';
@@ -33,6 +34,8 @@ let wants = [];
 /* The Spotify lookup on its way, {queryId, id, cover}; Apple searches on their way, by song id. */
 let out = null;
 const appleOut = new Set();
+let soundCloudList = null;
+let soundCloudLookup = null;
 /* Choices that do not go through the host's song starts (a SoundCloud link played now). */
 let choices = 0;
 
@@ -127,10 +130,52 @@ export function otherChoice() {
  choices++;
 }
 
+/* Saved SoundCloud links need the add-on to name the track before the host accepts it in a list.
+   Look up one link at a time, keeping each result at the original row so a pick or shuffle starts in the right place. */
+export function prepareSoundCloudList(rows, done) {
+ otherChoice();
+ soundCloudList = {rows, done, at: mark(), index: 0, results: new Map()};
+ resolveSoundCloudList();
+}
+
+export function cancelSoundCloudList() { soundCloudList = null; }
+
+function resolveSoundCloudList() {
+ const job = soundCloudList;
+ if (!job || job.at !== mark()) { cancelSoundCloudList(); return; }
+ const canResolve = hasOp('providerLookup') && ADDONS.list.some(a => a.source === 'soundcloud' && a.state === 'on' && a.capabilities.includes('resolve'));
+ for (; job.index < job.rows.length; job.index++) {
+  const {link, track} = job.rows[job.index];
+  if (track || !link || job.results.has(link)) continue;
+  if (soundCloudLookup) return;
+  const queryId = canResolve && send('providerLookup', {source: 'soundcloud', ref: link});
+  if (Number.isSafeInteger(queryId)) {
+   soundCloudLookup = {queryId, link, job};
+   return;
+  }
+  job.results.set(link, null);
+ }
+ cancelSoundCloudList();
+ const resolved = job.rows.map(row => row.track || job.results.get(row.link) || null);
+ const skipped = job.rows.filter((row, i) => row.title && !resolved[i]);
+ const alert = !skipped.length ? '' : skipped.length === 1 ? 'Could not play ' + skipped[0].title + ' on SoundCloud.'
+  : 'Could not play ' + skipped.length + ' SoundCloud songs.';
+ job.done(resolved, alert);
+}
+
 /* The answer to `providerLookup`. The song in it is the add-on's own, so it may play. The pressed song keeps its mark
    unless the add-on named that very song: the host allowed only the one it gave. */
 export function onProviderLookup(payload) {
- if (!payload || typeof payload !== 'object' || !out || payload.query_id !== out.queryId) return;
+ if (!payload || typeof payload !== 'object') return;
+ if (payload.source === 'soundcloud' && soundCloudLookup?.queryId === payload.query_id) {
+  const {link, job} = soundCloudLookup;
+  soundCloudLookup = null;
+  // Only the matching track can stand in for the saved link.
+  job.results.set(link, payload.track?.identity?.soundCloud === link ? payload.track : null);
+  resolveSoundCloudList();
+  return;
+ }
+ if (!out || payload.query_id !== out.queryId) return;
  const {id, cover, queryId} = out, kept = song(id)?.kept, pressed = wants.some(w => w.id === id);
  out = null;
  if (payload.track && typeof payload.track === 'object') {
@@ -150,4 +195,6 @@ export function resetKeptLookups() {
  wants = [];
  out = null;
  appleOut.clear();
+ soundCloudList = null;
+ soundCloudLookup = null;
 }

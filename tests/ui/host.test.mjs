@@ -6,6 +6,8 @@ import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env
 const env = installEnv({retried: true});
 const host = await import('../../ui/js/host.js');
 const { A, entryOf, onBridge, live } = host;
+const { ADDONS } = await import('../../ui/js/addons.js');
+const { resetLink } = await import('../../ui/js/soundcloud.js');
 const { appleOn } = await import('../../ui/js/apple.js');
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
 const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
@@ -253,4 +255,87 @@ test('the update notice is written once while downloading, and goes away after a
  assert.match(box.innerHTML, /Couldn't update/);
  onBridge({op: 'updateStatus', payload: {state: 'available', version: '9.0.0', dismissed: true}});
  assert.equal(box.hidden, true);
+});
+
+test('SoundCloud lists keep every track in order and support picking and shuffling', () => {
+  const [local] = useLibrary([{ id: 'al.a', size: 1 }]);
+  const cloud = ['one', 'two', 'three'].map(slug => {
+    const link = 'https://soundcloud.com/uploader/' + slug;
+    const id = 'sc.browse.' + link;
+    Lib.songs.set(id, {id, title: slug, artistName: 'Uploader', providerSource: 'soundcloud',
+      identity: {soundCloud: link}, sc: {link}});
+    return id;
+  });
+  const [one, two, three] = cloud;
+  const src = {kind: 'liked', id: 'liked', title: 'Liked songs'};
+  const identity = track => track.identity.soundCloud || track.identity.local;
+  const key = id => identity(Lib.songs.get(id));
+  const read = () => {
+    const sent = env.take();
+    const list = sent.filter(([op]) => op === 'startList' || op === 'extendList');
+    assert.equal(list[0]?.[0], 'startList', 'the tracks start one list');
+    return {sent, next: eachSong(list).map(([, p]) => identity(p.track)), earlier: earlierSongs(list).map(identity)};
+  };
+  try {
+    S.shuffle = false;
+    A.playList(cloud, 0, src);
+    assert.deepEqual(read().next, cloud.map(key));
+
+    A.playList([one, local, two, three], 2, src, false, true);
+    const picked = read();
+    assert.deepEqual(picked.next, [two, three].map(key));
+    assert.deepEqual(picked.earlier, [one, local].map(key));
+    assert.equal(picked.sent[0][1].picked, true);
+
+    withRandom(0.55, () => A.playList([one, local, two, three], 0, src, true));
+    const shuffled = read();
+    assert.deepEqual(shuffled.sent[0], ['setShuffle', {on: true}]);
+    assert.deepEqual(shuffled.next, [two, three, one, local].map(key));
+    assert.deepEqual(shuffled.earlier, []);
+  } finally {
+    cloud.forEach(id => Lib.songs.delete(id));
+    resetLink();
+  }
+});
+
+test('saved SoundCloud links are resolved in order and a missing song is reported', () => {
+  const [local] = useLibrary([{ id: 'al.a', size: 1 }]);
+  const links = ['first', 'missing', 'last'].map(slug => 'https://soundcloud.com/uploader/' + slug);
+  const ids = links.map(link => 'scLike:' + link);
+  ids.forEach((id, i) => Lib.songs.set(id, {id, title: ['First', 'Missing', 'Last'][i],
+    artistName: 'Uploader', identity: {soundCloud: links[i]}, sc: {link: links[i]}}));
+  const src = {kind: 'liked', id: 'liked', title: 'Liked songs'};
+  const oldAddons = ADDONS.list;
+  ADDONS.list = [{source: 'soundcloud', state: 'on', capabilities: ['resolve']}];
+  let queryId = 0;
+  window.banana.providerLookup = payload => { env.calls.push(['providerLookup', payload]); return ++queryId; };
+  const take = () => env.take().filter(([op]) => op !== 'requestLibrary' && op !== 'requestSettings');
+  const lookup = link => [['providerLookup', {source: 'soundcloud', ref: link}]];
+  const answer = (id, track) => onBridge({op: 'providerLookup', payload: {source: 'soundcloud', query_id: id, track}});
+  const track = link => ({identity: {soundCloud: link}, title: 'Listed', artist: 'Uploader', album: null, durationMs: null});
+  try {
+    A.playList([ids[0], local, ids[1], ids[2]], 0, src);
+    assert.deepEqual(take(), lookup(links[0]));
+    answer(1, track(links[0]));
+    assert.deepEqual(take(), lookup(links[1]));
+    answer(2, null);
+    assert.deepEqual(take(), lookup(links[2]));
+    answer(3, track(links[2]));
+    const start = take().filter(([op]) => op === 'startList');
+    assert.deepEqual(eachSong(start).map(([, p]) => p.track.identity), [{soundCloud: links[0]}, {local}, {soundCloud: links[2]}]);
+    assert.match(env.el('#toast').innerHTML, /Could not play Missing on SoundCloud/);
+    onBridge({op: 'notice', payload: {kind: {kind: 'started', sourceTitle: 'Liked songs'}}});
+    assert.match(env.el('#toast').innerHTML, /Could not play Missing on SoundCloud/);
+
+    A.playList(ids, 0, src);
+    assert.deepEqual(take(), lookup(links[0]));
+    A.playSong(local);
+    assert.equal(take()[0][0], 'playNow');
+    answer(4, track(links[0]));
+    assert.deepEqual(take(), [], 'a late answer cannot replace the newer choice');
+  } finally {
+    delete window.banana.providerLookup;
+    ADDONS.list = oldAddons;
+    ids.forEach(id => Lib.songs.delete(id));
+  }
 });

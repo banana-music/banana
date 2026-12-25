@@ -5,7 +5,7 @@ import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
-import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, song, store} from '../state.js';
+import {Lib, S, album, artist, artistName, isLocal, metaOf, position, save, scTrackLink, song, store} from '../state.js';
 import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
@@ -17,7 +17,7 @@ import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
-import {lookUpFirst} from '../keptSongs.js';
+import {cancelSoundCloudList, lookUpFirst, prepareSoundCloudList} from '../keptSongs.js';
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
 /* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
@@ -88,11 +88,11 @@ function listSource(src) {
  const id = String(src?.id ?? '');
  return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
 }
-function startList(tracks, src, earlier = [], picked = false) {
+function startList(tracks, src, earlier = [], picked = false, notice = '') {
  const list = listNumber = listNumber % 0xffffffff + 1;
  const [first, ...rest] = listParts(tracks);
  // A mix or a selection has no name to put in "Started ...".
- if (!src?.title) quiet(1, 'started', '');
+ if (!src?.title || notice) quiet(1, 'started', notice);
  send('startList', {list, source: listSource(src), tracks: first, ...(picked && {picked})});
  queueListParts(list, rest);
  queueListParts(list, listParts(earlier), true);
@@ -136,6 +136,7 @@ function pumpQueueJobs() {
    never sent, says nothing, and only waits briefly for the notices of the songs that did go out, so a later action's notices
    and Undo are never swallowed by it. */
 function cancelQueueJobs() {
+ cancelSoundCloudList();
  if (artistPlay) {
   const {artist} = artistPlay;
   artistPlay = null;
@@ -168,14 +169,6 @@ export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || s
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
-  // The host reads SoundCloud songs one link at a time, so a picked one plays on its own and a list plays its other songs.
-  if (live && ids.some(id => song(id)?.sc)) {
-   const lone = pick ? ids[at] : ids.every(id => song(id)?.sc) ? ids[0] : null;
-   if (song(lone)?.sc) return A.playSong(lone);
-   const start = ids[at];
-   ids = ids.filter(id => !song(id)?.sc);
-   at = Math.max(0, ids.indexOf(start));
-  }
   const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
   const playable = [];
   let pickedAt = -1;
@@ -198,6 +191,31 @@ export const A = {
   if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   cancelQueueJobs();
+  if (ids.some(id => song(id)?.sc)) {
+   cancelRun();
+   cancelAdds();
+   cancelStation();
+   const rows = ids.map(id => {
+    const s = song(id);
+    if (!s.sc) return {track: metaOf(id)};
+    const link = scTrackLink(s);
+    return {link, title: s.title, track: link && s.providerSource === 'soundcloud'
+     ? {identity: {soundCloud: link}, title: s.title, artist: artistName(s), album: null, durationMs: s.durationMs || null}
+     : null};
+   });
+   // One saved link can still play directly without the add-on.
+   if (rows.length === 1 && rows[0].link && !rows[0].track) return playLink(rows[0].link);
+   prepareSoundCloudList(rows, (resolved, notice) => {
+    const mixed = shuffle || S.shuffle;
+    const before = resolved.slice(0, at).filter(Boolean);
+    const tracks = resolved.slice(at).filter(Boolean).concat(mixed ? before : []);
+    if (!tracks.length) { if (notice) toast(notice); return; }
+    if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+    if (notice) toast(notice);
+    startList(tracks, src, mixed ? [] : before, pick && !!resolved[at], notice);
+   });
+   return;
+  }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   // A song the listener clicked stays with its error when it can't play. After Play or Shuffle the host goes on to the next.
   const start = (source, startAt) => send('startCollection', {source, startAt, ...(pick && {picked: true})});
@@ -282,6 +300,7 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
+  cancelSoundCloudList();
   // A song kept from an earlier run, pressed on its own, plays once its service gave it again (keptSongs.js).
   if (live && !(ctx && ctx.ids) && lookUpFirst(id, found => A.playSong(found))) return;
   // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
@@ -417,7 +436,7 @@ export const A = {
   return true;
  },
  // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ clear() { cancelSoundCloudList(); cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.

@@ -735,11 +735,12 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    assert.ok(html.includes('data-song="' + likedId + '"'));
    assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
    assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span><span data-artist-name="Up &amp; Co" data-artist-source="soundcloud">Up &amp; Co<\/span>/);
-   // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
+   // Played by itself, a saved like can still use its public link without the add-on.
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
-   A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
+   A.playList([likedId], 0, null, false, true);
    A.playList([likedId, local[0].id, local[1].id], 0, null);
    assert.deepEqual(sent, [['link', link], ['list', local[0].title, local[1].title]]);
+   assert.match(document.querySelector('#toast').innerHTML, /Could not play Kept on SoundCloud/);
    onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
    // The row shows as playing though the queue has its own id for the song.
    Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});
