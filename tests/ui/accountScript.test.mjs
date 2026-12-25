@@ -226,7 +226,7 @@ test('Friends says why there is no list: signed out, waiting for the browser, or
 
 test('Block asks once before it is sent', () => {
   const menu = source.slice(source.indexOf('async function onViewMenu'), source.indexOf('// Switching the panel or the drawer'));
-  assert.match(menu, /label: "Remove friend" \}, \{ id: "block", label: "Block" \}/);
+  assert.match(menu, /label: "Open profile", icon: icon\("external"\) \},\s+\{ id: "remove", label: "Remove friend", icon: icon\("minus"\) \},\s+\{ id: "block", label: "Block", icon: icon\("noPick"\) \}/);
   assert.match(menu, /else if \(id === "block"\) \{\s+setTimeout\(\(\) => m\.menu\.openMenu/, 'the first press opens a question');
   assert.equal(menu.match(/friendBlock/g).length, 1);
   assert.match(menu, /if \(pick === "block"\) send\(\{ do: "friendBlock", handle: f\.handle \}\)/);

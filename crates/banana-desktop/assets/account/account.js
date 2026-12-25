@@ -382,7 +382,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const frLoad = () => frMods || (frMods = Promise.all([
         import("/js/state.js"), import("/js/ui/toast.js"), import("/js/views/settings.js"), import("/js/player/nowplaying.js"),
         import("/js/player/fullscreen.js"), import("/js/ui/menu.js"), import("/js/host/commands.js"), import("/js/player/cover.js"),
-    ]).then(([state, toast, settings, np, fs, menu, commands, cover]) => ({ state, toast, settings, np, fs, menu, commands, cover })));
+        import("/js/ui/icons.js"),
+    ]).then(([state, toast, settings, np, fs, menu, commands, cover, icons]) => ({ state, toast, settings, np, fs, menu, commands, cover, icons })));
     const friendsData = () => (status.state === "signedIn" && status.sync && status.friends && typeof status.friends === "object" ? status.friends : null);
     // Signed out, waiting for the browser, or Sync off: the view says so and has the one button that helps.
     const friendsAsk = () => (friendsData() ? null : status.state === "waiting" ? ["Finish in your browser", "", "cancel", "Cancel"]
@@ -702,7 +703,12 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!m) return;
         const rect = event.target.getBoundingClientRect();
         const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
-        m.menu.openMenu(null, [{ id: "profile", label: "Open profile" }, { id: "remove", label: "Remove friend" }, { id: "block", label: "Block" }], {
+        const icon = m.icons.icon;
+        m.menu.openMenu(null, [
+            { id: "profile", label: "Open profile", icon: icon("external") },
+            { id: "remove", label: "Remove friend", icon: icon("minus") },
+            { id: "block", label: "Block", icon: icon("noPick") },
+        ], {
             at,
             onPick(id) {
                 if (id === "profile") send({ do: "open", handle: f.handle });
