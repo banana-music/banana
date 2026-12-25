@@ -163,6 +163,8 @@ pub(super) struct StreamFade {
     prepared: Option<EntryId>,
     /// The Apple song that plays, and the one its player was given to follow it.
     apple_ahead: Option<(EntryId, EntryId)>,
+    /// During Listen together a listener hears one service at a time: no blend from a song of one into a song of another.
+    one_service: bool,
 }
 
 impl Default for StreamFade {
@@ -180,6 +182,7 @@ impl Default for StreamFade {
             mixing: None,
             prepared: None,
             apple_ahead: None,
+            one_service: false,
         }
     }
 }
@@ -232,6 +235,11 @@ impl Song {
 }
 
 impl StreamFade {
+    /// Whether only songs of the same service may blend, as during Listen together.
+    pub(super) fn set_one_service(&mut self, on: bool) {
+        self.one_service = on;
+    }
+
     /// A command on its way to the players.
     pub(super) fn command(&mut self, command: &PlayerCommand) {
         match command {
@@ -484,7 +492,8 @@ impl StreamFade {
             && song.moved
             && !song.ended
             && !song.set
-            && song.service.blends_into(to);
+            && song.service.blends_into(to)
+            && (!self.one_service || song.service == to);
         let end = song.duration_ms.filter(|_| ready)?;
         // A short song is not faded over its whole length.
         let wanted = length_ms

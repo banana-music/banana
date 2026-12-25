@@ -224,6 +224,7 @@
         if (name && status.why === "tooMany") return "The host is changing songs quickly. Banana waits a moment";
         if (name && status.why === "slowDown") return name + " asked Banana to slow down. Banana tries again later";
         if (name && status.why === "failed") return "Couldn't load this song";
+        if (status.why === "noRecording") return "Couldn't find this version on your services";
         return "You don't have this song";
     }
 
