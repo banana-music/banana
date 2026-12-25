@@ -54,7 +54,7 @@ const CATALOG = [
   {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: 'Ctrl+Space toggles a song. Shift+Up or Shift+Down selects a range.'},
   {id: 'clearSelection', label: 'Clear the selection', keys: [['Esc']]},
   {id: 'placeSongs', label: 'Choose a playlist or a position in Up next', keys: [['Mod', 'Shift', 'Enter']], desc: 'On a song, selection, album or playlist card.'},
-  {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar', keys: [['Alt', '↑'], ['Alt', '↓']]}
+  {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar, or a row while you edit Home', keys: [['Alt', '↑'], ['Alt', '↓']]}
  ]},
  {title: 'Interface', items: [
   {id: 'panel', label: 'Show or hide the Now playing panel', keys: [['Alt', 'Shift', 'R']]},
