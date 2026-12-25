@@ -1393,7 +1393,8 @@ mod tests {
     fn after_a_sign_out_nothing_more_is_looked_up_a_slow_down_rests_and_a_passing_failure_is_tried_three_times()
      {
         let (now, mut ids) = (Instant::now(), 0);
-        for (answer, stopped) in [(Looked::SignedOut, Missing::SignedOut)] {
+        {
+            let (answer, stopped) = (Looked::SignedOut, Missing::SignedOut);
             let mut lookups = Lookups::default();
             let (id, ..) = lookups
                 .step(
