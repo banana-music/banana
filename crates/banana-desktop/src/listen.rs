@@ -242,6 +242,9 @@ struct Payload {
     over: Option<String>,
     #[serde(default)]
     add: Option<Who>,
+    /// The invite rule rides along with the add rule; that part of the Mash sets it.
+    #[serde(default, rename = "invite")]
+    _invite: Option<Who>,
     #[serde(default)]
     song: Option<Song>,
 }
@@ -265,6 +268,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         code,
         over,
         add,
+        _invite: _,
         song,
     } = envelope.payload;
     if what != "add" && body.len() > 512 {
@@ -2477,8 +2481,8 @@ mod tests {
         assert_eq!(head.heard_ms, 1000);
     }
 
-    /// Nate, 25 Dec: a Mash "keeps repeating the same song again and again unless you skip". A guest's copy that ended
-    /// a few seconds before the host's song got a Play, which starts an ended song from its beginning.
+    /// A Mash kept playing the same song again and again until somebody skipped. A guest's copy that ended a few seconds
+    /// before the host's song got a Play, which starts an ended song from its beginning.
     #[test]
     fn a_guests_copy_that_ended_before_the_hosts_song_is_not_started_again() {
         let ended = LocalState {
@@ -2773,10 +2777,15 @@ mod tests {
         let frame = |payload: &str| {
             format!(r#"{{"v":1,"id":3,"sender":"ui","op":"listenTogether","payload":{payload}}}"#)
         };
-        assert_eq!(
-            page_request(&frame(r#"{"do":"rules","add":"host"}"#)),
-            Some(PageRequest::Rules { add: Who::Host })
-        );
+        for rules in [
+            r#"{"do":"rules","add":"host"}"#,
+            r#"{"do":"rules","add":"host","invite":"all"}"#,
+        ] {
+            assert_eq!(
+                page_request(&frame(rules)),
+                Some(PageRequest::Rules { add: Who::Host })
+            );
+        }
         let song = r#"{"title":"Tone","artist":"Band","durationMs":200000,"service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}}"#;
         assert!(matches!(
             page_request(&frame(&format!(r#"{{"do":"add","song":{song}}}"#))),
