@@ -1586,6 +1586,9 @@ mod browse_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 
+#[path = "lookup_tests.rs"]
+mod lookup_tests;
+
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
         Some("hello") => {
