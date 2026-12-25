@@ -8,7 +8,8 @@ import {cleanIdentity, str} from './logic/clean.js';
 import {appleText} from './logic/searchDiscovery.js';
 import {route} from './router.js';
 import {onPlayerChange} from './player/nowplaying.js';
-import {Lib, curSong, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
+import {RECENT_SONGS} from './logic/recentSongs.js';
+import {Lib, curSong, forgetRecentSongs, inPlayer, isLocal, save, song, songFromMeta, store} from './state.js';
 import {artArrived, artBroken, settleArt} from './ui/art.js';
 import {dropArtRegistry} from './ui/artRegistry.js';
 import {setAppleStorefront} from './songInfo.js';
@@ -60,6 +61,7 @@ function startWait(kind) {
 }
 
 /* ---------- Status, Settings card and actions ---------- */
+const APPLE_ENDED = new Set(['signedOut', 'notSetUp', 'notInstalled']);
 export function onAppleStatus(p) {
  const st = cleanStatus(p);
  if (!st) return;
@@ -68,6 +70,10 @@ export function onAppleStatus(p) {
  setAppleStorefront(st.storefront);
  clearWait();
  if (!store.appleUsed && (st.state === 'connected' || st.reason === 'backupSignIn')) { store.appleUsed = true; save(); }
+ // With recently played from every source on, its Apple Music songs go, saved ones too, once Apple Music is signed out or
+ // not set up. Starting, recovering or a passing failure keeps them, and so does the backup connection's request to sign in
+ // once more, because the earlier sign-in is kept then. This comes first, so the songs go with the lists below.
+ if (RECENT_SONGS.on && APPLE_ENDED.has(st.state) && st.reason !== 'backupSignIn') forgetRecentSongs(s => !!s?.apple);
  if (st.state !== 'connected') { dropFavorites(); dropSearches(); dropAppleArtists(); onAppleDisconnected(); }
  else syncAppleSidebar();
  if (st.state === 'signedOut') { forgetArtistLinks(); dropArtRegistry(); }

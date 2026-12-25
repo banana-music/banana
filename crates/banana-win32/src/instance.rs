@@ -20,7 +20,7 @@ use crate::activate_message_id;
 /// Prefix of the per-session mutex name, followed by the application id.
 const MUTEX_NAME_PREFIX: &str = "Local\\Banana.Instance.";
 /// Window class of the primary instance's top-level window.
-const MAIN_WINDOW_CLASS: &str = "Banana.Main";
+pub(crate) const MAIN_WINDOW_CLASS: &str = "Banana.Main";
 
 /// Single-instance guard backed by the `Local\Banana.Instance.<app_id>` mutex.
 ///

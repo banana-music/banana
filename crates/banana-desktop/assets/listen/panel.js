@@ -62,6 +62,9 @@
     // Whether the host's status came yet: one sent while the page was still loading is dropped, and then the panel asks
     // again, or it would offer only this network.
     let heard = false;
+    // A code a link brought: it fills the join field once, and the listener still presses Join.
+    let offered = null;
+    let lastOffer = 0;
     let before = status;
     let button = null;
     let panel = null;
@@ -133,6 +136,7 @@
         input.spellcheck = false;
         input.setAttribute("aria-label", "Code");
         field.append(input);
+        if (offered) { input.value = offered; input.dataset.offered = "1"; offered = null; }
         const join = el("button", "btn ghost", "Join");
         join.type = "submit";
         form.append(field, join);
@@ -223,7 +227,9 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected, m && m.state.curSong()?.id]);
+        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
+        // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
+        status.state === "together" ? m && m.state.curSong()?.id : null]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -255,8 +261,11 @@
         const focusedInside = panel.contains(document.activeElement);
         panel.replaceChildren(...content(m));
         place(m);
-        // Focus goes into the panel: the code field when there is one, else the panel itself (Tab reaches its buttons).
-        if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+        // Focus goes into the panel: the panel itself after a link filled the code, so a key meant for the page can't press
+        // Join; else the code field when there is one, else the panel (Tab reaches its buttons).
+        const filled = panel.querySelector('input[data-offered="1"]');
+        if (filled) panel.focus();
+        else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
 
     async function open() {
@@ -319,8 +328,16 @@
                 before = status;
                 status = next;
                 heard = true;
-                draw(false);
+                const offer = next.offer;
+                if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
+                    lastOffer = offer.n;
+                    offered = offer.code;
+                    if (isOpen()) draw(true); else open();
+                } else draw(false);
                 notify();
+                // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
+                const following = next.state === "together" && next.role !== "host";
+                import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
             }
         },
     });

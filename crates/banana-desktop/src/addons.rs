@@ -823,7 +823,7 @@ fn failed_related(source: &str, query_id: u32) -> Outbound {
     }
 }
 
-fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
+fn failed_artist_tracks(source: &str, query_id: u32, problem: Option<BrowseProblem>) -> Outbound {
     Outbound::ProviderArtistTracks {
         source: source.to_owned(),
         query_id,
@@ -832,6 +832,7 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         next: None,
         partial: false,
         failed: true,
+        problem,
     }
 }
 
@@ -1753,7 +1754,11 @@ impl Addons {
                         out.push(failed_collection(&running.source, query_id, why));
                     }
                     Request::ArtistTracks(query_id) => {
-                        out.push(failed_artist_tracks(&running.source, query_id));
+                        out.push(failed_artist_tracks(
+                            &running.source,
+                            query_id,
+                            Some(BrowseProblem::TimedOut),
+                        ));
                     }
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
@@ -2838,22 +2843,22 @@ impl Addons {
                     && running.capabilities.contains(&Capability::BrowseTracks)
             })
         }) else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         // An artist's songs, or those of an album or playlist.
         let Some(target) = browse_ref(source, BrowseKind::Artist, &target)
             .or_else(|| browse_ref(source, BrowseKind::Collection, &target))
         else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         if running.searches_out() >= MAX_IN_FLIGHT {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         }
         let message = |id| HostMessage::ArtistTracks { id, target, cursor };
         if running.send(Request::ArtistTracks(query_id), message, now) {
             Vec::new()
         } else {
-            vec![failed_artist_tracks(source, query_id)]
+            vec![failed_artist_tracks(source, query_id, None)]
         }
     }
 
@@ -3163,8 +3168,9 @@ impl Addons {
                     &self.sink,
                 ));
             }
-            (Request::ArtistTracks(query_id), Reply::Error(_)) => {
-                out.push(failed_artist_tracks(&source, query_id));
+            (Request::ArtistTracks(query_id), Reply::Error(code)) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_artist_tracks(&source, query_id, problem));
             }
             (Request::Related(query_id), Reply::Tracks(tracks)) => {
                 let tracks = listed::from_addon(&source, tracks, plays);
@@ -3689,6 +3695,7 @@ fn fit_artist_tracks(
             next,
             partial,
             failed: false,
+            problem: None,
         }
     };
     let fits = |count: usize, next: Option<String>| {
@@ -3710,7 +3717,7 @@ fn fit_artist_tracks(
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {
-        failed_artist_tracks(&source, query_id)
+        failed_artist_tracks(&source, query_id, None)
     }
 }
 
@@ -3778,7 +3785,11 @@ fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outb
                 let why = Some(BrowseProblem::Off);
                 Some(failed_collection(&source, query_id, why))
             }
-            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(
+                &source,
+                query_id,
+                Some(BrowseProblem::Off),
+            )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
             Request::Lookup(lookup) => {
                 looked.push((lookup, Looked::NoService));
