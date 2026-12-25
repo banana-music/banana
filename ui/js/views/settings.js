@@ -1,22 +1,21 @@
-import {addonRowsHtml, clearAddonNotices, clearUninstallConfirm, servicePlayable} from '../addons.js';
+import {clearAddonNotices, clearUninstallConfirm} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
-import {appleBusyLine, appleCardHtml, appleConnected, appleLocks, appleOn, appleSignInLine} from '../apple.js';
+import {appleCardHtml, appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
-import {MIDDLE_DOT, SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
+import {MIDDLE_DOT} from '../logic/playlists.js';
 import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
-import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
-import {sources} from '../logic/searchSources.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
 import {integrationsHtml, resetDiscordPreview} from './integrations.js';
+import {accountsHtml} from './settingsAccounts.js';
 import {askHtml, barsIcon, bindKit, focusOpts, focusQuiet, btnHtml, card, chevronHtml, dropHtml, flashDone, ic, isDone, listOpen, lockHtml, logo, row as kitRow, segHtml, setListOpen, sliderHtml, switchHtml} from './settingsKit.js';
 import {appearanceHtml, shortcutsHtml, systemHtml} from './settingsPages.js';
 
@@ -137,56 +136,6 @@ export const pick = (k, label, desc, opts, disabled) => {
 };
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
-const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
-// A row with nothing to press yet: the line is all there is to say.
-const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
-function accountRowsHtml() {
- if (P.active) {
-  return SERVICES.map(id => {
-   const a = P.accounts[id] || {status: 'disconnected', account: ''};
-   const canAct = providerActionsAvailable() || (id === 'apple' && appleOn());
-   const off = !canAct;
-   if (a.status === 'connected') return accountRow(id, 'Connected as ' + (a.account || 'your account') + ' ' + MIDDLE_DOT + ' ' + plural(servicePlaylistCount(id), 'playlist', 'playlists'), 'accountDisconnect', 'Disconnect', off);
-   if (a.status === 'syncFailed') return accountRow(id, 'Couldn\'t sync. Sign in again to bring your playlists back.', 'accountSignIn', 'Sign in again', off);
-   return accountRow(id, off ? 'Not connected. Coming later.' : 'Not connected', 'accountConnect', 'Connect', off);
-  }).join('');
- }
- const rows = [];
- const providerHost = hasOp('providerAction');
- if (appleOn()) {
-  if (appleConnected()) {
-   const count = servicePlaylistCount('apple');
-   rows.push(accountRow('apple', 'Connected' + (count ? ' ' + MIDDLE_DOT + ' ' + plural(count, 'playlist', 'playlists') : ''), 'accountDisconnect', 'Disconnect'));
-  } else if (appleBusyLine()) {
-   rows.push(waitingRow('apple', appleBusyLine()));
-  } else {
-   rows.push(accountRow('apple', appleSignInLine(), 'accountConnect', 'Connect'));
-  }
- }
- // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.
- if (hasOp('installAddon')) rows.push(addonRowsHtml());
- else for (const id of ['spotify', 'soundcloud']) rows.push(accountRow(id, providerHost ? 'Not connected' : 'Not connected. Coming later.', 'accountConnect', 'Connect', !providerHost));
- return rows.join('');
-}
-export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one.';
-/* One choice of service for songs that search finds on more than one: a radio list with each service's logo and a check on
-   the chosen one. It is the page's own setting, saved with the others, and search follows it at once. */
-function playFromHtml() {
- // Apple Music is listed only while Banana has it, as everywhere else. Without it the check sits on the service songs
- // really play from: the next one down the list.
- // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
- // choice is never rewritten for that; the check just sits on the first service left.
- const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
- const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
- // With one choice left (this computer) there is nothing to pick, so the card is not drawn.
- if (shown.length < 2) return '';
- const cur = [saved, ...PLAY_FROM].find(id => shown.includes(id));
- const rows = shown.map(id => {
-  const s = sources.find(x => x.id === id), on = id === cur;
-  return '<button role="radio" class="pfrow" data-set="playFrom" data-val="' + id + '" aria-checked="' + on + '" tabindex="' + (on ? 0 : -1) + '" aria-labelledby="pf-' + id + '"><svg class="pflogo" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="' + s.logo + '"/></svg><span id="pf-' + id + '">' + esc(s.name) + '</span>' + icon('check', 2.2).replace('<svg', '<svg class="tick"') + '</button>';
- }).join('');
- return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
-}
 const NORMALIZATION_NOTE = 'Track evens out every song; Album keeps each album\'s dynamics.';
 const appleEqShown = () => appleOn() && !!soundOf()?.appleEq;
 /* ---------- Playback, Audio quality and Library in the new design (docs/settings-rules.md) ---------- */
@@ -342,9 +291,7 @@ function libraryHtml() {
 export function sectionHtml(id) {
  const st = store.settings;
  switch (id) {
-  case 'accounts': return group('Music services', [accountRowsHtml()]) + playFromHtml() + group('Playlists', [
-   seg('syncPlaylists', 'Sync playlists', '', [['launch', 'On launch'], ['hourly', 'Every hour'], ['manual', 'Only when I ask']])
-  ]);
+  case 'accounts': return accountsHtml();
   case 'playback': return playbackHtml();
   case 'audio': return audioHtml();
   case 'library': return libraryHtml();
@@ -435,6 +382,8 @@ export function releaseRange(id) {
  rangeDirty = false;
  if ($('#settings').open) refreshSettings();
 }
+// Soloist has one button in one place, which opens its guide or its menu.
+const SOLOIST_ACTS = ['solSetup', 'solMenu'];
 export function refreshSettings() {
  if (rangeHolds.size) { rangeDirty = true; return; }
  if (bandHeld) { holdRefresh(); return; }
@@ -446,7 +395,7 @@ export function refreshSettings() {
  const sel = !inside ? null : kit ? kit : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
  // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened.
- const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'retryThemeGallery' ? '[aria-label="Theme gallery"]' : null;
+ const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'retryThemeGallery' ? '[aria-label="Theme gallery"]' : SOLOIST_ACTS.includes(a.dataset.act) ? SOLOIST_ACTS.map(act => '[data-act="' + act + '"]').join(',#settings .sbody ') : null;
  const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) || (next && $('#settings .sbody ' + next)) : null;
  if (target && !target.disabled) target.focus(focusOpts({preventScroll: true}));
  // A control that is gone hands focus to the panel, so it never drops out to the page.

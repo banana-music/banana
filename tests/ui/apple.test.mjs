@@ -1309,25 +1309,27 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
 
 // ---------- the Accounts row before the player has answered ----------
 
-const appleRow = () => sectionHtml('accounts').split('<div class="srow').find(row => row.includes('>Apple Music<')) || '';
+const appleRow = () => sectionHtml('accounts').split('<div class="krow').find(row => row.includes('>Apple Music<')) || '';
 
 test('the Accounts row offers Connect only once the player says nobody is signed in', () => {
   for (const state of ['starting', 'recovering']) {
     status(state);
     assert.match(appleRow(), /Starting Apple Music/);
-    assert.doesNotMatch(appleRow(), /Not connected|accountConnect/);
+    assert.doesNotMatch(appleRow(), /accountConnect/);
+    assert.match(appleRow(), /class="kib working"/);
   }
-  // A player that does not start says so on the row, and its card keeps Retry.
+  // A player that does not start says so on the row, which has Retry.
   status('unavailable', { reason: 'helperFailing' });
-  assert.match(appleRow(), /available right now/);
+  assert.match(appleRow(), /The Apple Music player keeps stopping/);
   assert.doesNotMatch(appleRow(), /Starting|accountConnect/);
-  assert.match(card(), /data-act="appleRetry"/);
+  assert.match(appleRow(), /data-act="appleRetry" aria-label="Retry"/);
   status('signedOut', { click: 7 });
-  assert.match(appleRow(), /Not connected[^]*data-act="accountConnect" data-service="apple">Connect/);
-  // The card with the reason is further down, so the row beside Connect gives it too.
+  assert.match(appleRow(), /aria-label="Apple Music, not connected"[^]*data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
+  assert.doesNotMatch(appleRow(), /class="ksm"/, 'the tile says it, with no second line');
+  // The row gives the reason beside Connect.
   status('signedOut', { reason: 'backupSignIn', click: 8 });
-  assert.match(appleRow(), /using its backup connection[^]*sign in once more[^]*data-act="accountConnect" data-service="apple">Connect/);
-  assert.doesNotMatch(appleRow(), /Not connected/);
+  assert.match(appleRow(), /using its backup connection[^]*sign in once more[^]*data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
   status('connected');
-  assert.match(appleRow(), /Connected[^]*data-act="accountDisconnect"/);
+  assert.match(appleRow(), /aria-label="Apple Music, connected"[^]*aria-label="Disconnect Apple Music"[^>]*data-ask="accountDisconnect/);
+  assert.doesNotMatch(appleRow(), /data-act="accountDisconnect"/, 'it asks first');
 });

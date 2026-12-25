@@ -41,8 +41,10 @@ test('every icon button in Playback, Audio quality and Library has a name, and t
     assert.match(attrs, /aria-label="[^"]+"/, tag);
     assert.match(attrs, /data-tip/, tag + ' shows its name on hover and focus');
   }
-  // The tooltip reads the label itself, so the two can't differ.
-  assert.match(read('ui/js/views/settingsKit.js'), /const text = target\.getAttribute\('aria-label'\);/);
+  // The tooltip reads the label itself, so the two can't differ. Only a service tile says less on hover ("Connected") than
+  // its label ("Spotify, connected"), as SPEC 3.6 and 4.1 draw it; no button in these tabs does.
+  assert.match(read('ui/js/views/settingsKit.js'), /const text = target\.dataset\.say \|\| target\.getAttribute\('aria-label'\);/);
+  assert.doesNotMatch(html, /data-say=/);
   // No text buttons: the only words in buttons are choices.
   for (const [, attrs, text] of buttons) if (text.trim()) assert.match(attrs, /role="radio"/, text);
 });

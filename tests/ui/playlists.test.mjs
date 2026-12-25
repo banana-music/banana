@@ -703,27 +703,31 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.match(css, /\.sbody::-webkit-scrollbar-thumb\{background:var\(--text2\)/);
  assert.match(css, /\.sbody:focus-visible\{outline:/);
  let html = section('accounts');
- assert.match(html, /<section class="sgroup" aria-label="Music services"><h3>Music services<\/h3>/);
- assert.ok(html.includes('<div class="lt">Apple Music</div><div class="ld">Connected as alex ' + DOT + ' 4 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="apple">Disconnect</button>'));
- assert.ok(html.includes('<div class="lt">Spotify</div><div class="ld">Connected as alex ' + DOT + ' 6 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="spotify">Disconnect</button>'));
- assert.ok(html.includes('<div class="lt">SoundCloud</div><div class="ld">Connected as sam ' + DOT + ' 3 playlists</div></div><button class="btn ghost acctbtn" data-act="accountDisconnect" data-service="soundcloud">Disconnect</button>'));
- assert.equal((html.match(/data-act="accountDisconnect"/g) || []).length, 3);
- assert.match(html, /<section class="sgroup" aria-label="Playlists"><h3>Playlists<\/h3>/);
- assert.match(html, /id="lbl-syncPlaylists">Sync playlists<\/div><div class="ld" id="dsc-syncPlaylists">Coming later\.<\/div>/);
- for (const label of ['On launch', 'Every hour', 'Only when I ask']) assert.ok(html.includes('>' + label + '</button>'), label);
- assert.equal((html.match(/data-set="syncPlaylists"[^>]+aria-checked="false"[^>]+disabled data-locked="true"/g) || []).length, 3);
+ assert.match(html, /<section class="kcard" aria-label="Music services">/);
+ // A connected service: the check on its tile, who is signed in, and Disconnect, which asks first.
+ const connected = (id, name, who) => {
+  const at = html.slice(html.indexOf('aria-label="' + name + ', connected"'));
+  assert.match(at, new RegExp('^aria-label="' + name + ', connected"[^]*?>' + name + '</span></span><span class="ksm" role="status">' + who + '</span>[^]*?aria-label="Disconnect ' + name + '" data-tip data-ask="accountDisconnect\\|\\{&quot;service&quot;:&quot;' + id + '&quot;\\}"'));
+ };
+ connected('apple', 'Apple Music', 'alex');
+ connected('spotify', 'Spotify', 'alex');
+ connected('soundcloud', 'SoundCloud', 'sam');
+ assert.equal((html.match(/data-ask="accountDisconnect/g) || []).length, 3);
+ assert.doesNotMatch(html, /data-act="accountDisconnect"/);
+ // Playlist sync never worked, so its row is gone (the handoff, section 4.1).
+ assert.doesNotMatch(html, /syncPlaylists/);
  assert.doesNotMatch(html, /showService|Show which service each playlist is from/, 'the dead provider-name toggle is gone');
  // Failed sync and disconnected rows use the other two states.
  fixture('spotify-failed');
  html = section('accounts');
- assert.match(html, /<div class="lt">Spotify<\/div><div class="ld">Couldn&#39;t sync\. Sign in again to bring your playlists back\.<\/div><\/div><button class="btn ghost acctbtn" data-act="accountSignIn" data-service="spotify">Sign in again<\/button>/);
- assert.match(html, /data-act="accountDisconnect" data-service="apple">Disconnect/);
- assert.match(html, /data-act="accountDisconnect" data-service="soundcloud">Disconnect/);
+ assert.match(html, />Spotify<\/span><\/span><span class="ksm" role="status">Couldn&#39;t sync\. Sign in again to bring your playlists back\.<\/span>[^]*?data-act="accountSignIn" data-service="spotify" aria-label="Sign in again"/);
+ assert.match(html, /aria-label="Disconnect Apple Music"/);
+ assert.match(html, /aria-label="Disconnect SoundCloud"/);
  fixture('nothing');
  html = section('accounts');
- assert.equal((html.match(/Not connected/g) || []).length, 3);
+ assert.equal((html.match(/, not connected"/g) || []).length, 3);
  assert.equal((html.match(/data-act="accountConnect"/g) || []).length, 3);
- for (const id of ['apple', 'spotify', 'soundcloud']) assert.match(html, new RegExp('data-act="accountConnect" data-service="' + id + '">Connect'));
+ for (const [id, name] of [['apple', 'Apple Music'], ['spotify', 'Spotify'], ['soundcloud', 'SoundCloud']]) assert.match(html, new RegExp('data-act="accountConnect" data-service="' + id + '" aria-label="Connect ' + name + '"'));
  // An unavailable choice cannot change the saved value.
  fixture('all');
  setSetting('syncPlaylists', 'hourly');
@@ -735,9 +739,10 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  assert.match(current, /svc-stack sm/, 'mixed rows keep their stack');
  // Disconnect and reconnect move a fixture account between states.
  assert.equal(applyProviderAction('apple', 'disconnect'), true);
- assert.match(section('accounts'), /data-act="accountConnect" data-service="apple">Connect/);
+ assert.match(section('accounts'), /data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
  assert.equal(applyProviderAction('apple', 'connect'), true);
- assert.ok(section('accounts').includes('Connected as alex ' + DOT + ' 4 playlists'));
+ html = section('accounts');
+ connected('apple', 'Apple Music', 'alex');
  // Production without a provider host or add-ons gates unfinished service actions honestly.
  resetProviderState();
  const bridge = globalThis.window.banana;
@@ -746,8 +751,8 @@ test('Settings Accounts shows service states and keeps playlist sync unavailable
  const prod = section('accounts');
  delete bridge.providerAction;
  delete bridge.installAddon;
- assert.match(prod, /Not connected\. Coming later\./);
- assert.equal((prod.match(/disabled title="Service actions are coming in a later update">Connect<\/button>/g) || []).length, 2);
+ assert.equal((prod.match(/class="kmark" aria-label="Coming later\."/g) || []).length, 2);
+ assert.equal((prod.match(/aria-label="Connect \w+" data-tip disabled>/g) || []).length, 2);
  resetProviderState(); loadLibrary(DEMO);
  store.plService = 'all'; store.plGroup = false; store.plCollapsed = {}; store.plSort = 'custom'; store.plOrder = [];
 });
@@ -763,22 +768,22 @@ test('refreshing Settings restores panel or control focus without scrolling or s
   querySelector: selector => selector === '.sbody' ? panel : null,
   set innerHTML(html) {
    assert.match(html, /id="setPanel" role="tabpanel" tabindex="0"/);
-   assert.match(html, /data-set="syncPlaylists"/);
+   assert.match(html, /data-set="theme"/);
    document.activeElement = outside;
    panel = focusable({}, () => panel);
-   control = focusable({set: 'syncPlaylists'}, () => panel);
+   control = focusable({set: 'theme'}, () => panel);
   }
  };
  const querySelector = document.querySelector;
  t.mock.method(document, 'querySelector', selector => {
   if (selector === '#settings') return dialog;
   if (selector === '#setPanel') return panel;
-  if (selector === '#settings .sbody [data-set="syncPlaylists"]') return control;
+  if (selector === '#settings .sbody [data-set="theme"]') return control;
   return querySelector(selector);
  });
  const oldFocus = document.activeElement;
  try {
-  setSettingsTab('accounts');
+  setSettingsTab('appearance');
   renderSettings();
   for (const focused of [() => panel, () => control]) {
    const previous = focused();

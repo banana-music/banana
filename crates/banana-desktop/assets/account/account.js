@@ -1,4 +1,4 @@
-// The Banana account in the page, only in builds with the `accounts` feature. It adds the "Banana account" group to
+// The Banana account in the page, only in builds with the `accounts` feature. It draws the Banana account's card in
 // Settings > Accounts, tells the host about likes and unlikes made in Banana, puts likes from the website in Banana's
 // own lists, and shows Friends. It never sends a like to Apple Music, Spotify or SoundCloud: a like from the website
 // goes through setLiked or the Apple like list directly, never through the click that also asks Apple.
@@ -171,26 +171,19 @@
 
     // ---------- Settings > Accounts ----------
     const css = `
-.acct-banana .srow .acts{display:flex;gap:8px;flex:none}
-.acct-banana .acctbtn[disabled]{opacity:.5}
+.acct-banana+.kcard{margin-top:14px}
+.acct-banana .ktile.who{border-radius:18px;font:600 15px/1 var(--ui)}
+.acct-banana .ktile.who:not(.no){color:#1A1505}
+.acct-banana .keep{flex:none;height:36px;padding:0 18px;border-radius:18px;font-size:14px;background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
+.acct-banana .keep[disabled]{opacity:.5}
+:is(.acct-banana,.frview) .c1{background:#EA6C86}:is(.acct-banana,.frview) .c2{background:#7C93EE}:is(.acct-banana,.frview) .c3{background:#58B59F}:is(.acct-banana,.frview) .c4{background:#F0903F}
+:is(.acct-banana,.frview) .c5{background:#C88BD6}:is(.acct-banana,.frview) .c6{background:#5BAFD3}:is(.acct-banana,.frview) .c7{background:#FFD23F}:is(.acct-banana,.frview) .c8{background:#EE5A4F}
 #acctLeave:focus{outline:none}
 body:has(#acctLeave:not([data-keep="tooOld"])) #updateNotice{display:none}
 body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc(anchor(--update top) + 12px)}
-.acct-banana .acctbtn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent,#1A1505)}
 `;
     function el(tag, cls, t) { const n = document.createElement(tag); if (cls) n.className = cls; if (t !== undefined) n.textContent = t; return n; }
     function btn(label, what, primary) { const b = el("button", "btn ghost acctbtn" + (primary ? " primary" : ""), label); b.type = "button"; b.dataset.acct = what; return b; }
-    function row(label, desc, controls, id) {
-        const r = el("div", "srow acctrow");
-        const l = el("div", "l");
-        const lt = el("div", "lt", label); lt.id = "lbl-acct-" + id;
-        l.append(lt);
-        if (desc) { const d = el("div", "ld", desc); d.id = "dsc-acct-" + id; l.append(d); }
-        r.append(l);
-        if (controls.length === 1) r.append(controls[0]);
-        else if (controls.length) { const a = el("div", "acts"); a.append(...controls); r.append(a); }
-        return r;
-    }
     // Somebody asked the website to delete this account. The same words as on the website.
     // With Sync off Banana doesn't ask the website again. Once the day is over the card goes, but Settings says that Banana
     // can't know: the website may have started the days again.
@@ -249,53 +242,51 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         return lines.join(". ");
     }
     const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." };
-    function groupRows() {
+    // The card, from the parts Settings draws all its rows with (ui/js/views/settingsKit.js). Each press carries data-acct.
+    function accountCard(k) {
+        if (!status.available || !k) return "";
+        const press = (what, name, icon, o = {}) => k.btnHtml("acct-" + what, name, icon, { ...o, data: { acct: what } });
+        const SENDS = "Banana sends the songs you play and like.";
         const rows = [];
-        if (status.state === "waiting") {
-            const r = row("Banana account", "Finish in your browser.", [btn("Cancel", "cancel")], "main");
-            // Only test builds against a server on this PC send it: they open no browser, the test does.
-            if (typeof status.connectUrl === "string") r.dataset.connectUrl = status.connectUrl;
-            rows.push(r);
-        } else if (status.state === "signedIn") {
-            const who = status.name ? "Signed in as " + status.name + (status.handle ? " (@" + status.handle + ")" : "") : "Signed in";
-            rows.push(row("Banana account", who, [btn("Sign out", "signOut")], "main"));
+        if (status.state === "signedIn") {
+            const name = text(status.name) || "Banana account";
+            rows.push(k.row({ k: "acct-main", tile: true, name, line: status.handle ? "@" + status.handle : "",
+                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(Array.from(name.trim())[0] || "?") + "</span>",
+                control: k.askHtml("acct-signOut", "Sign out of Banana", "Sign out", "log-out", { acct: "signOut" }) }));
             const d = leaving();
-            if (d) rows.push(row((over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), leaveText(d), [keepBtn(d)], "leave"));
-            const s = el("button", "switch");
-            s.setAttribute("role", "switch");
-            s.setAttribute("aria-checked", String(!!status.sync));
-            s.setAttribute("aria-labelledby", "lbl-acct-sync");
-            const line = syncLine();
-            if (line) s.setAttribute("aria-describedby", "dsc-acct-sync");
-            s.dataset.acct = "sync";
-            rows.push(row("Sync", line, [s], "sync"));
-            if (status.askOld) {
-                rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
-            }
+            if (d) rows.push(k.row({ k: "acct-leave", cls: "tiled", lead: "triangle-alert", status: true, name: (over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), line: leaveText(d),
+                control: '<button type="button" class="btn keep" data-act="acct-keep" data-acct="keep"' + (d.keep === "sending" ? " disabled" : "") + ">Keep my account</button>" }));
+            rows.push(k.row({ k: "acct-sync", cls: "tiled", lead: "cloud", name: "Sync", marks: [{ kind: "send", text: SENDS }], line: syncLine(), status: true,
+                control: k.switchHtml("acct-sync", { act: "acct-sync", data: { acct: "sync" }, on: !!status.sync, desc: true }) }));
+            if (status.askOld) rows.push(k.row({ k: "acct-old", cls: "tiled", lead: "heart", name: "Also add the songs you already like?", line: "Sends title, artist, album, length, like date and a streamed song's link.",
+                control: press("notOld", "Not now", "x") + press("addOld", "Add them", "check", { kind: "yes" }) }));
         } else {
-            rows.push(row("Banana account", PROBLEMS[status.problem] || "See your plays and likes on the Banana website. Banana sends the songs you play and like.", [btn("Sign in", "signIn", true)], "main"));
+            const waiting = status.state === "waiting";
+            rows.push(k.row({ k: "acct-main", tile: true, name: "Banana account", status: true,
+                // Only test builds against a server on this PC send it: they open no browser, the test does.
+                attrs: waiting && typeof status.connectUrl === "string" ? ' data-connect-url="' + k.esc(status.connectUrl) + '"' : "",
+                leadHtml: k.tileHtml("Banana account", k.ic("artist"), { plain: true, cls: "who" }),
+                marks: [{ kind: "send", text: "See your plays and likes on the Banana website. " + SENDS }],
+                line: waiting ? "Finish in your browser." : PROBLEMS[status.problem] || "",
+                control: waiting ? press("cancel", "Cancel", "x") : press("signIn", "Sign in", "log-in", { kind: "yes" }) }));
         }
-        return rows;
+        return '<div class="acct-banana">' + k.card("Banana account", rows) + "</div>";
     }
+    // Settings draws the card with the rest of its window. It is drawn again only when something in the card changed.
+    let cardKey = "";
     function drawGroup() {
+        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
         const tab = document.querySelector("#tab-accounts");
-        const panel = document.querySelector("#settings #setPanel");
-        const old = panel && panel.querySelector(".acct-banana");
-        if (!status.available || !panel || !tab || tab.getAttribute("aria-selected") !== "true") { old?.remove(); return; }
-        const g = el("section", "sgroup acct-banana");
-        g.setAttribute("aria-label", "Banana account");
-        g.append(el("h3", "", "Banana account"));
-        const card = el("div", "scard");
-        card.append(...groupRows());
-        g.append(card);
-        const focused = old && old.contains(document.activeElement) ? document.activeElement.dataset.acct : null;
-        if (old) old.replaceWith(g); else panel.prepend(g);
-        if (focused) g.querySelector('[data-acct="' + focused + '"]')?.focus({ preventScroll: true });
+        if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
+        cardKey = key;
+        if (!document.querySelector("#settings")?.open || tab?.getAttribute("aria-selected") !== "true") return;
+        import("/js/views/settings.js").then((m) => m.refreshSettings()).catch(() => {});
     }
     async function onClick(event) {
         const b = event.target.closest && event.target.closest("[data-acct]");
         if (!b || !b.closest(".acct-banana,#acctLeave")) return;
-        event.stopPropagation();
+        // A press on the word of a question goes on to Settings, which closes the question.
+        if (!b.closest(".kask")) event.stopPropagation();
         const what = b.dataset.acct;
         if (what === "signIn" || what === "cancel" || what === "signOut") send({ do: what });
         else if (what === "keep") { card.hidden = ""; send({ do: "keep" }); drawLeaving(); }
@@ -337,8 +328,6 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .frrow{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;width:100%}
 .frview .frrow:hover{background:var(--row-hover)}
 .frview .pic{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;font:600 16px/1 var(--ui);color:#1A1505}
-.frview .c1{background:#EA6C86}.frview .c2{background:#7C93EE}.frview .c3{background:#58B59F}.frview .c4{background:#F0903F}
-.frview .c5{background:#C88BD6}.frview .c6{background:#5BAFD3}.frview .c7{background:#FFD23F}.frview .c8{background:#EE5A4F}
 .frview .tx{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px}
 .frview .tx>button{max-width:100%;text-align:left}
 .frview .nm{font:600 14px/18px var(--ui);color:var(--text)}
@@ -879,6 +868,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         setInterval(watchFriends, 500);
     }
 
+    Object.defineProperty(window, "__bananaTopCard", { configurable: false, writable: false, value: accountCard });
     Object.defineProperty(window, "__bananaPic", { configurable: false, writable: false, value: putPic });
     Object.defineProperty(window, "__bananaAccount", {
         configurable: false,
@@ -904,13 +894,12 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         sheet.replaceSync(css);
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         document.addEventListener("click", onClick, true);
-        // Settings draws its panel again on every change; the group goes back in each time.
         const dialog = document.querySelector("#settings");
         let asked = 0;
         // A status sent before the page finished loading is dropped by the window, so the page asks again when
         // Settings opens without one.
         const ask = () => { if (!status.available && Date.now() - asked > 2000) { asked = Date.now(); send({ do: "status" }); } };
-        if (dialog) new MutationObserver(() => { if (!dialog.querySelector(".acct-banana")) { drawGroup(); ask(); } }).observe(dialog, { childList: true, subtree: true });
+        if (dialog) new MutationObserver(ask).observe(dialog, { childList: true, subtree: true });
         send({ do: "status" });
         setTimeout(() => send({ do: "status" }), 2000);
         send({ do: "tz", minutes: Math.max(-840, Math.min(840, -new Date().getTimezoneOffset())) });
