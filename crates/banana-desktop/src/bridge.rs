@@ -2,7 +2,7 @@ use crate::core_thread::{CoreHandle, CoreMsg};
 use banana_ipc::{
     IpcError, MAX_FRAME_BYTES, OpName, PROTOCOL_VERSION, RateLimiter, Reject, Sender, admit,
 };
-use banana_win32::window_chrome::Frame;
+use banana_os::Frame;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,

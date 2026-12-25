@@ -17,7 +17,7 @@
 Banana brings your own music files, Apple Music and SoundCloud links into one fast Windows player. It plays your music folders through a Rust audio engine, Apple Music through Apple's MusicKit and public SoundCloud links through SoundCloud's embedded player. An optional, unofficial add-on from Settings adds SoundCloud search.
 
 > [!NOTE]
-> Banana is early, so expect rough edges. It plays your own files, public SoundCloud links, and Apple Music with your own subscription. Optional unofficial add-ons for SoundCloud and Spotify can be installed in Settings. The Spotify add-on needs Premium.
+> Banana is early, so expect rough edges. It plays your own files, public SoundCloud links, and Apple Music with your own subscription. Optional unofficial add-ons for SoundCloud and Spotify can be installed in Settings. You use them at your own risk, and the Spotify one needs Premium.
 
 ## Features
 
