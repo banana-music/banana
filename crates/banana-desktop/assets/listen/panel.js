@@ -242,11 +242,12 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 
     // The host's controls: who can add songs and who can invite. The host checks both itself.
     function rulesMenu() {
-        const now = Object.assign({ add: "all", invite: "host" }, status.rules || {});
+        const now = status.rules || {};
         const box = el("div", "menu lt-rules");
         box.setAttribute("role", "menu");
         box.setAttribute("aria-label", "Host controls");
-        [["add", "Who can add songs"], ["invite", "Who can invite"]].forEach(([key, head], i) => {
+        // Only the rules this side's Banana knows; a Mash core without one sends none for it.
+        [["add", "Who can add songs"], ["invite", "Who can invite"]].filter(([key]) => now[key] === "host" || now[key] === "all").forEach(([key, head], i) => {
             if (i) box.append(el("hr"));
             box.append(el("div", "mh", head));
             for (const [value, text] of [["host", "Only me"], ["all", "Everyone"]]) {
@@ -258,7 +259,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 if (now[key] === value) item.insertAdjacentHTML("beforeend", CHECK);
                 item.addEventListener("click", () => {
                     if (now[key] === value) return;
-                    send({ do: "rules", add: key === "add" ? value : now.add, invite: key === "invite" ? value : now.invite });
+                    const next = { do: "rules" };
+                    for (const k of ["add", "invite"]) if (now[k] === "host" || now[k] === "all") next[k] = k === key ? value : now[k];
+                    send(next);
                 });
                 box.append(item);
             }
@@ -501,7 +504,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 if (adding && can.invite) parts.push(morePart());
                 const buttons = [];
                 if (can.invite) buttons.push(iconBtn(INVITE, "Add people", () => { adding = !adding; rulesOpen = false; draw(true); }, adding));
-                if (host) buttons.push(iconBtn(SLIDERS, "Host controls", () => { rulesOpen = !rulesOpen; draw(true).then(() => rulesOpen && panel.querySelector(".lt-rules [role=menuitemradio]")?.focus()); }, rulesOpen));
+                const rules = status.rules || {};
+                if (host && ["add", "invite"].some((k) => rules[k] === "host" || rules[k] === "all")) buttons.push(iconBtn(SLIDERS, "Host controls", () => { rulesOpen = !rulesOpen; draw(true).then(() => rulesOpen && panel.querySelector(".lt-rules [role=menuitemradio]")?.focus()); }, rulesOpen));
                 buttons.push(iconBtn(DOOR, host ? "End" : "Leave", () => send({ do: "leave" })));
                 if (host && rulesOpen) parts.push(rulesMenu());
                 parts.push(foot(buttons));

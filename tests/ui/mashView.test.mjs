@@ -50,12 +50,13 @@ test('Leave is the door icon, named Leave for a guest and End for the host', () 
 test("the host's controls and Add people show only to whom they belong", () => {
   const together = panel.slice(panel.indexOf('case "together"'), panel.indexOf('default: {'));
   assert.match(together, /if \(can\.invite\) buttons\.push\(iconBtn\(INVITE, "Add people"/);
-  assert.match(together, /if \(host\) buttons\.push\(iconBtn\(SLIDERS, "Host controls"/);
+  assert.match(together, /if \(host && \["add", "invite"\]\.some\(.*\)\) buttons\.push\(iconBtn\(SLIDERS, "Host controls"/, 'no host controls without a rule the core sends');
   assert.match(together, /if \(host && rulesOpen\) parts\.push\(rulesMenu\(\)\)/);
   const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
   assert.match(menu, /"Who can add songs"/);
   assert.match(menu, /"Who can invite"/);
-  assert.match(menu, /send\(\{ do: "rules", add: /);
+  assert.match(menu, /filter\(\(\[key\]\) => now\[key\] === "host" \|\| now\[key\] === "all"\)/, 'a rule the core does not send is not offered');
+  assert.match(menu, /const next = \{ do: "rules" \}/);
 });
 
 test('the split cover is only for a guest with a song of their own, and only on the big covers', () => {
