@@ -82,6 +82,38 @@ html.mini-mode .mashcard .btn{align-self:stretch;height:auto;padding:0 9px;font-
 html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 @keyframes ltCardIn{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translateX(-50%)}}
 :root.reduce-motion .mashcard{animation:none}
+.ltpanel .lt-ib{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:50%;color:var(--text)}
+.ltpanel .lt-ib svg{width:19px;height:19px}
+.ltpanel .lt-ib:hover,.ltpanel .lt-ib:focus-visible,.ltpanel .lt-ib[aria-expanded="true"]{background:var(--hover2);color:var(--accent-text);outline:none}
+.ltpanel .lt-sync{margin-top:10px}
+.ltpanel .lt-faces{display:flex;flex:none;padding-left:6px}
+.ltpanel .lt-faces .lt-pic{width:24px;height:24px;margin-left:-6px;font-size:11px;box-shadow:0 0 0 2px var(--s4);overflow:hidden}
+.ltpanel .lt-faces .lt-pic::after{content:none}
+.ltpanel .lt-faces .lt-plus{background:var(--s6,var(--b3));color:var(--text)}
+.ltpanel .lt-count{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ltpanel .lt-more{margin-top:12px}
+.ltpanel .lt-more .lt-friends{margin-top:10px}
+.ltpanel .lt-rules{position:static;min-width:0;margin:12px -8px 0;padding:6px 8px;max-height:none;box-shadow:none;background:var(--s5);animation:none}
+.ltpanel .lt-rules .mh+[role="menuitemradio"]{margin-top:0}
+.ltpanel .lt-rules [role="menuitemradio"] svg{width:16px;height:16px;margin-left:auto;color:var(--accent-text)}
+.ltpanel .lt-rules hr{border:0;height:1px;margin:6px 0;background:var(--b2)}
+.lt-pic{overflow:hidden}
+.lt-pic img{width:100%;height:100%;object-fit:cover;border-radius:inherit}
+/* A guest playing a song of their own: the big cover shows their song on top and the host's below, each half the middle
+   of its cover, with a small picture of each person in its corner. */
+.lt-splitbox{position:relative}
+.lt-split{position:absolute;inset:0;z-index:3;overflow:hidden;border-radius:inherit;pointer-events:none;container-type:size}
+.lt-split .lt-half{position:absolute;left:0;right:0;height:50%;overflow:hidden}
+.lt-split .lt-half.top{top:0}
+.lt-split .lt-half.bot{bottom:0}
+.lt-split .lt-half>.art{position:absolute!important;inset:auto!important;left:0!important;top:-50%!important;width:100%!important;height:200%!important;max-width:none!important;margin:0!important;border-radius:0!important;box-shadow:none!important;transform:none!important}
+.lt-split .lt-half>.art>img,.lt-split .lt-half>.art>svg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.lt-split .lt-av{position:absolute;right:5cqw;width:13cqw;height:13cqw;min-width:18px;min-height:18px;font-size:max(9px,5.5cqw);box-shadow:0 0 0 max(2px,.6cqw) rgba(0,0,0,.4)}
+.lt-split .lt-av.me{top:5cqw}
+.lt-split .lt-av.host{bottom:5cqw}
+.uprow.mashrow{cursor:default;gap:12px;align-items:center}
+.uprow.mashrow .tx{flex:1;min-width:0}
+.uprow.mashrow .lt-qpic{width:22px;height:22px;font-size:10px;margin-right:4px}
 `;
 
     const reasons = {
@@ -125,6 +157,17 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
+    // An open door with an arrow out of it: leaving a Mash, or ending it for the host.
+    const DOOR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 4h6v16h-6"/><path d="M13 4 8.5 5.6v12.8L13 20z"/><path d="M7 12H1.8M4 9.5 1.8 12 4 14.5"/></svg>';
+    // A person with a plus: invite more people.
+    const INVITE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M19 8v6M16 11h6"/></svg>';
+    // Two sliders: the host's controls.
+    const SLIDERS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>';
+    const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+    // The host's controls are open, and the part to invite more people is open.
+    let rulesOpen = false;
+    let adding = false;
+
     const SMALL_ICON = ICON.replace('viewBox', 'width="16" height="16" viewBox');
     const people = (n) => n === 0 ? "No one connected" : n === 1 ? "1 person connected" : `${n} people connected`;
     // The connection as the session knows it now. Only paired, open links count; nothing is shown that is not true now.
@@ -140,6 +183,10 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     // The row at the bottom of a running session: who is connected, then its buttons.
     function foot(buttons) {
         const row = el("div", "lt-foot");
+        if (status.state === "together" && Array.isArray(status.people) && status.people.length) {
+            row.append(faces(status.people), ...buttons);
+            return row;
+        }
         const state = who();
         const line = el("span", "lt-who" + (state && state.on ? " on" : ""));
         line.insertAdjacentHTML("afterbegin", SMALL_ICON);
@@ -148,10 +195,100 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return row;
     }
 
+    // One person in the Mash: their picture, or the coloured initial.
+    function personPic(p, cls) {
+        const pic = el("span", "lt-pic " + colour(p.handle || p.name) + (cls ? " " + cls : ""), initial(p.name));
+        pic.setAttribute("aria-hidden", "true");
+        window.__bananaPic?.(pic, { handle: p.handle, name: p.name, pic: p.pic });
+        return pic;
+    }
+
+    // Everybody in the Mash as small pictures, the host first; past five, four and a count.
+    function faces(list) {
+        const sorted = [...list].sort((a, b) => (b.host === true) - (a.host === true));
+        const line = el("span", "lt-who on");
+        const row = el("span", "lt-faces");
+        row.setAttribute("aria-hidden", "true");
+        const shown = sorted.length > 5 ? sorted.slice(0, 4) : sorted;
+        for (const p of shown) row.append(personPic(p));
+        if (sorted.length > shown.length) row.append(el("span", "lt-pic lt-plus", "+" + (sorted.length - shown.length)));
+        const names = sorted.map((p) => (p.me ? "You" : p.name) + (p.host ? " (host)" : ""));
+        line.title = names.join(", ");
+        line.append(row, el("span", "lt-count", sorted.length === 1 ? "Just you" : sorted.length + " people"), el("span", "sr", ": " + names.join(", ")));
+        return line;
+    }
+
+    function iconBtn(svg, name, onClick, expanded) {
+        const node = el("button", "lt-ib");
+        node.type = "button";
+        node.innerHTML = svg;
+        node.title = name;
+        node.setAttribute("aria-label", name);
+        if (expanded !== undefined) node.setAttribute("aria-expanded", String(expanded));
+        node.addEventListener("click", onClick);
+        return node;
+    }
+
+    // Copies the code it was made for: the Mash's own code, or the one for one more person.
+    function copyBtn(code) {
+        const copy = btn("Copy", "ghost", async () => {
+            try {
+                await navigator.clipboard.writeText(code || "");
+                copy.textContent = "Copied";
+                setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+            } catch { /* the code stays on screen to read out */ }
+        });
+        return copy;
+    }
+
+    // The host's controls: who can add songs and who can invite. The host checks both itself.
+    function rulesMenu() {
+        const now = status.rules || {};
+        const box = el("div", "menu lt-rules");
+        box.setAttribute("role", "menu");
+        box.setAttribute("aria-label", "Host controls");
+        // Only the rules this side's Banana knows; a Mash core without one sends none for it.
+        [["add", "Who can add songs"], ["invite", "Who can invite"]].filter(([key]) => now[key] === "host" || now[key] === "all").forEach(([key, head], i) => {
+            if (i) box.append(el("hr"));
+            box.append(el("div", "mh", head));
+            for (const [value, text] of [["host", "Only me"], ["all", "Everyone"]]) {
+                const item = el("button", "", text);
+                item.type = "button";
+                item.setAttribute("role", "menuitemradio");
+                item.setAttribute("aria-checked", String(now[key] === value));
+                item.dataset.rule = key + ":" + value;
+                if (now[key] === value) item.insertAdjacentHTML("beforeend", CHECK);
+                item.addEventListener("click", () => {
+                    if (now[key] === value) return;
+                    const next = { do: "rules" };
+                    for (const k of ["add", "invite"]) if (now[k] === "host" || now[k] === "all") next[k] = k === key ? value : now[k];
+                    send(next);
+                });
+                box.append(item);
+            }
+        });
+        return box;
+    }
+
+    // More people while the Mash runs: a code for one more, and friends online to invite.
+    function morePart() {
+        const box = el("div", "lt-more");
+        if (status.more) {
+            box.append(el("div", "mh", "Code for one more"), el("div", "lt-code" + (status.more.length > 7 ? " long" : ""), status.more));
+            const copy = copyBtn(status.more);
+            copy.classList.add("wide");
+            box.append(copy);
+        } else box.append(btn("Get a code", "ghost wide", () => send({ do: "more" })));
+        box.append(...friendsPart());
+        return box;
+    }
+
     // Banana's own modules, for the cover, the toast and the zoom. Loaded once, when first needed.
     const load = () => mods || (mods = Promise.all([
         import("/js/state.js"), import("/js/player/cover.js"), import("/js/ui/toast.js"), import("/js/shellZoom.js"), import("/js/ui/art.js"), import("/js/logic/color.js"),
-    ]).then(([state, cover, toast, zoom, art, color]) => ({ state, cover, toast, zoom, art, color })));
+        import("/js/player/mashQueue.js"), import("/js/player/nowplaying.js"),
+    ]).then(([state, cover, toast, zoom, art, color, mq, np]) => (M = { state, cover, toast, zoom, art, color, mq, np })));
+    let M = null;
 
     function send(payload) {
         const id = nextId;
@@ -247,6 +384,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             row.setAttribute("role", "listitem");
             const pic = el("span", "lt-pic " + colour(f.handle), initial(f.name));
             pic.setAttribute("aria-hidden", "true");
+            window.__bananaPic?.(pic, f);
             const tx = el("span", "lt-ftx");
             tx.append(el("span", "lt-fn", f.name), el("span", "lt-fh", "@" + f.handle));
             row.append(pic, tx);
@@ -287,6 +425,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         card.setAttribute("aria-label", text);
         const pic = el("span", "lt-pic " + colour(invite.handle), initial(invite.name));
         pic.setAttribute("aria-hidden", "true");
+        window.__bananaPic?.(pic, invite);
         const id = invite.id;
         const gone = () => { card?.remove(); card = null; };
         const join = btn("Join", "primary", () => {
@@ -342,32 +481,35 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             case "waiting": {
                 // Over the internet the code comes once Banana's server gave the room.
                 if (!status.code) {
-                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), ...friendsPart(), foot([btn("End", "ghost", () => send({ do: "leave" }))]));
+                    parts.push(el("div", "mh", "Your code"), el("p", "lt-line", "Getting a code…"), ...friendsPart(), foot([iconBtn(DOOR, "End", () => send({ do: "leave" }))]));
                     break;
                 }
                 parts.push(el("div", "mh", "Your code"), el("div", "lt-code" + (status.code.length > 7 ? " long" : ""), status.code));
                 if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
-                const copy = btn("Copy", "ghost", async () => {
-                    try {
-                        await navigator.clipboard.writeText(status.code || "");
-                        copy.textContent = "Copied";
-                        setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-                    } catch { /* the code stays on screen to read out */ }
-                });
-                parts.push(...friendsPart(), foot([copy, btn("End", "ghost", () => send({ do: "leave" }))]));
+                parts.push(...friendsPart(), foot([copyBtn(status.code), iconBtn(DOOR, "End", () => send({ do: "leave" }))]));
                 break;
             }
             case "joining":
                 parts.push(el("div", "mh", "Mash"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
                 break;
             case "together": {
-                parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
+                const can = status.can || {};
+                const own = !host && status.own === true;
+                parts.push(el("div", "mh", host ? "You're the host" : own ? "Playing your own song" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
                 else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
                 // The guest hears the same when the host plays nothing and when the host's song can't be shared.
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", host ? "This song can't be shared yet" : "The host has no song to share right now"));
-                parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
+                if (own) parts.push(btn("Sync", "primary wide lt-sync", () => send({ do: "sync" })));
+                if (adding && can.invite) parts.push(morePart());
+                const buttons = [];
+                if (can.invite) buttons.push(iconBtn(INVITE, "Add people", () => { adding = !adding; rulesOpen = false; draw(true); }, adding));
+                const rules = status.rules || {};
+                if (host && ["add", "invite"].some((k) => rules[k] === "host" || rules[k] === "all")) buttons.push(iconBtn(SLIDERS, "Host controls", () => { rulesOpen = !rulesOpen; draw(true).then(() => rulesOpen && panel.querySelector(".lt-rules [role=menuitemradio]")?.focus()); }, rulesOpen));
+                buttons.push(iconBtn(DOOR, host ? "End" : "Leave", () => send({ do: "leave" })));
+                if (host && rulesOpen) parts.push(rulesMenu());
+                parts.push(foot(buttons));
                 break;
             }
             default: {
@@ -402,6 +544,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
+        status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
         // Whether friends show at all; what they show is drawn by drawFriends alone.
@@ -435,13 +578,17 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         if (!force && key === drawn) return;
         drawn = key;
         const focusedInside = panel.contains(document.activeElement);
+        const was = focusedInside ? document.activeElement.getAttribute("aria-label") || document.activeElement.dataset.rule || null : null;
         panel.replaceChildren(...content(m));
+        syncSplit();
         place(m);
         // Focus goes into the panel: the panel itself after a link filled the code, so a key meant for the page can't press
         // Join; else the code field when there is one, else the panel (Tab reaches its buttons).
         const filled = panel.querySelector('input[data-offered="1"]');
         if (filled) panel.focus();
-        else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+        else if (was && [...panel.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === was || b.dataset.rule === was)) {
+            [...panel.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === was || b.dataset.rule === was).focus();
+        } else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
 
     // Something the panel can't show above: the mini player, or a dialog.
@@ -461,6 +608,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         const inside = panel.contains(document.activeElement);
         panel.hidden = true;
         drawn = "";
+        rulesOpen = false;
+        adding = false;
         sendAccount({ do: "mashPopup", on: false });
         button.setAttribute("aria-expanded", "false");
         if (refocus || inside) button.focus();
@@ -501,6 +650,62 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         }
     }
 
+    // The guest's Up next shows the host's queue during a Mash, and its own again after.
+    let queueKey = "null";
+    async function mashView() {
+        const m = await load().catch(() => null);
+        if (!m) return;
+        const guest = status.state === "together" && status.role !== "host";
+        const list = guest && Array.isArray(status.queue) ? status.queue : null;
+        const key = JSON.stringify([list, list && status.people]);
+        if (key !== queueKey) {
+            queueKey = key;
+            m.mq.setMashQueue(list, status.people);
+            m.np.onPlayerChange();
+        }
+        syncSplit();
+    }
+
+    // The big covers (Now playing, the sidebar and full screen) while a guest plays a song of their own: split in two.
+    // The player bar and the mini player keep the guest's own cover, too small for two halves.
+    let splitQueued = false;
+    function syncSplit() {
+        const m = M;
+        const cur = m && m.state.curSong();
+        const on = !!(m && cur && status.state === "together" && status.role !== "host" && status.own === true && status.hostSong);
+        const targets = on ? [...document.querySelectorAll("#np .bigart:not(.coverfold):not(.song-ghost):not(.blank), #sideCover .art:not(.song-ghost), .fsart:not(.blank)")].filter((t) => !t.closest(".lt-split")) : [];
+        for (const old of document.querySelectorAll(".lt-split")) {
+            if (!targets.includes(old.parentElement)) { old.parentElement?.classList.remove("lt-splitbox"); old.remove(); }
+        }
+        if (!on) return;
+        const people = Array.isArray(status.people) ? status.people : [];
+        const me = people.find((p) => p.me) || { id: "me", name: "You" };
+        const host = people.find((p) => p.host) || { id: "host", name: "Host" };
+        const hs = status.hostSong;
+        const key = JSON.stringify([cur.id, hs, me, host]);
+        for (const t of targets) {
+            const had = t.querySelector(":scope > .lt-split");
+            if (had && had.dataset.key === key) continue;
+            had?.remove();
+            const split = el("span", "lt-split");
+            split.setAttribute("aria-hidden", "true");
+            split.dataset.key = key;
+            const top = el("span", "lt-half top"), bot = el("span", "lt-half bot");
+            top.innerHTML = m.art.artHtml(m.art.songCover(cur.id), "", { tint: false });
+            const fallback = m.color.fallbackCover(String(hs.title || "") + "\u0000" + String(hs.artist || ""));
+            bot.innerHTML = m.art.artHtml(hs.art && typeof hs.art === "object" ? Object.assign({ cover: fallback }, hs.art) : { art: typeof hs.art === "string" ? hs.art : undefined, cover: fallback }, "", { tint: false });
+            split.append(top, bot, personPic(me, "lt-av me"), personPic(host, "lt-av host"));
+            t.classList.add("lt-splitbox");
+            t.append(split);
+        }
+    }
+    // The covers are drawn again by the page at any time; the split goes back on the next frame.
+    function queueSplit() {
+        if (splitQueued) return;
+        splitQueued = true;
+        requestAnimationFrame(() => { splitQueued = false; syncSplit(); });
+    }
+
     Object.defineProperty(window, "__bananaListen", {
         configurable: false,
         writable: false,
@@ -517,6 +722,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                     if (isOpen()) draw(true); else if (!covered()) open();
                 } else draw(false);
                 notify();
+                if (status.state !== "together") { rulesOpen = false; adding = false; }
+                mashView();
                 // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
                 const following = next.state === "together" && next.role !== "host";
                 import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
@@ -565,7 +772,10 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             // The mini player or a dialog over the panel takes its own Escape.
             if (event.key === "Escape" && isOpen() && !covered()) {
                 event.stopPropagation();
-                close(true);
+                if (rulesOpen) {
+                    rulesOpen = false;
+                    draw(true).then(() => panel.querySelector('[aria-label="Host controls"]')?.focus());
+                } else close(true);
             }
         }, true);
         document.addEventListener("pointerdown", (event) => {
@@ -588,7 +798,12 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         // The song in the panel follows the player while it is open.
         setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
         // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
-        new MutationObserver(seat).observe(document.body, { childList: true, subtree: true });
+        new MutationObserver((records) => {
+            seat();
+            if (status.own === true || document.querySelector(".lt-split")) {
+                if (records.some((r) => !(r.target instanceof Element && r.target.closest(".lt-split")))) queueSplit();
+            }
+        }).observe(document.body, { childList: true, subtree: true });
         seat();
         send({ do: "status" });
         setTimeout(() => { if (!heard) send({ do: "status" }); }, 2000);

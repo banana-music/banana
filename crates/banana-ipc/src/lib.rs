@@ -96,8 +96,6 @@ pub enum OpName {
     WatchLevels,
     /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
     RequestLyrics,
-    /// When the host pauses for the sleep timer, or that it no longer should.
-    SleepAt,
     AddFolder,
     RemoveFolder,
     Rescan,
@@ -143,6 +141,7 @@ pub enum OpName {
     CheckForUpdate,
     DismissUpdate,
     OpenReleasePage,
+    InstallUpdate,
     SoloistState,
     SoloistPick,
     SoloistKey,
@@ -311,11 +310,6 @@ pub enum Inbound {
     },
     RequestLyrics {
         entry: banana_core::ids::EntryId,
-    },
-    /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
-    /// host keeps the time, because a hidden page's timers can run a minute late.
-    SleepAt {
-        at: Option<u64>,
     },
     AddFolder,
     RemoveFolder {
@@ -491,6 +485,8 @@ pub enum Inbound {
     DismissUpdate,
     /// Open the release page of the newer version. The page sends no address: the host builds it.
     OpenReleasePage,
+    /// Download, check and install the newer version, then start Banana again. Only after the listener pressed Update.
+    InstallUpdate,
     /// The Soloist setup steps and switch.
     Soloist(SoloistOp),
 }
@@ -553,7 +549,6 @@ impl fmt::Debug for Inbound {
                 .debug_struct("RequestLyrics")
                 .field("entry", entry)
                 .finish(),
-            Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -700,6 +695,7 @@ impl fmt::Debug for Inbound {
             Self::CheckForUpdate => f.write_str("CheckForUpdate"),
             Self::DismissUpdate => f.write_str("DismissUpdate"),
             Self::OpenReleasePage => f.write_str("OpenReleasePage"),
+            Self::InstallUpdate => f.write_str("InstallUpdate"),
             Self::Soloist(op) => f.debug_tuple("Soloist").field(op).finish(),
         }
     }
@@ -791,6 +787,12 @@ pub enum UpdateState {
     Available,
     NoRelease,
     Failed,
+    /// The listener pressed Update: the installer is downloading.
+    Downloading,
+    /// Checked and started: the installer closes Banana and starts it again.
+    Installing,
+    /// The update did not go through. `reason` says why.
+    UpdateFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,6 +971,12 @@ pub enum Outbound {
         version: Option<String>,
         /// The listener already put the notice for `version` away.
         dismissed: bool,
+        /// While downloading: how much has arrived, 0 to 100.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        percent: Option<u8>,
+        /// After a failed update: one word for why.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
     /// another answer then follows.
@@ -2363,7 +2371,6 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WatchLevels
                 | RequestLyrics
                 | LyricsSearch
-                | SleepAt
                 | AddFolder
                 | RemoveFolder
                 | Rescan
@@ -2407,6 +2414,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | CheckForUpdate
                 | DismissUpdate
                 | OpenReleasePage
+                | InstallUpdate
                 | SoloistState
                 | SoloistPick
                 | SoloistKey
@@ -2550,14 +2558,6 @@ struct WatchLevelsPayload {
 #[serde(deny_unknown_fields)]
 struct RequestLyricsPayload {
     entry: banana_core::ids::EntryId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SleepAtPayload {
-    // Required, so an empty payload never cancels a running timer.
-    #[serde(deserialize_with = "Option::deserialize")]
-    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -3101,7 +3101,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::CheckAddonUpdates
         }
-        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+        CheckForUpdate | DismissUpdate | OpenReleasePage | InstallUpdate => {
             match payload {
                 Value::Null => {}
                 Value::Object(fields) if fields.is_empty() => {}
@@ -3110,6 +3110,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             match op {
                 CheckForUpdate => Inbound::CheckForUpdate,
                 DismissUpdate => Inbound::DismissUpdate,
+                InstallUpdate => Inbound::InstallUpdate,
                 _ => Inbound::OpenReleasePage,
             }
         }
@@ -3322,10 +3323,6 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
         RequestLyrics => {
             let RequestLyricsPayload { entry } = parse(payload)?;
             Inbound::RequestLyrics { entry }
-        }
-        SleepAt => {
-            let SleepAtPayload { at } = parse(payload)?;
-            Inbound::SleepAt { at }
         }
         AddFolder | Rescan | ClearArtCache | RequestThemes | RequestThemeGallery => {
             match payload {

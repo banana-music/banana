@@ -1,4 +1,4 @@
-/* ---------- Covers of liked SoundCloud songs ----------
+/* ---------- Covers of liked and recently played SoundCloud songs ----------
    Banana keeps a liked SoundCloud song by its link, title, uploader and length, never its picture. So the page asks the host
    for the cover of each such row that is on screen (or close to it), a few at a time. A cover the page already holds for the
    same link, from the player or a search, is used at once. Everything is memory only. */
@@ -13,7 +13,9 @@ export const AT_ONCE = 4;
 /* A link that got no cover is tried once more, this much later, and then left with the placeholder. The same wait lies between
    two asks for a picture the host has since dropped. */
 export const RETRY_MS = 30000;
-const PREFIX = 'scLike:', ROWS = '[data-song^="' + PREFIX + '"]';
+const PREFIX = 'scLike:', ROWS = '[data-song^="' + PREFIX + '"], .card[data-song^="sc."]';
+/* A song kept by its link names it; one that played in this run, in Jump back in, names its place in the queue. */
+const linkOf = id => id.startsWith(PREFIX) ? id.slice(PREFIX.length) : scTrackLink(Lib.songs.get(id));
 /* link -> {asked: when a request is out, or 0; at: when the last one ended; fails: answers without a cover} */
 const links = new Map();
 
@@ -33,7 +35,7 @@ function draw(id) {
 function heldCovers() {
  const held = new Map();
  for (const s of Lib.songs.values()) {
-  if (!s.sc || s.id.startsWith(PREFIX) || !usable(s)) continue;
+  if (!s.sc || !usable(s)) continue;
   const link = scTrackLink(s);
   if (link) held.set(link, s.art);
  }
@@ -60,8 +62,8 @@ function wanted() {
 export function syncScLikeCovers(now = Date.now()) {
  let held = null, free = AT_ONCE - inFlight(now);
  for (const id of wanted()) {
-  const s = Lib.songs.get(id), link = id.slice(PREFIX.length);
-  if (!s || usable(s)) continue;
+  const s = Lib.songs.get(id), link = linkOf(id);
+  if (!s || !link || usable(s)) continue;
   held ||= heldCovers();
   if (held.has(link)) { s.art = held.get(link); draw(id); continue; }
   const known = links.get(link);
@@ -78,11 +80,11 @@ export function syncScLikeCovers(now = Date.now()) {
 export function onScLikeCover(payload, now = Date.now()) {
  const link = payload && payload.link, known = links.get(link);
  if (!known) return;
- const path = artPath(payload.art_url), s = Lib.songs.get(PREFIX + link);
+ const path = artPath(payload.art_url), without = [...Lib.songs.values()].filter(s => s.sc && !usable(s) && scTrackLink(s) === link);
  links.set(link, {asked: 0, at: now, fails: path ? known.fails : known.fails + 1});
  if (path) {
   artArrived(path);
-  if (s) { s.art = path; draw(s.id); }
+  for (const s of without) { s.art = path; draw(s.id); }
  }
  scheduleDemand();
  // The second try must not wait for something else to redraw or scroll the list.

@@ -15,7 +15,7 @@ import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} fro
 import {sources} from '../logic/searchSources.js';
 import {activeTheme, themeNote, themeOptions} from '../themes.js';
 import {galleryHtml} from '../themeGallery.js';
-import {UPDATE, updateLine} from '../updates.js';
+import {UPDATE, updateButtons, updateLine} from '../updates.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
@@ -204,7 +204,7 @@ function appVersionLabel() {
 // The version, what the last check found, and the buttons for it where the host can ask.
 function versionRow() {
  const asks = hasOp('checkForUpdate') && typeof H.settings?.autoUpdate === 'boolean' && !H.settings.locked?.includes('autoUpdate');
- const open = asks && UPDATE.state === 'available' ? '<button class="btn ghost" data-act="openReleasePage">Open release page</button>' : '';
+ const open = asks && ['available', 'downloading', 'installing', 'updateFailed'].includes(UPDATE.state) ? updateButtons(false) : '';
  const check = asks ? '<button class="btn ghost" data-act="checkForUpdate"' + (UPDATE.state === 'checking' ? ' disabled' : '') + '>Check now</button>' : '';
  const line = asks ? '<span role="status">' + esc(updateLine()) + '</span>' : '';
  return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');

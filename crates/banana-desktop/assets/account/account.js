@@ -312,7 +312,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     // ---------- Friends ----------
     // The Friends button and its view. Signed out it offers the sign-in, and with Sync off it offers to turn Sync on.
     // The view takes the right panel under its header, or the Full screen drawer in small windows. Names and songs come from
-    // the website and are drawn as text only; no address from the website is opened or loaded, and pictures are initials.
+    // the website and are drawn as text only. No address from the website is opened or loaded here: the host fetches the
+    // pictures and gives a local path.
     const FRIENDS_CSS = `
 #frBtn{position:relative}
 .nphead:has(#frBtn) h2{font-size:13px}
@@ -370,6 +371,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .pic{position:relative}
 .frview .pic.on::after{content:"";position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border-radius:50%;background:#4CC38A;box-shadow:0 0 0 2px var(--s2)}
 .frview .frrow.off .pic{opacity:.55}
+.has-pic>svg,.has-pic>img{display:block;width:100%;height:100%;border-radius:inherit;object-fit:cover}
 `;
     const FRIEND_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-6A3.5 3.5 0 0 0 3 18.5V20"/><circle cx="9.5" cy="8" r="3.5"/><path d="M21 20v-1.5a3.5 3.5 0 0 0-2.6-3.4"/><path d="M15.5 4.6a3.5 3.5 0 0 1 0 6.8"/></svg>';
     const NOTES = {
@@ -404,8 +406,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!mash) return null;
         const data = friendsData();
         const names = new Map([...(Array.isArray(data.all) ? data.all : []), ...(Array.isArray(data.list) ? data.list : [])]
-            .filter((f) => f && typeof f.handle === "string" && typeof f.name === "string").map((f) => [f.handle, f.name]));
-        const online = [...onlineSet()].map((handle) => ({ handle, name: names.get(handle) || handle }))
+            .filter((f) => f && typeof f.handle === "string" && typeof f.name === "string").map((f) => [f.handle, f]));
+        const online = [...onlineSet()].map((handle) => ({ handle, name: names.get(handle)?.name || handle, pic: names.get(handle)?.pic }))
             .sort((a, b) => a.name.localeCompare(b.name));
         const invited = (Array.isArray(mash.invited) ? mash.invited : []).filter((h) => typeof h === "string");
         const invites = (Array.isArray(mash.invites) ? mash.invites : [])
@@ -417,12 +419,42 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matches;
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
+    // The six faces a person can pick on the website, drawn as there (its web/js/drawn.js).
+    const FACES = [
+        ["#FFD23F", "#2A2418", "#F3D9B8", '<path d="M29 42a21 21 0 0 1 42 0" fill="none" stroke="#2A2418" stroke-width="5"/><rect x="25" y="38" width="9" height="16" rx="4.5" fill="#C8402F"/><rect x="66" y="38" width="9" height="16" rx="4.5" fill="#C8402F"/>'],
+        ["#C88BD6", "#4B2A66", "#F6D9C6", '<path d="M30 70V42a20 20 0 0 1 40 0v28h-8V46q-12 2-19-8-2 7-5 9v23z" fill="#2B1838"/>'],
+        ["#58B59F", "#F2C14E", "#A96F48", '<circle cx="50" cy="18" r="9" fill="#2A1710"/><path d="M31 42a19 19 0 0 1 38 0q-19-14-38 0z" fill="#2A1710"/>'],
+        ["#5BAFD3", "#123247", "#EBC6A4", '<path d="M31 38a19 19 0 0 1 38 0z" fill="#E4572E"/><rect x="28" y="34" width="44" height="8" rx="4" fill="#FFF0DC"/>'],
+        ["#EA6C86", "#5B0F2A", "#C98C63", '<g fill="#3A1810"><circle cx="35" cy="32" r="10"/><circle cx="50" cy="25" r="12"/><circle cx="65" cy="32" r="10"/><circle cx="31" cy="45" r="7"/><circle cx="69" cy="45" r="7"/></g>'],
+        ["#D9A34A", "#20211F", "#F0CFAE", '<path d="M31 38a19 19 0 0 1 38 0z" fill="#264653"/><path d="M50 32h30a3 3 0 0 1 0 7H50z" fill="#264653"/>'],
+    ];
+    const faceSvg = ([ground, body, skin, extra]) => '<svg viewBox="0 0 100 100" aria-hidden="true"><path d="M0 0h100v100H0z" fill="' + ground + '"/><path d="M12 104a38 34 0 0 1 76 0z" fill="' + body + '"/><path d="M42 54h16v16a8 8 0 0 1-16 0z" fill="' + skin + '"/><circle cx="50" cy="44" r="18" fill="' + skin + '"/>' + extra + "</svg>";
+    // Puts a person's picture in `box`, which already has their colour and a round shape: the face they picked, the
+    // picture the host fetched, or their initial. The Mash pop-up and cards use it too.
+    function putPic(box, person) {
+        const pic = text(person?.pic), face = /^face:([1-6])$/.exec(pic);
+        const letter = () => { box.classList.remove("has-pic"); box.textContent = initial(person?.name || person?.handle || ""); };
+        letter();
+        if (face) {
+            box.innerHTML = faceSvg(FACES[face[1] - 1]);
+            box.classList.add("has-pic");
+        } else if (/^\/art\/[0-9a-f]{32}\.jpg$/.test(pic)) {
+            const img = document.createElement("img");
+            img.alt = ""; img.draggable = false;
+            img.addEventListener("error", letter, { once: true });
+            img.src = pic;
+            box.replaceChildren(img);
+            box.classList.add("has-pic");
+        }
+    }
 
     function sendOpen() {
         // Without a list there is nothing to read. A sign-out ends it in the host too, so it is told again after a sign-in.
         const want = fr.on && !!friendsData() && document.visibilityState !== "hidden";
         if (want !== fr.sentOpen) { fr.sentOpen = want; send({ do: "friends", on: want }); }
     }
+    // The window came to the front: someone may have accepted a request on the website meanwhile.
+    const lookAgain = () => { if (fr.sentOpen) send({ do: "friends", on: true }); };
 
     function seatButton() {
         const head = document.querySelector("#np .nphead .nphbtns"), right = document.querySelector("#bar .right");
@@ -582,7 +614,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         row.dataset.i = String(i);
         row.dataset.handle = f.handle;
         if (mashData()) row.classList.toggle("off", !f.online);
-        const pic = el("button", "pic " + colour(f.handle) + (f.online ? " on" : ""), initial(f.name));
+        const pic = el("button", "pic " + colour(f.handle) + (f.online ? " on" : ""));
+        putPic(pic, f);
         pic.type = "button"; pic.tabIndex = -1; pic.dataset.fr = "profile";
         pic.setAttribute("aria-hidden", "true");
         const tx = el("div", "tx");
@@ -656,7 +689,9 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             const who = el("div", "who");
             const tx = el("span", "tx");
             tx.append(el("span", "nm", req.name), el("span", "ar", "wants to be friends"));
-            who.append(el("span", "pic " + colour(req.handle), initial(req.name)), tx);
+            const pic = el("span", "pic " + colour(req.handle));
+            putPic(pic, req);
+            who.append(pic, tx);
             const acts = el("div", "acts");
             const accept = el("button", "frbtn primary", "Accept on the site");
             accept.type = "button"; accept.dataset.fr = "accept";
@@ -830,6 +865,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         document.addEventListener("click", onFriendsClick, true);
         document.addEventListener("visibilitychange", sendOpen);
+        window.addEventListener?.("focus", lookAgain);
         if (typeof MutationObserver === "function") {
             const watch = new MutationObserver(() => { seatButton(); placeView(); });
             for (const sel of ["#bar", "#np", "#fs"]) {
@@ -843,6 +879,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         setInterval(watchFriends, 500);
     }
 
+    Object.defineProperty(window, "__bananaPic", { configurable: false, writable: false, value: putPic });
     Object.defineProperty(window, "__bananaAccount", {
         configurable: false,
         writable: false,
