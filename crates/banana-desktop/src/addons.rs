@@ -29,7 +29,7 @@ use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
-use banana_core::track::PlainText;
+use banana_core::track::{PlainText, TrackMeta};
 use banana_host::AddonRequest;
 use banana_ipc::{BrowseProblem, CoverOf, Outbound};
 use banana_store::{FileBackend, PrefsBackend};
@@ -286,6 +286,8 @@ pub struct Addons {
     install_problems: BTreeMap<String, &'static str>,
     /// Add-ons an install found nothing to do for, until the next request about add-ons.
     up_to_date: BTreeSet<String>,
+    /// The answers to [Addons::look_up] since the last [Addons::take_looked].
+    looked: Vec<(u32, Looked)>,
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
@@ -418,7 +420,13 @@ struct Running {
     events: (Instant, u32),
     /// The play whose start this listening add-on was told.
     hearing: Option<u32>,
+    /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
+    /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
+    limited_until: Option<Instant>,
 }
+
+/// How long Banana's own reads of a service wait after it asked to slow down: as long as Home waits.
+const LIMIT_REST: Duration = Duration::from_secs(5 * 60);
 
 struct Pending {
     request: Request,
@@ -443,6 +451,12 @@ enum Request {
     ArtistTracks(u32),
     /// The songs similar to one track, with the page's query id.
     Related(u32),
+    /// A song looked up for Listen together, with its own number. The answer goes to [Addons::take_looked], never to
+    /// the page.
+    Lookup(u32),
+    /// A song kept from an earlier run that the listener pressed, looked up as a Listen together song is, with the page's
+    /// query id. The answer is a `providerLookup`.
+    Kept(u32),
     /// A page of the signed-in account's library, with the page's query id. The answer counts only while `epoch` is still the
     /// account's, so nothing of an account that was signed out reaches the page.
     Library {
@@ -606,7 +620,8 @@ impl Running {
         self.hello_by.is_none()
     }
 
-    /// A request for a catalog is left out: it has a place of its own, so it never takes one from a search or a page.
+    /// A request for a catalog and a Listen together lookup are left out: each has a place of its own, so it never takes one
+    /// from a search or a page, nor waits for them.
     fn searches_out(&self) -> usize {
         self.pending
             .values()
@@ -621,6 +636,23 @@ impl Running {
                 )
             })
             .count()
+    }
+
+    /// Whether a lookup is out, for Listen together or for a kept song: only one goes at a time.
+    fn looking_up(&self) -> bool {
+        self.pending
+            .values()
+            .any(|pending| matches!(pending.request, Request::Lookup(_) | Request::Kept(_)))
+    }
+
+    /// The service asked to slow down at `now`. A later time is kept, never an earlier one.
+    fn limited(&mut self, now: Instant) {
+        let until = now + LIMIT_REST;
+        self.limited_until = Some(self.limited_until.map_or(until, |was| was.max(until)));
+    }
+
+    fn is_limited(&self, now: Instant) -> bool {
+        self.limited_until.is_some_and(|until| now < until)
     }
 
     /// Whether a new search may go out now. Only one search is out at a time: add-ons answer in turn, so a search the
@@ -738,6 +770,8 @@ impl Running {
             | Request::Collection { .. }
             | Request::ArtistTracks(_)
             | Request::Related(_)
+            | Request::Lookup(_)
+            | Request::Kept(_)
             | Request::Library { .. }
             | Request::Home { .. } => false,
         })
@@ -782,6 +816,16 @@ impl Running {
         if !sent && let Some(account) = &mut self.account {
             account.token_failed(restore);
         }
+    }
+}
+
+/// A `providerLookup` that found no song, and why.
+fn failed_lookup(source: &str, query_id: u32, problem: BrowseProblem) -> Outbound {
+    Outbound::ProviderLookup {
+        source: source.to_owned(),
+        query_id,
+        track: None,
+        problem: Some(problem),
     }
 }
 
@@ -835,7 +879,7 @@ fn failed_related(source: &str, query_id: u32) -> Outbound {
     }
 }
 
-fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
+fn failed_artist_tracks(source: &str, query_id: u32, problem: Option<BrowseProblem>) -> Outbound {
     Outbound::ProviderArtistTracks {
         source: source.to_owned(),
         query_id,
@@ -844,6 +888,7 @@ fn failed_artist_tracks(source: &str, query_id: u32) -> Outbound {
         next: None,
         partial: false,
         failed: true,
+        problem,
     }
 }
 
@@ -975,6 +1020,7 @@ impl Addons {
             installing: VecDeque::new(),
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
+            looked: Vec::new(),
             start_on: BTreeSet::new(),
             new_soundcloud: false,
             soundcloud_change: None,
@@ -1170,11 +1216,17 @@ impl Addons {
                 source,
                 query,
             } => self.search_catalog(query_id, &source, query, now),
+            AddonRequest::Lookup {
+                query_id,
+                source,
+                target,
+            } => self.kept(query_id, &source, target, now),
             AddonRequest::Artist {
                 query_id,
                 source,
                 target,
-            } => self.artist(query_id, &source, target, now),
+                shelf,
+            } => self.artist(query_id, &source, target, shelf, now),
             AddonRequest::Collection {
                 query_id,
                 source,
@@ -1250,6 +1302,76 @@ impl Addons {
             .get(id)
             .and_then(|slot| slot.running.as_ref())
             .is_some_and(|running| running.verified)
+    }
+
+    /// Looks up the song `target` of `source` for Listen together, through the listener's own add-on: a Spotify track
+    /// reference or a SoundCloud link. Only an add-on that resolves links is asked, one song at a time, and the answer
+    /// comes from [Addons::take_looked] under `lookup`. A SoundCloud song plays in Banana's own SoundCloud player, so its
+    /// add-on needs no `play`; a song of an add-on without `play` is left out on the way, and is then not here.
+    pub fn look_up(&mut self, lookup: u32, source: &str, target: String, now: Instant) {
+        let running = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Resolve)
+            })
+        });
+        let Some(running) = running else {
+            self.looked.push((lookup, Looked::NoService));
+            return;
+        };
+        // After a slow-down nothing is asked until it is over, whichever read got it.
+        if running.is_limited(now) {
+            self.looked.push((lookup, Looked::Limited));
+            return;
+        }
+        // A lookup has a place of its own: searches and Home's pages never hold it up. One is out at a time.
+        let busy = running.looking_up();
+        let message = |id| HostMessage::Resolve { id, url: target };
+        if busy || !running.send(Request::Lookup(lookup), message, now) {
+            self.looked.push((lookup, Looked::Failed));
+        }
+    }
+
+    /// Looks up one song of `source` for the page: a song recently played on an earlier day that the listener pressed,
+    /// which no add-on named since Banana started. It goes as a Listen together lookup does, to an add-on that resolves
+    /// links, never while the service's slow-down lasts, and only when no other lookup is out. The answer is a
+    /// `providerLookup`; the song in it may play.
+    fn kept(&mut self, query_id: u32, source: &str, target: String, now: Instant) -> Vec<Outbound> {
+        // An add-on of the source that is on but not ready yet (its hello can take a few seconds) is not "off".
+        let starting = self.slots.values().any(|slot| {
+            slot.running
+                .as_ref()
+                .is_some_and(|running| running.source == source && !running.ready())
+        });
+        let running = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Resolve)
+            })
+        });
+        let Some(running) = running else {
+            let why = if starting {
+                BrowseProblem::TimedOut
+            } else {
+                BrowseProblem::Off
+            };
+            return vec![failed_lookup(source, query_id, why)];
+        };
+        if running.is_limited(now) {
+            return vec![failed_lookup(source, query_id, BrowseProblem::RateLimited)];
+        }
+        let message = |id| HostMessage::Resolve { id, url: target };
+        if running.looking_up() || !running.send(Request::Kept(query_id), message, now) {
+            return vec![failed_lookup(source, query_id, BrowseProblem::TimedOut)];
+        }
+        Vec::new()
+    }
+
+    /// The songs [Addons::look_up] found, or why not, in the order they came.
+    pub fn take_looked(&mut self) -> Vec<(u32, Looked)> {
+        std::mem::take(&mut self.looked)
     }
 
     /// The sign-in link to open in the user's browser, once, after they asked for it.
@@ -1753,10 +1875,22 @@ impl Addons {
                         out.push(failed_collection(&running.source, query_id, why));
                     }
                     Request::ArtistTracks(query_id) => {
-                        out.push(failed_artist_tracks(&running.source, query_id));
+                        out.push(failed_artist_tracks(
+                            &running.source,
+                            query_id,
+                            Some(BrowseProblem::TimedOut),
+                        ));
                     }
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
+                    }
+                    Request::Lookup(lookup) => self.looked.push((lookup, Looked::Failed)),
+                    Request::Kept(query_id) => {
+                        out.push(failed_lookup(
+                            &running.source,
+                            query_id,
+                            BrowseProblem::TimedOut,
+                        ));
                     }
                     Request::Library { query_id, list, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
@@ -2361,7 +2495,7 @@ impl Addons {
     /// Takes add-on `id` out of its slot, with the answers to its open requests.
     fn take_running(&mut self, id: &str) -> Option<(Running, Vec<Outbound>)> {
         let mut running = self.slots.get_mut(id)?.running.take()?;
-        let failed = fail_open(&mut running);
+        let failed = fail_open(&mut running, &mut self.looked);
         Some((running, failed))
     }
 
@@ -2540,6 +2674,7 @@ impl Addons {
             plays: BTreeSet::new(),
             events: (now, 0),
             hearing: None,
+            limited_until: None,
         })
     }
 
@@ -2620,7 +2755,7 @@ impl Addons {
         };
         slot.state = SlotState::failed(problem);
         running.process.kill();
-        let mut out = fail_open(&mut running);
+        let mut out = fail_open(&mut running, &mut self.looked);
         self.start_ready(now);
         out.extend(self.views());
         out
@@ -2751,6 +2886,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        shelf: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2769,6 +2905,12 @@ impl Addons {
                 Some(BrowseProblem::NotFound),
             )];
         };
+        // The service asked to slow down: a page Home asked for by itself is answered as the add-on would, without asking
+        // it. One the listener opens, or Home's Try again, still goes: the add-on keeps the time the service gave.
+        if shelf && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_artist(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_artist(source, query_id, None)];
         }
@@ -2805,6 +2947,11 @@ impl Addons {
             let why = Some(BrowseProblem::NotFound);
             return vec![failed_collection(source, query_id, why)];
         };
+        // A cover read waits out a slow-down, as the add-on would answer it; an album or playlist opened still asks.
+        if cover_only && running.is_limited(now) {
+            let why = Some(BrowseProblem::RateLimited);
+            return vec![failed_collection(source, query_id, why)];
+        }
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_collection(source, query_id, None)];
         }
@@ -2838,22 +2985,22 @@ impl Addons {
                     && running.capabilities.contains(&Capability::BrowseTracks)
             })
         }) else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         // An artist's songs, or those of an album or playlist.
         let Some(target) = browse_ref(source, BrowseKind::Artist, &target)
             .or_else(|| browse_ref(source, BrowseKind::Collection, &target))
         else {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         };
         if running.searches_out() >= MAX_IN_FLIGHT {
-            return vec![failed_artist_tracks(source, query_id)];
+            return vec![failed_artist_tracks(source, query_id, None)];
         }
         let message = |id| HostMessage::ArtistTracks { id, target, cursor };
         if running.send(Request::ArtistTracks(query_id), message, now) {
             Vec::new()
         } else {
-            vec![failed_artist_tracks(source, query_id)]
+            vec![failed_artist_tracks(source, query_id, None)]
         }
     }
 
@@ -3026,6 +3173,9 @@ impl Addons {
             }
             (_, reply) => reply,
         };
+        if matches!(reply, Reply::Error(ErrorCode::RateLimited)) {
+            running.limited(now);
+        }
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
@@ -3103,7 +3253,13 @@ impl Addons {
                 },
             ) => {
                 let picture = artist.avatar_url.clone();
-                if let Some(view) = to_artist_view(&source, artist) {
+                if let Some(mut view) = to_artist_view(&source, artist) {
+                    let banner = artist
+                        .banner_url
+                        .as_deref()
+                        .and_then(|listed| banana_api::covers::banner_url(&source, listed))
+                        .filter(|_| self.covers.is_some());
+                    view.banner = banner.is_some();
                     if let Some(picture) = picture.clone() {
                         if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
                             self.artist_pictures.clear();
@@ -3124,7 +3280,7 @@ impl Addons {
                         })
                         .unzip();
                     let page = fit_artist(source.clone(), query_id, view, &tracks, collections);
-                    let wanted = listed::page_pictures(&page, picture, &tracks, artworks);
+                    let wanted = listed::page_pictures(&page, picture, &tracks, artworks, banner);
                     out.push(page);
                     out.extend(browse_covers(
                         self.covers.as_ref(),
@@ -3153,7 +3309,7 @@ impl Addons {
                 let message =
                     fit_artist_tracks(source.clone(), query_id, &tracks, next, incomplete);
                 // The same numbering as an artist page without its own picture: index 0 is left unused, the tracks follow.
-                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new(), None);
                 out.push(message);
                 out.extend(browse_covers(
                     self.covers.as_ref(),
@@ -3163,14 +3319,15 @@ impl Addons {
                     &self.sink,
                 ));
             }
-            (Request::ArtistTracks(query_id), Reply::Error(_)) => {
-                out.push(failed_artist_tracks(&source, query_id));
+            (Request::ArtistTracks(query_id), Reply::Error(code)) => {
+                let problem = running.browse_problem(code);
+                out.push(failed_artist_tracks(&source, query_id, problem));
             }
             (Request::Related(query_id), Reply::Tracks(tracks)) => {
                 let tracks = listed::from_addon(&source, tracks, plays);
                 let message = fit_related(&source, query_id, &tracks);
                 // Numbered like a page of an artist's tracks: index 0 is left unused, the tracks follow.
-                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new());
+                let wanted = listed::page_pictures(&message, None, &tracks, Vec::new(), None);
                 out.push(message);
                 out.extend(browse_covers(
                     self.covers.as_ref(),
@@ -3182,6 +3339,42 @@ impl Addons {
             }
             (Request::Related(query_id), Reply::Error(_)) => {
                 out.push(failed_related(&source, query_id));
+            }
+            (Request::Lookup(lookup), Reply::Tracks(tracks)) => {
+                let listed = listed::from_addon(&source, tracks, plays);
+                let found = listed::for_page(&listed).tracks.into_iter().next();
+                self.looked
+                    .push((lookup, found.map_or(Looked::NotHere, Looked::Found)));
+            }
+            (Request::Kept(query_id), Reply::Tracks(tracks)) => {
+                let listed = listed::from_addon(&source, tracks, plays);
+                let track = listed::for_page(&listed).tracks.into_iter().next();
+                let problem = track.is_none().then_some(BrowseProblem::NotFound);
+                out.push(Outbound::ProviderLookup {
+                    source: source.clone(),
+                    query_id,
+                    track,
+                    problem,
+                });
+            }
+            (Request::Kept(query_id), Reply::Error(code)) => {
+                let problem = match running.browse_problem(code) {
+                    Some(problem) => problem,
+                    None if matches!(code, ErrorCode::Unsupported) => BrowseProblem::NotFound,
+                    None => BrowseProblem::TimedOut,
+                };
+                out.push(failed_lookup(&source, query_id, problem));
+            }
+            (Request::Lookup(lookup), Reply::Error(code)) => {
+                let looked = match running.browse_problem(code) {
+                    Some(BrowseProblem::SignedOut) => Looked::SignedOut,
+                    Some(BrowseProblem::RateLimited) => Looked::Limited,
+                    _ if matches!(code, ErrorCode::NotFound | ErrorCode::Unsupported) => {
+                        Looked::NotHere
+                    }
+                    _ => Looked::Failed,
+                };
+                self.looked.push((lookup, looked));
             }
             (
                 Request::Library {
@@ -3271,7 +3464,7 @@ impl Addons {
                         tracks.clear();
                     }
                     let page = fit_collection(source.clone(), query_id, view, &tracks);
-                    let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new());
+                    let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new(), None);
                     out.push(page);
                     out.extend(browse_covers(
                         self.covers.as_ref(),
@@ -3448,6 +3641,23 @@ fn browse_covers(
     sink: &EventSink,
 ) -> Option<Outbound> {
     covers?.start_browse(source, query_id, wanted, sink)
+}
+
+/// What a Listen together lookup ([Addons::look_up]) found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// The listener's own add-on gave this song. It has passed the same checks as a search result.
+    Found(TrackMeta),
+    /// No add-on of that service is on, or it doesn't resolve links or play.
+    NoService,
+    /// Its add-on is on, but nobody is signed in.
+    SignedOut,
+    /// The add-on knows no song there it can play here.
+    NotHere,
+    /// The service asked to slow down.
+    Limited,
+    /// Busy, offline, slow or out of time: worth another try.
+    Failed,
 }
 
 /// What an add-on sent back for a request.
@@ -3655,6 +3865,7 @@ fn fit_artist_tracks(
             next,
             partial,
             failed: false,
+            problem: None,
         }
     };
     let fits = |count: usize, next: Option<String>| {
@@ -3676,7 +3887,7 @@ fn fit_artist_tracks(
     if banana_ipc::encode(&out).is_ok() {
         out
     } else {
-        failed_artist_tracks(&source, query_id)
+        failed_artist_tracks(&source, query_id, None)
     }
 }
 
@@ -3730,7 +3941,7 @@ impl Drop for Addons {
 }
 
 /// Answers every open and waiting request of a stopping add-on as failed.
-fn fail_open(running: &mut Running) -> Vec<Outbound> {
+fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outbound> {
     let source = running.source.clone();
     let mut out: Vec<Outbound> = std::mem::take(&mut running.pending)
         .into_values()
@@ -3744,8 +3955,17 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_collection(&source, query_id, why))
             }
-            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(&source, query_id)),
+            Request::ArtistTracks(query_id) => Some(failed_artist_tracks(
+                &source,
+                query_id,
+                Some(BrowseProblem::Off),
+            )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
+            Request::Lookup(lookup) => {
+                looked.push((lookup, Looked::NoService));
+                None
+            }
+            Request::Kept(query_id) => Some(failed_lookup(&source, query_id, BrowseProblem::Off)),
             Request::Library { query_id, list, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_library(&source, query_id, list, why))

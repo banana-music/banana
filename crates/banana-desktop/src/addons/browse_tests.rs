@@ -64,6 +64,8 @@ fn pages(message: &Value) -> Vec<Value> {
         ],
         Some("artist") => vec![json!({"type": "artist", "id": id,
             "artist": {"id": ARTIST, "name": "Band", "avatarUrl": PORTRAIT,
+                       // Not one of Spotify's picture hosts: the page is told of no banner.
+                       "bannerUrl": "https://evil.test/image/ab6761860000eab1000000000000000000000000",
                        "permalink": "https://open.spotify.com/artist/0OdUWJ0sBjDrqHygGUXeCF"},
             "tracks": [
                 song('V', "One", COVER),
@@ -108,6 +110,7 @@ fn artist(query_id: u32, target: &str) -> AddonRequest {
         query_id,
         source: "spotify".into(),
         target: target.into(),
+        shelf: false,
     }
 }
 
@@ -297,6 +300,7 @@ fn a_soundcloud_page_message_has_no_new_fields() {
         query_id: 1,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
     });
     let out = harness.until(|out| out.iter().any(is_page));
     let sent = serde_json::to_value(&out[0]).unwrap();

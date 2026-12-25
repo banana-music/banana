@@ -2,6 +2,8 @@
 
 /// Which cover belongs to which Apple item.
 pub(crate) mod art_registry;
+/// Apple's look for Spotify and SoundCloud artist pages. Runs without the helper and without an account.
+pub(crate) mod artist_look;
 /// Catalog reads through the helper.
 pub mod catalog;
 pub(crate) mod engine;

@@ -42,11 +42,20 @@ pub enum AddonRequest {
         source: String,
         query: String,
     },
-    /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`.
+    /// Look up one song of `source` by its reference, for a song kept from an earlier run that the listener pressed. The
+    /// answer is a `providerLookup` with `query_id`; the song it gives may play.
+    Lookup {
+        query_id: u32,
+        source: String,
+        target: String,
+    },
+    /// Load an artist page from an add-on with `browse`. Answered by `providerArtist` with `query_id`. `shelf`: Home asked for
+    /// it by itself, so it waits out a slow-down of the service.
     Artist {
         query_id: u32,
         source: String,
         target: String,
+        shelf: bool,
     },
     /// Load an album or playlist page from an add-on with `browse`. Answered by `providerCollection` with `query_id`. With
     /// `cover_only` its tracks are left out and only its own picture is downloaded.
@@ -354,6 +363,12 @@ fn is_addon(slot: &WindowSlot) -> bool {
 }
 
 impl Router {
+    /// Remembers one add-on track that the listener's own add-on gave for Listen together, so it may play like a search
+    /// result. Tracks of no add-on are not taken.
+    pub fn allow_addon_track(&mut self, track: &TrackMeta) {
+        self.addons.allow(track);
+    }
+
     /// Remembers the add-on tracks of search and browse results on their way to the page.
     pub fn allow_addon_tracks(&mut self, messages: &[Outbound]) {
         for message in messages {
@@ -379,6 +394,13 @@ impl Router {
                 | Outbound::ProviderRelated {
                     query_id, tracks, ..
                 } => (*query_id, true, tracks),
+                Outbound::ProviderLookup {
+                    track: Some(track), ..
+                } => {
+                    // The add-on's own answer, as for a search result: the song may play from now on.
+                    self.addons.allow(track);
+                    continue;
+                }
                 Outbound::ProviderSearchArt {
                     query_id, covers, ..
                 } => {

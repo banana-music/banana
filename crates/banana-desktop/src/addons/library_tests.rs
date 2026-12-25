@@ -352,6 +352,46 @@ fn a_playlist_on_its_way_during_a_sign_out_is_answered_as_signed_out() {
     )));
 }
 
+/// Signed in, and every page of a release's songs is a place the add-on no longer knows.
+fn lost_places(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => vec![json!({"type": "hello", "protocol": 1,
+            "capabilities": ["browse", "browseTracks", "account", "library"]})],
+        Some("artistTracks") => {
+            vec![json!({"type": "error", "id": message["id"], "code": "notFound"})]
+        }
+        _ => library(message),
+    }
+}
+
+#[test]
+fn a_page_of_songs_that_failed_says_why() {
+    let mut harness = started("library-lost", lost_places, AccountState::SignedIn);
+    let out = harness.request(AddonRequest::ArtistTracks {
+        query_id: 4,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/nate/sets/late".into(),
+        cursor: Some("o=50".into()),
+    });
+    assert!(out.is_empty());
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|m| matches!(m, Outbound::ProviderArtistTracks { query_id: 4, .. }))
+    });
+    assert!(
+        out.iter().any(|m| matches!(
+            m,
+            Outbound::ProviderArtistTracks {
+                query_id: 4,
+                failed: true,
+                problem: Some(BrowseProblem::NotFound),
+                ..
+            }
+        )),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn liked_spotify_songs_keep_their_credited_artists() {
     let tracks: Vec<banana_addon::AddonTrack> = serde_json::from_value(json!([

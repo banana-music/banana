@@ -11,7 +11,7 @@ use banana_store::{ListenerDocument, ListenerFile, ListenerSaveError, ListenerSt
 use std::{
     borrow::Cow,
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -52,13 +52,43 @@ impl SavedPage {
     }
 }
 
+/// Whether the data folder held anything of an earlier run when this one started (`main.rs` looks, before it writes
+/// anything). The page asks before it keeps more than an earlier version did (`ui/js/logic/recentSongs.js`). Not known
+/// counts as an earlier run.
+static EARLIER_RUN: OnceLock<bool> = OnceLock::new();
+
+/// Says once, at the start, whether an earlier run left anything in the data folder.
+pub fn note_earlier_run(earlier: bool) {
+    let _ = EARLIER_RUN.set(earlier);
+}
+
 /// The document goes through `JSON.parse` as one string literal, so nothing in it can run as code.
 fn module(state: &str, data: Option<&str>) -> Arc<str> {
+    module_with(state, data, EARLIER_RUN.get().copied().unwrap_or(true))
+}
+
+fn module_with(state: &str, data: Option<&str>, earlier: bool) -> Arc<str> {
     let data = data.map_or_else(
         || "null".to_owned(),
         |data| format!("JSON.parse({})", serde_json::Value::from(data)),
     );
-    format!("export const SAVED = {{state: \"{state}\", data: {data}}};\n").into()
+    format!("export const SAVED = {{state: \"{state}\", data: {data}, earlier: {earlier}}};\n")
+        .into()
+}
+
+/// What an earlier run of Banana leaves in its data folder, any of which is there after the first start: the web view
+/// profile, the log, the settings, the music folders and the listener's document.
+pub fn earlier_run(app_dir: &Path, profile_existed: bool) -> bool {
+    profile_existed
+        || [
+            config::PREFS_FILE,
+            config::LIBRARY_FILE,
+            "listener.json",
+            "listener.backup.json",
+            "logs",
+        ]
+        .iter()
+        .any(|name| app_dir.join(name).exists())
 }
 
 /// The file, the page's copy and the document that still has to be written.
@@ -191,6 +221,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_page_learns_whether_an_earlier_run_left_anything() {
+        assert!(module_with("fresh", None, false).ends_with("data: null, earlier: false};\n"));
+        assert!(module_with("loaded", Some("{}"), true).contains("earlier: true"));
+        let dir = Scratch::new("earlier");
+        assert!(
+            !earlier_run(&dir.0, false),
+            "an empty folder is a first start"
+        );
+        assert!(earlier_run(&dir.0, true), "the web view profile was there");
+        for name in [
+            "prefs.json",
+            "library.json",
+            "listener.json",
+            "listener.backup.json",
+            "logs",
+        ] {
+            let path = dir.0.join(name);
+            fs::write(&path, b"{}").unwrap();
+            assert!(earlier_run(&dir.0, false), "{name}");
+            fs::remove_file(&path).unwrap();
+        }
+        fs::write(dir.0.join("something-else.txt"), b"").unwrap();
+        assert!(!earlier_run(&dir.0, false));
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -262,12 +318,12 @@ mod tests {
         let page = data.page();
         assert_eq!(
             served(&page),
-            "export const SAVED = {state: \"fresh\", data: null};\n"
+            "export const SAVED = {state: \"fresh\", data: null, earlier: true};\n"
         );
         data.accept(&sent(1, r#"{"likes":["a\"b"],"other":1}"#));
         assert_eq!(
             served(&page),
-            "export const SAVED = {state: \"loaded\", data: JSON.parse(\"{\\\"likes\\\":[\\\"a\\\\\\\"b\\\"]}\")};\n"
+            "export const SAVED = {state: \"loaded\", data: JSON.parse(\"{\\\"likes\\\":[\\\"a\\\\\\\"b\\\"]}\"), earlier: true};\n"
         );
         assert!(dir.file().is_empty());
         for (method, uri) in [

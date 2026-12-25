@@ -5,8 +5,9 @@
    every song it adds at a random place among those still waiting, so a song from a late page has the same chance to come
    early.
    Reading stops when the listener starts something else or takes the list back, when the library is no longer shown or the
-   account changes (the page is let go then), when Spotify refuses or asks to wait, and at the limit. What was added keeps
-   playing; nothing is said in the way. Like the lists themselves, none of it is saved. */
+   account changes (the page is let go then), when Spotify refuses, and at the limit. A page that fails for a passing reason
+   (busy, slow down, no answer, offline) is asked for again three times, later each time. What was added keeps playing;
+   nothing is said in the way. Like the lists themselves, none of it is saved. */
 import {feedHasMore, providerCollectionState, providerFeedState, requestProviderArtistTracks} from './addons.js';
 import {A, songStarts} from './host.js';
 import {isSongPlayable} from './providers.js';
@@ -19,6 +20,10 @@ import {ctxs} from './views/shared.js';
    to 20,000 of a playlist). Liked songs stops earlier, at its own 40 pages. */
 export const MAX_RUN_SONGS = 2000;
 const PACE_MS = 1000;
+/* The waits before a failed page is asked for again. */
+const RETRY_MS = [5000, 15000, 30000];
+/* Reasons that asking again doesn't change. */
+const FINAL = new Set(['signedOut', 'notFound', 'off']);
 
 export const RUN = {run: null};
 export const stopSpotifyRun = () => { if (RUN.run) clearTimeout(RUN.run.timer); RUN.run = null; };
@@ -34,6 +39,7 @@ const PLAYLIST = {
  round: () => SPP.round,
  there: run => SPP.round === run.round && !!providerCollectionState('spotify', run.ref),
  state: run => providerFeedState('spotify', run.ref)?.state,
+ problem: run => providerFeedState('spotify', run.ref)?.problem ?? null,
  more: run => { const feed = providerFeedState('spotify', run.ref); return !feed || !feed.pages.length || feedHasMore(feed); },
  ask: run => requestProviderArtistTracks('spotify', run.ref),
  songs(run) {
@@ -57,6 +63,7 @@ const LIKES = {
  round: () => SPL.round,
  there: run => SPL.round === run.round,
  state: () => SPL.state,
+ problem: () => SPL.problem,
  more: () => spotifyLikesMore(),
  ask: () => moreSpotifyLikes() || !!SPL.busy,
  songs: () => SPL.ids,
@@ -77,7 +84,7 @@ export function spotifyListStarted(list, src, ids) {
   kind = LIKES;
   if (!spotifyLikesMore() && !SPL.busy) return;
  } else return;
- const run = {kind, list, src, ref, key: kind.key(), round: kind.round(), chosen: songStarts.chosen, seen: false, added: new Set(ids), count: ids.length, timer: 0};
+ const run = {kind, list, src, ref, key: kind.key(), round: kind.round(), chosen: songStarts.chosen, seen: false, added: new Set(ids), count: ids.length, timer: 0, retries: 0};
  if (!run.key || ids.length >= total || !sameList(ids, kind.loaded(run))) return;
  RUN.run = run;
  run.timer = setTimeout(() => step(run), PACE_MS);
@@ -110,16 +117,28 @@ function step(run) {
  const state = run.kind.state(run);
  if (state === 'loading') return;
  take(run);
- // Spotify refused or asked to wait, everything is there, or the limit is reached.
- if (state === 'failed' || !run.kind.more(run) || run.count >= MAX_RUN_SONGS) { stopSpotifyRun(); return; }
+ if (state === 'failed') { again(run); return; }
+ // Everything is there, or the limit is reached.
+ if (!run.kind.more(run) || run.count >= MAX_RUN_SONGS) { stopSpotifyRun(); return; }
  if (!run.kind.ask(run)) stopSpotifyRun();
+}
+
+/* A page failed: it is asked for again later, unless asking again can't help or it was tried enough. */
+function again(run) {
+ if (FINAL.has(run.kind.problem(run)) || run.retries >= RETRY_MS.length) { stopSpotifyRun(); return; }
+ run.timer = setTimeout(() => {
+  if (!alive(run)) { if (RUN.run === run) stopSpotifyRun(); return; }
+  if (!run.kind.ask(run)) stopSpotifyRun();
+ }, RETRY_MS[run.retries++]);
 }
 
 /* A page came, or failed. */
 function arrived(run) {
  clearTimeout(run.timer);
- if (!alive(run) || run.kind.state(run) === 'failed') { stopSpotifyRun(); return; }
+ if (!alive(run)) { stopSpotifyRun(); return; }
  take(run);
+ if (run.kind.state(run) === 'failed') { again(run); return; }
+ run.retries = 0;
  run.timer = setTimeout(() => step(run), PACE_MS);
 }
 /* A page of a playlist's songs. */

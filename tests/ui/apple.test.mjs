@@ -1236,7 +1236,7 @@ test('Apple song rows use shared context menus and the Banana local like path in
   assert.match(read('ui/js/actions.js'), /store\.appleLikes/);
   assert.match(main, /import \{likeCurrentShortcut, newPlaylist, toggleLike\} from '\.\/actions\.js';/, 'the page uses the shared like path for the L shortcut');
  assert.match(main, /case 'like': likeCurrentShortcut\(\); return true;/, 'L goes through likeCurrentShortcut, which likes Apple catalog songs too');
-  assert.match(read('ui/js/host/preview.js'), /if \(!s \|\| s\.sc \|\| s\.apple\) return;/, 'Apple items still stay out of local recents and plays');
+  assert.match(read('ui/js/host/preview.js'), /if \(!every && \(s\.sc \|\| s\.apple\)\) return;/, 'Apple items still stay out of local recents and plays, unless recently played from every source is on');
 });
 
 // ---------- the contract module and the strings ----------

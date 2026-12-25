@@ -9,6 +9,8 @@
 //! - [`wire`]: the few messages, each checked and bounded before use. Nothing from the other side is trusted.
 //! - [`net`]: the host's discovery answer and listening port, open only while a session waits for its guest, and the link
 //!   threads.
+//! - [`relay`] and [`ws`]: the same session over the internet, through Banana's server only. The server passes the sealed
+//!   frames on and can't open them.
 //! - [`clock`]: the clock offset between the two PCs and the guest's decisions (load, play, pause, seek).
 //! - [`matching`]: finding the host's song among the guest's own songs by its tags.
 //!
@@ -19,4 +21,6 @@ pub mod code;
 pub mod crypt;
 pub mod matching;
 pub mod net;
+pub mod relay;
 pub mod wire;
+pub mod ws;

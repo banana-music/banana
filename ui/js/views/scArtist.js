@@ -7,18 +7,19 @@ import {S} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
+import {serviceArtistHeader} from './artistHeader.js';
 import {feedRowsOf, kindLabel, pagedFootHtml, registerBrowseTrack, songListHtml} from './scCollection.js';
 import {heartBtn, likeableSong, overflowBtn, setTint, shelfCols} from './shared.js';
 
 /* ---------- SoundCloud artist page ----------
-   Laid out like the Apple Music artist page: a soft glow from the artist picture, the round avatar, the name and the play
-   button; then the latest release beside the top songs in two columns of big rows; then albums, singles and EPs, and playlists, and last every
+   Laid out like the Apple Music artist page: the shared header (artistHeader.js) with the profile's own banner, or without
+   one a soft glow from the artist picture and the round avatar, then the name and the play button; then the latest release beside the top songs in two columns of big rows; then albums, singles and EPs, and playlists, and last every
    song the artist uploaded, newest first, a page at a time (a song need not be on any release, so this is the only place
    that shows them all). SoundCloud's own logo and the profile's facts sit on one quiet line under the name. No repeated
    "Uploaded by" and no visible "Open on SoundCloud" link ("Open on SoundCloud" lives in the More / right-click context menu
    only). There is no Follow button: following needs a connected SoundCloud account.
    Pictures come from the host after the answer (`providerBrowseArt`). `data-scart` numbers each place for one, as the host
-   counts: 0 is the avatar, then the tracks, then the releases. A page of the song list names its places `p<query>.<n>`. */
+   counts: 0 is the avatar, then the tracks, then the releases, and after them the profile's banner. A page of the song list names its places `p<query>.<n>`. */
 
 export const SC_ARTIST_TOP_ROWS = 6;
 /* For songs SoundCloud lists and will not play here. It names no reason: the page is not told one. */
@@ -95,11 +96,13 @@ function songsHtml(a, rows, ref, feed, feedRows) {
  return songsSection(songListHtml(key, 'songs by ' + a.name, rows, a.name, {page: ['artist', ref]}), short);
 }
 
-/* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. */
+/* The glow takes its colour from the avatar once the picture has been read, which is after the page was drawn. A wide header
+   has none. */
+let plainArtist = null;
 export function tintScArtist(rawRef) {
  const ref = scUserLink(rawRef);
  const entry = ref && providerArtistState('soundcloud', ref);
- if (entry && entry.state === 'done' && entry.artist) setTint(coverTint(avatarSource(entry, ref)), 'glow');
+ if (plainArtist === ref && entry && entry.state === 'done' && entry.artist) setTint(coverTint(avatarSource(entry, ref)), 'glow');
 }
 
 export function viewScArtist(rawRef) {
@@ -119,7 +122,6 @@ export function viewScArtist(rawRef) {
  const latest = releases[0] || (rows.length ? null : playlists[0] || null);
 
  const avatar = avatarSource(entry, ref);
- setTint(coverTint(avatar), 'glow');
  // The song list is asked for here, before anything else decides the page is empty: an artist may have releases and a song list
  // and no top songs. The first page is asked for once, as the page opens; the button asks for each page after it.
  if (!entry.feed) requestProviderArtistTracks('soundcloud', ref);
@@ -141,11 +143,14 @@ export function viewScArtist(rawRef) {
   a.location || ''
  ].filter(Boolean).join(' · ');
 
- let html = '<div class="arthead" data-artist-name="' + esc(a.name) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud">' +
-  '<span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span>' +
-  '<h1>' + esc(a.name) + '</h1>' +
-  '<div class="artmeta">' + scLogoStatic() + (facts ? '<span>' + esc(facts) + '</span>' : '') + '</div>' +
-  '<div class="artacts">' + playBtn + moreBtn + '</div></div>';
+ const {plain, html: header} = serviceArtistHeader('soundcloud', ref, entry, {
+  name: a.name, attrs: ' data-artist-name="' + esc(a.name) + '" data-artist-ref="' + esc(ref) + '" data-artist-source="soundcloud"',
+  avatar: '<span class="scart" data-scart="0">' + artHtml(avatar, 'avatar') + '</span>',
+  meta: scLogoStatic() + (facts ? '<span>' + esc(facts) + '</span>' : ''), actions: playBtn + moreBtn
+ });
+ plainArtist = plain ? ref : null;
+ setTint(plain ? coverTint(avatar) : null, 'glow');
+ let html = header;
 
  if (!rows.length && !collections.length && !songs) return html + '<div class="empty"><p>' + (heldBack ? SC_HELD_BACK : 'No public tracks or releases found for this artist.') + '</p></div>';
 

@@ -84,6 +84,7 @@ fn the_list_holds_the_page_s_own_colors() {
         others,
         [
             "--apple-ink",
+            "--applemusic",
             "--bar",
             "--circle-off-o",
             "--display",

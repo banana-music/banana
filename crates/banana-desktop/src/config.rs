@@ -9,6 +9,10 @@ pub const UI_ORIGIN: &str = "https://banana.localhost";
 pub const ORIGIN_ALLOWLIST: &[&str] = &[UI_ORIGIN];
 pub const WINDOW_CLASS: &str = "Banana.Main";
 pub const WINDOW_TITLE: &str = "Banana";
+/// The Banana website, for the account and for Listen together over the internet. A build may name another with
+/// `BANANA_ACCOUNT_SITE` (https only). This is the only place the address is written.
+#[cfg(any(feature = "accounts", feature = "listen-together"))]
+pub const SITE: &str = "https://bananatunes.com";
 /// What the Windows Volume mixer shows for the programs that play Apple Music and the SoundCloud widget.
 #[cfg(windows)]
 pub const MIXER_NAMES: [banana_win32::audio_sessions::HelperName; 3] = [
