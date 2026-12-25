@@ -91,6 +91,12 @@ pub enum Command {
     },
     /// Clear every upcoming entry. The current song keeps playing; one Undo step restores them.
     ClearQueue,
+    /// Listen together follows another Banana: the queue stands still. The current song stops at its end, nothing of
+    /// the listener's own queue starts or is lined up for a gapless start, and the queue stays as it is until this is
+    /// off again. No UI payload can construct this command.
+    HoldQueue {
+        on: bool,
+    },
     /// A link resolved by the native host. No UI payload can construct this command.
     QueueSoundCloud {
         track: TrackMeta,
@@ -570,6 +576,8 @@ pub struct Session {
     slot_status: BTreeMap<EntryId, SlotStatus>,
     unavailable: BTreeMap<TrackIdentity, UnavailableReason>,
     windows: VecDeque<Vec<Entry>>,
+    /// See [`Command::HoldQueue`].
+    held: bool,
     /// The last song of the Play next run in progress (see [`Command::PlayNextRun`]). Only trusted while it is still among the picks.
     run_tail: Option<EntryId>,
     /// The Apple songs of an expired sign-in. While this is set no Apple song can be added.
@@ -1059,6 +1067,13 @@ impl Session {
                 self.queue_add_to_end(track, origin, false, changes);
             }
             Command::ClearQueue => self.clear_queue(changes),
+            Command::HoldQueue { on } => {
+                if self.held != on {
+                    self.held = on;
+                    // The player's window loses or gets back the songs after the current one.
+                    changes.load();
+                }
+            }
             Command::QueueSoundCloud {
                 track,
                 thumbnail_url,
@@ -2383,7 +2398,7 @@ impl Session {
         self.window_rev += 1;
         let rev = WindowRev(self.window_rev);
         let current = self.queue.current.as_ref();
-        let mut upcoming = self.queue.waiting();
+        let mut upcoming = self.queue.waiting().filter(|_| !self.held);
         let next = [upcoming.next(), upcoming.next()];
         let entries: Vec<_> = current
             .into_iter()
@@ -2829,6 +2844,12 @@ impl Session {
             .and_then(|entry| entry.track.duration_ms)
         {
             self.position_ms = duration;
+        }
+        // Held for Listen together: the song stops at its end and the queue stays where it is.
+        if self.held {
+            self.playing = false;
+            changes.state = true;
+            return;
         }
         if self.repeat == RepeatMode::One {
             // Invalidates a Started report already queued for the old handoff.

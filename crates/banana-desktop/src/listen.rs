@@ -435,6 +435,8 @@ pub struct Listen {
     /// Lookups for the add-on supervisor: number, add-on source, the song's reference there.
     asks: Vec<(u32, &'static str, String)>,
     next_lookup: u32,
+    /// Whether the core holds the queue still, as it does while this Banana follows a host.
+    held: bool,
 }
 
 impl std::fmt::Debug for Listen {
@@ -536,6 +538,7 @@ impl Listen {
             measure,
             asks: Vec::new(),
             next_lookup: 0,
+            held: false,
         }
     }
 
@@ -777,14 +780,22 @@ impl Listen {
 
     /// One look at both players; called after every message and on every wake.
     pub fn step(&mut self, router: &mut Router, now: Instant) -> Vec<Outbound> {
-        match &self.role {
+        let mut out = match &self.role {
             Role::Leading(_) => {
                 self.lead(router, now);
                 Vec::new()
             }
             Role::Following(_) => self.follow(router, now),
             Role::Off | Role::Ended(..) => Vec::new(),
+        };
+        // While the guest follows, its own queue stands still: the host's song stops at its end instead of moving on to a
+        // song the guest had queued, and the queue is the guest's again once the session is over, however it ends.
+        let hold = matches!(&self.role, Role::Following(following) if following.joined);
+        if hold != self.held {
+            self.held = hold;
+            out.extend(router.relay(Inbound::Command(Command::HoldQueue { on: hold })));
         }
+        out
     }
 
     fn lead(&mut self, router: &Router, now: Instant) {
@@ -1002,13 +1013,14 @@ impl Listen {
                 at_us: now_us,
             },
         };
-        // Near its end the host's song is about to change: the guest does not start its copy again.
+        // Near its end the host's song is about to change: the guest does not start its copy again, nor wake a copy that
+        // stopped at its end.
         let expected = state.expected_ms(now_us, offset);
         let ending = matched
             .as_ref()
             .and_then(|track| track.duration_ms)
             .is_some_and(|ms| expected > i64::from(ms) - END_SLACK_MS);
-        let decision = if !on_song && ending {
+        let decision = if ending && (!on_song || !local.playing) {
             banana_listen::clock::Decision {
                 action: None,
                 error_ms: None,
