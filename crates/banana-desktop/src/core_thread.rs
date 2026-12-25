@@ -566,10 +566,11 @@ pub(crate) fn log_line(line: &str) {
     let _ = writeln!(io::stderr().lock(), "core {line}");
 }
 
-/// How long a volume change waits before it is written, so a drag is one disk write.
+/// How long a change of the volume or of a song's lyrics timing waits before it is written, so a drag or a held key is
+/// one disk write.
 const PREFS_VOLUME_WRITE_DELAY: Duration = Duration::from_secs(1);
 
-/// What is on disk and the one volume change still waiting for its second.
+/// What is on disk and the one quick change still waiting for its second.
 #[derive(Debug)]
 pub struct PrefsSave {
     saved: Preferences,
@@ -585,10 +586,13 @@ impl PrefsSave {
     }
 }
 
-fn only_volume_changed(saved: &Preferences, next: &Preferences) -> bool {
+/// The change only moved the volume, the mute or lyrics timings: steps that come many a second while a slider is dragged or
+/// `[` or `]` is held.
+fn only_quick_changes(saved: &Preferences, next: &Preferences) -> bool {
     let mut rest = next.clone();
     rest.volume = saved.volume;
     rest.muted = saved.muted;
+    rest.lyrics_offsets.clone_from(&saved.lyrics_offsets);
     rest == *saved
 }
 
@@ -640,9 +644,10 @@ fn flush_listener(
     refused.into_iter().chain(written).collect()
 }
 
-/// Flushes changed settings. A change that only moved the volume or mute is
-/// written about a second after the last step; any other setting is written at
-/// once, and `quitting` writes a waiting volume change straight away.
+/// Flushes changed settings. A change that only moved the volume, the mute or a
+/// lyrics timing is written about a second after the last step; any other
+/// setting is written at once, and `quitting` writes a waiting change straight
+/// away.
 pub fn flush_prefs(
     router: &mut Router,
     store: &mut dyn PrefsBackend,
@@ -654,7 +659,7 @@ pub fn flush_prefs(
     if let Some(prefs) = router.take_prefs_to_save() {
         if prefs == save.saved {
             save.pending = None;
-        } else if only_volume_changed(&save.saved, &prefs) {
+        } else if only_quick_changes(&save.saved, &prefs) {
             save.pending = Some((prefs, now + PREFS_VOLUME_WRITE_DELAY));
         } else {
             save.saved = prefs.clone();
