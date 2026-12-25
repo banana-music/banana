@@ -125,7 +125,8 @@ fn search_term(song: &Song) -> String {
         .split([',', '&', ';', '/'])
         .next()
         .unwrap_or_default();
-    let lower = artist.to_lowercase();
+    // ASCII lower case keeps every byte where it was, so the cut found in it is a place in `artist` (the cut words are ASCII).
+    let lower = artist.to_ascii_lowercase();
     let artist = [" feat.", " feat ", " ft.", " featuring ", " x ", " with "]
         .iter()
         .filter_map(|cut| lower.find(cut))
@@ -404,6 +405,21 @@ struct Lookups {
     spent: VecDeque<(Instant, Service, u32)>,
     /// The search on the guest's other services, once the host's own can't play the song.
     elsewhere: Elsewhere,
+    /// The find out now, for any song: one at a time, also across a song change.
+    find_out: Option<FindOut>,
+    /// The newest finds and the service each went to, so that a late answer is still put down to that service.
+    finds_sent: VecDeque<(u32, Service)>,
+}
+
+/// How many finds are remembered for late answers.
+const FINDS_KEPT: usize = 8;
+
+/// A find out now: its number, the service, when it went and the host's song number it is for.
+#[derive(Clone, Copy, Debug)]
+struct FindOut {
+    lookup: u32,
+    sent: Instant,
+    n: u32,
 }
 
 /// The song's search on the guest's other services, in [`ACROSS`] order.
@@ -415,8 +431,6 @@ struct Elsewhere {
     next: usize,
     /// Services that got a request for this song, the host's own included.
     asked: u8,
-    /// The find out now: its number, the service and when it went.
-    out: Option<(u32, Service, Instant)>,
     /// Every service was asked or can't be: what was found is final.
     done: bool,
     /// A service answered and had no sure match.
@@ -505,12 +519,13 @@ impl Lookups {
                 ..Elsewhere::default()
             };
         }
-        if let Some((lookup, _, sent)) = self.elsewhere.out
-            && now.saturating_duration_since(sent) >= LOOKUP_WAIT
+        if let Some(out) = self.find_out
+            && now.saturating_duration_since(out.sent) >= LOOKUP_WAIT
         {
-            self.answer_elsewhere(lookup, &Looked::Failed);
+            self.answer_elsewhere(out.lookup, &Looked::Failed);
         }
-        if self.elsewhere.out.is_some() || self.elsewhere.done {
+        // One find at a time, also when it is still out for a song the host has left.
+        if self.find_out.is_some() || self.elsewhere.done {
             return None;
         }
         while let Some(&service) = ACROSS.get(self.elsewhere.next) {
@@ -529,7 +544,15 @@ impl Lookups {
             self.spent.push_back((now, service, find_cost(service)));
             let lookup = *next_id;
             *next_id = lookup.wrapping_add(1);
-            self.elsewhere.out = Some((lookup, service, now));
+            self.find_out = Some(FindOut {
+                lookup,
+                sent: now,
+                n,
+            });
+            if self.finds_sent.len() >= FINDS_KEPT {
+                self.finds_sent.pop_front();
+            }
+            self.finds_sent.push_back((lookup, service));
             return Some(Ask::Find {
                 lookup,
                 source: service.source(),
@@ -574,12 +597,23 @@ impl Lookups {
     /// What another service answered to find `lookup`, after Listen picked the recording among its songs. Settled::Again
     /// when the next service is to be asked.
     fn answer_elsewhere(&mut self, lookup: u32, looked: &Looked) -> Settled {
-        let Some((_, service, _)) = self.elsewhere.out.filter(|(out, ..)| *out == lookup) else {
+        let Some(&(_, service)) = self.finds_sent.iter().find(|(sent, _)| *sent == lookup) else {
             return Settled::Stale;
         };
-        self.elsewhere.out = None;
-        if matches!(looked, Looked::NoService) {
-            self.refund(service);
+        // A sign-out or a slow-down leaves that service alone for the session, whenever its answer comes.
+        if matches!(looked, Looked::SignedOut | Looked::Limited) {
+            self.elsewhere.stopped.insert(service);
+        }
+        let out = self.find_out.filter(|out| out.lookup == lookup);
+        if out.is_some() {
+            self.find_out = None;
+            if matches!(looked, Looked::NoService) {
+                self.refund(service);
+            }
+        }
+        // Late, or for a song the host has left: it says nothing about the song now.
+        if out.is_none_or(|out| self.elsewhere.n != Some(out.n)) {
+            return Settled::Stale;
         }
         match looked {
             Looked::Found(_) => {
@@ -598,7 +632,6 @@ impl Lookups {
             }
             Looked::SignedOut | Looked::Limited => {
                 self.elsewhere.asked += 1;
-                self.elsewhere.stopped.insert(service);
             }
         }
         Settled::Again
@@ -707,7 +740,8 @@ impl Lookups {
 
     /// What the add-on answered to lookup `lookup`. `found` is whether it gave a song that may play.
     fn answer(&mut self, lookup: u32, looked: &Looked, now: Instant) -> Settled {
-        if self.elsewhere.out.is_some_and(|(out, ..)| out == lookup) {
+        // A find, also a late one, is never taken for the host's service.
+        if self.finds_sent.iter().any(|(sent, _)| *sent == lookup) {
             return self.answer_elsewhere(lookup, looked);
         }
         // A sign-out or a slow-down holds for the rest of the session, also when it answers a song the host has moved on
@@ -2063,11 +2097,79 @@ mod tests {
     }
 
     #[test]
+    fn a_late_find_answer_is_put_down_to_its_service_and_one_find_is_out_at_a_time() {
+        let (start, mut ids) = (Instant::now(), 0);
+        let mut lookups = Lookups::default();
+        // Song 1: Spotify (the host's) is off here, so Apple is asked.
+        let (id, _) =
+            sent(lookups.step(1, Some(&wire_song(1)), false, LOOKUP_AFTER, start, &mut ids));
+        lookups.answer(id, &Looked::NoService, start);
+        let (apple, source) =
+            sent(lookups.step(1, Some(&wire_song(1)), false, LOOKUP_AFTER, start, &mut ids));
+        assert_eq!(source, "apple");
+        // The host moves on before Apple answers: song 2 sends no find while song 1's is out.
+        lookups.new_song();
+        let now = start + Duration::from_secs(2);
+        let (id, _) =
+            sent(lookups.step(2, Some(&wire_song(2)), false, LOOKUP_AFTER, now, &mut ids));
+        lookups.answer(id, &Looked::NoService, now);
+        assert_eq!(
+            lookups.step(2, Some(&wire_song(2)), false, LOOKUP_AFTER, now, &mut ids),
+            None
+        );
+        // Apple's late slow-down leaves Apple alone, not the host's Spotify, and says nothing about song 2.
+        assert_eq!(lookups.answer(apple, &Looked::Limited, now), Settled::Stale);
+        assert_eq!(lookups.resting_until, None);
+        assert_eq!(lookups.stopped, None);
+        let (soundcloud, source) =
+            sent(lookups.step(2, Some(&wire_song(2)), false, LOOKUP_AFTER, now, &mut ids));
+        assert_eq!(source, "soundcloud");
+        // A find that timed out and answers later still counts for its own service only.
+        let late = now + LOOKUP_WAIT;
+        assert_eq!(
+            lookups.step(2, Some(&wire_song(2)), false, LOOKUP_AFTER, late, &mut ids),
+            None
+        );
+        assert_eq!(
+            lookups.answer(soundcloud, &Looked::SignedOut, late),
+            Settled::Stale
+        );
+        assert_eq!(lookups.stopped, None);
+        assert!(lookups.elsewhere.stopped.contains(&Service::Soundcloud));
+        assert!(lookups.elsewhere.stopped.contains(&Service::Apple));
+        // Song 3: both are left alone for the session.
+        lookups.new_song();
+        let later = late + Duration::from_secs(2);
+        let (id, _) =
+            sent(lookups.step(3, Some(&wire_song(3)), false, LOOKUP_AFTER, later, &mut ids));
+        lookups.answer(id, &Looked::NoService, later);
+        assert_eq!(
+            lookups.step(3, Some(&wire_song(3)), false, LOOKUP_AFTER, later, &mut ids),
+            None
+        );
+    }
+
+    #[test]
     fn the_search_holds_the_main_artist_and_the_title_and_fits_the_add_on() {
         let song = Song::bounded("Tone", "Lead, Second & Third", None, None);
         assert_eq!(search_term(&song), "Lead Tone");
         let song = Song::bounded("Tone", "Lead x Other", None, None);
         assert_eq!(search_term(&song), "Lead Tone");
+        // Letters that grow or shrink in lower case never move the cut, nor panic.
+        for (artist, lead) in [
+            ("İİİİİ x b", "İİİİİ"),
+            ("İİİİ x é", "İİİİ"),
+            ("İREM DERİCİ x B", "İREM DERİCİ"),
+            ("\u{212A}\u{212A} feat. Guest", "\u{212A}\u{212A}"),
+            ("STRAẞẞ feat. Guest", "STRAẞẞ"),
+            (
+                format!("{} feat. Guest", "İ".repeat(10)).as_str(),
+                "İ".repeat(10).as_str(),
+            ),
+        ] {
+            let song = Song::bounded("Tone", artist, None, None);
+            assert_eq!(search_term(&song), format!("{lead} Tone"), "{artist}");
+        }
         let long = Song::bounded(&"é".repeat(150), "Lead", None, None);
         let term = search_term(&long);
         assert!(term.len() <= MAX_TERM_BYTES && term.starts_with("Lead é"));
