@@ -31,6 +31,7 @@
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
+- Play a song of your own while you're a guest in a Mash. Banana shows it beside the host's song, and Sync in the Mash pop-up takes you back to the host's song and place.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
