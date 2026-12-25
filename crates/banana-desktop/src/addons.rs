@@ -417,8 +417,9 @@ enum Request {
     Catalog(u32),
     /// An artist page request, with the page's query id.
     Artist(u32),
-    /// An album or playlist page request, with the page's query id.
-    Collection(u32),
+    /// An album or playlist page request, with the page's query id. With `cover_only` the page wants its picture and none of
+    /// its tracks.
+    Collection { query_id: u32, cover_only: bool },
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
     /// The songs similar to one track, with the page's query id.
@@ -595,7 +596,7 @@ impl Running {
                     pending.request,
                     Request::Search(_)
                         | Request::Artist(_)
-                        | Request::Collection(_)
+                        | Request::Collection { .. }
                         | Request::ArtistTracks(_)
                         | Request::Related(_)
                 )
@@ -715,7 +716,7 @@ impl Running {
             Request::Search(_)
             | Request::Catalog(_)
             | Request::Artist(_)
-            | Request::Collection(_)
+            | Request::Collection { .. }
             | Request::ArtistTracks(_)
             | Request::Related(_)
             | Request::Library { .. }
@@ -839,6 +840,7 @@ fn failed_library(
         query_id,
         list,
         tracks: Vec::new(),
+        credits: Vec::new(),
         collections: Vec::new(),
         artists: Vec::new(),
         next: None,
@@ -1158,7 +1160,8 @@ impl Addons {
                 query_id,
                 source,
                 target,
-            } => self.collection(query_id, &source, target, now),
+                cover_only,
+            } => self.collection(query_id, &source, target, cover_only, now),
             AddonRequest::ArtistTracks {
                 query_id,
                 source,
@@ -1706,7 +1709,7 @@ impl Addons {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_artist(&running.source, query_id, why));
                     }
-                    Request::Collection(query_id) => {
+                    Request::Collection { query_id, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_collection(&running.source, query_id, why));
                     }
@@ -2158,7 +2161,17 @@ impl Addons {
                         cancel_removal(data_dir);
                     }
                     self.updates.remove(id);
-                    if id == SIGN_IN_WINDOW_ADDON && std::mem::take(&mut self.new_soundcloud) {
+                    // A first install turns SoundCloud on Home on only when that release has Home. An older one leaves
+                    // it off, so a later update that brings Home shows Show SoundCloud on Home instead (PRIVACY.md).
+                    if id == SIGN_IN_WINDOW_ADDON
+                        && std::mem::take(&mut self.new_soundcloud)
+                        && self.found.iter().any(|one| {
+                            one.id == id
+                                && one.manifest.as_ref().is_ok_and(|manifest| {
+                                    manifest.provider.capabilities.contains(&Capability::Home)
+                                })
+                        })
+                    {
                         self.soundcloud_change = Some(true);
                     }
                     // Recorded only here, after the release passed every check and its files are in place, and for
@@ -2736,6 +2749,7 @@ impl Addons {
         query_id: u32,
         source: &str,
         target: String,
+        cover_only: bool,
         now: Instant,
     ) -> Vec<Outbound> {
         let Some(running) = self.slots.values_mut().find_map(|slot| {
@@ -2759,7 +2773,11 @@ impl Addons {
             return vec![failed_collection(source, query_id, None)];
         }
         let message = |id| HostMessage::Collection { id, target };
-        if running.send(Request::Collection(query_id), message, now) {
+        let request = Request::Collection {
+            query_id,
+            cover_only,
+        };
+        if running.send(request, message, now) {
             Vec::new()
         } else {
             vec![failed_collection(source, query_id, None)]
@@ -2964,7 +2982,7 @@ impl Addons {
         // The page may be a private playlist of an account that has signed out since.
         let stale = account.is_some() && running.library_epoch() != account;
         let reply = match (asked, reply) {
-            (Request::Collection(_), Reply::Collection { .. })
+            (Request::Collection { .. }, Reply::Collection { .. })
             | (Request::ArtistTracks(_), Reply::ArtistTracks { .. })
                 if stale =>
             {
@@ -3199,13 +3217,24 @@ impl Addons {
                 let problem = running.browse_problem(code);
                 out.push(failed_home(&source, query_id, shelf, problem));
             }
-            (Request::Collection(query_id), Reply::Collection { collection, tracks }) => {
+            (
+                Request::Collection {
+                    query_id,
+                    cover_only,
+                },
+                Reply::Collection { collection, tracks },
+            ) => {
                 if let Some(view) = to_collection_view(&source, collection) {
-                    let tracks = listed::from_addon(&source, tracks, plays);
+                    let mut tracks = listed::from_addon(&source, tracks, plays);
                     let picture = collection
                         .artwork_url
                         .clone()
                         .or_else(|| tracks.iter().find_map(|one| one.picture.clone()));
+                    // Only the picture is wanted: the tracks would each get a cover, and push others out of the songs the
+                    // host remembers.
+                    if cover_only {
+                        tracks.clear();
+                    }
                     let page = fit_collection(source.clone(), query_id, view, &tracks);
                     let wanted = listed::page_pictures(&page, picture, &tracks, Vec::new());
                     out.push(page);
@@ -3220,7 +3249,7 @@ impl Addons {
                     out.push(failed_collection(&source, query_id, None));
                 }
             }
-            (Request::Collection(query_id), Reply::Error(code)) => {
+            (Request::Collection { query_id, .. }, Reply::Error(code)) => {
                 let problem = running.browse_problem(code);
                 out.push(failed_collection(&source, query_id, problem));
             }
@@ -3677,7 +3706,7 @@ fn fail_open(running: &mut Running) -> Vec<Outbound> {
             Request::Artist(query_id) => {
                 Some(failed_artist(&source, query_id, Some(BrowseProblem::Off)))
             }
-            Request::Collection(query_id) => {
+            Request::Collection { query_id, .. } => {
                 let why = Some(BrowseProblem::Off);
                 Some(failed_collection(&source, query_id, why))
             }

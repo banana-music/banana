@@ -122,11 +122,12 @@ function leave() {
  wake();
 }
 
-/* The song's place in seconds, moving evenly while it plays. */
+/* The song's place in seconds, moving evenly while it plays. While the sound waits (`S.held`) it stays where the player says,
+   as the lyrics clock does since #474. */
 function songClock(now) {
  const told = lyricsTime() / 1000, step = (now - V.read) / 1000, off = told - (V.song + step);
  V.read = now;
- V.song = S.playing && step < JUMP_S && Math.abs(off) < JUMP_S ? V.song + step + off * (1 - Math.exp(-step / EASE_S)) : told;
+ V.song = S.playing && !S.held && step < JUMP_S && Math.abs(off) < JUMP_S ? V.song + step + off * (1 - Math.exp(-step / EASE_S)) : told;
  return V.song;
 }
 

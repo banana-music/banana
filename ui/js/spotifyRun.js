@@ -33,7 +33,8 @@ const sameList = (a, b) => a.length === b.length && a.every((sid, i) => sid === 
 
 /* A playlist: its songs come as pages of the playlist's feed. */
 const PLAYLIST = {
- loaded: run => playable(ctxs.get('spotifyPlaylist:' + run.src.id)?.ids || []),
+ // The playlist's own songs in its order, not the shown ones: a filter or a sort plays only what it shows.
+ loaded: run => playable(ctxs.get('spotifyPlaylist:' + run.src.id)?.all || []),
  key: () => SPP.key,
  round: () => SPP.round,
  there: run => SPP.round === run.round && !!providerCollectionState('spotify', run.ref),
