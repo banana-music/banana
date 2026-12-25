@@ -248,6 +248,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (status.droppedPlays > 0) lines.push(plays(status.droppedPlays) + " couldn't be kept");
         return lines.join(". ");
     }
+    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." };
     function groupRows() {
         const rows = [];
         if (status.state === "waiting") {
@@ -272,8 +273,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                 rows.push(row("Also add the songs you already like?", "Banana sends their title, artist, album, length, when you liked them, and a streamed song's link.", [btn("Add them", "addOld", true), btn("Not now", "notOld")], "old"));
             }
         } else {
-            const problem = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." }[status.problem];
-            rows.push(row("Banana account", problem || "See your plays and likes on the Banana website. Banana sends the songs you play and like.", [btn("Sign in", "signIn", true)], "main"));
+            rows.push(row("Banana account", PROBLEMS[status.problem] || "See your plays and likes on the Banana website. Banana sends the songs you play and like.", [btn("Sign in", "signIn", true)], "main"));
         }
         return rows;
     }
@@ -310,17 +310,20 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
 
     // ---------- Friends ----------
-    // The header button and the Friends view, while signed in with Sync on. The view takes the right panel under its header,
-    // or the Full screen drawer in small windows. Names and songs come from the website and are drawn as text only; no
-    // address from the website is opened or loaded, and pictures are initials.
+    // The header button and the Friends view. Signed out it offers the sign-in, and with Sync off it offers to turn Sync on.
+    // The view takes the right panel under its header, or the Full screen drawer in small windows. Names and songs come from
+    // the website and are drawn as text only; no address from the website is opened or loaded, and pictures are initials.
     const FRIENDS_CSS = `
 #frBtn{position:relative}
+.nphead:has(#frBtn) h2{font-size:13px}
+.nphead .nphbtns:has(#frBtn){gap:0}
 #frBtn .mk{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--np-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
 #frBtn.req .mk{transform:scale(1)}
 .frv>:not(.nphead):not(.fs-qhead):not(.frview){display:none!important}
 .frview{flex:1;min-height:0;display:flex;flex-direction:column}
 .fs-queue .frview{padding:0 4px 16px}
 .frview .frtop{flex:none;display:flex;gap:8px;padding:0 0 16px;margin:0}
+.frview .frtop[hidden]{display:none}
 .frview .frtop input{flex:1;min-width:0;height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--b3);background:transparent;color:var(--text);font:400 14px/1 var(--ui)}
 .frview .frtop input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .frview .frbody{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -352,6 +355,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .cv .art,.frview .cv img{width:44px;height:44px;border-radius:7px}
 .frview .frnote{margin:auto 0;padding:0 12px 40px;text-align:center;color:var(--text2);font-size:14px;line-height:20px}
 .frview .frnote b{display:block;margin-bottom:6px;font:600 16px/22px var(--ui);color:var(--text)}
+.frview .frask{margin:auto 0;padding:0 12px 40px;display:flex;flex-direction:column;align-items:center;gap:10px}
+.frview .frask .frnote{margin:0;padding:0;text-wrap:balance}
 .frview .frreq{flex:none;display:flex;flex-direction:column;gap:12px;padding:14px;margin-bottom:12px;border-radius:14px;background:var(--hover2)}
 .frview .frreq .who{display:flex;align-items:center;gap:12px}
 .frview .frreq .acts{display:flex;flex-direction:column;gap:8px}
@@ -365,6 +370,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         sent: () => "Request sent",
         noOne: () => "No one with that username",
         newFriend: (name) => name + " is now your friend",
+        blocked: (name) => name + " blocked. You can undo it in Settings on the website.",
+        notBlocked: (name) => "Couldn't block " + name + ". Try again.",
         slowDown: () => "Too many requests. Try again later.",
         newAccount: () => "New accounts can send requests after 3 days.",
         tooManyFriends: () => "You already have 200 friends, the most there can be.",
@@ -375,22 +382,27 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const frLoad = () => frMods || (frMods = Promise.all([
         import("/js/state.js"), import("/js/ui/toast.js"), import("/js/views/settings.js"), import("/js/player/nowplaying.js"),
         import("/js/player/fullscreen.js"), import("/js/ui/menu.js"), import("/js/host/commands.js"), import("/js/player/cover.js"),
-    ]).then(([state, toast, settings, np, fs, menu, commands, cover]) => ({ state, toast, settings, np, fs, menu, commands, cover })));
+        import("/js/ui/icons.js"),
+    ]).then(([state, toast, settings, np, fs, menu, commands, cover, icons]) => ({ state, toast, settings, np, fs, menu, commands, cover, icons })));
     const friendsData = () => (status.state === "signedIn" && status.sync && status.friends && typeof status.friends === "object" ? status.friends : null);
+    // Signed out, waiting for the browser, or Sync off: the view says so and has the one button that helps.
+    const friendsAsk = () => (friendsData() ? null : status.state === "waiting" ? ["Finish in your browser", "", "cancel", "Cancel"]
+        : status.state === "signedIn" ? ["Friends needs Sync", "", "syncOn", "Turn on Sync"]
+            : ["You're not signed in to a Banana account", PROBLEMS[status.problem] || "", "signIn", "Sign in"]);
     const visibleRequests = () => (Array.isArray(friendsData()?.incoming) ? friendsData().incoming : []);
     const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width:1180px)").matches;
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
 
     function sendOpen() {
-        const want = fr.on && document.visibilityState !== "hidden";
+        // Without a list there is nothing to read. A sign-out ends it in the host too, so it is told again after a sign-in.
+        const want = fr.on && !!friendsData() && document.visibilityState !== "hidden";
         if (want !== fr.sentOpen) { fr.sentOpen = want; send({ do: "friends", on: want }); }
     }
 
     function seatButton() {
-        const data = friendsData();
         const head = document.querySelector("#np .nphead .nphbtns");
-        if (!data) { fr.button?.remove(); return; }
+        if (!status.available) { fr.button?.remove(); return; }
         if (!head) return;
         if (!fr.button) {
             const b = el("button", "iconbtn");
@@ -454,7 +466,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 
     async function openFriends() {
         const m = await frLoad().catch(() => null);
-        if (!m || !friendsData() || fr.on) return;
+        if (!m || !status.available || fr.on) return;
         if (m.fs.fsOpen() || narrow()) {
             fr.where = "fs";
             fr.back = { fs: m.fs.fsOpen(), q: m.fs.fsQueueOpen() };
@@ -580,20 +592,29 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     }
 
     async function drawView() {
-        const data = friendsData();
-        if (!fr.on || !fr.view || !data) return;
+        if (!fr.on || !fr.view) return;
         const m = await frLoad().catch(() => null);
+        if (!fr.on || !fr.view) return;
+        const ask = friendsAsk(), data = friendsData() || {};
         const list = Array.isArray(data.list) ? data.list : [];
         const req = visibleRequests()[0];
         const listening = new Set(list.map((f) => f.handle));
         const others = (Array.isArray(data.all) ? data.all : []).filter((f) => !listening.has(f.handle))
             .sort((a, b) => a.name.localeCompare(b.name));
         const rows = [...list, ...others];
-        const key = JSON.stringify([data.loaded, data.offline, data.count, rows, req, m && m.state.Lib.songs.size]);
+        const key = JSON.stringify([ask, data.loaded, data.offline, data.count, rows, req, m && m.state.Lib.songs.size]);
         if (key === fr.drawn) return;
         fr.drawn = key;
         const body = fr.view.querySelector(".frbody");
         const parts = [];
+        if (ask) {
+            const [strong, line, what, label] = ask;
+            const box = el("div", "frask");
+            const b = el("button", "frbtn" + (what === "cancel" ? "" : " primary"), label);
+            b.type = "button"; b.dataset.fr = what;
+            box.append(note(strong, line), b);
+            parts.push(box);
+        }
         if (req) {
             const box = el("div", "frreq");
             const who = el("div", "who");
@@ -610,7 +631,9 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             parts.push(box);
         }
         fr.rows = rows;
-        if (rows.length) {
+        if (ask) {
+            // Nothing else to show.
+        } else if (rows.length) {
             const scroll = el("div", "frscroll");
             scroll.setAttribute("role", "list");
             scroll.setAttribute("aria-label", "Friends");
@@ -625,13 +648,15 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         // A keyboard user keeps their place: the same button of the same friend gets the focus back, else the field.
         const active = document.activeElement;
         const had = active && body.contains(active) ? { fr: active.dataset.fr, handle: active.closest(".frrow")?.dataset.handle } : null;
+        const form = fr.view.querySelector(".frtop");
+        form.hidden = !!ask;
         body.replaceChildren(...parts);
         const scroll = body.querySelector(".frscroll");
         if (scroll) scroll.scrollTop = keep;
         if (had) {
             const again = [...body.querySelectorAll("[data-fr]")].find((b) => b.dataset.fr === had.fr && b.tabIndex !== -1
                 && (b.closest(".frrow")?.dataset.handle) === had.handle);
-            (again || fr.view.querySelector(".frtop input"))?.focus({ preventScroll: true });
+            (again || (ask ? body.querySelector(".frbtn") : form.querySelector("input")))?.focus({ preventScroll: true });
         }
     }
 
@@ -658,6 +683,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!b) return;
         const what = b.dataset.fr;
         if (what === "accept") send({ do: "open" });
+        else if (what === "signIn" || what === "cancel") send({ do: what });
+        else if (what === "syncOn") send({ do: "sync", on: true });
         else if (what === "hide") send({ do: "friendHide", id: b.dataset.id });
         else {
             const f = friendAt(b);
@@ -676,7 +703,12 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (!m) return;
         const rect = event.target.getBoundingClientRect();
         const at = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom };
-        m.menu.openMenu(null, [{ id: "profile", label: "Open profile" }, { id: "remove", label: "Remove friend" }], {
+        const icon = m.icons.icon;
+        m.menu.openMenu(null, [
+            { id: "profile", label: "Open profile", icon: icon("external") },
+            { id: "remove", label: "Remove friend", icon: icon("minus") },
+            { id: "block", label: "Block", icon: icon("noPick") },
+        ], {
             at,
             onPick(id) {
                 if (id === "profile") send({ do: "open", handle: f.handle });
@@ -684,6 +716,11 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                     setTimeout(() => m.menu.openMenu(null, [{ id: "remove", label: "Remove" }, { id: "keep", label: "Keep" }], {
                         at, title: "Remove " + f.name + " as a friend?",
                         onPick(pick) { if (pick === "remove") send({ do: "friendRemove", handle: f.handle }); },
+                    }), 0);
+                } else if (id === "block") {
+                    setTimeout(() => m.menu.openMenu(null, [{ id: "block", label: "Block" }, { id: "keep", label: "Cancel" }], {
+                        at, title: "Block " + f.name + "? This also removes them as a friend.",
+                        onPick(pick) { if (pick === "block") send({ do: "friendBlock", handle: f.handle }); },
                     }), 0);
                 }
             },
@@ -727,8 +764,10 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     async function drawFriends() {
         const data = friendsData();
         seatButton();
-        seatFullscreenAction(!!data);
-        if (!data) { if (fr.on) closeFriends(false); return; }
+        seatFullscreenAction(!!status.available);
+        if (!status.available) { if (fr.on) closeFriends(false); return; }
+        sendOpen();
+        if (!data) { drawView(); return; }
         const n = data.note;
         if (n && typeof n.n === "number") {
             // A note from before the page loaded was already shown.
