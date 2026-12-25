@@ -26,7 +26,7 @@ use banana_listen::code::Code;
 use banana_listen::matching::{Candidate, Found, best_match, names_its_artist, pick_recording};
 use banana_listen::net::{self, End, Event};
 use banana_listen::relay;
-use banana_listen::wire::{Service, ServiceSong, Song, ToGuest, ToHost};
+use banana_listen::wire::{Refused, Service, ServiceSong, Song, ToGuest, ToHost};
 use serde::{Deserialize, Serialize};
 
 use crate::addons::Looked;
@@ -1131,6 +1131,13 @@ impl Listen {
                     leading.off_ms = Some(i64::from(ms));
                 }
             }
+            // A guest's song for the queue: refused until the host's rule says otherwise (0.2.2, next step).
+            Event::Message(ToHost::Add { ask, .. }) => {
+                leading.host.link.send(&ToGuest::Added {
+                    ask,
+                    refused: Some(Refused::HostOnly),
+                });
+            }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             Event::Ended(end) => self.role = Role::Ended("host", end),
         }
@@ -1145,7 +1152,14 @@ impl Listen {
             Event::Joined => following.joined = true,
             Event::Code(_)
             | Event::WrongTry { .. }
-            | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
+            | Event::Message(
+                ToGuest::Welcome { .. }
+                | ToGuest::Bye
+                // Shown in 0.2.2's next step.
+                | ToGuest::Queue { .. }
+                | ToGuest::Rules { .. }
+                | ToGuest::Added { .. },
+            ) => {}
             Event::Message(ToGuest::Pong { id, at }) => {
                 if let Some(place) = following.pings.iter().position(|(sent, _)| *sent == id) {
                     let (_, sent) = following.pings.swap_remove(place);
