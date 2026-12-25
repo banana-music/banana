@@ -1217,3 +1217,39 @@ fn a_deletion_whose_day_cannot_be_read_is_still_shown_and_signing_out_forgets_it
     assert!(deletion(&mut account).is_null());
     assert_eq!(account.saved.deletes_at, None);
 }
+
+#[test]
+fn a_list_that_can_t_be_read_says_so_and_goes_once_the_site_would_have_forgotten_it() {
+    let mut friends = friends::Friends::default();
+    let now = Instant::now();
+    let body = || serde_json::json!({"friends": [{"handle": "ana", "name": "Ana", "song": {"title": "T", "artist": "A"}}]});
+    friends.take_now(200, body, None, now);
+    assert_eq!((friends.list.len(), friends.offline), (1, false));
+    // A failure soon after: the list stays, and the view says the site can't be reached.
+    friends.take_now(
+        0,
+        serde_json::Value::default,
+        None,
+        now + Duration::from_secs(60),
+    );
+    assert_eq!((friends.list.len(), friends.offline), (1, true));
+    // Past the 3 minutes the site keeps a song: it goes.
+    friends.take_now(
+        503,
+        serde_json::Value::default,
+        None,
+        now + friends::LIST_KEPT,
+    );
+    assert!(friends.list.is_empty());
+    // Asked too often is no failure.
+    let mut fresh = friends::Friends::default();
+    fresh.take_now(429, serde_json::Value::default, None, now);
+    assert!(!fresh.offline);
+    friends.take_now(
+        304,
+        serde_json::Value::default,
+        None,
+        now + friends::LIST_KEPT,
+    );
+    assert!(!friends.offline && friends.loaded);
+}

@@ -1255,13 +1255,7 @@ impl Account {
                 self.next_now = None;
             }
             Kind::FriendsNow => {
-                if status == 200 {
-                    friends.list = friends::parse_now(&value());
-                    friends.etag = etag;
-                    friends.loaded = true;
-                } else if status == 304 {
-                    friends.loaded = true;
-                }
+                friends.take_now(status, value, etag, now);
                 let wait = if status == 429 {
                     2 * friends::LIST_EVERY
                 } else {
