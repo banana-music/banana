@@ -280,3 +280,101 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .gprev{flex:none;width:96px;height:61px;border-radius:8px;border:1px solid var(--b3)}
 .gprev.none{background:var(--s4)}
 .gctl{display:flex;align-items:center;gap:12px;margin-left:auto}
+/* ---------- The Settings design (docs/settings-rules.md, the settings-0.2.2 handoff) ---------- */
+/* Window: the left menu with its icons, the top bar's round close button. */
+.snav [role=tab]{gap:12px;border-radius:10px}
+.snav [role=tab] svg{flex:none}
+.snav [role=tab]:hover,.snav [role=tab].hv{background:var(--set-hover);color:var(--text)}
+.snav [role=tab][aria-selected="true"]{background:var(--s4)}
+.snav [role=tab][aria-selected="true"] svg{color:var(--accent-text)}
+.shead .circle{width:36px;height:36px;border-radius:18px;background:var(--bg)}
+.shead .circle:hover,.shead .circle.hv{background:var(--s5)}
+.sbody:has(>.kcard){padding:20px 36px}
+/* Cards and rows */
+.kcard{border:1px solid var(--b1);border-radius:14px;background:var(--s2)}
+.kcard+.kcard,.kcard+.sgroup,.sgroup+.kcard{margin-top:14px}
+.krow{position:relative;display:flex;align-items:center;min-height:52px;padding:0 18px;gap:12px}
+.krow.tall{min-height:60px;padding-top:6px;padding-bottom:6px}
+.krow+.krow,.krow+.ksub,.ksub+.krow,.krow+.keqb,.keqb+.krow{border-top:1px solid var(--b1)}
+.klead{flex:none;display:flex;align-items:center;justify-content:center;width:22px;color:var(--text2)}
+.krow.tiled .klead{width:36px}
+.ktile{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:10px;background:var(--s5);color:var(--text)}
+.ktile.no{color:var(--faint)}
+.kbdg{position:absolute;right:-5px;bottom:-5px;display:flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:9px;border:2px solid var(--s2);background:var(--accent);color:var(--on-accent)}
+.ktx{min-width:0;display:flex;flex-direction:column;gap:2px}
+.klb{display:flex;align-items:center;gap:8px;min-width:0;min-height:20px;font-size:15px;font-weight:600}
+.kname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ksm{font-size:13px;line-height:17px;color:var(--text2)}
+.kval{flex:none;font-size:14px;color:var(--text2);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ksp{flex:1}
+/* Marks after a name */
+.kmark{position:relative;flex:none;display:flex;align-items:center;justify-content:center;height:24px;gap:5px;border-radius:7px;color:var(--faint);cursor:help;transition:color var(--t-fast)}
+.kmark:hover,.kmark.hv,.kmark:focus-visible{color:var(--text)}
+.kmark.w,.kmark.w:hover,.kmark.w.hv{color:var(--set-warn)}
+.kmark .cut{stroke:var(--s2)}
+.kmark:focus-visible,.kib:focus-visible,.ksw:focus-visible,.kseg .o:focus-visible,.kdd:focus-visible,.klock:focus-visible,.kopen:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+/* Round buttons */
+.kib{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:18px;border:1px solid var(--set-btn-line);background:var(--set-btn);color:var(--text);transition:background var(--t-fast),border-color var(--t-fast),transform var(--t-fast)}
+.kib:hover:not(:disabled),.kib.hv:not(:disabled),.kib:focus-visible{border-color:var(--text2);background:var(--s5)}
+.kib:active:not(:disabled){transform:scale(.92)}
+.kib.yes{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.kib.yes:hover:not(:disabled),.kib.yes.hv:not(:disabled){background:var(--accent);border-color:var(--accent);filter:brightness(1.07)}
+.kib.bare{border-color:transparent;background:transparent;color:var(--text2)}
+.kib.bare:hover:not(:disabled),.kib.bare.hv:not(:disabled){border-color:transparent;background:var(--set-hover);color:var(--text)}
+.kib:disabled{opacity:.45;cursor:default}
+.kib.working:disabled{opacity:1}
+.kib.dash{border-style:dashed}
+.kib .cutb{stroke:var(--set-btn)}
+.kib .kbdg{right:-4px;bottom:-4px}
+.kdot{position:absolute;right:0;top:0;width:10px;height:10px;border-radius:5px;background:var(--accent);border:2px solid var(--s2)}
+.kchev svg{transition:transform 160ms}
+.kchev.open svg{transform:rotate(180deg)}
+.spin{animation:kspin 700ms linear infinite}
+@keyframes kspin{to{transform:rotate(360deg)}}
+/* Press once to ask */
+.kask{display:flex;flex:none;width:max-content;align-items:center;height:36px;border-radius:18px;background:var(--text);color:var(--bg);animation:kask 160ms cubic-bezier(.2,.8,.2,1);transform-origin:right center}
+.kask .go{display:flex;align-items:center;height:36px;padding:0 6px 0 16px;font-size:14px;font-weight:600;white-space:nowrap;border-radius:18px 0 0 18px;color:var(--bg)}
+.kask .no{display:flex;align-items:center;justify-content:center;width:34px;height:36px;border-radius:0 18px 18px 0;color:var(--bg);opacity:.65}
+.kask .no:hover,.kask .no.hv,.kask .no:focus-visible{opacity:1}
+.kask button:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+@keyframes kask{from{opacity:0;transform:scaleX(.6)}}
+/* Switch */
+.ksw{position:relative;flex:none;width:46px;height:28px;border-radius:14px;background:var(--track-off);transition:background var(--t-fast)}
+.ksw i{position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:11px;background:var(--knob-off);transition:transform 160ms cubic-bezier(.2,1.3,.4,1),background var(--t-fast)}
+.ksw[aria-checked="true"]{background:var(--accent)}
+.ksw[aria-checked="true"] i{transform:translateX(18px);background:var(--on-accent)}
+.ksw:disabled{opacity:.5;cursor:default}
+.klock{flex:none;display:flex;align-items:center;justify-content:center;width:36px;height:36px;color:var(--text2);border-radius:18px}
+/* Segmented choice */
+.kseg{flex:none;display:flex;gap:2px;height:36px;padding:2px;border:1px solid var(--ctl-line);border-radius:12px;background:var(--s3)}
+.kseg .o{position:relative;display:flex;align-items:center;justify-content:center;height:30px;min-width:36px;border-radius:9px;font-size:14px;font-weight:500;color:var(--text2);transition:background var(--t-fast),color var(--t-fast);white-space:nowrap}
+.kseg .o.t{padding:0 10px}
+.kseg .o:hover:not(:disabled),.kseg .o.hv:not(:disabled){background:var(--set-hover);color:var(--text)}
+.kseg .o[aria-checked="true"]{background:var(--set-sel);color:var(--text);font-weight:600}
+.kseg .o:disabled{opacity:.5;cursor:default}
+.kseg .o .kdotc{width:16px;height:16px;border-radius:8px;background:var(--accent)}
+/* Dropdown, and the menu it opens */
+.kdd{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;height:36px;padding:0 10px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:var(--s3);font-size:14px;font-weight:600;white-space:nowrap;color:var(--text);transition:border-color var(--t-fast)}
+.kdd:hover:not(:disabled),.kdd.hv:not(:disabled){border-color:var(--set-btn-line)}
+.kdd>svg:last-child{color:var(--text2)}
+.kdd:disabled{opacity:.5;cursor:default}
+.kddv{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kdd.w200{width:200px}.kdd.w150{width:150px}.kdd.w124{width:124px}
+#menu[data-kind="kit"]{padding:6px;border-radius:14px;background:var(--s5);border-color:var(--set-tip-line);box-shadow:0 18px 40px rgba(0,0,0,.5)}
+#menu[data-kind="kit"] [role^="menuitem"]{height:36px;padding:0 10px;border-radius:9px;font-weight:500;color:var(--text)}
+#menu[data-kind="kit"] [role^="menuitem"]:hover,#menu[data-kind="kit"] [role^="menuitem"].hv,#menu[data-kind="kit"] [aria-checked="true"]{background:var(--set-sel)}
+#menu[data-kind="kit"] .mh{display:flex;align-items:center;height:30px;padding:0 10px;font-size:13px;font-weight:600}
+/* Slider */
+.ksld{flex:none;display:flex;align-items:center;gap:12px}
+.ksld input[type=range]{width:180px}
+.ksld.w160 input[type=range]{width:160px}
+.ksld output{min-width:30px;text-align:right;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
+/* Lists that open */
+.ksub .krow{min-height:48px;padding-left:52px}
+.ksub{animation:kfade 140ms ease-out}
+@keyframes kfade{from{opacity:0;transform:translateY(-4px)}}
+/* The tooltip */
+.ktip{position:fixed;z-index:80;max-width:min(270px,calc(100vw - 16px));padding:6px 10px;border:1px solid var(--set-tip-line);border-radius:9px;background:var(--set-tip);color:var(--text);font:500 13px/17px var(--ui);white-space:nowrap;box-shadow:0 10px 24px rgba(0,0,0,.35);pointer-events:none;animation:ktip 120ms ease-out}
+.ktip.wide{width:270px;white-space:normal;padding:9px 12px}
+.ktip[hidden]{display:none}
+@keyframes ktip{from{opacity:0}}
