@@ -3,6 +3,7 @@
 ## Home and search
 - Browse genres on this PC and open the albums in each one.
 - Choose a service icon beside an artist in search results to open their page there.
+- Connect Apple Music or install an add-on from Home, while no music service is set up.
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.

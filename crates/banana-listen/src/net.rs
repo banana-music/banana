@@ -35,7 +35,7 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(6);
 /// The host waits this long after a wrong code before it takes the next try.
 pub const WRONG_TRY_PAUSE: Duration = Duration::from_secs(1);
 /// The sealed hello and welcome are a few bytes of JSON.
-const HELLO_LIMIT: usize = 64 + TAG_LEN;
+pub(crate) const HELLO_LIMIT: usize = 64 + TAG_LEN;
 /// Hosts a guest tries, at most: an answer is easy to fake on a network, so a flood of them must not keep it busy.
 const MAX_HOSTS: usize = 4;
 /// A join gives up after this long, however many hosts answered.
@@ -76,6 +76,8 @@ pub enum End {
 pub enum Event<M> {
     /// The host: a guest with the right code is in. The guest: it is in.
     Joined,
+    /// The host on Banana's server: the code to show, `ROOM-SECRET`, once the server gave the room.
+    Code(String),
     /// The host: a wrong code came; `left` more are allowed.
     WrongTry {
         left: u8,
@@ -89,9 +91,9 @@ type Sink<M> = Arc<dyn Fn(Event<M>) + Send + Sync>;
 /// One side of an open session: send messages, or close it.
 pub struct Link<Out> {
     out: Sender<Vec<u8>>,
-    stop: Arc<AtomicBool>,
+    pub(crate) stop: Arc<AtomicBool>,
     /// Set before this side's goodbye goes out, so the other side closing in answer reads as [`End::Closed`].
-    closing: Arc<AtomicBool>,
+    pub(crate) closing: Arc<AtomicBool>,
     stream: Arc<Mutex<Option<TcpStream>>>,
     _out: std::marker::PhantomData<fn(Out)>,
 }
@@ -103,7 +105,7 @@ impl<Out> std::fmt::Debug for Link<Out> {
 }
 
 impl<Out: Serialize> Link<Out> {
-    fn new() -> (Self, Receiver<Vec<u8>>) {
+    pub(crate) fn new() -> (Self, Receiver<Vec<u8>>) {
         let (out, rx) = mpsc::channel();
         (
             Self {
