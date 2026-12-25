@@ -1,16 +1,19 @@
 //! The Soloist player against recorded commands, and the route against the fake Soloist.
 
+use super::State;
 use super::player::{ASK_AGAIN_AFTER, PAUSE_SETTLES};
 use super::player::{Remote, SoloistPlayer, track_uri};
 use super::protocol::{Command, Event, parse};
-use super::route::{
-    AddonPlayer, IDLE_LIMIT, MARK_FILE, REMOVAL_FILE, SpotifyRoute, TRY_AGAIN, ask_removal,
-};
+use super::route::{AddonPlayer, IDLE_LIMIT, MARK_FILE, SpotifyRoute, TRY_AGAIN};
 use super::tests::{
     KEY, Login, Out, auth_state, fake_soloist, heard, launcher, paired, playing_soloist, setup,
     snapshot, write_port,
 };
-use super::{Problem, State};
+#[cfg(windows)]
+use super::{
+    Problem,
+    route::{REMOVAL_FILE, ask_removal},
+};
 use crate::addons::{PLAY_TIMEOUT, SpotifyNews};
 use banana_core::ids::{AddonTrackRef, EntryId, TrackIdentity};
 use banana_core::player::{

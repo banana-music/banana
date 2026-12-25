@@ -72,6 +72,7 @@ const MAX_BUTTON_URL_BYTES: usize = 512;
 /// Slow lazy retry interval while Discord is not running and the switch is on.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
 /// Pipe indices Discord probes (`discord-ipc-0` through `discord-ipc-9`).
+#[cfg(windows)]
 const PIPE_SLOTS: u8 = 10;
 
 /// Public Discord application ID, if supplied at build time (`BANANA_DISCORD_CLIENT_ID`).
@@ -720,6 +721,7 @@ pub(crate) fn read_frame(reader: &mut impl Read) -> io::Result<(u32, Value)> {
     Ok((opcode, value))
 }
 
+#[cfg(windows)]
 fn pipe_path(slot: u8) -> String {
     format!(r"\\?\pipe\discord-ipc-{slot}")
 }
