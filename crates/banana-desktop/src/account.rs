@@ -1293,6 +1293,7 @@ impl Account {
                     (Some(Op::Add(_)), true) => friends.tell(Note::Sent, None),
                     (Some(Op::Remove(handle)), true) => {
                         friends.list.retain(|f| f.handle != handle);
+                        friends.all.retain(|f| f.handle != handle);
                         if let Some(known) = &mut friends.known {
                             known.remove(&handle);
                         }
