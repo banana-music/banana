@@ -9,13 +9,30 @@ pub const APPLE_LISTEN_REQUESTS: usize = 4;
 
 impl Router {
     /// Asks Apple Music for a song Listen together needs; the answer comes later. Nothing is asked, and the answer is given
-    /// at once, when Apple Music is off, nobody is signed in, or the account's songs are set aside.
+    /// at once, when Apple Music is off or can't play, still starting, signed out, or the account's songs are set aside.
     pub fn ask_apple_listen(&mut self, lookup: u32, song: CatalogId) -> Option<AppleListenFound> {
         if !self.apple.enabled {
             return Some(AppleListenFound::Off);
         }
-        if !self.apple.signed_in || self.session.apple_set_aside() {
+        if self.session.apple_set_aside() {
             return Some(AppleListenFound::NotConnected);
+        }
+        if !self.apple.signed_in {
+            return Some(match self.apple.state.map(|(state, _)| state) {
+                Some(AppleState::SignedOut) => AppleListenFound::NotConnected,
+                // Not set up, not installed or failed: Apple Music can't play here.
+                Some(
+                    AppleState::NotSetUp
+                    | AppleState::NotInstalled
+                    | AppleState::CdmUnavailable
+                    | AppleState::Unavailable,
+                ) => AppleListenFound::Off,
+                // Still starting, or the sign-in is not confirmed yet: it is asked again in a moment, not given up.
+                None
+                | Some(AppleState::Starting | AppleState::Recovering | AppleState::Connected) => {
+                    AppleListenFound::Failed
+                }
+            });
         }
         if self.apple.listen_asks.len() == APPLE_LISTEN_REQUESTS {
             self.apple.listen_asks.pop_front();

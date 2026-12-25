@@ -40,16 +40,19 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Apple did not answer: Listen together may ask again.
+    /// Apple did not answer. A slow-down holds for the session and a refused sign-in reads as signed out; anything else may
+    /// be asked again.
     pub(super) fn listen_failed(lookup: u32, error: &CatalogError, out: &mut Vec<WorkerOut>) {
         out.push(WorkerOut::Log(format!(
             "apple listen lookup failed: {}",
             error_name(error)
         )));
-        out.push(WorkerOut::Event(AppleEvent::ListenLooked {
-            lookup,
-            found: AppleListenFound::Failed,
-        }));
+        let found = match error {
+            CatalogError::RateLimited => AppleListenFound::Limited,
+            CatalogError::Unauthorized => AppleListenFound::NotConnected,
+            _ => AppleListenFound::Failed,
+        };
+        out.push(WorkerOut::Event(AppleEvent::ListenLooked { lookup, found }));
     }
 
     pub(super) fn settle_listen(

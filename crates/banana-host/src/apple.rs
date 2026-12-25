@@ -196,8 +196,10 @@ pub enum AppleListenFound {
     Off,
     /// Nobody is signed in to Apple Music, or the sign-in changed while the lookup waited.
     NotConnected,
-    /// Apple did not answer in time or was busy: another try may work.
+    /// Apple did not answer in time or was busy, or Apple Music is still starting: another try may work.
     Failed,
+    /// Apple asked Banana to slow down: nothing more is asked in this session.
+    Limited,
 }
 
 /// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is

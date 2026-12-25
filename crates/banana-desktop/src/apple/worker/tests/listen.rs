@@ -72,3 +72,15 @@ fn a_listen_lookup_apple_does_not_answer_says_so_and_may_be_asked_again() {
     let found = answer_to(&mut rig, 5, "7");
     assert_eq!(found_id(&found).as_deref(), Some("7"));
 }
+
+#[test]
+fn a_slow_down_from_apple_says_so_and_a_refused_sign_in_reads_as_signed_out() {
+    for (status, expected) in [
+        (429, AppleListenFound::Limited),
+        (401, AppleListenFound::NotConnected),
+    ] {
+        let mut rig = new_rig(&["7"]);
+        rig.link.0.lock().unwrap().lookup_status = Some(status);
+        assert_eq!(answer_to(&mut rig, 6, "7"), expected, "{status}");
+    }
+}

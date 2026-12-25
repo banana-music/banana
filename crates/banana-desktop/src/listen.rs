@@ -1249,6 +1249,7 @@ pub fn apple_looked(found: AppleListenFound) -> Looked {
         AppleListenFound::Off => Looked::NoService,
         AppleListenFound::NotConnected => Looked::SignedOut,
         AppleListenFound::Failed => Looked::Failed,
+        AppleListenFound::Limited => Looked::Limited,
     }
 }
 
@@ -1672,6 +1673,7 @@ mod tests {
         assert_eq!(apple_looked(AppleListenFound::Off), Looked::NoService);
         assert_eq!(apple_looked(AppleListenFound::Failed), Looked::Failed);
         assert_eq!(apple_looked(AppleListenFound::NotHere), Looked::NotHere);
+        assert_eq!(apple_looked(AppleListenFound::Limited), Looked::Limited);
     }
 
     #[test]

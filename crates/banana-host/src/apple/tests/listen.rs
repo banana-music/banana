@@ -79,6 +79,10 @@ fn without_a_sign_in_nothing_is_asked_and_a_sign_out_answers_what_waits() {
         Some(AppleListenFound::Off)
     );
     let (mut router, _) = router();
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::SignedOut,
+        reason: None,
+    });
     assert_eq!(
         router.ask_apple_listen(1, cid("1440857781")),
         Some(AppleListenFound::NotConnected)
@@ -101,6 +105,36 @@ fn without_a_sign_in_nothing_is_asked_and_a_sign_out_answers_what_waits() {
     );
     assert!(router.take_apple_listen_looked().is_empty());
     assert!(router.allowed_apple_track(&late.identity).is_none());
+}
+
+#[test]
+fn while_apple_music_starts_a_lookup_is_tried_again_not_given_up() {
+    let (mut router, _) = router();
+    // Connected, the sign-in not confirmed yet.
+    assert_eq!(
+        router.ask_apple_listen(1, cid("1440857781")),
+        Some(AppleListenFound::Failed)
+    );
+    for state in [AppleState::Starting, AppleState::Recovering] {
+        router.apple_event(AppleEvent::Status {
+            state,
+            reason: None,
+        });
+        assert_eq!(
+            router.ask_apple_listen(2, cid("1440857781")),
+            Some(AppleListenFound::Failed),
+            "{state:?}"
+        );
+    }
+    router.apple_event(AppleEvent::Status {
+        state: AppleState::Unavailable,
+        reason: None,
+    });
+    assert_eq!(
+        router.ask_apple_listen(3, cid("1440857781")),
+        Some(AppleListenFound::Off)
+    );
+    assert!(listen_asks(&mut router).is_empty());
 }
 
 #[test]
