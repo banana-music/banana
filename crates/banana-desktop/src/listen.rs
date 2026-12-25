@@ -1177,10 +1177,13 @@ impl Listen {
             }
             // A guest's song for the queue: refused until the host's rule says otherwise (0.2.2, next step).
             Event::Message(ToHost::Add { ask, .. }) => {
-                leading.host.link.send(&ToGuest::Added {
-                    ask,
-                    refused: Some(Refused::HostOnly),
-                });
+                leading.party.send_to(
+                    room,
+                    &ToGuest::Added {
+                        ask,
+                        refused: Some(Refused::HostOnly),
+                    },
+                );
             }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             // One guest leaving or losing the connection leaves the others alone; the last one ends it, as before.
