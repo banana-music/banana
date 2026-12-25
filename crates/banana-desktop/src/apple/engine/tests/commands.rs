@@ -122,6 +122,158 @@ fn a_report_from_before_the_newest_seek_does_not_undo_it() {
 }
 
 #[test]
+fn a_seek_soon_after_sound_came_waits_for_four_seconds_of_it_and_goes_as_much_further() {
+    let seeks = |helper: &mut FakeHelper| {
+        helper
+            .take()
+            .into_iter()
+            .filter(|line| line.starts_with("seek") || line.starts_with("setQueue"))
+            .collect::<Vec<_>>()
+    };
+    let seek = |engine: &mut AppleEngine, helper: &mut FakeHelper, at: u64, s: u32| {
+        engine.player(
+            ms(at),
+            PlayerCommand::Seek {
+                position_ms: s * 1_000,
+            },
+            helper,
+        );
+    };
+    // Sound since 1 s after loading: a seek at 3 s waits until 5 s, and the song played 2 s meanwhile.
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(0), state(Playback::Loading), &mut helper);
+    engine.notice(ms(1_000), state(Playback::Playing), &mut helper);
+    helper.take();
+    seek(&mut engine, &mut helper, 3_000, 6);
+    engine.tick(ms(4_900), &mut helper);
+    assert!(seeks(&mut helper).is_empty());
+    engine.tick(ms(5_000), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 8"]);
+    // Its own report counts as landed.
+    assert_eq!(
+        reports(&engine.notice(ms(5_300), time(8.05), &mut helper)),
+        [PlayerReport::Position {
+            entry: entry(1),
+            position_ms: 8_050
+        }]
+    );
+
+    // Waiting for sound mid-song: no time passes in the song until the sound is back, and never more than eight seconds.
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(9_000), state(Playback::Waiting), &mut helper);
+    seek(&mut engine, &mut helper, 9_100, 30);
+    engine.notice(ms(10_000), state(Playback::Playing), &mut helper);
+    engine.tick(ms(13_900), &mut helper);
+    assert!(seeks(&mut helper).is_empty());
+    engine.tick(ms(14_000), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 34"]);
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(9_000), state(Playback::Waiting), &mut helper);
+    seek(&mut engine, &mut helper, 9_100, 30);
+    engine.tick(ms(17_000), &mut helper);
+    assert!(seeks(&mut helper).is_empty());
+    engine.tick(ms(17_100), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 30"], "never waits for ever");
+
+    // Playing for a while, resumed after a pause, or playing on after a seek: at once.
+    let (mut engine, mut helper) = playing(0);
+    seek(&mut engine, &mut helper, 1_000, 7);
+    assert_eq!(seeks(&mut helper), ["seek 7"]);
+    engine.notice(ms(5_000), state(Playback::Paused), &mut helper);
+    engine.notice(ms(6_000), state(Playback::Playing), &mut helper);
+    seek(&mut engine, &mut helper, 6_100, 9);
+    assert_eq!(seeks(&mut helper), ["seek 9"]);
+    engine.notice(ms(6_200), state(Playback::Seeking), &mut helper);
+    engine.notice(ms(6_300), state(Playback::Waiting), &mut helper);
+    engine.notice(ms(6_400), state(Playback::Playing), &mut helper);
+    seek(&mut engine, &mut helper, 6_500, 20);
+    assert_eq!(seeks(&mut helper), ["seek 20"]);
+}
+#[test]
+fn a_seek_after_which_musickit_keeps_waiting_is_sent_again_where_the_song_should_be() {
+    let seeks = |helper: &mut FakeHelper| {
+        helper
+            .take()
+            .into_iter()
+            .filter(|line| line.starts_with("seek"))
+            .collect::<Vec<_>>()
+    };
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(10_000),
+        PlayerCommand::Seek {
+            position_ms: 30_000,
+        },
+        &mut helper,
+    );
+    assert_eq!(seeks(&mut helper), ["seek 30"]);
+    engine.notice(ms(10_100), state(Playback::Seeking), &mut helper);
+    engine.notice(ms(10_200), state(Playback::Waiting), &mut helper);
+    engine.tick(ms(13_400), &mut helper);
+    assert!(seeks(&mut helper).is_empty(), "a seek may take a moment");
+    engine.tick(ms(13_500), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 33.5"]);
+    engine.tick(ms(17_000), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 37"]);
+    engine.tick(ms(20_500), &mut helper);
+    assert_eq!(seeks(&mut helper), ["seek 40.5"]);
+    engine.tick(ms(24_000), &mut helper);
+    assert!(seeks(&mut helper).is_empty(), "three times at most");
+
+    // A seek that landed is left alone, also when MusicKit waits for sound later; and so is a paused song.
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(10_000),
+        PlayerCommand::Seek {
+            position_ms: 30_000,
+        },
+        &mut helper,
+    );
+    engine.notice(ms(10_400), time(30.1), &mut helper);
+    engine.notice(ms(11_000), state(Playback::Waiting), &mut helper);
+    helper.take();
+    engine.tick(ms(15_000), &mut helper);
+    assert!(seeks(&mut helper).is_empty());
+    let (mut engine, mut helper) = playing(0);
+    engine.player(
+        ms(10_000),
+        PlayerCommand::Seek {
+            position_ms: 30_000,
+        },
+        &mut helper,
+    );
+    engine.notice(ms(10_100), state(Playback::Waiting), &mut helper);
+    engine.player(ms(10_200), PlayerCommand::Pause, &mut helper);
+    helper.take();
+    engine.tick(ms(15_000), &mut helper);
+    assert!(seeks(&mut helper).is_empty());
+}
+#[test]
+fn after_a_short_seek_a_time_nearer_the_old_place_is_still_from_before() {
+    // Listen together moves a song by a second or two. MusicKit may still tell the old time, in milliseconds, after that.
+    let (mut engine, mut helper) = playing(0);
+    engine.notice(ms(4_000), time(2.2), &mut helper);
+    engine.player(
+        ms(4_100),
+        PlayerCommand::Seek { position_ms: 4_400 },
+        &mut helper,
+    );
+    for (at, old) in [(4_200, 2.44), (4_400, 2.77)] {
+        assert!(
+            reports(&engine.notice(ms(at), time(old), &mut helper)).is_empty(),
+            "{old} s is from before the seek"
+        );
+    }
+    assert_eq!(
+        reports(&engine.notice(ms(4_700), time(4.45), &mut helper)),
+        [PlayerReport::Position {
+            entry: entry(1),
+            position_ms: 4_450
+        }]
+    );
+}
+
+#[test]
 fn scrub_seeks_are_coalesced_to_four_a_second_and_the_last_one_is_sent() {
     // A one second drag ending on a position that has to wait, and one ending right on a send.
     for last_step in [39u64, 40] {
