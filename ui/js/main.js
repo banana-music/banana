@@ -50,6 +50,7 @@ import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
 import {retrySpotifyPage} from './views/spotify.js';
+import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
@@ -291,6 +292,7 @@ document.addEventListener('click', e => {
   case 'scHomeShow': setScHome(true); break;
   case 'scHomeHide': hideScHomeOffer(); break;
   case 'scHomeRetry': retryScHome(); break;
+  case 'spotifyHomeRetry': retrySpotifyHome(); break;
   case 'toastUndo': { const t = $('#toast'); const u = t._undo; t.hidden = true; if (u) u(); break; }
   // Apple Music Home and list controls (appleBrowse.js).
   default: browseAct(act, b);

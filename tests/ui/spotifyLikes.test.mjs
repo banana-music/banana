@@ -32,8 +32,8 @@ const liked = (filter = 'all') => { setRoute({name: 'liked', filter}); return vi
 const settings = spotifyLibrary => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, ...(spotifyLibrary === undefined ? {} : {spotifyLibrary})}});
 
 function start(list = [spotify()], chosen = true) {
- // Not on Liked songs, or the page would ask while the add-ons arrive.
- setRoute({name: 'home'});
+ // Not on Liked songs or Home, or the page would ask while the add-ons arrive.
+ setRoute({name: 'search'});
  resetAddons();
  onBridge({op: 'library', payload: {local: true, artists: [], albums: [], songs: [], playlists: []}});
  bridge.providerLibrary = p => { env.calls.push(['providerLibrary', p]); return ++nextRequest; };

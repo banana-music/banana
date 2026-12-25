@@ -1,5 +1,6 @@
 /* ---------- The Spotify account's liked songs ----------
-   Asked for only when Liked songs shows them, one page at a time, from an add-on that lists `library`. An older add-on never
+   Asked for only when Liked songs or Home shows them, one page at a time, from an add-on that lists `library`. Home shows the
+   first page only. An older add-on never
    gets the request, and Liked songs keeps its line for it. Like SoundCloud's lists, they stay in the page's memory: nothing
    of them is saved, and they go when the account changes or the add-on stops. */
 import {ADDONS} from './addons.js';
@@ -18,7 +19,7 @@ const MAX_ENTRIES = 50;
 const TIMEOUT_MS = 17000;
 const PROBLEMS = new Set(['offline', 'rateLimited', 'notFound', 'signedOut', 'timedOut', 'off']);
 
-const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, restarted: false});
+const idle = () => ({state: 'idle', ids: [], pages: [], next: null, partial: false, problem: null, busy: null, artTimer: 0, artFirst: false, restarted: false, failedAt: 0});
 // `round` counts the times the list started again from the top, so Play all on an earlier round adds nothing (spotifyRun.js).
 export const SPL = {key: null, round: 0, ...idle()};
 
@@ -85,7 +86,8 @@ export function retrySpotifyLikes() {
  return moreSpotifyLikes();
 }
 
-const redraw = () => { if (route.name === 'liked') renderView({keepFocus: true}); };
+/* Home shows only the first page, so it is not drawn again for the ones that follow, as when Play brings them all in. */
+const redraw = (first = SPL.pages.length < 2) => { if (route.name === 'liked' || (first && route.name === 'home')) renderView({keepFocus: true}); };
 
 /* A `providerLibrary` answer. True when it was this list's. */
 export function onSpotifyLikes(payload) {
@@ -102,6 +104,7 @@ export function onSpotifyLikes(payload) {
  } else if (payload.failed !== false) {
   SPL.state = 'failed';
   SPL.problem = PROBLEMS.has(payload.problem) ? payload.problem : null;
+  SPL.failedAt = Date.now();
  } else {
   const tracks = Array.isArray(payload.tracks) ? payload.tracks.slice(0, MAX_ENTRIES) : [];
   const seen = new Set(SPL.ids);
@@ -141,8 +144,9 @@ export function onSpotifyLikesArt(payload) {
   artArrived(path);
  }
  // Covers come one by one: the page is drawn once for those that come together.
+ if (page === SPL.pages[0]) SPL.artFirst = true;
  if (!SPL.artTimer) {
-  SPL.artTimer = setTimeout(() => { SPL.artTimer = 0; redraw(); }, 120);
+  SPL.artTimer = setTimeout(() => { const first = SPL.artFirst; SPL.artTimer = 0; SPL.artFirst = false; redraw(first); }, 120);
   SPL.artTimer.unref?.();
  }
  return true;

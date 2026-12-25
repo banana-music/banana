@@ -136,9 +136,10 @@ export const skeletonRows = (n = 8) => '<div class="askrows" aria-hidden="true">
 /* Top picks cards are larger, so a wide window shows one fewer of them than of the square cards. */
 const pickCols = () => shelfCols >= 5 ? shelfCols - 1 : shelfCols;
 const pickSkeletons = n => Array.from({length: n}, () => '<div class="card pick skel"><span class="art"></span></div>').join('');
-export const skeletonShelf = (id, title, pick) => {
+/* `head` stands for the title where the shelf will have a heading of its own. */
+export const skeletonShelf = (id, title, pick, head) => {
  const cols = pick ? pickCols() : shelfCols;
- return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + esc(title) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
+ return '<section class="sec" aria-labelledby="' + id + '" aria-busy="true"><div class="sechead"><h3 id="' + id + '">' + (head || esc(title)) + '</h3></div><div class="shelf" data-cols="' + cols + '" aria-hidden="true">' + (pick ? pickSkeletons(cols) : skeletonCards(cols)) + '</div></section>';
 };
 
 /* A failure line with the actions that fit it: Retry scoped to the failed feeds, and Settings too when Apple refused the
