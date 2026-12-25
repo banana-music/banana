@@ -6,6 +6,7 @@ import { installEnv, localLibrary, localId, eachSong, earlierSongs } from './env
 const env = installEnv({retried: true});
 const host = await import('../../ui/js/host.js');
 const { A, entryOf, onBridge, live } = host;
+const { appleOn } = await import('../../ui/js/apple.js');
 const { Lib, S, H, loadLibrary } = await import('../../ui/js/state.js');
 const { cleanLibrary } = await import('../../ui/js/logic/clean.js');
 const { localLibraryIds } = await import('../../ui/js/logic/libraryOrder.js');
@@ -222,4 +223,19 @@ test('a folder that was not added says why', () => {
   onBridge({ op: 'folderRefused', payload: { reason } });
   assert.match(shown(), new RegExp(words));
  }
+});
+
+test('an answer about a newer Banana that was lost while the page loaded is asked for once more', t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ const asked = () => env.take().filter(([op]) => op === 'requestSettings').length;
+ const start = () => { host.SET.checked = false; env.take(); onBridge(settingsMsg({autoUpdate: true})); t.mock.timers.tick(host.PULL_GAP_MS); return asked(); };
+ onBridge({op: 'appleStatus', payload: {state: 'notInstalled'}});
+ assert.equal(appleOn(), true, 'the Apple status alone is not enough');
+ assert.equal(start(), 1);
+ onBridge({op: 'updateStatus', payload: {state: 'available', version: '9.0.0', dismissed: false}});
+ assert.equal(env.el('#updateNotice').hidden, false);
+ onBridge(settingsMsg({autoUpdate: true}));
+ t.mock.timers.tick(host.PULL_GAP_MS);
+ assert.equal(asked(), 0, 'only once');
+ assert.equal(start(), 0, 'not when the answer came');
 });
