@@ -1522,6 +1522,9 @@ impl Listen {
         let Role::Leading(leading) = &mut self.role else {
             return;
         };
+        if matches!(event, Event::Message(_)) {
+            leading.party.heard_from(room, Instant::now());
+        }
         match event {
             Event::Joined => {
                 leading.party.joined(room);
@@ -1588,7 +1591,21 @@ impl Listen {
             }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             // One guest leaving or losing the connection leaves the others alone; the last one ends it, as before.
-            Event::Ended(end) => match leading.party.ended(room) {
+            Event::Ended(end) => match {
+                // Each guest's end in the log, so that more than the last one is known later. No codes, no names.
+                let silent = leading.party.silent_for(room, Instant::now());
+                let gone = leading.party.ended(room);
+                if let (Some(log), Some(silent)) = (&self.log, silent) {
+                    log.write(
+                        SystemTime::now(),
+                        &format!(
+                            "listen: guest of room {room} ended reason={end:?} silent_s={silent} guests_left={}",
+                            leading.party.guests()
+                        ),
+                    );
+                }
+                gone
+            } {
                 Gone::Unknown => {}
                 Gone::One => leading.joined = leading.party.any_joined(),
                 Gone::Last => self.role = Role::Ended("host", end),

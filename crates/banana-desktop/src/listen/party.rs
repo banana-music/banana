@@ -3,6 +3,7 @@
 
 use banana_listen::net;
 use banana_listen::wire::{Person, ToGuest};
+use std::time::Instant;
 
 /// The most people in one Mash, the host included. Each guest is one link with a reading and a writing thread and a
 /// few small frames a second, so the host's upload and memory stay small at this size.
@@ -20,6 +21,8 @@ struct Room {
     me: Option<(String, Option<String>, Option<String>)>,
     /// The guest of this Mash who asked for this room: it gets the room's code.
     for_guest: Option<u8>,
+    /// When this room's guest was last heard, or the room opened.
+    heard_at: Instant,
 }
 
 /// The most different pictures the other people of one Mash can make Banana fetch: two each. A picture that
@@ -88,6 +91,7 @@ impl Party {
                 has: None,
                 me: None,
                 for_guest: None,
+                heard_at: Instant::now(),
             }],
             next_id: 1,
             pics: Pics::default(),
@@ -126,6 +130,7 @@ impl Party {
             has: None,
             me: None,
             for_guest: asker,
+            heard_at: Instant::now(),
         });
     }
 
@@ -136,6 +141,19 @@ impl Party {
             .iter()
             .any(|room| room.id == asker && room.joined)
             .then_some(asker)
+    }
+
+    /// Guest `id` said something.
+    pub fn heard_from(&mut self, id: u8, now: Instant) {
+        if let Some(room) = self.room(id) {
+            room.heard_at = now;
+        }
+    }
+
+    /// Whole seconds since guest `id` was last heard.
+    pub fn silent_for(&self, id: u8, now: Instant) -> Option<u64> {
+        let room = self.rooms.iter().find(|room| room.id == id)?;
+        Some(now.saturating_duration_since(room.heard_at).as_secs())
     }
 
     /// What guest `id` says it is called.
@@ -310,6 +328,18 @@ pub(super) mod tests {
             party.joined(id);
         }
         assert_eq!(usize::from(party.guests()) + 1, MAX_PEOPLE);
+    }
+
+    #[test]
+    fn a_guest_s_silence_is_counted_from_its_last_message() {
+        let mut party = Party::new(room());
+        let start = Instant::now();
+        party.heard_from(0, start);
+        let later = start + std::time::Duration::from_secs(7);
+        assert_eq!(party.silent_for(0, later), Some(7));
+        party.heard_from(0, later);
+        assert_eq!(party.silent_for(0, later), Some(0));
+        assert_eq!(party.silent_for(9, later), None);
     }
 
     #[test]
