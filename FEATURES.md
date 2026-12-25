@@ -50,6 +50,7 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
+- See when another app holds your sound output for itself, for songs on this PC and Spotify songs. Pick another output in Windows, then press Retry. Spotify songs need an add-on release that says so.
 - See how many more songs follow when Up next is too long to show them all.
 - Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
