@@ -273,6 +273,15 @@ const PAGE_FAILED = 'Couldn\'t load the rest of the songs. The ones already adde
 const linkOf = track => scLink(track && track.identity && track.identity.soundCloud);
 const entryLink = e => (e && song(e.song) && song(e.song).sc && song(e.song).sc.link) || null;
 
+/* A list can hold a song twice, and each song plays once. When a row was clicked its own copy counts, and of every other song the
+   first one from that row on, so the songs between two copies don't come again. `place` is the row's number in the list. */
+function fromRow(tracks, link, place) {
+ const isIt = track => linkOf(track) === link;
+ let at = tracks.findIndex((track, i) => i >= place && isIt(track));
+ if (at < 0) at = tracks.findIndex(isIt);
+ const after = new Set(tracks.slice(Math.max(at, 0)).map(linkOf));
+ return tracks.filter((track, i) => i >= at || !after.has(linkOf(track)));
+}
 /* The songs of the source that `run` has not taken yet, each once. */
 function freshSongs(run, wantMore) {
  if (!run.source) return [];
@@ -281,7 +290,8 @@ function freshSongs(run, wantMore) {
  if (res.state === 'end' || res.state === 'failed') run.source = null;
  if (res.state === 'end' && run.wantStart && !res.tracks.length) toast(NONE_PLAY);
  if (res.state === 'failed') toast(run.wantStart && !res.tracks.length ? START_FAILED : PAGE_FAILED);
- return (res.tracks || []).filter(track => {
+ const tracks = res.tracks || [];
+ return (run.from && !run.list ? fromRow(tracks, run.from, run.place) : tracks).filter(track => {
   const link = linkOf(track);
   return link && !run.links.has(link) && !!run.links.add(link);
  });
@@ -303,11 +313,11 @@ function startRun(run, tracks) {
  SC.run = run.source ? run : null;
 }
 export function cancelRun() { clearTimeout(SC.run?.timer); SC.run = null; }
-/* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked: it plays, and the list goes on
+/* `src` names the page: {kind, id, title}. `from` is the link of the song the listener clicked, `place` its row: it plays, and the list goes on
    behind it. False when the page does not hold that song any more. */
-export function playRun(source, src, {shuffle = false, from = null, whole = false} = {}) {
+export function playRun(source, src, {shuffle = false, from = null, place = 0, whole = false} = {}) {
  cancelRun();
- const run = newRun(source, {src, shuffle, from, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
+ const run = newRun(source, {src, shuffle, from, place, whole, asked: Date.now(), timer: 0, list: null, seen: false, starts: songStarts.n});
  const tracks = takeSongs(run);
  if (from && !tracks.some(track => linkOf(track) === from)) return false;
  if (!tracks.length && !run.loading) return false;
@@ -321,9 +331,9 @@ export function playRun(source, src, {shuffle = false, from = null, whole = fals
  return true;
 }
 /* A clicked song of a row that is there in full: it plays, and the rest of the row follows in order. */
-export function playRowFrom(tracks, link, src) {
+export function playRowFrom(tracks, link, src, place = 0) {
  const seen = new Set();
- const row = tracks.filter(track => { const l = linkOf(track); return l && !seen.has(l) && !!seen.add(l); });
+ const row = fromRow(tracks, link, place).filter(track => { const l = linkOf(track); return l && !seen.has(l) && !!seen.add(l); });
  const at = row.findIndex(track => linkOf(track) === link);
  // A row that is gone meanwhile, or no desktop app to play it: the song by itself.
  if (at < 0 || !live) { playLink(link); return; }

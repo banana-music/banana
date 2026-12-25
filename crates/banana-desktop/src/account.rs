@@ -60,9 +60,7 @@ const PAGES_IN_A_ROW: u8 = 5;
 /// The most site songs whose Banana key is remembered.
 const MAX_SITE_KEYS: usize = 20_000;
 
-/// The Banana website. A build may name another with `BANANA_ACCOUNT_SITE` (https only), and this is the only place
-/// the address is written.
-const SITE: &str = "https://bananatunes.com";
+use crate::config::SITE;
 
 /// Where the site is. Fixed when Banana is built: [`SITE`], or `BANANA_ACCOUNT_SITE` at build time. A `cdp-test` build
 /// talks only to a server on this PC (`http://localhost:<port>` or `http://127.0.0.1:<port>`) named in the environment,

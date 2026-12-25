@@ -70,3 +70,38 @@ test('one install or remove at a time, and removing the theme in use goes back t
  onThemeGallery(list([sea('available')], { answered: { id: 'sea' } }));
  assert.equal(store.settings.themePack, '');
 });
+
+test('the pressed button stays while its work runs, then hands the keyboard to the next one of its theme', () => {
+ const at = (act, gid) => ({ dataset: { act, ...(gid && { gid }) }, closest: () => ({}) });
+ const real = document.querySelector, settings = real.call(document, '#settings'), wasOpen = settings.open, find = settings.querySelector;
+ let focused = [], there = [];
+ document.querySelector = sel => {
+  if (sel === '#setPanel') return { focus: () => focused.push('panel') };
+  if (!sel.startsWith('#settings .sbody ')) return real.call(document, sel);
+  const found = there.find(s => sel.endsWith(s));
+  return found ? { focus: () => focused.push(found) } : null;
+ };
+ const step = (from, on, act) => { document.activeElement = from; there = on; focused = []; act(); return focused; };
+ try {
+  settings.open = true; settings.querySelector = () => ({ scrollTop: 0 });
+  const gid = '[data-gid="sea"]', install = '[data-act="installTheme"]' + gid, remove = '[data-act="removeTheme"]' + gid;
+  onThemeGallery(list([sea('available')]));
+  assert.deepEqual(step(at('installTheme', 'sea'), [install], () => installTheme('sea')), [install]);
+  assert.match(galleryHtml(true), /data-act="installTheme" data-gid="sea" aria-label="Installing… Sea" aria-disabled="true"/);
+  // Installed: the button is gone, and Remove of the same theme takes its place.
+  assert.deepEqual(step(at('installTheme', 'sea'), [gid], () => onThemeGallery(list([sea('installed')], { answered: { id: 'sea' } }))), [gid]);
+  assert.deepEqual(step(at('removeTheme', 'sea'), [remove], () => removeTheme('sea')), [remove]);
+  assert.match(galleryHtml(true), /data-act="removeTheme" data-gid="sea" aria-label="Removing… Sea" aria-disabled="true"/);
+  onThemeGallery(list([sea('available')], { answered: { id: 'sea' } }));
+  // Browse waits in its place too, asks once, and gives way to the list.
+  assert.deepEqual(step(at('themeGallery'), ['[data-act="themeGallery"]'], openGallery), ['[data-act="themeGallery"]']);
+  assert.match(galleryHtml(true), /data-act="themeGallery" aria-disabled="true">Loading…</);
+  asked();
+  assert.equal(openGallery(), false);
+  assert.deepEqual(asked(), []);
+  const group = '[aria-label="Theme gallery"]';
+  assert.deepEqual(step(at('themeGallery'), [group], () => onThemeGallery(list([sea('available')]))), [group]);
+  // A theme that is no longer in the list leaves the keyboard in the panel.
+  assert.deepEqual(step(at('installTheme', 'sea'), [], () => onThemeGallery(list([]))), ['panel']);
+ } finally { document.querySelector = real; document.activeElement = null; settings.open = wasOpen; settings.querySelector = find; }
+});

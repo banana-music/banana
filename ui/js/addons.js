@@ -7,7 +7,8 @@ import {artPath, identKey, scLink} from './logic/clean.js';
 import {cleanCredits, spotifyId} from './logic/spotify.js';
 import {leaveScLibrary, onScLibraryArt, resetScLibrary, syncScLibrary} from './scLibrary.js';
 import {onSpotifyLikesArt, resetSpotifyLikes, setSpotifyLibrary, spotifyLibraryAddon, spotifyLibraryChosen, syncSpotifyLikes} from './spotifyLikes.js';
-import {onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
+import {onSpotifyCover, onSpotifyCoverArt} from './spotifyCovers.js';
+import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyPlaylistPage} from './spotifyRun.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
@@ -1208,6 +1209,8 @@ export function dropSpotifyPlaylistPages() {
  for (const [key, e] of providerCollections) if (e.source === 'spotify' && spotifyId(e.ref, 'playlist')) { clearProviderEntry(e); providerCollections.delete(key); }
  if (route.name === 'spotifyPlaylist') renderView({keepFocus: true});
 }
+/* For the covers of playlists (spotifyCovers.js). Whether a Spotify page, or more of a list on one, is on its way. */
+export const spotifyPagesLoading = () => feedOwners().some(e => e.source === 'spotify' && (e.state === 'loading' || e.feed?.state === 'loading'));
 let pagesAsked = 0;
 
 function browseKey(source, ref) {
@@ -1422,7 +1425,7 @@ export function onProviderArtist(payload) {
 }
 
 export function onProviderCollection(payload) {
- if (!payload || typeof payload !== 'object') return;
+ if (!payload || typeof payload !== 'object' || onSpotifyCover(payload)) return;
  const entry = [...providerCollections.values()].find(
   e => e.source === payload.source && e.request !== null && e.request === payload.query_id
  );
@@ -1483,7 +1486,7 @@ function homeArt() {
    then the tracks, then an artist's releases. Only the picture changes, so focus, the pointer and an open menu stay. */
 export function onProviderBrowseArt(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.covers)) return;
- if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload)) return;
+ if (onScHomeArt(payload) || onSpotifyLikesArt(payload) || onSpotifyPlaylistsArt(payload) || onSpotifyCoverArt(payload)) return;
  // The account's lists and an artist's page also give SoundCloud on Home its pictures.
  if (payload.source === 'soundcloud') scHomeMoved();
  if (onScLibraryArt(payload)) return;
@@ -1501,6 +1504,8 @@ export function onProviderBrowseArt(payload) {
   if (!path || !Number.isInteger(index) || index < 0) continue;
   entry.art[index] = path;
   artArrived(path);
+  const playlist = index === 0 && !artist && entry.source === 'spotify' && spotifyId(entry.ref, 'playlist');
+  if (playlist) noteSpotifyPlaylistCover(playlist, path);
   const song = pageSong(entry.source, entry.tracks[index - 1]);
   if (song) song.art = path;
   if (!shown) continue;

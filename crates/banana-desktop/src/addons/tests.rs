@@ -781,6 +781,7 @@ fn songs_reach_the_page_with_their_day_in_a_search_and_on_every_page_that_lists_
         query_id: 3,
         source: source(),
         target: target() + "/sets/night-ep",
+        cover_only: false,
     });
     harness.request(AddonRequest::ArtistTracks {
         query_id: 4,
@@ -1585,6 +1586,9 @@ mod browse_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 
+#[path = "lookup_tests.rs"]
+mod lookup_tests;
+
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
         Some("hello") => {
@@ -2068,6 +2072,7 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
         query_id: 9,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader/sets/set-0".into(),
+        cover_only: false,
     });
     let out = harness.until(|out| browse_covers_of(out, 9).len() == 2);
     assert_eq!(
@@ -2076,6 +2081,33 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
             .copied()
             .collect::<Vec<_>>(),
         [0, 2]
+    );
+
+    // Asked for its cover only, the same page has the picture and no tracks, and none of theirs is downloaded.
+    asked.lock().unwrap().clear();
+    harness.addons.covers = Some(Covers::with_fetch(Arc::default(), {
+        let seen = Arc::clone(&asked);
+        Arc::new(move |url| {
+            seen.lock().unwrap().push(url.to_owned());
+            Ok(picture(url))
+        })
+    }));
+    harness.request(AddonRequest::Collection {
+        query_id: 10,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader/sets/set-0".into(),
+        cover_only: true,
+    });
+    let out = harness.until(|out| browse_covers_of(out, 10).len() == 1);
+    assert!(browse_covers_of(&out, 10).contains_key(&0));
+    assert!(out.iter().any(|message| matches!(
+        message,
+        Outbound::ProviderCollection { query_id: 10, failed: false, collection: Some(_), tracks, credits, .. }
+            if tracks.is_empty() && credits.is_empty()
+    )));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["https://i1.sndcdn.com/second-t500x500.jpg"]
     );
 }
 
@@ -2841,6 +2873,7 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
         query_id: 11,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+        cover_only: false,
     });
     assert!(matches!(
         out.as_slice(),
@@ -2914,6 +2947,7 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
                 query_id: 21,
                 source: "soundcloud".into(),
                 target: "https://soundcloud.com/uploader/sets/night-ep".into(),
+                cover_only: false,
             })
             .is_empty()
     );
@@ -3295,6 +3329,7 @@ fn browse_errors_timeouts_and_shutdown_answer_failed() {
         query_id: 32,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/slow/sets/ep".into(),
+        cover_only: false,
     });
     let timed_out = quiet.addons.tick(quiet.now + REQUEST_TIMEOUT);
     assert!(timed_out.iter().any(|m| matches!(
@@ -3323,6 +3358,7 @@ fn browse_errors_timeouts_and_shutdown_answer_failed() {
         query_id: 34,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/stopping/sets/ep".into(),
+        cover_only: false,
     });
     let closed = quiet.switch("sc-quiet", false);
     assert!(closed.iter().any(|m| matches!(
@@ -3381,6 +3417,7 @@ fn oversized_artist_and_collection_replies_are_trimmed_to_fit_ipc_frame() {
         query_id: 41,
         source: "soundcloud".into(),
         target: "https://soundcloud.com/uploader/sets/big-set".into(),
+        cover_only: false,
     });
     let out = harness.until(|out| {
         out.iter()

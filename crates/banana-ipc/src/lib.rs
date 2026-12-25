@@ -417,10 +417,12 @@ pub enum Inbound {
         source: String,
         target: String,
     },
-    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`.
+    /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`. With
+    /// `cover_only` the answer leaves out the tracks, and only the page's own picture follows.
     ProviderCollection {
         source: String,
         target: String,
+        cover_only: bool,
     },
     /// One page of all an artist's tracks, for an add-on whose hello listed `browseTracks`. `cursor` is absent for the first
     /// page and otherwise the `next` of the page before. Answered by `providerArtistTracks`.
@@ -612,10 +614,15 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("target_len", &target.len())
                 .finish(),
-            Self::ProviderCollection { source, target } => f
+            Self::ProviderCollection {
+                source,
+                target,
+                cover_only,
+            } => f
                 .debug_struct("ProviderCollection")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("cover_only", cover_only)
                 .finish(),
             Self::ProviderArtistTracks {
                 source,
@@ -2596,6 +2603,16 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderCollectionPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default, rename = "cover")]
+    cover_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderLibraryPayload {
     source: String,
     list: LibraryList,
@@ -2877,16 +2894,27 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Inbound::ProviderSearchCatalog { source, query }
             }
         }
-        ProviderArtist | ProviderCollection => {
+        ProviderArtist => {
             let ProviderBrowsePayload { source, target } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
             let target = target.trim().to_owned();
-            if op == ProviderArtist {
-                Inbound::ProviderArtist { source, target }
-            } else {
-                Inbound::ProviderCollection { source, target }
+            Inbound::ProviderArtist { source, target }
+        }
+        ProviderCollection => {
+            let ProviderCollectionPayload {
+                source,
+                target,
+                cover_only,
+            } = parse(payload)?;
+            if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
+                return Err(IpcError::Bounds);
+            }
+            Inbound::ProviderCollection {
+                source,
+                target: target.trim().to_owned(),
+                cover_only,
             }
         }
         ProviderArtistTracks => {
