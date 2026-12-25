@@ -195,6 +195,7 @@
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
+                else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
@@ -216,7 +217,7 @@
     // Why one side can't play the song. The host only hears that the guest can't; the guest reads why, so they can fix it.
     function missingText(host) {
         if (host) return "Your friend can't play this song";
-        const name = status.service === "spotify" ? "Spotify" : status.service === "soundcloud" ? "SoundCloud" : null;
+        const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
@@ -228,7 +229,7 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.reason, status.connected,
+        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null]);
 

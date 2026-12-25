@@ -30,6 +30,7 @@ mod browse_refs;
 mod favorites;
 mod hires;
 mod library_writes;
+mod listen;
 mod mix;
 mod mixed_queue;
 mod playback;

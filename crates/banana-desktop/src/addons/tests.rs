@@ -1359,7 +1359,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -2002,7 +2002,8 @@ fn with_browse_art(message: &Value) -> Vec<Value> {
         }
         Some("artist") => vec![json!({"type": "artist", "id": message["id"],
             "artist": {"id": "soundcloud:users:1", "name": "Uploader",
-                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar")},
+                       "permalink": "https://soundcloud.com/uploader", "avatarUrl": art("avatar"),
+                       "bannerUrl": "https://i1.sndcdn.com/visuals-1-original.jpg"},
             "tracks": [track(0, Some(art("first"))), track(1, None), track(2, Some(art("third")))],
             "collections": [release(0, Some(art("set"))), release(1, None), release(2, None), release(3, None)]})],
         Some("collection") => vec![json!({"type": "collection", "id": message["id"],
@@ -2050,12 +2051,17 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
         target: "https://soundcloud.com/uploader".into(),
         shelf: false,
     });
-    // The avatar, two of the three tracks, the release with a picture, and the avatar again for the three without.
-    let out = harness.until(|out| browse_covers_of(out, 7).len() == 7);
+    // The avatar, two of the three tracks, the release with a picture, the avatar again for the three without, and the
+    // artist's banner after them all.
+    let out = harness.until(|out| browse_covers_of(out, 7).len() == 8);
+    assert!(out.iter().any(|message| matches!(
+        message,
+        Outbound::ProviderArtist { artist: Some(artist), .. } if artist.banner
+    )));
     let held = browse_covers_of(&out, 7);
     assert_eq!(
         held.keys().copied().collect::<Vec<_>>(),
-        [0, 1, 3, 4, 5, 6, 7]
+        [0, 1, 3, 4, 5, 6, 7, 8]
     );
     assert!([5, 6, 7].iter().all(|at| held[at] == held[&0]));
     // Every request made, as made: the shared avatar is asked for once.
@@ -2068,6 +2074,7 @@ fn artist_and_release_pages_get_their_pictures_large_where_they_are_drawn_large(
             "https://i1.sndcdn.com/first-t300x300.jpg",
             "https://i1.sndcdn.com/set-t500x500.jpg",
             "https://i1.sndcdn.com/third-t300x300.jpg",
+            "https://i1.sndcdn.com/visuals-1-t2480x520.jpg",
         ]
     );
 
@@ -2437,6 +2444,63 @@ fn the_spotify_add_on_says_when_a_song_played_and_when_its_key_was_refused() {
         reports
             .iter()
             .any(|r| matches!(r, PlayerReport::Failed { .. }))
+    });
+    assert_eq!(harness.addons.take_spotify_news(), []);
+}
+
+/// The sound output can't be opened for the first play: another program holds it. The listener then picks another
+/// output, and the next play starts.
+fn output_busy_once(message: &Value) -> Vec<Value> {
+    static PLAYS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") if PLAYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => vec![
+            json!({"type": "playback", "id": message["id"], "state": "failed",
+            "positionMs": 0, "reason": "outputBusy"}),
+        ],
+        _ => player(message),
+    })
+}
+
+fn no_output(message: &Value) -> Vec<Value> {
+    with_play(message, |message| match message["type"].as_str() {
+        Some("play") => vec![
+            json!({"type": "playback", "id": message["id"], "state": "failed",
+            "positionMs": 0, "reason": "noOutput"}),
+        ],
+        _ => Vec::new(),
+    })
+}
+
+#[test]
+fn an_output_the_add_on_cannot_open_is_named_never_counts_as_a_refusal_and_retry_plays() {
+    let (mut harness, window) = loaded("play-output-busy", output_busy_once, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window.clone()));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::OutputBusy,
+        })
+    });
+    assert_eq!(harness.addons.take_spotify_news(), []);
+    // Retry loads the same song again, and the add-on is still the one that runs.
+    command(
+        &mut harness,
+        PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(window.rev.0 + 1),
+            ..window
+        }),
+    );
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+
+    let (mut harness, window) = loaded("play-no-output", no_output, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Failed {
+            entry: ENTRY(),
+            reason: UnavailableReason::OutputUnavailable,
+        })
     });
     assert_eq!(harness.addons.take_spotify_news(), []);
 }

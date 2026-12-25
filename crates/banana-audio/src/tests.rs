@@ -770,6 +770,58 @@ fn assert_fixture_audio(mut decoder: decode::Decoder, name: &str) {
 }
 
 #[test]
+fn an_output_held_by_another_app_is_named_and_the_next_try_opens_the_one_picked_since() {
+    for (busy, reason) in [
+        (true, UnavailableReason::OutputBusy),
+        (false, UnavailableReason::OutputUnavailable),
+    ] {
+        let files = Fixtures::new();
+        let song = files.write("busy.wav", &wav(RATE, RATE, |_| 1000));
+        let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+        {
+            let mut settings = engine.output_settings.as_ref().unwrap().lock().unwrap();
+            settings.test_output = Some(Arc::new(|_, _| None));
+            settings.test_output_busy = busy;
+        }
+        let window = |rev| {
+            PlayerCommand::LoadWindow(PlayerWindow {
+                rev: WindowRev(rev),
+                current: Some(slot(1)),
+                next: [None, None],
+                playing: true,
+                position_ms: 0,
+            })
+        };
+        engine.apply(&window(1)).unwrap();
+        let failed = PlayerReport::Failed {
+            entry: slot(1).entry,
+            reason,
+        };
+        let mut reports = Vec::new();
+        wait(|| {
+            reports.extend(engine.drain_reports());
+            reports.contains(&failed)
+        });
+        // The listener picks another output and presses Retry: the song is loaded again and that output opens.
+        let (send, opened) = channel();
+        engine
+            .output_settings
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .test_output = Some(Arc::new(move |request, controls| {
+            let (stream, pipe, render) = output::LiveStream::fake(request.source_rate, controls);
+            send.send(render).unwrap();
+            Some((stream, pipe))
+        }));
+        engine.apply(&window(2)).unwrap();
+        let _render = opened.recv_timeout(Duration::from_secs(5)).unwrap();
+        wait(|| engine.controls.playing.load(Ordering::Acquire));
+    }
+}
+
+#[test]
 fn unavailable_output_is_reported_for_the_current_entry() {
     let files = Fixtures::new();
     let path = files.write("valid.wav", &wav(RATE, 1024, |_| 1000));

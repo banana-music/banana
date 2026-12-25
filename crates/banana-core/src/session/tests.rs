@@ -823,6 +823,49 @@ fn a_restricted_current_failure_stays_paused_on_the_same_entry_without_advancing
 }
 
 #[test]
+fn a_song_with_a_new_id_keeps_its_first_one_in_every_round_of_repeat_all() {
+    let old_ids = |s: &Session| {
+        let QueueSnapshot::Open { lane, .. } = s.snapshot() else {
+            panic!("open")
+        };
+        lane.into_iter()
+            .map(|row| (row.entry.track.identity, row.moved_from))
+            .collect::<Vec<_>>()
+    };
+    let id = |name: &str| track(name).identity;
+    // Moved while it waits, and moved after it played and left the history: only the round still knows that one.
+    for (moved, history_cap) in [("B", 100), ("A", 0)] {
+        let mut s = session();
+        s.config.history_cap = history_cap;
+        start(&mut s, "list", &["A", "B", "C"], 0);
+        repeat_all(&mut s);
+        if moved == "A" {
+            command(&mut s, Command::Next);
+        }
+        s.handle(Input::SongMoved {
+            from: id(moved),
+            to: id("New"),
+        });
+        while s.queue.current.as_ref().unwrap().track.identity != id("C") {
+            command(&mut s, Command::Next);
+        }
+        let round: Vec<_> = ["A", "B", "C"]
+            .into_iter()
+            .map(|name| match name == moved {
+                true => (id("New"), Some(id(name))),
+                false => (id(name), None),
+            })
+            .collect();
+        assert_eq!(old_ids(&s), round, "the next round, {moved} moved");
+        // And the one after it.
+        for _ in 0..3 {
+            command(&mut s, Command::Next);
+        }
+        assert_eq!(old_ids(&s), round, "the round after that, {moved} moved");
+    }
+}
+
+#[test]
 fn a_song_with_a_new_id_keeps_its_rows_and_is_checked_again() {
     let (old, new) = (track("B").identity, track("B2").identity);
     let moved = || Input::SongMoved {
@@ -3860,6 +3903,7 @@ fn a_song_that_cannot_play_is_passed_over_only_for_a_reason_of_its_own() {
         (AuthorizationExpired, false),
         (Connection, false),
         (OutputUnavailable, false),
+        (OutputBusy, false),
         (AddonUnavailable, false),
     ] {
         let mut s = session();
