@@ -48,7 +48,7 @@ pub const CATALOG: &[Official] = &[
         repo: "banana-music/banana-spotify",
         name: "Spotify (unofficial)",
         source: "spotify",
-        disclaimer: "Unofficial. Needs Premium.",
+        disclaimer: "Unofficial. Needs Premium. Use at your own risk.",
         // 0.1.0 is the first public release (2026-12-23).
         min_version: "0.1.0",
     },
