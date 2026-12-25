@@ -114,3 +114,39 @@ fn frames_keep_under_the_server_s_limit_a_second() {
     budget.since = Instant::now() - Duration::from_secs(1);
     assert!(budget.take(), "a new second, a new budget");
 }
+
+#[test]
+fn a_listen_link_only_names_a_code() {
+    assert_eq!(
+        parse_link("banana-music://listen/K7MQ4-XP2RT9").as_deref(),
+        Some("K7MQ4-XP2RT9")
+    );
+    assert_eq!(
+        parse_link("BANANA-MUSIC://listen/k7mq4-xp2rt9/").as_deref(),
+        Some("K7MQ4-XP2RT9")
+    );
+    for bad in [
+        "banana-music://listen/K7MQ4-XP2RT9?join=1",
+        "banana-music://listen/K7MQ4-XP2RT9#x",
+        "banana-music://listen/K7MQ4-XP2RT9//",
+        "banana-music://listen/K7MQ4XP2RT9",
+        "banana-music://listen/K7MQ4-XP2RT",
+        "banana-music://listen/K7MQ0-XP2RT9",
+        "banana-music://listen/K7MQ4-XP2R%54",
+        "banana-music://user@listen/K7MQ4-XP2RT9",
+        "banana-music://song/k3v9x2m1qa",
+        "banana-music://listen/../K7MQ4-XP2RT9",
+        "https://bananatunes.com/listen#K7MQ4-XP2RT9",
+        "banana-music:listen/K7MQ4-XP2RT9",
+        "banana-music://listen/ÄK7MQ-XP2RT9",
+    ] {
+        assert_eq!(parse_link(bad), None, "{bad}");
+    }
+    assert_eq!(
+        parse_link(&format!(
+            "banana-music://listen/K7MQ4-XP2RT9{}",
+            "/".repeat(60)
+        )),
+        None
+    );
+}

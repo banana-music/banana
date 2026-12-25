@@ -62,6 +62,9 @@
     // Whether the host's status came yet: one sent while the page was still loading is dropped, and then the panel asks
     // again, or it would offer only this network.
     let heard = false;
+    // A code a link brought: it fills the join field once, and the listener still presses Join.
+    let offered = null;
+    let lastOffer = 0;
     let before = status;
     let button = null;
     let panel = null;
@@ -133,6 +136,7 @@
         input.spellcheck = false;
         input.setAttribute("aria-label", "Code");
         field.append(input);
+        if (offered) { input.value = offered; input.dataset.offered = "1"; offered = null; }
         const join = el("button", "btn ghost", "Join");
         join.type = "submit";
         form.append(field, join);
@@ -241,8 +245,11 @@
         const focusedInside = panel.contains(document.activeElement);
         panel.replaceChildren(...content(m));
         place(m);
-        // Focus goes into the panel: the code field when there is one, else the panel itself (Tab reaches its buttons).
-        if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+        // Focus goes into the panel: Join after a link filled the code, else the code field when there is one, else the
+        // panel itself (Tab reaches its buttons).
+        const filled = panel.querySelector('input[data-offered="1"]');
+        if (filled) filled.closest("form").querySelector("button").focus();
+        else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
 
     async function open() {
@@ -305,7 +312,12 @@
                 before = status;
                 status = next;
                 heard = true;
-                draw(false);
+                const offer = next.offer;
+                if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
+                    lastOffer = offer.n;
+                    offered = offer.code;
+                    if (isOpen()) draw(true); else open();
+                } else draw(false);
                 notify();
             }
         },

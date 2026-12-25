@@ -817,6 +817,14 @@ mod desktop {
             }
         }
 
+        // A `banana-music://listen/…` link Windows started Banana with. Only its code is ever used, and only to fill the
+        // join field.
+        #[cfg(feature = "listen-together")]
+        let link = std::env::args_os()
+            .skip(1)
+            .filter_map(|arg| arg.into_string().ok())
+            .find(|arg| banana_listen::relay::parse_link(arg).is_some());
+
         // Bound first, so it drops last and holds the instance mutex for the whole run.
         let mut guard = Win32InstanceGuard::new();
         let test_dir = std::env::var_os("BANANA_DATA_DIR");
@@ -828,7 +836,14 @@ mod desktop {
         let name_suffix = config::test_suffix(test_dir.as_deref(), cfg!(feature = "cdp-test"));
         match guard.acquire(&instance) {
             Ok(InstanceOutcome::Primary) => {}
-            Ok(InstanceOutcome::ForwardedToPrimary) => return Ok(0),
+            Ok(InstanceOutcome::ForwardedToPrimary) => {
+                // Banana is open already: it gets the link, and this start ends.
+                #[cfg(feature = "listen-together")]
+                if let Some(link) = &link {
+                    let _ = banana_win32::link::send_link(link);
+                }
+                return Ok(0);
+            }
             Err(_) => return Err(StartupError::Setup("single instance check")),
         }
 
@@ -1056,6 +1071,30 @@ mod desktop {
             app_icon::apply(&window, window.scale_factor(), start_frame);
         }
         let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+        #[cfg(feature = "listen-together")]
+        {
+            use banana_desktop::listen::ListenMsg;
+            // Links from later starts come to this window.
+            let link_core = core.clone();
+            let _ = banana_win32::link::LinkReceiver::install(&window, move |link| {
+                let _ = link_core.send(CoreMsg::Listen(ListenMsg::Link(link.to_owned())));
+            });
+            if let Some(link) = link {
+                let _ = core.send(CoreMsg::Listen(ListenMsg::Link(link)));
+            }
+            // Windows opens these links with this Banana, for this user. A test copy never changes it.
+            if !cfg!(feature = "cdp-test")
+                && let Some(exe) = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.into_os_string().into_string().ok())
+            {
+                let _ = banana_win32::link::register_link_scheme(
+                    banana_listen::relay::LINK_SCHEME,
+                    "URL:Banana",
+                    &exe,
+                );
+            }
+        }
 
         start.step("media controls");
         // Media controls attach once, before the first snapshot. A failure only

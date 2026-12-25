@@ -43,6 +43,8 @@ mod job;
 #[cfg(not(windows))]
 #[path = "job_stub.rs"]
 mod job;
+#[cfg(windows)]
+pub mod link;
 mod message_box;
 #[cfg(windows)]
 pub mod sandbox;
