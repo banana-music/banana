@@ -87,7 +87,7 @@ test('one artist page at a time; each shelf shows that artist\'s own releases, n
  let draw = spotifyHomeDraw();
  assert.deepEqual(asked(), ['spotify:artist:' + ART(2)], 'the newest played artist first, alone');
  assert.equal(draw.busy, true);
- assert.match(draw.body, /More from Artist 2/, 'a placeholder holds the place of the first shelf');
+ assert.match(draw.body, /aria-busy="true".*More from<\/span> <span class="who"><span class="ellipsis">Artist 2</, 'a placeholder holds the place of the first shelf');
  spotifyHomeDraw();
  assert.deepEqual(asked(), [], 'not a second request while one is on its way');
  artistPage(2, [album(2, 1, '2019-05-01'), album(2, 2, '2024-02-02'), {...album(2, 3, '2025-01-01'), artist: 'Someone Else', appearsOn: true}]);
@@ -293,7 +293,7 @@ test('liked songs that name their artists fill More from; the artists played com
  let draw = spotifyHomeDraw();
  assert.deepEqual(asked(), ['spotify:artist:' + ART(1)], 'one page at a time');
  assert.equal((draw.body.match(/card skel/g) || []).length > 0, true);
- for (const n of [1, 2, 3]) assert.match(draw.body, new RegExp('More from Artist ' + n), 'each has its place held');
+ for (const n of [1, 2, 3]) assert.match(draw.body, new RegExp('aria-busy="true".*<span class="ellipsis">Artist ' + n + '<'), 'each has its place held');
  artistPage(1, [album(1, 1, '2020-01-01')]);
  assert.match(spotifyHomeDraw().body, /Record 1\.1/);
  played(9); played(2);

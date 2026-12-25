@@ -113,16 +113,17 @@ function playlistsShelf() {
 }
 
 function shelfOf(artist, n) {
- const entry = providerArtistState('spotify', refOf(artist.id));
+ const entry = providerArtistState('spotify', refOf(artist.id)), key = 'spm:' + artist.id;
+ const head = (name, face) => artistShelfHead({route: 'spotifyArtist', id: artist.id, key, by: 'More from', name, face});
  // A page that is still to come has its place held, so nothing moves when it is there.
- if (!entry || entry.state === 'loading') return halted() ? '' : skeletonShelf('spshk' + n, 'More from ' + artist.name);
+ if (!entry || entry.state === 'loading') return halted() ? '' : skeletonShelf('spshk' + n, 'More from ' + artist.name, false, head(artist.name, spotifyArtistFace({art: []}, artist.id)));
  if (entry.state !== 'done') return '';
  const releases = spotifyReleases(entry).slice(0, HOME_SHELF_ITEMS);
  if (!releases.length) return '';
- const key = 'spm:' + artist.id, name = String(entry.artist?.name || artist.name);
+ const name = String(entry.artist?.name || artist.name);
  return serviceShelfHtml({
   id: 'spsh' + n, key, title: 'More from ' + name, cols: shelfCols, cards: releases.map(spotifyReleaseCard),
-  head: artistShelfHead({route: 'spotifyArtist', id: artist.id, key, by: 'More from', name, face: spotifyArtistFace(entry, artist.id)})
+  head: head(name, spotifyArtistFace(entry, artist.id))
  });
 }
 
