@@ -309,7 +309,7 @@ export function rowStatus(v) {
  if (v.state === 'noWebSocket') return 'Soloist started, but Banana couldn\'t connect to it.';
  if (v.state === 'notSetUp' || v.state === 'notPaired') {
   if (v.refused) return 'Spotify won\'t play your songs here. Soloist can fix that.';
-  return v.program || v.keySaved ? 'Setup isn\'t finished.' : 'Not set up.';
+  return v.program || v.keySaved ? 'Setup isn\'t finished.' : 'Not set up. Only needed if Spotify won\'t play your songs.';
  }
  return v.state === 'ready' ? 'Ready.' : 'Set up. It starts when you play a Spotify song.';
 }
