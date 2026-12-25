@@ -156,18 +156,18 @@ If the website stops accepting the key, for example because you disconnected thi
 
 ### Mash
 
-You and one other person can hear the same songs at the same time. With a code, it works without a Banana account.
+Up to 8 people can hear the same songs at the same time over the internet, and two on one network. With a code, it works without a Banana account.
 
-The two Bananas tell each other which song plays, by its title, artist, album and length, whether it plays and where it is, and whether the other side has the song. For a song from Spotify, Apple Music or SoundCloud, the host's Banana also sends the song's ID or link there and, when Banana knows it, its ISRC, the code of the recording. A SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. These messages are sealed with a key made from the code, so only someone who has the code can open them.
+The host's Banana tells the others which song plays, by its title, artist, album and length, whether it plays and where it is. Each of the others tells the host's whether it has the song. For a song from Spotify, Apple Music or SoundCloud, the host's Banana also sends the song's ID or link there and, when Banana knows it, its ISRC, the code of the recording. A SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. These messages are sealed with a key made from the code, so only someone who has the code can open them.
 
 When you invite a friend, Banana locks the code for your friend's Banana. The lock and the invite both go through our server, which deletes the invite after two minutes. To limit invites, it remembers for about 11 minutes whom you invited.
 
 When the host plays a song from one of these services and you don't have it on your PC, Banana looks it up on up to two of your services, starting with the host's if you use it. On the host's service it uses the ID or link, on another one the title and main artist, and on Apple Music also the ISRC. Spotify and Apple Music see this with your account. SoundCloud gets it without an account and sees your IP address. If the song can't play for you, the host's Banana learns that, but not why.
 
 - **On this network only:** the two PCs connect directly, so each one sees the other's address on your network. To find a session, the guest's Banana asks the PCs on the network, and the host's Banana answers while it waits. Nothing goes to the Banana website.
-- **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com. The other person doesn't see your IP address. While the session runs, the server knows both IP addresses and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud. When an HTTP proxy is set in Windows or in `HTTPS_PROXY`, the connection goes through it, and that proxy then sees that Banana contacts bananatunes.com. With another kind of proxy, the connection goes there directly.
+- **Over the internet:** the messages go through the Banana website's server at https://bananatunes.com. The others don't see your IP address. While the session runs, the server knows everyone's IP address and when it started, in memory only, and it forgets the session when it ends. Its counts against abuse keep an IP address for up to about 11 minutes, and the first part of the session's code stays for an hour, so nobody else gets the same one. Like the website, this connection passes through Cloudflare and Discloud. When an HTTP proxy is set in Windows or in `HTTPS_PROXY`, the connection goes through it, and that proxy then sees that Banana contacts bananatunes.com. With another kind of proxy, the connection goes there directly.
 
-A session ends when either side leaves or quits Banana. The songs you hear in it count as songs you play, like any other.
+A session ends when the host leaves or quits Banana, or when the last guest does. The songs you hear in it count as songs you play, like any other.
 
 ### SoundCloud
 
