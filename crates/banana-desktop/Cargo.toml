@@ -32,6 +32,9 @@ listen-together = ["dep:banana-listen", "dep:rustls", "dep:rustls-platform-verif
 # Listen together with Apple Music songs: the host shares an Apple Music song by its catalogue number, and the guest looks it
 # up with its own sign-in in its own country's catalogue. In every public build since 0.2.0 (tools/windows/package.ps1).
 listen-apple = ["listen-together"]
+# Test copies only: the update button reads a stand-in release from the folder in BANANA_UPDATE_TEST_FEED and checks it
+# with a test key. tools/windows/package.ps1 refuses to build with it.
+update-test = []
 
 [dependencies]
 banana-account = { workspace = true, optional = true }

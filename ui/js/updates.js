@@ -1,13 +1,16 @@
-// A newer Banana: what the host says about it, the one calm notice and the line in Settings. The host asks GitHub and
-// opens the release page; this file only shows a version number and passes on which button was pressed.
+// A newer Banana: what the host says about it, the one calm notice and the line in Settings. The host asks GitHub,
+// downloads, checks and starts the update after Update is pressed, and opens the release page; this file only shows a
+// version number and how far an update is, and passes on which button was pressed.
 import {hasOp, send} from './host.js';
 import {H} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {refreshSettings} from './views/settings.js';
 
-const STATES = ['idle', 'checking', 'current', 'available', 'noRelease', 'failed'];
+const STATES = ['idle', 'checking', 'current', 'available', 'noRelease', 'failed', 'downloading', 'installing', 'updateFailed'];
+const REASONS = {offline: 'No connection.', notSigned: 'This release can\'t be installed from Banana.', badSignature: 'The download didn\'t pass the check.', refused: 'The download didn\'t pass the check.', download: 'The download broke off.', disk: 'Not enough room on the disk.', start: 'Windows didn\'t start the update.'};
 const VERSION = /^\d{1,9}(\.\d{1,9}){1,3}$/;
-export const UPDATE = {state: 'idle', version: '', dismissed: false};
+export const UPDATE = {state: 'idle', version: '', dismissed: false, percent: 0, reason: ''};
+const BUSY = ['downloading', 'installing', 'updateFailed'];
 
 export function ownVersion() {
  return document.documentElement.getAttribute?.('data-app-version') || '';
@@ -17,7 +20,10 @@ export function onUpdateStatus(p) {
  if (!p || typeof p !== 'object' || !STATES.includes(p.state)) return;
  const version = typeof p.version === 'string' && VERSION.test(p.version) ? p.version : '';
  if (p.state === 'available' && !version) return;
- Object.assign(UPDATE, {state: p.state, version, dismissed: p.dismissed === true});
+ if (BUSY.includes(p.state) && !version) return;
+ const percent = Number.isInteger(p.percent) && p.percent >= 0 && p.percent <= 100 ? p.percent : 0;
+ const reason = typeof p.reason === 'string' && Object.hasOwn(REASONS, p.reason) ? p.reason : '';
+ Object.assign(UPDATE, {state: p.state, version, dismissed: p.dismissed === true, percent, reason});
  renderUpdateNotice();
  if ($('#settings')?.open) refreshSettings();
 }
@@ -26,17 +32,29 @@ export function onUpdateStatus(p) {
 export function renderUpdateNotice() {
  const box = $('#updateNotice');
  if (!box) return;
- const show = UPDATE.state === 'available' && !UPDATE.dismissed && H.settings?.autoUpdate === true;
+ // An update the listener started stays in view until it ends, also when the notice was put away before.
+ const show = (UPDATE.state === 'available' && !UPDATE.dismissed && H.settings?.autoUpdate === true) || BUSY.includes(UPDATE.state);
  const wasHidden = box.hidden;
  box.hidden = !show;
  if (!show) { box.innerHTML = ''; box._version = ''; return; }
  // Left alone when it already says this, so a settings reply does not move the focus or repeat the announcement.
- if (!wasHidden && box._version === UPDATE.version) return;
- box._version = UPDATE.version;
+ const key = UPDATE.version + '|' + UPDATE.state + '|' + UPDATE.percent;
+ if (!wasHidden && box._version === key) return;
+ box._version = key;
  const own = ownVersion();
  box.innerHTML = '<p class="updtitle" id="updTitle">Banana ' + esc(UPDATE.version) + ' is out</p>'
-  + (own ? '<p class="updtext">You have ' + esc(own) + '.</p>' : '')
-  + '<div class="updacts"><button class="btn ghost" data-act="dismissUpdate">Not now</button><button class="btn primary" data-act="openReleasePage">Open release page</button></div>';
+  + (UPDATE.state === 'updateFailed' ? '<p class="updtext">Couldn\'t update. ' + esc(REASONS[UPDATE.reason] || '') + '</p>' : own ? '<p class="updtext">You have ' + esc(own) + '.</p>' : '')
+  + '<div class="updacts">' + updateButtons() + '</div>';
+}
+
+// Update while it is possible; the release page when the update failed or this Banana can't install one.
+export function updateButtons(withNotNow = true) {
+ const notNow = withNotNow ? '<button class="btn ghost" data-act="dismissUpdate">Not now</button>' : '';
+ const page = '<button class="btn ' + (withNotNow ? 'primary' : 'ghost') + '" data-act="openReleasePage">Open release page</button>';
+ if (UPDATE.state === 'downloading') return '<button class="btn primary" disabled aria-live="polite">Downloading ' + UPDATE.percent + '%</button>';
+ if (UPDATE.state === 'installing') return '<button class="btn primary" disabled aria-live="polite">Installing</button>';
+ if (UPDATE.state === 'updateFailed' || !hasOp('installUpdate')) return notNow + page;
+ return notNow + '<button class="btn ' + (withNotNow ? 'primary' : 'ghost') + '" data-act="installUpdate">Update</button>';
 }
 
 export function updateLine() {
@@ -46,12 +64,15 @@ export function updateLine() {
   case 'available': return 'Banana ' + UPDATE.version + ' is out.';
   case 'noRelease': return 'No public release yet.';
   case 'failed': return 'Couldn\'t check just now. Try again later.';
+  case 'downloading': return 'Downloading Banana ' + UPDATE.version + '…';
+  case 'installing': return 'Installing Banana ' + UPDATE.version + '. Banana starts again by itself.';
+  case 'updateFailed': return 'Couldn\'t update. ' + (REASONS[UPDATE.reason] || '');
   default: return '';
  }
 }
 
 export function updateAction(act) {
- if (act !== 'checkForUpdate' && act !== 'dismissUpdate' && act !== 'openReleasePage') return false;
+ if (act !== 'checkForUpdate' && act !== 'dismissUpdate' && act !== 'openReleasePage' && act !== 'installUpdate') return false;
  if (hasOp(act)) send(act);
  return true;
 }

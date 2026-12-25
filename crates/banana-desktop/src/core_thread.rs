@@ -200,6 +200,10 @@ pub enum CoreMsg {
     Updates(UpdateChecker),
     /// From the thread that asked about the newest release.
     UpdateChecked(UpdateOutcome),
+    /// From the thread that downloads Banana's own update: how much has arrived.
+    UpdateProgress(u8),
+    /// From that thread: the checked installer, or why there is none.
+    UpdateReady(Result<crate::self_update::Ready, crate::self_update::Failed>),
     Frame(Sender, Vec<u8>),
     /// The shell's open-at-sign-in control. Without one the setting stays locked.
     Startup(StartupControl),
@@ -1717,6 +1721,38 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::UpdateProgress(percent)) => {
+                if !deliver(&mut sink, router.update_progress(percent)) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::UpdateReady(Ok(ready))) => {
+                let out = match ready.start() {
+                    Ok(()) => router.update_installing(),
+                    Err(failed) => router.update_install_failed(failed.word()),
+                };
+                let started = out.iter().any(|one| {
+                    matches!(
+                        one,
+                        Outbound::UpdateStatus {
+                            state: banana_ipc::UpdateState::Installing,
+                            ..
+                        }
+                    )
+                });
+                if !deliver(&mut sink, out) {
+                    break;
+                }
+                // The installer closes Banana anyway; quitting first saves everything the normal way.
+                if started && !sink(CoreEvent::Quit) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::UpdateReady(Err(failed))) => {
+                if !deliver(&mut sink, router.update_install_failed(failed.word())) {
+                    break;
+                }
+            }
             Ok(CoreMsg::UpdateChecked(outcome)) => {
                 if outcome == UpdateOutcome::Failed {
                     let retry = Instant::now() + spread_out(RETRY_AFTER, RETRY_SPREAD);
@@ -2157,6 +2193,36 @@ fn run(
             && !sink(CoreEvent::OpenReleasePage(version))
         {
             break;
+        }
+        // Only after the listener pressed Update. Downloads and checks on a thread of its own.
+        if let Some(version) = router.take_install_update() {
+            let started = updates.as_ref().and_then(|checker| {
+                let releases = crate::self_update::releases();
+                let back = checker.back.clone();
+                thread::Builder::new()
+                    .name("banana-self-update".into())
+                    .spawn(move || {
+                        let progress = back.clone();
+                        let name = crate::self_update::folder_name();
+                        let ready = crate::self_update::prepare(
+                            releases.as_ref(),
+                            crate::self_update::is_signed,
+                            &version,
+                            env!("CARGO_PKG_VERSION"),
+                            crate::self_update::SETUP_APP,
+                            &crate::self_update::folder_root(),
+                            &name,
+                            |percent| {
+                                let _ = progress.send(CoreMsg::UpdateProgress(percent));
+                            },
+                        );
+                        let _ = back.send(CoreMsg::UpdateReady(ready));
+                    })
+                    .ok()
+            });
+            if started.is_none() && !deliver(&mut sink, router.update_install_failed("start")) {
+                break;
+            }
         }
         for request in router.take_artist_look_requests() {
             if let Some(looks) = &artist_looks {

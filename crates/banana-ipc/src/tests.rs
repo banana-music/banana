@@ -841,6 +841,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::CheckForUpdate,
         OpName::DismissUpdate,
         OpName::OpenReleasePage,
+        OpName::InstallUpdate,
         OpName::SoloistState,
         OpName::SoloistPick,
         OpName::SoloistKey,

@@ -29,6 +29,10 @@ pub(crate) struct Updates {
     version: Option<String>,
     /// The version whose release page the listener asked to open, until the shell takes it.
     open: Option<String>,
+    /// The version the listener pressed Update for, until the shell takes it.
+    install: Option<String>,
+    percent: Option<u8>,
+    reason: Option<String>,
 }
 
 impl Router {
@@ -60,7 +64,10 @@ impl Router {
         if updates.enabled
             && updates.launched
             && self.prefs.auto_update
-            && updates.state != UpdateState::Checking
+            && !matches!(
+                updates.state,
+                UpdateState::Checking | UpdateState::Downloading | UpdateState::Installing
+            )
         {
             updates.queued = true;
             updates.quiet = true;
@@ -68,6 +75,14 @@ impl Router {
     }
 
     pub fn finish_update_check(&mut self, outcome: UpdateOutcome) -> Vec<Outbound> {
+        // An update under way is not undone by a check that ends now.
+        if matches!(
+            self.updates.state,
+            UpdateState::Downloading | UpdateState::Installing
+        ) {
+            self.updates.quiet = false;
+            return Vec::new();
+        }
         if std::mem::take(&mut self.updates.quiet) && outcome == UpdateOutcome::Failed {
             return Vec::new();
         }
@@ -79,6 +94,50 @@ impl Router {
         };
         self.updates.state = state;
         self.updates.version = version;
+        vec![self.update_status()]
+    }
+
+    /// Update: only for a version that is out and only once at a time. The shell downloads, checks and starts it.
+    pub(crate) fn install_update(&mut self) -> Vec<Outbound> {
+        let ready = matches!(
+            self.updates.state,
+            UpdateState::Available | UpdateState::UpdateFailed
+        );
+        if let (true, Some(version)) = (ready, self.updates.version.clone()) {
+            self.updates.state = UpdateState::Downloading;
+            self.updates.percent = Some(0);
+            self.updates.reason = None;
+            self.updates.install = Some(version);
+        }
+        self.update_status_if_enabled().into_iter().collect()
+    }
+
+    /// The version to download and install now, once.
+    pub fn take_install_update(&mut self) -> Option<String> {
+        self.updates.install.take()
+    }
+
+    /// How much of the installer has arrived.
+    pub fn update_progress(&mut self, percent: u8) -> Vec<Outbound> {
+        if self.updates.state != UpdateState::Downloading || self.updates.percent == Some(percent) {
+            return Vec::new();
+        }
+        self.updates.percent = Some(percent.min(100));
+        vec![self.update_status()]
+    }
+
+    /// The checked installer was started. It closes Banana.
+    pub fn update_installing(&mut self) -> Vec<Outbound> {
+        self.updates.state = UpdateState::Installing;
+        self.updates.percent = None;
+        vec![self.update_status()]
+    }
+
+    /// The update did not go through. Banana keeps running this version.
+    pub fn update_install_failed(&mut self, reason: &str) -> Vec<Outbound> {
+        self.updates.state = UpdateState::UpdateFailed;
+        self.updates.percent = None;
+        self.updates.reason = Some(reason.to_owned());
         vec![self.update_status()]
     }
 
@@ -98,11 +157,18 @@ impl Router {
             state: self.updates.state,
             dismissed: version.is_some() && version == self.prefs.dismissed_update,
             version,
+            percent: self.updates.percent,
+            reason: self.updates.reason.clone(),
         }
     }
 
     pub(crate) fn check_for_update(&mut self) -> Vec<Outbound> {
-        if !self.updates.enabled || self.updates.state == UpdateState::Checking {
+        if !self.updates.enabled
+            || matches!(
+                self.updates.state,
+                UpdateState::Checking | UpdateState::Downloading | UpdateState::Installing
+            )
+        {
             return self.update_status_if_enabled().into_iter().collect();
         }
         // A check by hand also stands for the one at launch.
