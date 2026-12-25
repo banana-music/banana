@@ -61,6 +61,8 @@ app=$out/Banana.app
 { mkdir -p "$out" && work=$(mktemp -d "$out/.banana.XXXXXX"); } 2>/dev/null || fail "Can't write to the folder $out. Choose another one with --out."
 # A run that stops halfway through the swap puts the old app back. The disk image goes in last, so if it is still here, the new app comes out first.
 finish() {
+  # Without this, a second Ctrl+C would stop it halfway, and the old app could be gone.
+  trap '' HUP INT TERM
   [ ! -e "$work/Banana.dmg" ] || [ -e "$work/disk/Banana.app" ] || mv "$app" "$work/disk"
   [ -e "$app" ] || [ ! -e "$work/old.app" ] || mv "$work/old.app" "$app"
   rm -rf "$work"

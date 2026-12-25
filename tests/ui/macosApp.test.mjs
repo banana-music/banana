@@ -259,6 +259,8 @@ if (process.platform === 'darwin') {
     assert.equal(run('lipo', ['-create', '-output', foreign, ...parts]).status, 0);
     const imaging = fake(dir, 'hdiutil', '', fake(dir, 'diskutil', 'for file; do :; done; echo image >"$file"').PATH);
     const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"', { args: ['--dmg'], ...imaging });
+    // The new app is in and its disk image is not when someone stops the script, and then stops it again at each step of the way back.
+    fail(foreign, 'mv', '/bin/mv "$@"; case $2 in */old.app) ;; *) kill "$PPID" ;; esac', { args: ['--dmg'], ...imaging });
     assert.match(warnings, /^Warning: .*foreign contains folder names of the Mac that built it/m);
     assert.match(warnings, /^Warning: the symbol names in .*foreign are misaligned/m);
   });
