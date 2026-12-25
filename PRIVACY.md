@@ -241,7 +241,7 @@ In a build with an address, Banana asks the server for a short-lived Apple Music
 
 ### Certificate checks
 
-When Banana downloads something itself, such as a cover, online lyrics or an add-on, or when the SoundCloud or Spotify add-on connects to its service, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for, not what you play or search.
+When Banana downloads something itself, such as a cover, online lyrics or an add-on, or when the SoundCloud or Spotify add-on connects to its service, Windows checks the certificate of that site. For this, Windows may ask the company that issued the certificate, such as Google, DigiCert, Sectigo, Amazon or Apple, whether it is still valid. That request can go over plain HTTP. The company sees your IP address and which certificate or list was asked for.
 
 ### Links you open
 
