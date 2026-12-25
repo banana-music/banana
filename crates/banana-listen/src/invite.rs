@@ -98,7 +98,7 @@ impl InviteKey {
         let one_time: [u8; KEY_LEN] = bytes[..KEY_LEN].try_into().ok()?;
         let key = agreement::agree(
             &self.private,
-            &UnparsedPublicKey::new(&X25519, one_time),
+            UnparsedPublicKey::new(&X25519, one_time),
             (),
             |shared| derive(shared, &one_time, &self.public),
         )

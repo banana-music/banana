@@ -7,6 +7,7 @@ use serde::Serialize;
 #[derive(Serialize)]
 pub struct Status<'a>(#[serde(skip)] std::marker::PhantomData<&'a ()>);
 
+#[expect(dead_code, reason = "the same calls as with Mash, never made here")]
 pub enum Call {
     Open(String),
     Close,
