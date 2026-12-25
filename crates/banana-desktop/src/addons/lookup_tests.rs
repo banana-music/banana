@@ -30,7 +30,7 @@ fn looking(message: &Value) -> Vec<Value> {
             Some(BUSY) => vec![json!({"type": "error", "id": id, "code": "rateLimited"})],
             _ => vec![json!({"type": "error", "id": id, "code": "offline"})],
         },
-        Some("artist") if message["target"].as_str() == Some(LIMITED) => {
+        Some("artist") if message["ref"].as_str() == Some(LIMITED) => {
             vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
         }
         _ => Vec::new(),
