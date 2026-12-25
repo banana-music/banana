@@ -7,7 +7,8 @@
 //! The page talks to it with its own small frames (`listenTogether`), handled here and never by the router, and hears
 //! back through `window.__bananaListen`. Its panel is [`PANEL_SCRIPT`], injected only in these builds.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -341,9 +342,6 @@ fn refused_name(refused: Refused) -> &'static str {
         Refused::TooMany => "tooMany",
     }
 }
-
-/// How a site picture becomes one the page may load.
-type Pictures = Box<dyn Fn(&str) -> Option<String> + Send>;
 
 /// The host's rules for the page: `host` or `all`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1256,7 +1254,10 @@ pub struct Listen {
     /// This side's name, and with a Banana account its handle and picture in the site's form.
     me: Option<(String, Option<String>, Option<String>)>,
     /// A picture in the site's form as the page may show it (`face:N`, or the fetched file's path), when it is ready.
-    pictures: Pictures,
+    /// The page's form of each site picture the account fetched.
+    pictures: HashMap<String, String>,
+    /// Site pictures the page would show once fetched, as the last status found them.
+    wanted: RefCell<Vec<String>>,
 }
 
 /// Whether the song with this id and title may go to the other Banana under that title.
@@ -1372,9 +1373,20 @@ impl Listen {
         }
     }
 
-    /// How a picture of the site becomes one the page shows (the account's fetcher).
-    pub fn set_pictures(&mut self, pictures: impl Fn(&str) -> Option<String> + Send + 'static) {
-        self.pictures = Box::new(pictures);
+    /// The site pictures that people in this Mash have and the page can't show yet: the account fetches them.
+    pub fn wanted_pictures(&self) -> Vec<String> {
+        self.wanted.take();
+        self.status();
+        let mut wanted = self.wanted.take();
+        wanted.dedup();
+        wanted
+    }
+
+    /// The page's form of a site picture, once the account has it.
+    pub fn set_picture(&mut self, site: &str, page: String) {
+        if self.pictures.len() < party::MAX_PICS * 2 || self.pictures.contains_key(site) {
+            self.pictures.insert(site.to_owned(), page);
+        }
     }
 
     pub fn new(back: mpsc::Sender<CoreMsg>, data_dir: Option<&Path>) -> Self {
@@ -1398,7 +1410,8 @@ impl Listen {
             held: false,
             me: None,
             // Until the account gives its fetcher, only the drawn faces show.
-            pictures: Box::new(|pic| pic.starts_with("face:").then(|| pic.to_owned())),
+            pictures: HashMap::new(),
+            wanted: RefCell::new(Vec::new()),
         }
     }
 
@@ -2262,10 +2275,16 @@ impl Listen {
             id: person.id,
             name: person.name,
             handle: person.handle,
-            pic: person
-                .pic
-                .filter(|_| over_internet)
-                .and_then(|pic| (self.pictures)(&pic)),
+            pic: person.pic.filter(|_| over_internet).and_then(|pic| {
+                if pic.starts_with("face:") {
+                    return Some(pic);
+                }
+                let page = self.pictures.get(&pic).cloned();
+                if page.is_none() {
+                    self.wanted.borrow_mut().push(pic);
+                }
+                page
+            }),
             host: person.host,
             me,
         }
@@ -2990,13 +3009,7 @@ mod tests {
 
     #[test]
     fn on_this_network_only_no_picture_is_asked_for_or_shown() {
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let mut listen = Listen::new(mpsc::channel().0, None);
-        let log = std::sync::Arc::clone(&asked);
-        listen.set_pictures(move |pic| {
-            log.lock().unwrap().push(pic.to_owned());
-            Some("/art/0123456789abcdef0123456789abcdef.jpg".into())
-        });
         listen.set_me(
             Some("Nate"),
             None,
@@ -3008,14 +3021,23 @@ mod tests {
         let people = listen.status().people.unwrap();
         assert_eq!(people[0].pic, None);
         assert!(
-            asked.lock().unwrap().is_empty(),
+            listen.wanted_pictures().is_empty(),
             "nothing asked of Banana's website"
         );
-        // Over the internet the same picture is asked for.
+        // Over the internet the same picture is asked for, and shows once the account has it.
         hosting_on(&mut listen, true);
         listen.host_event(0, Event::Joined, &mut router);
-        assert!(listen.status().people.unwrap()[0].pic.is_some());
-        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(
+            listen.wanted_pictures(),
+            ["/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg"]
+        );
+        let page = "/art/0123456789abcdef0123456789abcdef.jpg";
+        listen.set_picture("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg", page.into());
+        assert_eq!(
+            listen.status().people.unwrap()[0].pic.as_deref(),
+            Some(page)
+        );
+        assert!(listen.wanted_pictures().is_empty());
     }
 
     #[test]
