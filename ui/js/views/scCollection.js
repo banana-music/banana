@@ -84,9 +84,9 @@ export function trackRowsHtml(rows, owner, first = 1, {hearts = true, homeRow = 
   const acts = heart + more;
   const showArtist = s.artistName && (owner === null || s.artistName !== owner) ? artistLinkHtml(s) : '';
   return '<div class="findRow' + (playing ? ' playing' : '') + '" data-song="' + esc(s.id) + '">' +
-   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
+   '<button class="findNum" aria-label="Play ' + esc(s.title) + '" ' + play + ' data-place="' + i + '" data-link="' + esc(s.sc.link) + '"><span>' + (first + i) + '</span>' + MARK_SMALL + icon('play') + '</button>' +
    '<div class="findTrack" data-scart="' + at + '">' + artHtml({cover: fallbackCover(s.albumName || s.title || s.id), art: s.art}) +
-   '<div><button class="ellipsis" ' + play + ' data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
+   '<div><button class="ellipsis" ' + play + ' data-place="' + i + '" data-link="' + esc(s.sc.link) + '">' + esc(s.title) + '</button>' +
    (showArtist ? '<span class="findMeta">' + scMarkHtml(12) + '<span class="ellipsis">' + showArtist + '</span></span>' : '') +
    '</div></div>' +
    (column ? '<span class="findAlbum ellipsis">' + esc(album ? s.albumName : dateLabel(s.date)) + '</span>' : '') +

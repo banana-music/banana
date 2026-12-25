@@ -278,7 +278,7 @@ document.addEventListener('click', e => {
   case 'scCollectionMore': openScCollectionContextMenu(b, id, b.dataset.artistRef || ''); break;
   case 'spotifyRetry': retrySpotifyPage(b.dataset.kind, id); renderView({keepFocus: true}); break;
   case 'spotifyAlbumMore': openSpotifyAlbumMenu(b, id); break;
-  case 'scBrowsePlay': playPageFrom(b.dataset.kind, id, b.dataset.link, b.dataset.top === '1'); break;
+  case 'scBrowsePlay': playPageFrom(b.dataset.kind, id, b.dataset.link, b.dataset.top === '1', +b.dataset.place || 0); break;
   case 'scHomePlay': playHomeRow(b.dataset.row, b.dataset.link); break;
   case 'scRun': playPage(b.dataset.kind, id, b.dataset.shuffle === '1'); break;
   case 'scBrowseQueue': queuePage(id); break;

@@ -506,10 +506,10 @@ test('Clear ends a long Add to queue or Play, so Up next stays empty', () => {
 });
 
 /* What a row's button says, as main.js reads it. */
-const rowOf = (html, n, top = false) => {
- const tag = [...html.matchAll(/<button [^>]*data-act="scBrowsePlay"[^>]*>/g)].map(m => m[0]).find(t => t.includes('data-link="' + link(n) + '"') && t.includes('data-top="1"') === top);
+const rowOf = (html, n, top = false, copy = 0) => {
+ const tag = [...html.matchAll(/<button class="(?:findNum|bigrow)[^>]*data-act="scBrowsePlay"[^>]*>/g)].map(m => m[0]).filter(t => t.includes('data-link="' + link(n) + '"') && t.includes('data-top="1"') === top)[copy];
  const at = name => (new RegExp('data-' + name + '="([^"]*)"').exec(tag) || [])[1];
- return [at('kind'), at('id'), at('link'), at('top') === '1'];
+ return [at('kind'), at('id'), at('link'), at('top') === '1', +at('place') || 0];
 };
 
 test('a song clicked in the list of an artist plays, the songs below it follow, and no page is read for it', () => {
@@ -560,6 +560,30 @@ test('a song the page does not hold any more plays by itself', () => {
  answer({tracks: range(1, 5)});
  playPageFrom('artist', REF, link(99), false);
  assert.deepEqual(env.calls.map(([op, payload]) => [op, payload.permalink]), [['addSoundCloudLink', link(99)]]);
+});
+
+test('the second copy of a song in a playlist plays on from its own row', () => {
+ const {answerPage} = setupRelease({total: 9, held: 4});
+ // Songs 1 2 3 1 4 2 5: the list as the page shows it once its pages came, longer than the answer held.
+ const listed = [1, 2, 3, 1, 4, 2, 5].map(track);
+ answerPage({tracks: listed});
+ playPageFrom(...rowOf(viewScCollection(SET), 1, false, 1));
+ settleHost();
+ assert.equal(linkAt(current), link(1));
+ assert.deepEqual(laneLinks(), linksOf([4, 2, 5].map(track)), 'not songs 2 and 3 between the copies first');
+ assert.deepEqual(earlier, [link(3)], 'a song that only stands above waits for Repeat all');
+ // The first copy goes on as before, each song once.
+ playPageFrom(...rowOf(viewScCollection(SET), 1));
+ settleHost();
+ assert.deepEqual(laneLinks(), linksOf([2, 3, 4, 5].map(track)));
+ // With words in the filter box the place counts in the list they leave.
+ setListQuery('scCollection:' + SET, 'track');
+ try {
+  playPageFrom(...rowOf(viewScCollection(SET), 2, false, 1));
+  settleHost();
+  assert.equal(linkAt(current), link(2));
+  assert.deepEqual(laneLinks(), [link(5)]);
+ } finally { clearListQuery('scCollection:' + SET); }
 });
 
 test('a song clicked on a release plays on through the release', () => {
