@@ -94,3 +94,10 @@ test('the installer stays out of the data folder and knows the names Banana uses
   assert.match(script, /#define AppName "Banana"/);
   assert.match(code, /RegDeleteValue\(HKCU, RunKey, '\{#AppName\}'\)/);
 });
+
+test('the installer build refuses a program built with Banana accounts or Listen together', () => {
+  const script = read('tools/windows/package.ps1');
+  assert.match(script, /foreach \(\$marker in 'Banana\.Account\.v1', 'listenTogether'\)/);
+  assert.match(read('crates/banana-desktop/src/account.rs'), /"Banana\.Account\.v1"/, 'the accounts marker still exists');
+  assert.match(read('crates/banana-desktop/src/listen.rs'), /listenTogether/, 'the Listen together marker still exists');
+});
