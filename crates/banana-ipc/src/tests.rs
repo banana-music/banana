@@ -4420,10 +4420,21 @@ fn a_position_message_is_small_and_names_its_song() {
     let position = Outbound::Position {
         entry: banana_core::ids::EntryId::from_raw(7),
         position_ms: 61_250,
+        age_ms: 0,
     };
     assert_eq!(
         serde_json::to_value(&position).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250}})
+    );
+    // A report that waited says how long.
+    let aged = Outbound::Position {
+        entry: banana_core::ids::EntryId::from_raw(7),
+        position_ms: 61_250,
+        age_ms: 140,
+    };
+    assert_eq!(
+        serde_json::to_value(&aged).unwrap(),
+        json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250, "age_ms": 140}})
     );
 }
 
