@@ -2,7 +2,7 @@
 //! the sealed frames and the server's protocol stay as they are. Every guest gets the same song, state and queue.
 
 use banana_listen::net;
-use banana_listen::wire::ToGuest;
+use banana_listen::wire::{Person, ToGuest};
 
 /// The most people in one Mash, the host included. Each guest is one link with a reading and a writing thread and a
 /// few small frames a second, so the host's upload and memory stay small at this size.
@@ -16,12 +16,39 @@ struct Room {
     joined: bool,
     /// What this guest last said about song `n`: whether it has it.
     has: Option<(u32, bool)>,
+    /// The name, handle and picture the guest gave, checked on the way in.
+    me: Option<(String, Option<String>, Option<String>)>,
+    /// The guest of this Mash who asked for this room: it gets the room's code.
+    for_guest: Option<u8>,
+}
+
+/// The most different pictures the other people of one Mash can make Banana fetch: two each. A picture that
+/// would go past it is left out, so cycling through pictures can't make Banana fetch without end.
+pub const MAX_PICS: usize = 2 * MAX_PEOPLE;
+
+/// The site pictures one Mash has shown so far.
+#[derive(Default)]
+pub struct Pics(Vec<String>);
+
+impl Pics {
+    /// `pic` if it was seen before or there's still place for it, else nothing.
+    pub fn keep(&mut self, pic: Option<String>) -> Option<String> {
+        let pic = pic?;
+        if self.0.contains(&pic) {
+            return Some(pic);
+        }
+        (self.0.len() < MAX_PICS).then(|| {
+            self.0.push(pic.clone());
+            pic
+        })
+    }
 }
 
 /// The host's side of a Mash with one or more guests.
 pub struct Party {
     rooms: Vec<Room>,
     next_id: u8,
+    pics: Pics,
     /// For tests: which room was sent which kind of message.
     #[cfg(test)]
     pub heard: Vec<(u8, &'static str)>,
@@ -33,6 +60,8 @@ fn kind(message: &ToGuest) -> &'static str {
         ToGuest::Song { .. } => "song",
         ToGuest::Nothing { .. } => "nothing",
         ToGuest::State { .. } => "state",
+        ToGuest::People { .. } => "people",
+        ToGuest::Code { .. } => "code",
         _ => "other",
     }
 }
@@ -57,8 +86,11 @@ impl Party {
                 host: first,
                 joined: false,
                 has: None,
+                me: None,
+                for_guest: None,
             }],
             next_id: 1,
+            pics: Pics::default(),
             #[cfg(test)]
             heard: Vec::new(),
         }
@@ -69,21 +101,78 @@ impl Party {
         self.next_id
     }
 
-    /// Whether another room may open now: none is waiting already, and there's place for one more person.
+    /// Whether another room may open now: none is waiting already, and there's place for one more person. A Mash opens at
+    /// most 255 rooms, so a room's number is never given twice.
     pub fn room_for_more(&self) -> bool {
-        self.rooms.iter().all(|room| room.joined) && self.rooms.len() + 1 < MAX_PEOPLE
+        self.rooms.iter().all(|room| room.joined)
+            && self.rooms.len() + 1 < MAX_PEOPLE
+            && self.next_id < u8::MAX
     }
 
     /// Adds the room opened for one more person, numbered [`Party::next_id`].
+    #[cfg(test)]
     pub fn add(&mut self, host: net::Host) {
+        self.add_for(host, None);
+    }
+
+    /// The same, for the guest `asker` of this Mash who asked for it: that guest gets its code.
+    pub fn add_for(&mut self, host: net::Host, asker: Option<u8>) {
         let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
+        self.next_id = self.next_id.saturating_add(1);
         self.rooms.push(Room {
             id,
             host,
             joined: false,
             has: None,
+            me: None,
+            for_guest: asker,
         });
+    }
+
+    /// Who asked for room `id`, while that guest is still here.
+    pub fn asker(&self, id: u8) -> Option<u8> {
+        let asker = self.rooms.iter().find(|room| room.id == id)?.for_guest?;
+        self.rooms
+            .iter()
+            .any(|room| room.id == asker && room.joined)
+            .then_some(asker)
+    }
+
+    /// What guest `id` says it is called.
+    pub fn set_me(&mut self, id: u8, name: String, handle: Option<String>, pic: Option<String>) {
+        let pic = self.pics.keep(pic);
+        if let Some(room) = self.room(id) {
+            room.me = Some((name, handle, pic));
+        }
+    }
+
+    /// Everybody in the Mash for the guest of room `to` (`None` for the host's own screen): the host first, then the
+    /// guests in the order they came. A guest who gave no name is "Guest" with its place.
+    pub fn people(&self, host: &Person, to: Option<u8>) -> Vec<(Person, bool)> {
+        let mut out = vec![(host.clone(), to.is_none())];
+        for (place, room) in self.rooms.iter().filter(|room| room.joined).enumerate() {
+            let fallback = format!("Guest {}", place + 1);
+            let (name, handle, pic) = room
+                .me
+                .as_ref()
+                .map_or((fallback.as_str(), None, None), |(name, handle, pic)| {
+                    (name.as_str(), handle.as_deref(), pic.as_deref())
+                });
+            if let Some(person) = Person::bounded(u16::from(room.id) + 1, name, handle, pic, false)
+            {
+                out.push((person, to == Some(room.id)));
+            }
+        }
+        out
+    }
+
+    /// The ids of the guests on open links.
+    pub fn guest_ids(&self) -> Vec<u8> {
+        self.rooms
+            .iter()
+            .filter(|room| room.joined)
+            .map(|room| room.id)
+            .collect()
     }
 
     fn room(&mut self, id: u8) -> Option<&mut Room> {
@@ -221,5 +310,43 @@ pub(super) mod tests {
             party.joined(id);
         }
         assert_eq!(usize::from(party.guests()) + 1, MAX_PEOPLE);
+    }
+
+    #[test]
+    fn a_room_s_number_is_never_given_twice() {
+        let mut party = Party::new(room());
+        party.joined(0);
+        while party.room_for_more() {
+            let id = party.next_id();
+            party.add(room());
+            party.joined(id);
+            assert_eq!(party.ended(id), Gone::One);
+        }
+        assert_eq!(
+            party.next_id(),
+            u8::MAX,
+            "254 people came and went, then no more rooms"
+        );
+    }
+
+    #[test]
+    fn a_guest_cycling_pictures_stops_being_fetched_after_two_each() {
+        let mut party = Party::new(room());
+        let pic = |n: usize| Some(format!("/media/p/{n:0>21}_.jpg"));
+        for n in 0..MAX_PICS {
+            party.set_me(0, "Ana".into(), None, pic(n));
+        }
+        party.set_me(0, "Ana".into(), None, pic(MAX_PICS));
+        assert_eq!(
+            party.rooms[0].me.as_ref().unwrap().2,
+            None,
+            "one too many is left out"
+        );
+        party.set_me(0, "Ana".into(), None, pic(3));
+        assert_eq!(
+            party.rooms[0].me.as_ref().unwrap().2,
+            pic(3),
+            "one seen before still shows"
+        );
     }
 }
