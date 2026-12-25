@@ -71,10 +71,14 @@ impl Addons {
     /// Where the add-ons that take it ([`takes_output`]) play from now on: the router's target for the web players. Each
     /// running one is told at once, even under a song, and one that starts later after its `hello`.
     pub fn set_output(&mut self, target: banana_playback::WebOutput) {
-        let device = target.device.map(|device| OutputDevice {
-            name: device.name,
-            nth: device.nth,
-        });
+        // A device the add-on would refuse is sent as the default, which it plays on instead of stopping.
+        let device = target
+            .device
+            .map(|device| OutputDevice {
+                name: device.name,
+                nth: device.nth,
+            })
+            .filter(OutputDevice::fits);
         self.output = Some(device);
         for running in self
             .slots

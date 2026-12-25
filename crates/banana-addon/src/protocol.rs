@@ -264,6 +264,20 @@ pub struct OutputDevice {
     pub nth: u32,
 }
 
+impl OutputDevice {
+    /// The longest name the Spotify add-on takes, in characters.
+    pub const MAX_NAME_CHARS: usize = 256;
+    /// The add-on takes `nth` below this.
+    pub const MAX_NAMESAKES: u32 = 64;
+
+    /// Whether the Spotify add-on takes it: it refuses any other `output`, and that ends it.
+    pub fn fits(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.chars().count() <= Self::MAX_NAME_CHARS
+            && self.nth < Self::MAX_NAMESAKES
+    }
+}
+
 /// Without the name: a device's name stays out of every log.
 impl std::fmt::Debug for OutputDevice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -2656,6 +2656,20 @@ fn the_spotify_add_on_from_0_3_0_hears_the_output_device_before_it_plays_and_eac
 }
 
 #[test]
+fn a_device_the_add_on_would_refuse_is_sent_as_the_default() {
+    let (mut harness, window) = loaded_with("output-long", player, true, |harness| {
+        set_version(harness, SPOTIFY_ADDON, OUTPUT_MIN_ADDON);
+        let long = "x".repeat(OutputDevice::MAX_NAME_CHARS + 1);
+        harness.addons.set_output(output_to(Some((&long, 0)), 1));
+    });
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+    assert_eq!(frames(&harness, 4)[0], r#"{"type":"output"}"#);
+}
+
+#[test]
 fn an_older_spotify_add_on_or_another_add_on_never_hears_the_output_device() {
     assert!(takes_output(SPOTIFY_ADDON, "0.3.0"));
     assert!(takes_output(SPOTIFY_ADDON, "0.10.0"));

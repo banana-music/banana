@@ -740,6 +740,19 @@ fn playback_messages_have_stable_wire_names_and_bounded_times() {
         serde_json::to_value(HostMessage::Output { device: None }).unwrap(),
         json!({"type": "output"})
     );
+    // Only what the Spotify add-on takes; Banana sends the default for anything else.
+    let fits = |name: &str, nth| {
+        crate::OutputDevice {
+            name: name.into(),
+            nth,
+        }
+        .fits()
+    };
+    let longest = "x".repeat(crate::OutputDevice::MAX_NAME_CHARS);
+    assert!(fits(&longest, crate::OutputDevice::MAX_NAMESAKES - 1));
+    assert!(!fits(&format!("{longest}x"), 0));
+    assert!(!fits("", 0));
+    assert!(!fits("Speakers", crate::OutputDevice::MAX_NAMESAKES));
     // A device's name stays out of anything that formats the message for a log.
     assert!(
         !format!(
