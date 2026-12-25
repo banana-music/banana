@@ -156,7 +156,7 @@ test('the Settings row shows the state, the days left and what can be done', () 
  reset();
  assert.equal(s.soloistRowHtml(), '');
  say({refused: false});
- assert.match(s.soloistRowHtml(), /Not set up\. Only needed/);
+ assert.match(s.soloistRowHtml(), />Not set up\.</);
  assert.match(s.soloistRowHtml(), /role="switch" data-act="solToggle" aria-checked="true" aria-labelledby="solRowTitle"/);
  say({program: true, keySaved: true, paired: true, state: 'ready', daysLeft: 62});
  let row = s.soloistRowHtml();
