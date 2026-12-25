@@ -63,6 +63,8 @@ if (process.platform === 'darwin') {
   const pack = (args, env, cwd) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env, cwd);
   const native = run('uname', ['-m']).stdout.trim();
   const otherKind = native === 'arm64' ? 'x86_64' : 'arm64';
+  const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
+  const diskImage = (kind) => `Banana-${version}-${kind}.dmg`;
 
   /** C for a small program with a text in it, a name that only strip takes out and one name from macOS. */
   const source = (text) => `extern int optind;\nconst char text[] = ${text};\n__attribute__((used)) static int local_name;\nint main(void) { return !optind; }\n`;
@@ -105,7 +107,11 @@ if (process.platform === 'darwin') {
   /** A PATH where a shell script stands in for `command`. */
   function fake(dir, command, script, rest = process.env.PATH) {
     const bin = fs.mkdtempSync(path.join(dir, 'bin-'));
-    fs.writeFileSync(path.join(bin, command), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    // macOS checks every new program before it runs, and that takes a while. So the stand-ins of a test are links to one program.
+    const one = path.join(dir, 'stand-in');
+    if (!fs.existsSync(one)) fs.writeFileSync(one, '#!/bin/sh\n. "$0.sh"\n', { mode: 0o755 });
+    fs.symlinkSync(one, path.join(bin, command));
+    fs.writeFileSync(path.join(bin, `${command}.sh`), script);
     return { PATH: `${bin}:${rest}` };
   }
 
@@ -127,11 +133,16 @@ if (process.platform === 'darwin') {
     return `margin ${empty}, color ${line.slice(middle, middle + 3)}`;
   }
 
-  /** Everything in a folder: the permissions, the name and, for a file, the hash of its bytes. */
-  const contents = (folder) => fs.readdirSync(folder, { recursive: true }).sort().map((name) => {
+  /**
+   * Everything in a folder: the permissions, the name and, for a file, the hash of its bytes. It doesn't follow links, as Node's
+   * `recursive` does: the one in a disk image goes to every app on this Mac.
+   */
+  const contents = (folder, inside = '') => fs.readdirSync(path.join(folder, inside)).sort().flatMap((entry) => {
+    const name = path.join(inside, entry);
     const file = path.join(folder, name);
-    const stat = fs.statSync(file);
-    return [(stat.mode & 0o777).toString(8), name, stat.isFile() && createHash('sha256').update(fs.readFileSync(file)).digest('hex')];
+    const stat = fs.lstatSync(file);
+    const hash = stat.isFile() && createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    return [[(stat.mode & 0o777).toString(8), name, hash], ...(stat.isDirectory() ? contents(folder, name) : [])];
   });
 
   test('package.sh makes a signed app with every icon size, and the same bytes the second time', (t) => {
@@ -168,7 +179,6 @@ if (process.platform === 'darwin') {
     assert.deepEqual(contents(out), files);
 
     const info = JSON.parse(run('plutil', ['-convert', 'json', '-o', '-', path.join(app, 'Contents/Info.plist')]).stdout);
-    const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
     const music = (place) => `Banana finds and plays the music you keep ${place}.`;
     assert.deepEqual(info, {
       CFBundleDevelopmentRegion: 'en',
@@ -213,9 +223,10 @@ if (process.platform === 'darwin') {
   test('package.sh keeps the old app when it cannot finish the new one', (t) => {
     const { dir, program, out } = standIn(t);
     oldApp(out, identifier);
+    fs.writeFileSync(path.join(out, diskImage('universal')), 'old image');
     const files = contents(out);
-    const fail = (binary, command, script, env) => {
-      const result = pack(['--binary', binary, '--out', out], { ...fake(dir, command, script), ...env });
+    const fail = (binary, command, script, { args = [], ...env } = {}) => {
+      const result = pack(['--binary', binary, '--out', out, ...args], { ...env, ...fake(dir, command, script, env.PATH) });
       assert.equal(result.status, 1, command);
       assert.deepEqual(contents(out), files, command);
       return result.stderr;
@@ -230,28 +241,97 @@ if (process.platform === 'darwin') {
     assert.deepEqual(fs.readFileSync(asked, 'utf8').trim().split('\n').map((line) => path.basename(line)),
       ['--force', '--sign', certificate, '--options', 'runtime', '--timestamp', 'Banana.app', '--verify', '--strict', 'Banana.app']);
 
-    // By the time this mv fails, the script has moved the old app away.
+    // By the time this mv fails, the script has moved the old app away and has a new disk image.
     // It packs a program for both kinds of Mac. Only the part for the other kind has misaligned names.
     const foreign = path.join(dir, 'foreign');
     const parts = [compile(`${foreign}-1`, { folder: '/Users/someone/' }), misalign(compile(`${foreign}-2`, { arch: otherKind }))];
     assert.equal(run('lipo', ['-create', '-output', foreign, ...parts]).status, 0);
-    const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"');
+    const imaging = fake(dir, 'hdiutil', '', fake(dir, 'diskutil', 'for file; do :; done; echo image >"$file"').PATH);
+    const warnings = fail(foreign, 'mv', 'case $1 in */.banana.*/Banana.app) exit 1 ;; esac; exec /bin/mv "$@"', { args: ['--dmg'], ...imaging });
     assert.match(warnings, /^Warning: .*foreign contains folder names of the Mac that built it/m);
     assert.match(warnings, /^Warning: the symbol names in .*foreign are misaligned/m);
   });
 
+  test('package.sh --dmg puts the app and a link to Applications in a compressed disk image', (t) => {
+    const { dir, program, out } = standIn(t);
+    const made = pack(['--binary', program, '--out', out, '--dmg']);
+    assert.equal(made.status, 0, made.stderr);
+    const [app, image] = ['Banana.app', diskImage(native)].map((name) => path.join(out, name));
+    assert.ok(made.stdout.startsWith(`Banana ${version} (${native}): ${app}\nDisk image: ${image}\nThe signature is temporary`), made.stdout);
+    assert.match(made.stderr, /Don't share this app\.$/m);
+    assert.deepEqual(fs.readdirSync(out).sort(), [diskImage(native), 'Banana.app']);
+    assert.equal(fs.statSync(image).mode & 0o777, 0o644);
+    assert.equal(run('hdiutil', ['imageinfo', '-format', image]).stdout.trim(), 'UDZO');
+    assert.match(run('codesign', ['--verify', image]).stderr, /not signed at all/);
+
+    const disk = path.join(dir, 'disk');
+    fs.mkdirSync(disk);
+    // With -nobrowse, neither the Finder nor the person at this Mac sees the disk.
+    const attached = run('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', disk, image]);
+    assert.equal(attached.status, 0, attached.stderr);
+    try {
+      assert.match(run('diskutil', ['info', '-plist', disk]).stdout, /<key>VolumeName<\/key>\s*<string>Banana<\/string>/);
+      assert.deepEqual(fs.readdirSync(disk).filter((name) => !name.startsWith('.')).sort(), ['Applications', 'Banana.app']);
+      assert.equal(fs.readlinkSync(path.join(disk, 'Applications')), '/Applications');
+      assert.deepEqual(contents(path.join(disk, 'Banana.app')), contents(app));
+      const signature = run('codesign', ['--verify', '--strict', path.join(disk, 'Banana.app')]);
+      assert.equal(signature.status, 0, signature.stderr);
+    } finally {
+      run('hdiutil', ['detach', '-force', disk]);
+    }
+  });
+
+  test('package.sh --dmg tries again when macOS is busy, and keeps the old app and disk image when it cannot finish', (t) => {
+    const { dir, program, out } = standIn(t);
+    const asked = path.join(dir, 'asked');
+    oldApp(out, identifier);
+    fs.writeFileSync(path.join(out, diskImage(native)), 'old image');
+    const files = contents(out);
+    const write = 'for file; do :; done; echo image >"$file"';
+    /** Runs package.sh with these commands instead of the real ones. Gives what it asked of them, and its messages. */
+    const fail = (commands, env) => {
+      fs.writeFileSync(asked, '');
+      const standIns = (rest, [command, script]) => fake(dir, command, `printf '%s\\n' ${command} "$@" >>'${asked}'\n${script}`, rest.PATH);
+      const { PATH } = Object.entries(commands).reduce(standIns, process.env);
+      const result = pack(['--binary', program, '--out', out, '--dmg'], { PATH, ...env });
+      assert.equal(result.status, 1);
+      assert.deepEqual(contents(out), files);
+      return [fs.readFileSync(asked, 'utf8').trim().split('\n').map((line) => path.basename(line)).join(' '), result.stderr];
+    };
+    const diskutil = 'diskutil image create from --format UDZO --volumeName Banana disk Banana.dmg';
+    const hdiutil = 'hdiutil create -srcfolder disk -volname Banana -format UDZO -ov Banana.dmg';
+    const busy = 'echo "create failed - Resource busy" >&2; exit 1';
+
+    const [gaveUp, reason] = fail({ diskutil: busy, hdiutil: busy, sleep: '' });
+    assert.equal(gaveUp, [diskutil, hdiutil, 'sleep 5', diskutil, hdiutil, 'sleep 5', diskutil, hdiutil].join(' '));
+    assert.match(reason, /Resource busy\npackage\.sh: macOS can't make the disk image/);
+
+    // The second try works. Then the new app goes in, and the last step fails.
+    const second = `[ "$1" != create ] || { [ "$(grep -c '^create$' '${asked}')" -gt 3 ] || exit 1; ${write}; }`;
+    const [retried] = fail({ diskutil: 'exit 1', hdiutil: second, sleep: '', mv: `case $* in *${diskImage(native)}) exit 1 ;; esac; exec /bin/mv "$@"` });
+    assert.match(retried, new RegExp(`^${[diskutil, hdiutil, 'sleep 5', diskutil, hdiutil, 'hdiutil verify -quiet Banana.dmg', 'mv '].join(' ')}`));
+
+    // This image is signed and no disk image at all. Only the real hdiutil notices.
+    const certificate = 'Developer ID Application: Nobody (TEAM)';
+    const [signed, damaged] = fail({ diskutil: write, codesign: '' }, { BANANA_SIGN_IDENTITY: certificate });
+    assert.ok(signed.endsWith(`${diskutil} codesign --sign ${certificate} --timestamp --identifier ${identifier}.dmg Banana.dmg codesign --verify --strict Banana.dmg`), signed);
+    assert.match(damaged, /The disk image is damaged/);
+  });
+
   test('package.sh says what is wrong and leaves nothing behind', (t) => {
     const { dir, program, out } = standIn(t);
-    const [other, object, library, archive] = ['other', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
+    const [other, universal, object, library, archive] = ['other', 'universal', 'part.o', 'library.dylib', 'library.a'].map((name) => path.join(dir, name));
     compile(other, { arch: otherKind });
+    assert.equal(run('lipo', ['-create', '-output', universal, program, other]).status, 0);
     compile(object, { options: ['-c'] });
     compile(library, { options: ['-dynamiclib'] });
     assert.equal(run('ar', ['rcs', archive, object]).status, 0);
     const locked = path.join(dir, 'locked');
     fs.mkdirSync(locked, { mode: 0o555 });
-    const [taken, bare] = ['taken', 'bare'].map((name) => path.join(dir, name));
+    const [taken, bare, folder] = ['taken', 'bare', 'folder'].map((name) => path.join(dir, name));
     oldApp(taken, `${identifier}.other`);
     fs.mkdirSync(path.join(bare, 'Banana.app'), { recursive: true });
+    fs.mkdirSync(path.join(folder, diskImage('universal')), { recursive: true });
     const theirs = contents(taken);
     const system = '/usr/bin:/bin:/usr/sbin:/sbin';
     for (const [args, message, env] of [
@@ -266,6 +346,7 @@ if (process.platform === 'darwin') {
       [['--binary', program, '--out', locked], /Can't write to the folder .*locked/],
       [['--binary', program, '--out', taken], /Banana\.app is a different app/],
       [['--binary', program, '--out', bare], /Banana\.app is a different app/],
+      [['--binary', universal, '--out', folder, '--dmg'], /-universal\.dmg is a folder/],
       [['--out', out], /cargo is not on the PATH/, { PATH: system }],
       [['--out', out], /node is not on the PATH/, fake(dir, 'cargo', 'exit 1', system)],
       [['--binary'], /--binary needs a file/],
@@ -276,7 +357,7 @@ if (process.platform === 'darwin') {
       assert.match(result.stderr, message);
     }
     assert.deepEqual(contents(taken), theirs);
-    assert.deepEqual([out, locked, bare].map((folder) => fs.readdirSync(folder)), [[], [], ['Banana.app']]);
+    assert.deepEqual([out, locked, bare, folder, path.join(folder, diskImage('universal'))].map((place) => fs.readdirSync(place)), [[], [], ['Banana.app'], [diskImage('universal')], []]);
   });
 
   test('package.sh builds for the oldest macOS in Info.plist and keeps the folders of this Mac out of the program', (t) => {

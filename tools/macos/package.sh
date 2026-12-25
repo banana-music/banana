@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds Banana.app for macOS. It publishes nothing. See docs/macos-app.md.
-#   sh tools/macos/package.sh [--binary <file>] [--out <folder>]
+# Builds Banana.app for macOS and, with --dmg, the disk image to install it from. It publishes nothing. See docs/macos-app.md.
+#   sh tools/macos/package.sh [--binary <file>] [--out <folder>] [--dmg]
 # Needs Apple's Command Line Tools and, without --binary, Rust, CMake and Node.js 22.
 set -eu
 umask 022
@@ -17,10 +17,11 @@ fail() {
 
 usage() {
   cat <<'EOF'
-Usage: sh tools/macos/package.sh [--binary <file>] [--out <folder>]
+Usage: sh tools/macos/package.sh [--binary <file>] [--out <folder>] [--dmg]
 
   --binary <file>  Pack this program instead of building Banana.
   --out <folder>   Put Banana.app here instead of in target/macos.
+  --dmg            Also make a disk image with the app, next to it.
 
 BANANA_SIGN_IDENTITY names the certificate to sign with. Without it, the app
 gets a temporary (ad hoc) signature.
@@ -36,10 +37,12 @@ absolute() {
 
 binary=
 out=
+dmg=
 while [ $# -gt 0 ]; do
   case $1 in
     --binary) [ -n "${2:-}" ] || fail '--binary needs a file.'; binary=$(absolute "$2"); shift 2 ;;
     --out) [ -n "${2:-}" ] || fail '--out needs a folder.'; out=$(absolute "$2"); shift 2 ;;
+    --dmg) dmg=yes; shift ;;
     -h | --help) usage; exit ;;
     *) fail "Unknown option: $1. --help lists the options." ;;
   esac
@@ -56,8 +59,9 @@ version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([0-9][0-9]*\.[0
 out=${out:-$PWD/target/macos}
 app=$out/Banana.app
 { mkdir -p "$out" && work=$(mktemp -d "$out/.banana.XXXXXX"); } 2>/dev/null || fail "Can't write to the folder $out. Choose another one with --out."
-# A run that stops halfway through the swap puts the old app back.
+# A run that stops halfway through the swap puts the old app back. The disk image goes in last, so if it is still here, the new app comes out first.
 finish() {
+  [ ! -e "$work/Banana.dmg" ] || [ -e "$work/disk/Banana.app" ] || mv "$app" "$work/disk"
   [ -e "$app" ] || [ ! -e "$work/old.app" ] || mv "$work/old.app" "$app"
   rm -rf "$work"
 }
@@ -104,7 +108,8 @@ needs=$(vtool -show-build -arch "$arch" "$binary" | awk '$1 == "minos" || $1 == 
 [ "$(printf '%s\n' "$minimum" "$needs" | sort -V | tail -n 1)" = "$minimum" ] ||
   fail "$binary needs macOS $needs, but Banana.app has to open on macOS $minimum. Build it with MACOSX_DEPLOYMENT_TARGET=$minimum."
 
-contents=$work/Banana.app/Contents
+# With --dmg, everything in this folder goes into the disk image.
+contents=$work/disk/Banana.app/Contents
 program=$contents/MacOS/Banana
 mkdir -p "$contents/MacOS" "$contents/Resources" "$work/Banana.iconset"
 cp -X "$binary" "$program"
@@ -191,18 +196,45 @@ cat >"$contents/Info.plist" <<EOF
 EOF
 plutil -lint -s "$contents/Info.plist"
 
-chmod -R u=rwX,go=rX "$work/Banana.app"
+chmod -R u=rwX,go=rX "$work/disk/Banana.app"
 chmod 755 "$program"
 identity=${BANANA_SIGN_IDENTITY:--}
 if [ "$identity" = - ]; then
-  codesign --force --sign - "$work/Banana.app"
+  codesign --force --sign - "$work/disk/Banana.app"
 else
   # Apple only checks (notarizes) an app with the hardened runtime and a secure timestamp.
-  codesign --force --sign "$identity" --options runtime --timestamp "$work/Banana.app"
+  codesign --force --sign "$identity" --options runtime --timestamp "$work/disk/Banana.app"
 fi
-codesign --verify --strict "$work/Banana.app"
+codesign --verify --strict "$work/disk/Banana.app"
+
+if [ -n "$dmg" ]; then
+  kind=$archs
+  [ "$archs" = "$arch" ] || kind=universal
+  image=$out/Banana-$version-$kind.dmg
+  [ ! -d "$image" ] || fail "$image is a folder. Move it, or choose another one with --out."
+  ln -s /Applications "$work/disk/Applications"
+  # macOS 27 calls hdiutil deprecated and wants diskutil for this. On an older macOS, diskutil may not take a folder, and then hdiutil does it.
+  make_image() {
+    diskutil image create from --format UDZO --volumeName Banana "$work/disk" "$work/Banana.dmg" ||
+      hdiutil create -srcfolder "$work/disk" -volname Banana -format UDZO -ov "$work/Banana.dmg"
+  }
+  # On GitHub, hdiutil sometimes finds the new image busy and stops (actions/runner-images#7522). Another try helps.
+  tries=3
+  until make_image >"$work/image.log" 2>&1; do
+    tries=$((tries - 1))
+    [ $tries -gt 0 ] || { cat "$work/image.log" >&2; fail "macOS can't make the disk image. The reason is above."; }
+    sleep 5
+  done
+  if [ "$identity" != - ]; then
+    codesign --sign "$identity" --timestamp --identifier "$identifier.dmg" "$work/Banana.dmg"
+    codesign --verify --strict "$work/Banana.dmg"
+  fi
+  hdiutil verify -quiet "$work/Banana.dmg" || fail 'The disk image is damaged.'
+fi
 
 [ ! -e "$app" ] || mv "$app" "$work/old.app"
-mv "$work/Banana.app" "$app"
+mv "$work/disk/Banana.app" "$app"
+[ -z "$dmg" ] || mv "$work/Banana.dmg" "$image"
 echo "Banana $version ($archs): $app"
+[ -z "$dmg" ] || echo "Disk image: $image"
 [ "$identity" != - ] || echo 'The signature is temporary: another Mac blocks the app until its owner allows it. See docs/macos-app.md.'
