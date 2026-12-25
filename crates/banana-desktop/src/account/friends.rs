@@ -56,6 +56,9 @@ pub struct Request {
 pub enum Op {
     Add(String),
     Remove(String),
+    /// The first half of a block: the friends are read again. The site says ok to any username, so without this a friend
+    /// who was renamed since the last read would be called blocked and wouldn't be.
+    CheckBlock(String),
     /// Also ends the friendship. Undone only on the site.
     Block(String),
 }
@@ -69,6 +72,8 @@ pub enum Note {
     NoOne,
     NewFriend,
     Blocked,
+    /// The friends changed since the page drew them: nothing was sent.
+    NotBlocked,
     SlowDown,
     NewAccount,
     TooManyFriends,

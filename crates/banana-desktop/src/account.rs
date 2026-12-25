@@ -790,7 +790,7 @@ impl Account {
                 self.friend_op(Op::Remove(handle));
             }
             PageRequest::FriendBlock(handle) if self.signed_in() && self.saved.sync => {
-                self.friend_op(Op::Block(handle));
+                self.friend_op(Op::CheckBlock(handle));
             }
             PageRequest::FriendAdd(_)
             | PageRequest::FriendRemove(_)
@@ -1283,8 +1283,22 @@ impl Account {
                 friends.next_list = friends.open.then_some(now + wait);
             }
             Kind::FriendsAll => {
+                let block = match friends.ops.front() {
+                    Some(Op::CheckBlock(handle)) => Some((handle.clone(), friends.name_of(handle))),
+                    _ => None,
+                };
                 if status == 200 {
                     friends.take_all(&value());
+                }
+                if let Some((handle, name)) = block {
+                    friends.ops.pop_front();
+                    if status != 200 {
+                        friends.tell(friends::note_for(status, body), None);
+                    } else if friends.all.iter().any(|f| f.handle == handle) {
+                        friends.ops.push_front(Op::Block(handle));
+                    } else {
+                        friends.tell(Note::NotBlocked, Some(name));
+                    }
                 }
                 friends.next_all = friends.open.then_some(now + friends::OPEN_EVERY);
             }
@@ -1583,6 +1597,10 @@ impl Account {
                     None,
                     token,
                 ),
+                Op::CheckBlock(_) => {
+                    self.friends.last_all = Some(now);
+                    net::Job::call(Kind::FriendsAll, "GET", "/api/v1/me/friends", None, token)
+                }
                 Op::Block(handle) => net::Job::call(
                     Kind::FriendBlock,
                     "PUT",
