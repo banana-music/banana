@@ -76,6 +76,7 @@ const RUNTIME_SOURCES: [(&str, &str); 24] = [
     ("worker/writes.rs", include_str!("../writes.rs")),
     ("worker/helper.rs", include_str!("../helper.rs")),
     ("worker/hires.rs", include_str!("../hires.rs")),
+    ("worker/listen.rs", include_str!("../listen.rs")),
     ("worker/lyrics.rs", include_str!("../lyrics.rs")),
     ("worker/mix.rs", include_str!("../mix.rs")),
     ("worker/motion.rs", include_str!("../motion.rs")),

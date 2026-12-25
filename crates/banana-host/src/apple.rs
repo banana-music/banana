@@ -37,9 +37,12 @@ mod account;
 mod allowlist;
 mod events;
 mod inbound;
+mod listen;
 mod pages;
 
 use self::pages::*;
+
+pub use self::listen::APPLE_LISTEN_REQUESTS;
 
 /// Apple tracks the router remembers from search and lookup results. The oldest are forgotten first.
 pub const APPLE_ALLOWLIST_CAP: usize = 6_144;
@@ -174,6 +177,27 @@ pub enum AppleRequest {
     PreviewPicture {
         address: String,
     },
+    /// Listen together: the song another listener plays, by its catalog id alone, read in this listener's own storefront.
+    /// The answer is one `ListenLooked`. Nothing else of the other listener reaches the worker.
+    ListenLookup {
+        lookup: u32,
+        song: CatalogId,
+    },
+}
+
+/// What a Listen together lookup found in the listener's own storefront.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AppleListenFound {
+    /// The song, or the version of it that Apple offers here. It may then play like a search result.
+    Song(Box<TrackMeta>),
+    /// Apple has no version of it that plays here.
+    NotHere,
+    /// Apple Music is off in this Banana.
+    Off,
+    /// Nobody is signed in to Apple Music, or the sign-in changed while the lookup waited.
+    NotConnected,
+    /// Apple did not answer in time or was busy: another try may work.
+    Failed,
 }
 
 /// High-resolution cover requests that may wait for an answer at once. The oldest is forgotten first, and its answer is
@@ -297,6 +321,11 @@ pub enum AppleEvent {
     QueueArt {
         account: u32,
         items: Vec<banana_ipc::QueueArtBinding>,
+    },
+    /// The answer to a `ListenLookup`.
+    ListenLooked {
+        lookup: u32,
+        found: AppleListenFound,
     },
     /// The covers of the items of one page, sent after it. The router passes on only those of a page it still holds and of
     /// items that page named. `scope` is the worker's page record of a browse page.
@@ -437,6 +466,10 @@ pub(super) struct Apple {
     /// High-resolution cover requests the page made that no answer has settled yet, as (request id, path shown), oldest
     /// first. An answer is passed on only for a request in here, once, and only for the path that was asked for.
     hires_requests: VecDeque<(u32, String)>,
+    /// Listen together lookups sent to the worker and not answered yet, oldest first.
+    listen_asks: VecDeque<u32>,
+    /// Answers for Listen together the desktop shell has not taken yet.
+    listen_looked: Vec<(u32, AppleListenFound)>,
     /// The latest artist pages and the pictures each can have: the artist, its albums and its songs by kind and catalog id.
     /// A picture is accepted only for a page and an item in here.
     pub(super) artist_art: VecDeque<(u32, HashSet<(ArtistArtKind, String)>)>,

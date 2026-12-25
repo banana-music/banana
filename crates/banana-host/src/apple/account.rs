@@ -94,6 +94,8 @@ impl Router {
         self.apple.browse_art.clear();
         // A large cover the old account asked for is never answered: the page keeps the cover it shows.
         self.apple.hires_requests.clear();
+        // A Listen together lookup of the old account is answered here: the next account is never asked for it.
+        self.end_apple_listen();
         self.apple.browse_enabled = AppleBrowseEnabled::NONE;
         let covers = self.forget_queue_art();
         let writes = self.end_writes();

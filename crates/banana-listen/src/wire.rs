@@ -31,25 +31,32 @@ pub struct Song {
     pub service: Option<ServiceSong>,
 }
 
-/// The services whose songs the guest can play through its own add-on.
+/// The services whose songs the guest can play with its own account: Spotify and SoundCloud through its add-on, Apple
+/// Music through its own sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Service {
     Spotify,
     Soundcloud,
+    Apple,
 }
 
 impl Service {
-    /// The add-on source that plays it.
+    /// The add-on source that plays it, or `apple` for Apple Music.
     pub fn source(self) -> &'static str {
         match self {
             Self::Spotify => "spotify",
             Self::Soundcloud => "soundcloud",
+            Self::Apple => "apple",
         }
     }
 }
 
-/// A song on a service: `spotify:track:<22 base62>`, or a SoundCloud public track permalink.
+/// The longest Apple Music catalogue number that crosses. Apple's are about ten digits.
+pub const MAX_APPLE_ID_DIGITS: usize = 20;
+
+/// A song on a service: `spotify:track:<22 base62>`, a SoundCloud public track permalink, or an Apple Music catalogue
+/// number (digits only, never a library upload's id).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceSong {
@@ -69,6 +76,11 @@ impl ServiceSong {
             }),
             Service::Soundcloud => banana_core::soundcloud::Permalink::parse(id)
                 .is_ok_and(|link| !link.is_playlist() && link.as_str() == id),
+            Service::Apple => {
+                (1..=MAX_APPLE_ID_DIGITS).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && banana_core::ids::CatalogId::new(id).is_ok()
+            }
         };
         fine.then(|| Self {
             source,
@@ -286,7 +298,8 @@ mod tests {
             "https://soundcloud.com/some-one/a-song",
         )
         .unwrap();
-        for service in [spotify, soundcloud] {
+        let apple = ServiceSong::new(Service::Apple, "1440857781").unwrap();
+        for service in [spotify, soundcloud, apple] {
             let song = ToGuest::Song {
                 n: 4,
                 song: Song::bounded("Song", "Band", None, Some(200_000)).on(Some(service)),
@@ -325,7 +338,12 @@ mod tests {
             ("soundcloud", "https://soundcloud.com/some-one/sets/a-list"),
             ("soundcloud", "https://evil.test/some-one/a-song"),
             ("soundcloud", "https://www.soundcloud.com/some-one/a-song"),
-            ("apple", "1440857781"),
+            ("apple", "i.KoJeg8VCZ5PRJ"),
+            ("apple", "pl.u-123"),
+            ("apple", "14408577x1"),
+            ("apple", ""),
+            ("apple", "123456789012345678901"),
+            ("music", "1440857781"),
         ] {
             let bad = format!(
                 r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a","service":{{"source":"{source}","id":"{id}"}}}}}}"#

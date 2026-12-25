@@ -48,7 +48,10 @@ pub enum GalleryAsk {
     Install(String),
     Remove(String),
 }
-pub use apple::{APPLE_ALLOWLIST_CAP, AppleAccount, AppleEvent, AppleRequest};
+pub use apple::{
+    APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
+    AppleRequest,
+};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
