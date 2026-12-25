@@ -42,9 +42,10 @@
 :root.light .arthead.wide .sclogo .logo-light{display:none}
 .arthead.wide>.artmeta{justify-content:flex-start;margin:14px 0 0;color:rgba(245,241,230,.82);text-align:left}
 /* A header that waits for its picture, or that may give way to one, takes the wide header's place from the start, so nothing
-   under it moves: the wide one's height without the 81px it reaches up. Its round picture gives way first. */
+   under it moves: the wide one's height without the 81px it reaches up. Its round picture gives way first, and has a layer
+   of its own: Edge draws a small mark at the top of a round picture that starts between two pixels, as a centred one may. */
 .arthead.roomy{--room:calc(clamp(360px,56.25cqi,62vh) - 81px);min-height:var(--room);justify-content:center}
-.arthead.roomy .avatar{width:clamp(104px,calc(var(--room) - 230px),232px);height:auto;aspect-ratio:1}
+.arthead.roomy .avatar{width:clamp(104px,calc(var(--room) - 230px),232px);height:auto;aspect-ratio:1;will-change:transform}
 .arthead.roomy{padding-top:clamp(4px,calc(var(--room) * .04 - 4px),16px)}
 .arthead.roomy h1:not(.sr){margin-block:clamp(12px,calc(var(--room) * .05),22px)}
 /* One header fades over another (views/artistHeader.js). */

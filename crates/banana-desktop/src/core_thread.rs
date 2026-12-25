@@ -1519,7 +1519,7 @@ fn run(
                 let message = Outbound::FolderRefused {
                     reason: error.into(),
                 };
-                if !deliver(&mut sink, vec![*message]) {
+                if !deliver(&mut sink, vec![message]) {
                     break;
                 }
             }
