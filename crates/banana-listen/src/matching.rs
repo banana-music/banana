@@ -3,14 +3,18 @@
 //! Each side has its own file, so names are compared after folding case, punctuation and "feat." parts, and the lengths
 //! must agree within [`LENGTH_SLACK_MS`] when both are known. Local files carry no ISRC that Banana reads today.
 //!
-//! A song found on another service ([`pick_recording`]) must be the same recording: the same ISRC when both have one, else
-//! the same name, versions, first artist and length. A live, remix, acoustic, sped-up or cover version never stands in
-//! for the studio one, nor the other way round.
+//! A song found on another service ([`pick_recording`]) must be the same recording: the same ISRC, or else the same name,
+//! versions, first artist and length. A live, remix, acoustic, sped-up or cover version never stands in for the studio
+//! one, nor the other way round.
 
 use crate::wire::Song;
 
 /// How far two copies of a song may differ in length: encoders pad or trim the ends a little.
 pub const LENGTH_SLACK_MS: u32 = 3_000;
+
+/// How far the lengths may differ when both songs have an ISRC and the two differ. A label can register one recording
+/// twice, so the names may still decide, but only with lengths this close.
+pub const TWICE_SLACK_MS: u32 = 1_500;
 
 /// One of the guest's own songs, as far as matching needs it.
 #[derive(Clone, Copy, Debug)]
@@ -197,35 +201,9 @@ const SAME: &[&str] = &[
     "with",
 ];
 
-/// A title cut into the song's name and the versions it names: "Tone - Live at Home" and "Tone (Live)" are both "tone"
-/// with "live"; "Tone (2011 Remaster)" is "tone" alone. A bracket or dash part that names neither stays in the name.
-fn title_parts(title: &str) -> (String, Vec<&'static str>) {
-    let mut name = String::with_capacity(title.len());
-    let mut versions = Vec::new();
-    let mut take = |part: &str, name: &mut String| {
-        let folded = fold(part);
-        // Dance labels call the first recording the "Original Mix".
-        if matches!(folded.as_str(), "original mix" | "original version") {
-            return;
-        }
-        let words: Vec<&str> = folded.split(' ').collect();
-        let named: Vec<&'static str> = words
-            .iter()
-            .filter_map(|word| {
-                VERSIONS
-                    .iter()
-                    .find(|(found, _)| found == word)
-                    .map(|(_, as_)| *as_)
-            })
-            .collect();
-        if !named.is_empty() {
-            versions.extend(named);
-        } else if !words.iter().any(|word| SAME.contains(word)) {
-            name.push(' ');
-            name.push_str(&folded);
-        }
-    };
-    // Brackets first, then " - " parts of what is left.
+/// The head of a title, then its bracket parts and the " - " parts of what is outside them, in that order.
+fn split_title(title: &str) -> (String, Vec<String>) {
+    let mut parts = Vec::new();
     let mut rest = title;
     let mut outside = String::with_capacity(title.len());
     while let Some(open) = rest.find(['(', '[']) {
@@ -238,83 +216,176 @@ fn title_parts(title: &str) -> (String, Vec<&'static str>) {
             break;
         };
         outside.push_str(&rest[..open]);
-        take(&rest[open + 1..open + end], &mut name);
+        parts.push(rest[open + 1..open + end].to_owned());
         rest = &rest[open + end + 1..];
     }
     outside.push_str(rest);
     let mut dashes = outside.split(" - ");
-    let head = fold(dashes.next().unwrap_or_default());
-    for part in dashes {
-        take(part, &mut name);
+    let head = dashes.next().unwrap_or_default().to_owned();
+    parts.extend(dashes.map(str::to_owned));
+    (head, parts)
+}
+
+/// What a bracket or dash part says about the recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// "Original Mix", "Album Version", "2011 Remaster", "feat. X": the recording itself.
+    Same,
+    /// Live, remix, acoustic and the like.
+    Versions,
+    /// Anything else, such as "Part II" or "Taylor's Version": part of the song's name.
+    Name,
+}
+
+fn part_kind(folded: &str) -> Part {
+    let words: Vec<&str> = folded.split(' ').collect();
+    // Dance labels call the first recording the "Original Mix".
+    if matches!(folded, "original mix" | "original version") {
+        Part::Same
+    } else if words
+        .iter()
+        .any(|word| VERSIONS.iter().any(|(found, _)| found == word))
+    {
+        Part::Versions
+    } else if words.iter().any(|word| SAME.contains(word)) {
+        Part::Same
+    } else {
+        Part::Name
     }
-    let name = fold(&format!("{head}{name}"));
+}
+
+/// A title cut into the song's name and the versions it names: "Tone - Live at Home" and "Tone (Live)" are both "tone"
+/// with "live"; "Tone (2011 Remaster)" and "Tone (Album Version)" are "tone" alone. A bracket or dash part that names
+/// neither stays in the name.
+fn title_parts(title: &str) -> (String, Vec<&'static str>) {
+    let (head, parts) = split_title(title);
+    let mut name = fold(&head);
+    let mut versions = Vec::new();
+    for part in parts {
+        let folded = fold(&part);
+        match part_kind(&folded) {
+            Part::Same => {}
+            Part::Versions => versions.extend(folded.split(' ').filter_map(|word| {
+                VERSIONS
+                    .iter()
+                    .find(|(found, _)| *found == word)
+                    .map(|(_, as_)| *as_)
+            })),
+            Part::Name => {
+                name.push(' ');
+                name.push_str(&folded);
+            }
+        }
+    }
     versions.sort_unstable();
     versions.dedup();
-    (name, versions)
+    (fold(&name), versions)
 }
 
-/// "Artist - Title", as uploads on SoundCloud often name themselves, is "Title" when the artist is that artist.
-fn without_artist_prefix<'a>(title: &'a str, artist: &str) -> &'a str {
+/// "explicit" or "clean" when a bracket or dash part of the title says so.
+fn rating(title: &str) -> Option<&'static str> {
+    let (_, parts) = split_title(title);
+    parts.iter().find_map(|part| {
+        let folded = fold(part);
+        let words: Vec<&str> = folded.split(' ').collect();
+        if words.contains(&"explicit") {
+            Some("explicit")
+        } else if words.contains(&"clean") {
+            Some("clean")
+        } else {
+            None
+        }
+    })
+}
+
+/// Only the lead artist counts, so "A feat. B" is a name and "2011 Remaster" is not.
+fn is_artist(part: &str) -> bool {
+    let lead = first_artist(part);
+    !lead.is_empty() && part_kind(&lead) == Part::Name
+}
+
+/// True when a title reads as "Artist - Title", as SoundCloud uploads often do: then the title alone is the best search.
+pub fn names_its_artist(title: &str) -> bool {
     title
         .split_once(" - ")
-        .filter(|(lead, _)| {
-            let lead = first_artist(lead);
-            !lead.is_empty() && lead == first_artist(artist)
-        })
-        .map_or(title, |(_, rest)| rest)
+        .is_some_and(|(lead, rest)| is_artist(lead) && is_artist(&split_title(rest).0))
 }
 
-/// Which of `found` is the host's recording, or `None` when no one is surely it.
+/// A song's name with its versions, and its first artist.
+type Reading = ((String, Vec<&'static str>), String);
+
+/// The ways a song can name itself. As it is; and when the title has a " - ", as "Artist - Title" and as
+/// "Title - Artist", because uploads on SoundCloud often name the artist in the title and a label or a channel as the
+/// uploader. A dash part that names a version or a remaster is never read as an artist.
+fn readings(title: &str, artist: &str) -> Vec<Reading> {
+    let mut out = vec![(title_parts(title), first_artist(artist))];
+    if let Some((lead, rest)) = title.split_once(" - ")
+        && names_its_artist(title)
+    {
+        out.push((title_parts(rest), first_artist(lead)));
+    }
+    if let Some((head, tail)) = title.rsplit_once(" - ")
+        && is_artist(tail)
+    {
+        out.push((title_parts(head), first_artist(tail)));
+    }
+    out.retain(|((name, _), artist)| !name.is_empty() && !artist.is_empty());
+    out
+}
+
+fn same_song(wanted: &[Reading], found: &[Reading]) -> bool {
+    wanted.iter().any(|reading| found.contains(reading))
+}
+
+/// Which of `found` is the host's recording, or `None` when none surely is.
 ///
-/// - When both have an ISRC, it decides: equal is the recording, different is another one.
-/// - Otherwise the song's name, its versions (live, remix, acoustic and the like), the first artist and the length within
-///   [`LENGTH_SLACK_MS`] must all agree, and both lengths must be known.
-/// - Several that pass must be one recording: the same ISRC on all, or one of them on the host's album. Otherwise none.
+/// - The same ISRC is the recording.
+/// - Otherwise the song's name, its versions (live, remix, acoustic and the like) and the first artist must agree, read
+///   as the songs name themselves or as "Artist - Title" or "Title - Artist". Both lengths must be known and agree within
+///   [`LENGTH_SLACK_MS`], or within [`TWICE_SLACK_MS`] when both have an ISRC and the two differ.
+/// - Among several that pass: the same ISRC first, then the host's album, then the same "explicit" or "clean" when both
+///   titles name one, then the closest length. On a tie the first one the service gave wins.
 pub fn pick_recording<'a, T>(
     wanted: &Song,
     found: impl IntoIterator<Item = (T, Found<'a>)>,
 ) -> Option<T> {
-    let (name, versions) = title_parts(&wanted.title);
-    let artist = first_artist(&wanted.artist);
+    let names = readings(&wanted.title, &wanted.artist);
     let album = wanted.album.as_deref().map(fold);
-    if name.is_empty() || artist.is_empty() {
-        return None;
-    }
-    let mut passed = Vec::new();
+    let wanted_rating = rating(&wanted.title);
+    let mut best: Option<((bool, bool, bool, u32), T)> = None;
     for (item, song) in found {
         let same_code = wanted.isrc.as_deref().zip(song.isrc).map(|(a, b)| a == b);
-        let passes = match same_code {
-            Some(same) => same,
-            None => {
-                let title = without_artist_prefix(song.title, &wanted.artist);
-                title_parts(title) == (name.clone(), versions.clone())
-                    && first_artist(song.artist) == artist
-                    && wanted.duration_ms.is_some()
-                    && song.duration_ms.is_some()
-                    && lengths_agree(wanted.duration_ms, song.duration_ms)
+        let gap = wanted
+            .duration_ms
+            .zip(song.duration_ms)
+            .map(|(a, b)| a.abs_diff(b));
+        let slack = match same_code {
+            Some(true) => None,
+            Some(false) => Some(TWICE_SLACK_MS),
+            None => Some(LENGTH_SLACK_MS),
+        };
+        let passes = match slack {
+            None => true,
+            Some(slack) => {
+                gap.is_some_and(|gap| gap <= slack)
+                    && same_song(&names, &readings(song.title, song.artist))
             }
         };
-        if passes {
-            passed.push((item, song));
+        if !passes {
+            continue;
+        }
+        let song_rating = rating(song.title);
+        let rank = (
+            same_code == Some(true),
+            album.is_some() && song.album.map(fold) == album,
+            wanted_rating.is_some() && song_rating == wanted_rating,
+            u32::MAX - gap.unwrap_or(LENGTH_SLACK_MS),
+        );
+        if best.as_ref().is_none_or(|(kept, _)| rank > *kept) {
+            best = Some((rank, item));
         }
     }
-    match passed.len() {
-        0 => return None,
-        1 => return passed.pop().map(|(item, _)| item),
-        _ => {}
-    }
-    // One recording under several releases carries one ISRC everywhere.
-    let first_code = passed[0].1.isrc;
-    if first_code.is_some() && passed.iter().all(|(_, song)| song.isrc == first_code) {
-        return passed.into_iter().next().map(|(item, _)| item);
-    }
-    let mut on_album = passed
-        .into_iter()
-        .filter(|(_, song)| album.is_some() && song.album.map(fold) == album);
-    match (on_album.next(), on_album.next()) {
-        (Some((item, _)), None) => Some(item),
-        _ => None,
-    }
+    best.map(|(_, item)| item)
 }
 
 #[cfg(test)]
@@ -477,7 +548,10 @@ mod tests {
             "Tone [feat. Someone]",
             "Test Artist - Tone",
             "Tone (Single Version)",
+            "Tone - Album Version",
+            "Tone [Original Version]",
             "Tone (Original Mix)",
+            "Tone (Explicit)",
         ] {
             assert_eq!(
                 pick_recording(&wanted, [(1, found(same, "Test Artist", 201_500, None))]),
@@ -485,31 +559,57 @@ mod tests {
                 "{same}"
             );
         }
-        // A bracket that names neither stays in the name: another song.
-        assert_eq!(
-            pick_recording(
-                &wanted,
-                [(1, found("Tone (Part II)", "Test Artist", 200_000, None))]
-            ),
-            None
-        );
+        // A bracket that names neither stays in the name: another song, or another recording of it.
+        for other in ["Tone (Part II)", "Tone (Taylor's Version)"] {
+            assert_eq!(
+                pick_recording(&wanted, [(1, found(other, "Test Artist", 200_000, None))]),
+                None,
+                "{other}"
+            );
+        }
     }
 
     #[test]
-    fn an_isrc_decides_when_both_have_one_and_the_length_must_be_known_otherwise() {
+    fn an_upload_that_names_the_artist_in_its_title_is_read_both_ways() {
+        let studio = song("Tone", "Test Artist feat. Someone", None, Some(200_000));
+        for (title, uploader) in [
+            ("Test Artist - Tone", "Some Label"),
+            ("Tone - Test Artist", "Some Channel"),
+            ("Tone [Original Version] - Test Artist", "Some Channel"),
+            ("Test Artist ft. Someone - Tone (Remastered)", "Some Label"),
+        ] {
+            assert_eq!(
+                pick_recording(&studio, [(1, found(title, uploader, 201_000, None))]),
+                Some(1),
+                "{title}"
+            );
+            // And the other way: the host plays the upload, the guest's service has the song under the artist.
+            let upload = song(title, uploader, None, Some(201_000));
+            assert_eq!(
+                pick_recording(&upload, [(1, found("Tone", "Test Artist", 200_000, None))]),
+                Some(1),
+                "{title}"
+            );
+        }
+        for title in [
+            "Other Artist - Tone",
+            "Test Artist - Tone (Live)",
+            "Test Artist - Tone - Sped Up",
+            "Tone - Other Artist",
+            "Tone - Live",
+        ] {
+            assert_eq!(
+                pick_recording(&studio, [(1, found(title, "Some Label", 200_000, None))]),
+                None,
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_isrc_is_the_recording_and_another_one_needs_the_name_and_a_closer_length() {
         let mut wanted = song("Tone", "Test Artist", None, Some(200_000));
         wanted.isrc = Some("USRC11700001".into());
-        // Another code is another recording, whatever its name says.
-        assert_eq!(
-            pick_recording(
-                &wanted,
-                [(
-                    1,
-                    found("Tone", "Test Artist", 200_000, Some("USRC11700002"))
-                )]
-            ),
-            None
-        );
         // The same code is the recording, also under a name the service wrote its own way.
         assert_eq!(
             pick_recording(
@@ -526,10 +626,19 @@ mod tests {
             ),
             Some(1)
         );
-        // No code on the found song: the names and length decide, and an unknown length is no match.
+        // Another code may be the same recording registered twice: the name decides, with the lengths 1.5 s apart at most.
+        let other = |title, ms| [(1, found(title, "Test Artist", ms, Some("USRC11700002")))];
+        assert_eq!(pick_recording(&wanted, other("Tone", 201_500)), Some(1));
+        assert_eq!(pick_recording(&wanted, other("Tone", 201_501)), None);
+        assert_eq!(pick_recording(&wanted, other("Tone (Live)", 200_000)), None);
+        // No code on the found song: the names and a length within 3 s decide, and an unknown length is no match.
         assert_eq!(
-            pick_recording(&wanted, [(1, found("Tone", "Test Artist", 202_000, None))]),
+            pick_recording(&wanted, [(1, found("Tone", "Test Artist", 203_000, None))]),
             Some(1)
+        );
+        assert_eq!(
+            pick_recording(&wanted, [(1, found("Tone", "Test Artist", 203_001, None))]),
+            None
         );
         let mut unknown = found("Tone", "Test Artist", 0, None);
         unknown.duration_ms = None;
@@ -537,33 +646,43 @@ mod tests {
     }
 
     #[test]
-    fn several_that_pass_must_be_one_recording_or_none_is_taken() {
-        let wanted = song("Tone", "Test Artist", Some("Album B"), Some(200_000));
-        // The album and the single of one recording: one code, so either does.
-        let same = [
+    fn among_several_the_same_code_then_the_album_then_the_rating_then_the_closest_length_wins() {
+        let mut wanted = song("Tone", "Test Artist", Some("Album B"), Some(200_000));
+        // The single, the album and the deluxe edition of one recording: the closest length, the first on a tie.
+        let releases = [
+            (1, found("Tone", "Test Artist", 201_000, None)),
+            (2, found("Tone", "Test Artist", 200_400, None)),
             (
-                1,
-                found("Tone", "Test Artist", 200_000, Some("USRC11700001")),
-            ),
-            (
-                2,
-                found("Tone", "Test Artist", 200_500, Some("USRC11700001")),
+                3,
+                found("Tone - Deluxe Edition", "Test Artist", 200_400, None),
             ),
         ];
-        assert_eq!(pick_recording(&wanted, same), Some(1));
-        // Two recordings that look alike: no guess, unless one is on the host's album.
-        let unsure = [
-            (1, found("Tone", "Test Artist", 200_000, None)),
-            (2, found("Tone", "Test Artist", 201_000, None)),
-        ];
-        assert_eq!(pick_recording(&wanted, unsure), None);
+        assert_eq!(pick_recording(&wanted, releases), Some(2));
         let mut on_album = found("Tone", "Test Artist", 201_000, None);
         on_album.album = Some("album b");
-        let decided = [
+        let album = [
             (1, found("Tone", "Test Artist", 200_000, None)),
             (2, on_album),
         ];
-        assert_eq!(pick_recording(&wanted, decided), Some(2));
+        assert_eq!(pick_recording(&wanted, album), Some(2));
+        wanted.isrc = Some("USRC11700001".into());
+        let coded = [
+            (1, on_album),
+            (
+                2,
+                found("Tone", "Test Artist", 202_000, Some("USRC11700001")),
+            ),
+        ];
+        assert_eq!(pick_recording(&wanted, coded), Some(2));
+        // When both titles say explicit or clean, the same one goes first.
+        let explicit = song("Tone (Explicit)", "Test Artist", None, Some(200_000));
+        let rated = [
+            (1, found("Tone (Clean)", "Test Artist", 200_000, None)),
+            (2, found("Tone [Explicit]", "Test Artist", 201_000, None)),
+        ];
+        assert_eq!(pick_recording(&explicit, rated), Some(2));
+        let clean = song("Tone - Clean", "Test Artist", None, Some(200_000));
+        assert_eq!(pick_recording(&clean, rated), Some(1));
     }
 
     #[test]

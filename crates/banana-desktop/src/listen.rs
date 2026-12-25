@@ -23,7 +23,7 @@ use banana_host::{AppleListenFound, Router};
 use banana_ipc::{Inbound, Outbound};
 use banana_listen::clock::{Action, Follower, HostState, Learned, LocalState, Offset, Tuning};
 use banana_listen::code::Code;
-use banana_listen::matching::{Candidate, Found, best_match, pick_recording};
+use banana_listen::matching::{Candidate, Found, best_match, names_its_artist, pick_recording};
 use banana_listen::net::{self, End, Event};
 use banana_listen::relay;
 use banana_listen::wire::{Service, ServiceSong, Song, ToGuest, ToHost};
@@ -112,6 +112,14 @@ fn find_cost(service: Service) -> u32 {
 
 /// The search for the host's song on another service: the main artist and the title from the wire, nothing else.
 fn search_term(song: &Song) -> String {
+    // A SoundCloud upload often names the artist in its title and a label or a channel as the uploader.
+    let uploaded = song
+        .service
+        .as_ref()
+        .is_some_and(|service| service.source == Service::Soundcloud);
+    if uploaded && names_its_artist(&song.title) {
+        return cut_term(song.title.trim().to_owned());
+    }
     let artist = song
         .artist
         .split([',', '&', ';', '/'])
@@ -123,7 +131,10 @@ fn search_term(song: &Song) -> String {
         .filter_map(|cut| lower.find(cut))
         .min()
         .map_or(artist, |at| &artist[..at]);
-    let mut term = format!("{} {}", artist.trim(), song.title.trim());
+    cut_term(format!("{} {}", artist.trim(), song.title.trim()))
+}
+
+fn cut_term(mut term: String) -> String {
     if term.len() > MAX_TERM_BYTES {
         let mut end = MAX_TERM_BYTES;
         while !term.is_char_boundary(end) {
@@ -2060,6 +2071,29 @@ mod tests {
         let long = Song::bounded(&"é".repeat(150), "Lead", None, None);
         let term = search_term(&long);
         assert!(term.len() <= MAX_TERM_BYTES && term.starts_with("Lead é"));
+        // A SoundCloud upload that names the artist in its title is searched by its title alone.
+        let upload = |title: &str| {
+            let mut song = Song::bounded(title, "Some Label", None, None);
+            song.service = ServiceSong::new(
+                Service::Soundcloud,
+                "https://soundcloud.com/some-label/tone",
+            );
+            assert!(song.service.is_some());
+            search_term(&song)
+        };
+        assert_eq!(upload("Lead - Tone"), "Lead - Tone");
+        assert_eq!(
+            upload("Tone - Live at Home"),
+            "Some Label Tone - Live at Home"
+        );
+        assert_eq!(
+            upload("Tone - 2011 Remaster"),
+            "Some Label Tone - 2011 Remaster"
+        );
+        // A song of another service keeps its artist.
+        let mut song = Song::bounded("Lead - Tone", "Other", None, None);
+        song.service = ServiceSong::new(Service::Spotify, "spotify:track:4uLU6hMCjMI75M1A2tKUQC");
+        assert_eq!(search_term(&song), "Other Lead - Tone");
     }
 
     #[test]
