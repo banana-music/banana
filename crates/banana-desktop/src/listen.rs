@@ -2310,7 +2310,7 @@ mod tests {
         }
     }
 
-    /// Nate, 25 Dec: "Queue is empty on Mash on the invited person's side while the host still can see their queue."
+    /// A guest saw an empty queue in a Mash while the host saw its own.
     #[test]
     fn the_host_shares_its_songs_up_next_and_its_repeat() {
         let mut router = Router::new(banana_host::HostMode::Demo);
