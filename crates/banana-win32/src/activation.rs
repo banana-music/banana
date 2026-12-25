@@ -13,7 +13,11 @@ use tao::event_loop::EventLoopBuilder;
 #[cfg(windows)]
 use tao::platform::windows::EventLoopBuilderExtWindows;
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{MSG, RegisterWindowMessageW, WM_CLOSE};
+use windows::Win32::Foundation::HWND;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, MSG, RegisterWindowMessageW, WM_CLOSE,
+};
 #[cfg(windows)]
 use windows::core::HSTRING;
 
@@ -104,7 +108,8 @@ pub unsafe fn is_message(raw: *const c_void, id: u32) -> bool {
 /// A tao builder holds one message hook, so this one also reports each
 /// `WM_CLOSE` taken from the queue to `on_posted_close` with its window.
 /// Another program posts it; a close button or Alt+F4 sends it to the window,
-/// which never passes here. The message is still dispatched.
+/// which never passes here. The message is still dispatched, except to tao's
+/// hidden loop window: closing that one would leave Banana unable to end.
 ///
 /// This is the supported way for the desktop shell to watch for the
 /// activation message: the raw `MSG` pointer stays inside this crate.
@@ -146,10 +151,33 @@ pub fn install_activation_hook<T: 'static>(
         if let Some(message) = unsafe { raw.cast::<MSG>().as_ref() }
             && message.message == WM_CLOSE
         {
+            // Closing tao's hidden window destroys it, and tao's loop runs through it, so Banana stops answering and
+            // can't end. Nobody means to close it: .NET's CloseMainWindow can take it for the main window, and
+            // taskkill without /F closes every window, this one first when the real one is minimized.
+            if is_loop_window(message.hwnd) {
+                return true;
+            }
             on_posted_close(message.hwnd.0 as isize);
         }
         false
     });
+}
+
+/// The class of the hidden window tao creates on the event loop's thread. tao 0.38 names it in
+/// `platform_impl/windows/event_loop.rs`; a test fails if a tao update renames it.
+#[cfg(windows)]
+pub(crate) const LOOP_WINDOW_CLASS: &str = "Tao Thread Event Target";
+
+/// Whether `window` is tao's hidden event loop window.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn is_loop_window(window: HWND) -> bool {
+    let mut name = [0u16; 64];
+    // SAFETY: `name` is a live, writable buffer and GetClassNameW writes at most its length, NUL included. A window
+    // that is gone gives 0, which matches nothing.
+    let written = unsafe { GetClassNameW(window, &mut name) };
+    let written = usize::try_from(written).unwrap_or(0);
+    written > 0 && String::from_utf16_lossy(&name[..written]) == LOOP_WINDOW_CLASS
 }
 
 /// Non-Windows stub: tao message hooks are a Windows feature, so this does
