@@ -2,8 +2,8 @@
 //! too long and numbers out of range are refused, and a refused message ends the link: the other side is never trusted.
 //!
 //! What crosses is only what the current song needs: its title, artist, album and length, whether it plays and where, and
-//! for a Spotify or SoundCloud song which song it is there, so the other side's own add-on can play it. No file names or
-//! paths, no library, no account names, no tokens.
+//! for a Spotify, SoundCloud or Apple Music song which song it is there and its ISRC when the service gives one, so the
+//! other side can play it from its own services. No file names or paths, no library, no account names, no tokens.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,28 @@ pub struct Song {
     /// Which song it is on a service, when it plays from Spotify or SoundCloud.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<ServiceSong>,
+    /// The recording's ISRC, when the host's service gave one. Only with `service`: a song from the host's own files never
+    /// has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+}
+
+/// An ISRC in its one form (ISO 3901): two letters for the country, three letters or digits for the registrant, two
+/// digits for the year and five for the recording, upper case, without hyphens.
+pub fn isrc(text: &str) -> Option<String> {
+    let code: String = text
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let bytes = code.as_bytes();
+    let fine = bytes.len() == 12
+        && bytes[..2].iter().all(u8::is_ascii_uppercase)
+        && bytes[2..5]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && bytes[5..].iter().all(u8::is_ascii_digit);
+    fine.then_some(code)
 }
 
 /// The services whose songs the guest can play with its own account: Spotify and SoundCloud through its add-on, Apple
@@ -145,8 +167,9 @@ pub enum ToHost {
     Bye,
 }
 
-/// 2: songs may name their Spotify or SoundCloud song. A side of version 1 would refuse that field, so the two don't pair.
-pub const VERSION: u16 = 2;
+/// 2: songs may name their Spotify or SoundCloud song. 3: and their ISRC. A side of an older version would refuse those
+/// fields, so the two don't pair.
+pub const VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WireError;
@@ -179,7 +202,14 @@ impl Song {
             album: album.map(cut),
             duration_ms: duration_ms.filter(|ms| *ms <= MAX_POSITION_MS),
             service: None,
+            isrc: None,
         }
+    }
+
+    /// The same song with its ISRC, when it names a service song and the code has the one accepted form.
+    pub fn with_isrc(mut self, code: Option<&str>) -> Self {
+        self.isrc = code.and_then(isrc).filter(|_| self.service.is_some());
+        self
     }
 
     /// The same song, named on `service` as well.
@@ -199,12 +229,21 @@ impl Song {
             Some(song) => Some(ServiceSong::new(song.source, &song.id).ok_or(WireError)?),
             None => None,
         };
+        // Exactly the form `isrc` gives, and only beside a service song.
+        let isrc = match self.isrc {
+            Some(code) if service.is_some() && isrc(&code).as_deref() == Some(code.as_str()) => {
+                Some(code)
+            }
+            Some(_) => return Err(WireError),
+            None => None,
+        };
         Ok(Self {
             title,
             artist,
             album: album.filter(|album| !album.is_empty()),
             duration_ms: self.duration_ms,
             service,
+            isrc,
         })
     }
 }
@@ -287,6 +326,52 @@ mod tests {
         assert!(decode_to_guest(long.as_bytes()).is_err());
         assert!(decode_to_host(br#"{"t":"hello","v":1,"name":"Nate"}"#).is_err());
         assert!(decode_to_host(&vec![b' '; MAX_FRAME + 1]).is_err());
+    }
+
+    #[test]
+    fn an_isrc_crosses_only_in_its_one_form_and_only_with_a_service_song() {
+        assert_eq!(isrc("us-rc1-17-00001").as_deref(), Some("USRC11700001"));
+        for bad in [
+            "",
+            "USRC1170000",
+            "USRC117000011",
+            "1SRC11700001",
+            "USRC1A700001",
+            "US RC11700001",
+        ] {
+            assert_eq!(isrc(bad), None, "{bad}");
+        }
+        let spotify = ServiceSong::new(Service::Spotify, "spotify:track:4cOdK2wGLETKBW3PvgPWqT");
+        let song = Song::bounded("Tone", "Test Artist", None, Some(200_000))
+            .on(spotify)
+            .with_isrc(Some("USRC11700001"));
+        let message = ToGuest::Song { n: 1, song };
+        assert_eq!(
+            decode_to_guest(&encode(&message).unwrap()).unwrap(),
+            message
+        );
+        // A local song never names one.
+        let local =
+            Song::bounded("Tone", "Test Artist", None, None).with_isrc(Some("USRC11700001"));
+        assert_eq!(local.isrc, None);
+        let service =
+            r#""service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}"#;
+        for bad in [
+            format!(
+                r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a","isrc":"USRC11700001"}}}}"#
+            ),
+            format!(
+                r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a",{service},"isrc":"usrc11700001"}}}}"#
+            ),
+            format!(
+                r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a",{service},"isrc":"US-RC1-17-00001"}}}}"#
+            ),
+            format!(
+                r#"{{"t":"song","n":1,"song":{{"title":"x","artist":"a",{service},"isrc":7}}}}"#
+            ),
+        ] {
+            assert!(decode_to_guest(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]
