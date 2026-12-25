@@ -42,6 +42,23 @@ function start(list = [spotify()], chosen = true) {
  env.take();
 }
 
+test('a liked song keeps the artists Spotify credits, so Home can follow them', async () => {
+ const {spotifyCredits} = await import('../../ui/js/ui/links.js');
+ start();
+ liked();
+ const artist = n => 'spotify:artist:' + String(n).padStart(22, 'A');
+ answer(nextRequest, [71, 72, 73].map(track), {credits: [
+  [{id: artist(1), name: 'Band 71'}, {id: artist(2), name: 'Guest'}],
+  [],
+  [{id: 'spotify:artist:short', name: 'Band 73'}]
+ ]});
+ const [one, two, three] = SPL.ids.slice(-3).map(id => Lib.songs.get(id));
+ assert.equal(one.title, 'Liked 71');
+ assert.deepEqual(spotifyCredits(one), [{id: String(1).padStart(22, 'A'), name: 'Band 71'}, {id: String(2).padStart(22, 'A'), name: 'Guest'}]);
+ assert.deepEqual(spotifyCredits(two), [], 'a song sent without credits has none');
+ assert.deepEqual(spotifyCredits(three), [], 'nor one whose id is not an artist id');
+});
+
 test('an add-on without library keeps the line from before and is never asked', () => {
  start([spotify({capabilities: ['search', 'resolve', 'browse', 'account', 'play']})]);
  const html = liked();

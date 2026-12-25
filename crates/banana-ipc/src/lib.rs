@@ -1032,12 +1032,15 @@ pub enum Outbound {
     /// The answer to `providerLibrary`: one page of `list`. `likes` fills `tracks`, `following` fills `artists` and the playlist
     /// lists fill `collections`; the other two are left out. `next` and `partial` are as in `providerArtistTracks`, `failed` and
     /// `problem` as in `providerArtist`. The pictures follow in a `providerBrowseArt`, where `index` 1 is the first entry.
+    /// `credits` is as in `providerSearchResults`, for `tracks`.
     ProviderLibrary {
         source: String,
         query_id: u32,
         list: LibraryList,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         tracks: Vec<banana_core::track::TrackMeta>,
+        #[serde(skip_serializing_if = "no_credits")]
+        credits: Vec<Vec<banana_addon::ProviderCredit>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         collections: Vec<banana_addon::ProviderCollectionSummaryView>,
         #[serde(skip_serializing_if = "Vec::is_empty")]

@@ -1202,6 +1202,7 @@ impl Router {
                     query_id: id,
                     list,
                     tracks: Vec::new(),
+                    credits: Vec::new(),
                     collections: Vec::new(),
                     artists: Vec::new(),
                     next: None,
