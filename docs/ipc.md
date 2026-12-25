@@ -87,7 +87,7 @@ When `prefs.json` is there but can't be read or parsed, the host starts with the
 
 `setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the Windows default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
 
-Those two players are web pages and cannot take a Windows device id, so the router names the device (`WebOutput` in `banana-playback`): its Windows name and its place among devices with the same name. Before that it opens a shared stream on the device, and a device that refuses (one another program holds for itself) is not handed on, because Chromium would report success and stay on the default. The Apple helper takes it as its `output` command and SoundCloud's player page passes it into the song frame. Both run `apps/apple-player/web/output.js` and answer whether they use the device.
+Those two players are web pages and cannot take a Windows device id, so the router names the device (`WebOutput` in `banana-playback`): its Windows name and its place among devices with the same name. Before that it opens a shared stream on the device, and a device that refuses (one another program holds for itself) is not handed on, because Chromium would report success and stay on the default. The Apple helper takes it as its `output` command and SoundCloud's player page passes it into the song frame. Both run `apps/apple-player/web/output.js` and answer whether they use the device. The Spotify add-on gets the same name and place in its `output` message ([addons.md](addons.md#playing)) and does not answer.
 
 ## Crossfade
 

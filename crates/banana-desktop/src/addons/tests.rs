@@ -106,6 +106,8 @@ struct Spy {
     removed: Mutex<Vec<String>>,
     /// Every `hello` Banana sent, as the add-on read it.
     hellos: Mutex<Vec<Value>>,
+    /// Every other message Banana sent, as the add-on read it.
+    frames: Mutex<Vec<Value>>,
     /// The `action` of every `account` request, in the order the add-on read them.
     account_actions: Mutex<Vec<String>>,
     /// Set to have add-ons ignore `shutdown`, so only force ends them.
@@ -195,6 +197,8 @@ impl Launcher for FakeLauncher {
                 }
                 if message["type"] == "hello" {
                     spy.hellos.lock().unwrap().push(message.clone());
+                } else {
+                    spy.frames.lock().unwrap().push(message.clone());
                 }
                 if message["type"] == "account" {
                     let action = message["action"].as_str().unwrap_or_default();
@@ -2516,7 +2520,18 @@ fn flood(message: &Value) -> Vec<Value> {
 
 /// Turns the add-on on, searches, and returns the window the router would send for the first result.
 fn loaded(tag: &str, behavior: Behavior, playing: bool) -> (Harness, PlayerWindow) {
+    loaded_with(tag, behavior, playing, |_| ())
+}
+
+/// The same, with `before` run on the harness before Banana starts.
+fn loaded_with(
+    tag: &str,
+    behavior: Behavior,
+    playing: bool,
+    before: impl FnOnce(&mut Harness),
+) -> (Harness, PlayerWindow) {
     let mut harness = Harness::new(tag, &[("spotify-librespot", "spotify", behavior)]);
+    before(&mut harness);
     harness.addons.start(harness.now);
     harness.switch("spotify-librespot", true);
     harness.until(has_state("spotify-librespot", AddonState::On));
@@ -2569,6 +2584,111 @@ fn reports_until(
 }
 
 const ENTRY: fn() -> EntryId = || EntryId::from_raw(7);
+
+/// Gives the add-on folder `id` manifest version `version`.
+fn set_version(harness: &Harness, id: &str, version: &str) {
+    let path = harness.folder(id).join(MANIFEST_FILE);
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["version"] = json!(version);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
+
+fn output_to(device: Option<(&str, u32)>, seq: u32) -> banana_playback::WebOutput {
+    banana_playback::WebOutput {
+        seq,
+        device: device.map(|(name, nth)| banana_playback::WebDevice {
+            name: name.into(),
+            nth,
+            of: 2,
+        }),
+    }
+}
+
+/// The types of the messages the add-on read after its `hello`, once at least `count` came, with each `output`
+/// written out.
+fn frames(harness: &Harness, count: usize) -> Vec<String> {
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        let frames = harness.spy.frames.lock().unwrap().clone();
+        if frames.len() >= count || Instant::now() > give_up {
+            return frames
+                .iter()
+                .map(|frame| match frame["type"].as_str().unwrap() {
+                    "output" => frame.to_string(),
+                    kind => kind.to_owned(),
+                })
+                .collect();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_spotify_add_on_from_0_3_0_hears_the_output_device_before_it_plays_and_each_change() {
+    let (mut harness, window) = loaded_with("output", player, true, |harness| {
+        set_version(harness, SPOTIFY_ADDON, OUTPUT_MIN_ADDON);
+        // Chosen before the add-on runs: it hears it after its `hello`.
+        harness
+            .addons
+            .set_output(output_to(Some(("Speakers", 1)), 1));
+    });
+    command(&mut harness, PlayerCommand::LoadWindow(window.clone()));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+    let speakers = r#"{"device":{"name":"Speakers","nth":1},"type":"output"}"#;
+    assert_eq!(frames(&harness, 4), [speakers, "search", "volume", "play"]);
+
+    // Another try with the same device tells it nothing new.
+    harness
+        .addons
+        .set_output(output_to(Some(("Speakers", 1)), 2));
+    // Back to the Windows default under the playing song.
+    harness.addons.set_output(output_to(None, 3));
+    assert_eq!(
+        frames(&harness, 5)[4..],
+        [r#"{"type":"output"}"#.to_owned()]
+    );
+    // The next song plays where the last one did, without being told again.
+    command(&mut harness, PlayerCommand::ResetSession);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    assert_eq!(frames(&harness, 8)[5..], ["stop", "volume", "play"]);
+}
+
+#[test]
+fn a_device_the_add_on_would_refuse_is_sent_as_the_default() {
+    let (mut harness, window) = loaded_with("output-long", player, true, |harness| {
+        set_version(harness, SPOTIFY_ADDON, OUTPUT_MIN_ADDON);
+        let long = "x".repeat(OutputDevice::MAX_NAME_CHARS + 1);
+        harness.addons.set_output(output_to(Some((&long, 0)), 1));
+    });
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+    assert_eq!(frames(&harness, 4)[0], r#"{"type":"output"}"#);
+}
+
+#[test]
+fn an_older_spotify_add_on_or_another_add_on_never_hears_the_output_device() {
+    assert!(takes_output(SPOTIFY_ADDON, "0.3.0"));
+    assert!(takes_output(SPOTIFY_ADDON, "0.10.0"));
+    assert!(!takes_output(SPOTIFY_ADDON, "0.2.9"));
+    assert!(!takes_output("soundcloud-web", "9.0.0"));
+
+    let (mut harness, window) = loaded_with("output-old", player, true, |harness| {
+        harness
+            .addons
+            .set_output(output_to(Some(("Speakers", 0)), 1));
+    });
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    reports_until(&mut harness, |reports| {
+        reports.contains(&PlayerReport::Started { entry: ENTRY() })
+    });
+    harness.addons.set_output(output_to(None, 2));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(frames(&harness, 3), ["search", "volume", "play"]);
+}
 
 #[test]
 fn an_add_on_plays_pauses_resumes_and_seeks_the_entry_the_router_gave_it() {

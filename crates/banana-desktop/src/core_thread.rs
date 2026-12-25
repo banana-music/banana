@@ -971,6 +971,10 @@ fn pump_addons(
     sink: &mut impl FnMut(CoreEvent) -> bool,
     now: Instant,
 ) -> bool {
+    // Before the commands, so a song that starts on a new device starts there.
+    if let Some(output) = router.take_addon_output() {
+        supervisor.set_output(output);
+    }
     if let Some(route) = route.as_deref_mut() {
         route.poll(supervisor, now);
     }

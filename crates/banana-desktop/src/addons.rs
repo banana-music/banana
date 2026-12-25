@@ -19,11 +19,11 @@ use banana_addon::{
     AccountAction, AccountNeed, AccountState, AccountToken, AccountView, AddonArtist,
     AddonCollection, AddonCollectionSummary, AddonHomeRow, AddonMessage, AddonState, BrowseKind,
     CATALOG, Capability, Check, Discovered, ENABLED_FILE, Enabled, ErrorCode, FailReason,
-    FrameReader, HomeShelf, HostMessage, LibraryList, MAX_IN_FLIGHT, PROTOCOL, PlaybackState,
-    ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView, browse_ref,
-    catalog_view, discover, executable_path, hash_file, is_account_token, is_later_version,
-    official, to_artist_view, to_collection_summary_view, to_collection_view, version_at_least,
-    view, write_message,
+    FrameReader, HomeShelf, HostMessage, LibraryList, MAX_IN_FLIGHT, OutputDevice, PROTOCOL,
+    PlaybackState, ProviderArtistView, ProviderCollectionSummaryView, ProviderCollectionView,
+    browse_ref, catalog_view, discover, executable_path, hash_file, is_account_token,
+    is_later_version, official, to_artist_view, to_collection_summary_view, to_collection_view,
+    version_at_least, view, write_message,
 };
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -125,6 +125,15 @@ pub const SIGN_IN_WINDOW_MIN_ADDON: &str = "0.2.0";
 /// Whether Banana's `hello` tells add-on `id` at manifest `version` that the sign-in window is there.
 pub fn offers_sign_in_window(id: &str, version: &str) -> bool {
     id == SIGN_IN_WINDOW_ADDON && version_at_least(version, SIGN_IN_WINDOW_MIN_ADDON)
+}
+
+/// The first Spotify add-on version that reads `output`. Releases before it reject a message they do not know, so they
+/// never get it and play on the Windows default.
+pub const OUTPUT_MIN_ADDON: &str = "0.3.0";
+
+/// Whether add-on `id` at manifest `version` is told the output device chosen in Settings.
+pub fn takes_output(id: &str, version: &str) -> bool {
+    id == SPOTIFY_ADDON && version_at_least(version, OUTPUT_MIN_ADDON)
 }
 
 /// Where the web session captured in the sign-in window is kept between runs. On Windows that is Credential Manager
@@ -320,6 +329,9 @@ pub struct Addons {
     play: Option<playback::Play>,
     /// The volume each play starts with, 0 to 100, and 0 while muted.
     volume: u8,
+    /// Where add-ons that take it ([`takes_output`]) play: a device, or None for the Windows default. None until the
+    /// router has a target, and then nothing is sent.
+    output: Option<Option<OutputDevice>>,
     /// Playback reports for the router, for the core thread to take.
     reports: Vec<PlayerReport>,
     /// What the Spotify add-on's plays and account say about whether Spotify refuses the account.
@@ -397,6 +409,10 @@ struct Running {
     /// Banana's `hello` said `signInWindow: true`: the signed release (`verified`) of an add-on that reads it
     /// ([`offers_sign_in_window`]).
     sign_in_window: bool,
+    /// The add-on is told where to play ([`takes_output`]).
+    takes_output: bool,
+    /// The output it was told last.
+    output: Option<Option<OutputDevice>>,
     /// Ids of recent plays: what an add-on still says about an old one is ignored.
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
@@ -599,6 +615,22 @@ impl Account {
 impl Running {
     fn ready(&self) -> bool {
         self.hello_by.is_none()
+    }
+
+    /// Tells a ready add-on that takes it where to play, when that is not what it was told last.
+    fn send_output(&mut self, target: &Option<Option<OutputDevice>>) {
+        let Some(device) = target else {
+            return;
+        };
+        if !self.takes_output || !self.ready() || self.output.as_ref() == Some(device) {
+            return;
+        }
+        let message = HostMessage::Output {
+            device: device.clone(),
+        };
+        if self.writer.send(message).is_ok() {
+            self.output = Some(device.clone());
+        }
     }
 
     /// A request for a catalog and a Listen together lookup are left out: each has a place of its own, so it never takes one
@@ -1024,6 +1056,7 @@ impl Addons {
             missing_session_cleaned: false,
             play: None,
             volume: 100,
+            output: None,
             reports: Vec::new(),
             spotify_news: Vec::new(),
             spotify_route: None,
@@ -1647,6 +1680,7 @@ impl Addons {
                 }
                 running.hello_by = None;
                 running.capabilities = capabilities;
+                running.send_output(&self.output);
                 if running.capabilities.contains(&Capability::Account) {
                     running.account = Some(Account {
                         window_ok: running.sign_in_window,
@@ -2579,6 +2613,10 @@ impl Addons {
                 .manifest
                 .as_ref()
                 .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
+        let takes_output = found
+            .manifest
+            .as_ref()
+            .is_ok_and(|manifest| takes_output(&found.id, &manifest.version));
         let Launched {
             stdin,
             stdout,
@@ -2631,6 +2669,8 @@ impl Addons {
             waiting_catalog: None,
             account: None,
             sign_in_window,
+            takes_output,
+            output: None,
             plays: BTreeSet::new(),
             events: (now, 0),
             limited_until: None,

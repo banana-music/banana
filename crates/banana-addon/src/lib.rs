@@ -46,8 +46,8 @@ pub use protocol::{
     FEATURES_ENV, FailReason, FrameError, FrameReader, HomeShelf, HostMessage, LibraryList,
     MAX_ACCOUNT_TOKEN_BYTES, MAX_AUTH_URL_BYTES, MAX_FROM_ADDON, MAX_HOME_PICKS, MAX_HOME_ROWS,
     MAX_IN_FLIGHT, MAX_QUERY_BYTES, MAX_SEARCH_ARTISTS, MAX_SEARCH_COLLECTIONS, MAX_TO_ADDON,
-    MAX_TRACKS, MAX_USER_CODE_CHARS, PROTOCOL, PlaybackState, encode_frame, is_account_token,
-    is_sign_in_url, version_at_least, write_message,
+    MAX_TRACKS, MAX_USER_CODE_CHARS, OutputDevice, PROTOCOL, PlaybackState, encode_frame,
+    is_account_token, is_sign_in_url, version_at_least, write_message,
 };
 pub use store::{
     AccountState, AccountView, AddonState, AddonView, Check, ENABLED_FILE, Enabled,
