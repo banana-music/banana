@@ -107,6 +107,7 @@
 - Connect in Settings under Accounts. Apple Music needs the helper and an Apple account with a subscription for playback.
 - Disconnect Apple Music in Settings under Accounts.
 - Explore an artist's top songs, latest release, albums, singles, EPs, albums by others they appear on and similar artists.
+- See Apple Music's video, logo or banner for an artist on their Spotify and SoundCloud pages too, with or without an Apple Music account, once you say yes to Apple Music artist art. Turn it off in Settings under Integrations.
 - Fade from one Apple Music song to the next with Crossfade in Settings under Playback. The first fades out, then the second fades in. Before and after songs from elsewhere, they blend.
 - Find an Apple Music song by typing a line of its lyrics in Search, and see the line that matched.
 - Find your Apple Music songs, albums, artists and playlists in Library.
