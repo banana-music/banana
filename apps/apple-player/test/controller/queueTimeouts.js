@@ -71,3 +71,24 @@ test('a late failure of an older setQueue never closes play for a newer good que
   assert.equal(log.at(-1)[0], 'play');
   assert.deepEqual(log.slice(-2), [['setQueue:end', ['NEW']], ['play']]);
 });
+
+test('a hung seek holds the commands behind it only for the seek time limit', async () => {
+  const log = [];
+  const t = setup({
+    async seekToTime(s) { log.push(['seek', s]); await new Promise(() => {}); },
+    async play() { log.push(['play']); },
+  });
+  const ctl = createController({
+    getMusicKit: () => t.MK,
+    send: (op, payload, replyTo) => t.sent.push({ op, payload, replyTo }),
+    commandTimeoutMs: 1000,
+    seekTimeoutMs: 20,
+  });
+  await configure(ctl);
+  await ctl.handleCommand({ id: 2, op: 'setQueue', payload: { ids: ['1'] } });
+  ctl.handleCommand({ id: 3, op: 'seek', payload: { s: 4.5 } });
+  const played = ctl.handleCommand({ id: 4, op: 'play', payload: {} });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(log, [['seek', 4.5], ['play']], 'play went out after 20 ms, not 1000');
+  await played;
+});

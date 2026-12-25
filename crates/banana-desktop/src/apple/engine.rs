@@ -42,8 +42,65 @@ pub(crate) const SEEK_SPACING: Duration = Duration::from_millis(250);
 pub(crate) const SETTLE: Duration = Duration::from_millis(1_500);
 /// After a seek, `time` reports further than [`SEEK_LANDED_MS`] from it are older than the seek, for at most this long.
 pub(crate) const SEEK_SETTLE: Duration = Duration::from_secs(10);
-/// A `time` report this close to the seek position shows the seek landed.
+/// A `time` report this close to the seek position shows the seek landed, as long as it is nearer to it than to where the song
+/// was before. MusicKit may still tell the old time after a short seek, and taken as landed, that time stopped every later
+/// report (seen with the helper's millisecond times, 25 Dec).
 pub(crate) const SEEK_LANDED_MS: u32 = 2_000;
+/// A seek in the first seconds after MusicKit starts playing, or while it loads or waits for sound, can leave it stuck: the
+/// seek never settles, nothing plays and every later command waits behind it (25 Dec: seeks 0.4, 1.2 and 2 s after the start
+/// hung). Such a seek waits until the song has played this long, at most [`SEEK_WAIT_MAX`], and then goes as much further as
+/// the song played meanwhile. Loading the song again at the new place does not help: MusicKit drops a seek made before Play.
+pub(crate) const SEEK_AFTER_START: Duration = Duration::from_secs(4);
+pub(crate) const SEEK_WAIT_MAX: Duration = Duration::from_secs(8);
+/// A seek can still hang now and then, also later in a song (25 Dec: one at 4 s into a song, one far back). The helper gives
+/// up on it after 3 s; when MusicKit still waits for sound after this long, the seek is sent again to where the song should
+/// be by then, at most [`SEEK_STUCK_TRIES`] times. Another seek gets it going again.
+pub(crate) const SEEK_STUCK: Duration = Duration::from_millis(3_500);
+pub(crate) const SEEK_STUCK_TRIES: u8 = 3;
+/// A report near the target counts as landed from this long after the seek, also when it is no nearer to it than to the old
+/// place: a small step back looks much like playing on.
+pub(crate) const SEEK_LANDED_AFTER: Duration = Duration::from_millis(1_500);
+
+/// The newest seek, until a report shows it landed: older reports must not move the position back.
+#[derive(Clone, Copy, Debug)]
+struct Settle {
+    /// Where the song was before the seek, and where it goes.
+    from: u32,
+    to: u32,
+    /// When the seek was sent, and until when older reports may come.
+    at: Duration,
+    until: Duration,
+}
+
+impl Settle {
+    fn new(from: u32, to: u32, now: Duration) -> Self {
+        Self {
+            from,
+            to,
+            at: now,
+            until: now + SEEK_SETTLE,
+        }
+    }
+
+    /// Whether a report of `position_ms` at `now` comes from after the seek. While the song plays, the old place moved on by
+    /// the time since the seek, and the new one by up to that: by all of it when the sound came at once, by less when it
+    /// came late (a slow seek, a load in the middle of a song, a Play after a seek while paused).
+    fn landed(&self, position_ms: u32, now: Duration, playing: bool) -> bool {
+        let since = now.saturating_sub(self.at);
+        let moved = if playing {
+            u32::try_from(since.as_millis()).unwrap_or(u32::MAX)
+        } else {
+            0
+        };
+        let new = if position_ms < self.to {
+            self.to - position_ms
+        } else {
+            position_ms.saturating_sub(self.to.saturating_add(moved))
+        };
+        let old = position_ms.abs_diff(self.from.saturating_add(moved));
+        new <= SEEK_LANDED_MS && (self.from == self.to || new < old || since >= SEEK_LANDED_AFTER)
+    }
+}
 /// How long after a refused pause the engine sends it again, and how often at most.
 pub(crate) const PAUSE_RETRY: Duration = Duration::from_millis(500);
 pub(crate) const PAUSE_RETRIES: u8 = 3;
@@ -231,8 +288,19 @@ pub(crate) struct AppleEngine {
     /// W15 scrub coalescing: when the last seek went out and the latest one still waiting.
     last_seek: Option<Duration>,
     pending_seek: Option<u32>,
-    /// The newest seek (position, until when): older `time` reports must not move the position back.
-    seek_settle: Option<(u32, Duration)>,
+    /// When MusicKit last began to play after loading or waiting for sound.
+    fresh_play_at: Option<Duration>,
+    /// MusicKit said Seeking since it last played: the wait for sound that follows belongs to that seek.
+    seek_under_way: bool,
+    /// Seeks sent again for the newest one because MusicKit kept waiting after it.
+    stuck_tries: u8,
+    /// The item and time of the newest seek sent: only that one is sent again.
+    seek_sent: Option<(EntryId, Duration)>,
+    /// While a seek waits for [`SEEK_AFTER_START`]: since when the first one waits, for [`SEEK_WAIT_MAX`], and when the newest
+    /// was asked for, for how far the song went on since.
+    seek_wait_since: Option<(Duration, Duration)>,
+    /// The newest seek (from, to, until when): older `time` reports must not move the position back.
+    seek_settle: Option<Settle>,
     /// Upcoming entries already looked up for the current window revision.
     lookups: Vec<(EntryId, Lookup)>,
     /// The revision of the window `next` came from, for lookups sent again later.
@@ -462,22 +530,30 @@ impl AppleEngine {
             }
             PlayerCommand::Seek { position_ms } => {
                 if let Some(current) = &mut self.current {
-                    current.position_ms = position_ms;
+                    let from = std::mem::replace(&mut current.position_ms, position_ms);
+                    self.stuck_tries = 0;
                     let again = std::mem::take(&mut current.ended);
                     current.replaying |= again;
-                    self.seek_settle = Some((position_ms, now + SEEK_SETTLE));
+                    self.seek_settle = Some(Settle::new(from, position_ms, now));
                     if again {
                         // The end moved the restore target on to the next item, but it is this one that plays.
                         self.feed_target(helper);
                     }
-                    if self
-                        .last_seek
-                        .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
+                    let ready = self.seek_ready(now);
+                    if !ready {
+                        let first = self.seek_wait_since.map_or(now, |(first, _)| first);
+                        self.seek_wait_since = Some((first, now));
+                    }
+                    if !ready
+                        || self
+                            .last_seek
+                            .is_some_and(|at| now.saturating_sub(at) < SEEK_SPACING)
                     {
                         self.pending_seek = Some(position_ms);
                     } else {
                         // This one is the latest: an older one still waiting must not follow it.
                         self.pending_seek = None;
+                        self.seek_wait_since = None;
                         self.send_seek(now, position_ms, helper, &mut out);
                     }
                 }
@@ -489,6 +565,28 @@ impl AppleEngine {
             PlayerCommand::ResetSession => self.stop(now, helper, &mut out),
         }
         out
+    }
+
+    /// Whether MusicKit can take a seek now without getting stuck: not while it loads or waits for sound, nor in the first
+    /// [`SEEK_AFTER_START`] after it began to play from there. Paused, or playing for a while, it can.
+    fn seek_ready(&self, now: Duration) -> bool {
+        match self.reported {
+            Some(Playback::Loading | Playback::Waiting | Playback::Stalled) => false,
+            Some(Playback::Playing) => self
+                .fresh_play_at
+                .is_none_or(|at| now.saturating_sub(at) >= SEEK_AFTER_START),
+            _ => true,
+        }
+    }
+
+    /// How long MusicKit played while a seek waited: the song went on that much, so the seek goes that much further.
+    fn played_while_waiting(&self, now: Duration) -> u32 {
+        let (Some((_, since)), Some(Playback::Playing)) = (self.seek_wait_since, self.reported)
+        else {
+            return 0;
+        };
+        let from = self.fresh_play_at.map_or(since, |at| at.max(since));
+        u32::try_from(now.saturating_sub(from).as_millis()).unwrap_or(u32::MAX)
     }
 
     fn needs_load(&self) -> bool {
@@ -511,10 +609,26 @@ impl AppleEngine {
             && self
                 .last_seek
                 .is_none_or(|at| now.saturating_sub(at) >= SEEK_SPACING)
+            && (self.seek_ready(now)
+                || self
+                    .seek_wait_since
+                    .is_some_and(|(first, _)| now.saturating_sub(first) >= SEEK_WAIT_MAX))
         {
             self.pending_seek = None;
+            let played = self.played_while_waiting(now);
+            let position_ms = position_ms.saturating_add(played);
+            if let Some(current) = &mut self.current {
+                // Reports from before it are told apart from the ones after it from now on, by where the song was before it.
+                // The song played on while the seek waited, so the old place moved on as much as the new one.
+                let from = self.seek_settle.map_or(current.position_ms, |settle| {
+                    settle.from.saturating_add(played)
+                });
+                current.position_ms = position_ms;
+                self.seek_settle = Some(Settle::new(from, position_ms, now));
+            }
             self.send_seek(now, position_ms, helper, &mut out);
         }
+        self.unstick_seek(now, helper, &mut out);
         self.send_fade_step(now, helper);
         if self.equalizer_retry_at.is_some_and(|at| now >= at) {
             self.send_equalizer(now, helper);
@@ -1090,6 +1204,7 @@ impl AppleEngine {
         }
         self.want_playing = window.playing;
         self.pending_seek = None;
+        self.seek_wait_since = None;
         self.current = Some(Current {
             entry: slot.entry,
             id,
@@ -1160,7 +1275,10 @@ impl AppleEngine {
         current.started = false;
         self.pending_since = None;
         self.pending_seek = None;
+        self.seek_wait_since = None;
         self.seek_settle = None;
+        self.seek_sent = None;
+        self.stuck_tries = 0;
         let ended = known || self.want_playing;
         current.ended = ended;
         match ahead.filter(|ahead| ended && ahead.id == id) {
@@ -1205,7 +1323,10 @@ impl AppleEngine {
         }
         let was_playing = std::mem::replace(&mut self.want_playing, window.playing);
         self.pending_seek = None;
+        self.seek_wait_since = None;
         self.seek_settle = None;
+        self.seek_sent = None;
+        self.stuck_tries = 0;
         self.load_ids.clear();
         self.current = Some(Current {
             entry,
@@ -1274,7 +1395,9 @@ impl AppleEngine {
         current.ended = false;
         current.check = None;
         self.seek_settle =
-            (current.position_ms > 0).then_some((current.position_ms, now + SEEK_SETTLE));
+            (current.position_ms > 0).then(|| Settle::new(0, current.position_ms, now));
+        self.seek_sent = None;
+        self.stuck_tries = 0;
         let mut commands = vec![HelperCommand::SetQueue {
             ids: vec![current.id.clone()],
             start_index: None,
@@ -1303,6 +1426,9 @@ impl AppleEngine {
         self.want_playing = false;
         self.pending_since = None;
         self.pending_seek = None;
+        self.seek_wait_since = None;
+        self.seek_sent = None;
+        self.stuck_tries = 0;
         // Like Pause: a pending play held behind volume must be cancelled explicitly even if the helper's last report is
         // a settled Paused.
         if self.current.is_some() && (was_playing || !self.settled_as(now, Playback::Paused)) {
@@ -1325,6 +1451,47 @@ impl AppleEngine {
         self.last_transport = Some(now);
     }
 
+    /// Sends the newest seek again, to where the song should be by now, when MusicKit still waits [`SEEK_STUCK`] after it.
+    fn unstick_seek(
+        &mut self,
+        now: Duration,
+        helper: &mut impl HelperPort,
+        out: &mut Vec<EngineOut>,
+    ) {
+        // Only for a seek that was not seen landing: waiting later on is buffering, which a seek would not help.
+        if !self.want_playing
+            || self.pending_seek.is_some()
+            || self.seek_settle.is_none()
+            || self.stuck_tries >= SEEK_STUCK_TRIES
+        {
+            return;
+        }
+        let Some(current) = self.current.as_mut().filter(|current| {
+            current.held && current.started && !current.needs_load && !current.ended
+        }) else {
+            return;
+        };
+        // Only a seek sent for this item; a load since then has its own start.
+        let Some(at) = self
+            .seek_sent
+            .filter(|(entry, at)| *entry == current.entry && now.saturating_sub(*at) >= SEEK_STUCK)
+            .map(|(_, at)| at)
+        else {
+            return;
+        };
+        let waited = u32::try_from(now.saturating_sub(at).as_millis()).unwrap_or(u32::MAX);
+        let from = current.position_ms;
+        let position_ms = from.saturating_add(waited);
+        current.position_ms = position_ms;
+        let before = self.seek_settle.map_or(from, |settle| settle.from);
+        self.seek_settle = Some(Settle::new(before, position_ms, now));
+        self.stuck_tries += 1;
+        out.push(EngineOut::Log(
+            "apple seek sent again: the player kept waiting",
+        ));
+        self.send_seek(now, position_ms, helper, out);
+    }
+
     fn send_seek(
         &mut self,
         now: Duration,
@@ -1333,6 +1500,8 @@ impl AppleEngine {
         out: &mut Vec<EngineOut>,
     ) {
         self.last_seek = Some(now);
+        self.seek_wait_since = None;
+        self.seek_sent = self.current.as_ref().map(|current| (current.entry, now));
         self.transport(
             now,
             &HelperCommand::Seek {
@@ -1664,9 +1833,10 @@ impl AppleEngine {
                 {
                     // Bounded: the helper's seconds are finite and at most a day.
                     let position_ms = (time.seconds.clamp(0.0, 86_400.0) * 1_000.0) as u32;
-                    if let Some((at, until)) = self.seek_settle {
+                    if let Some(settle) = self.seek_settle {
                         // A report from before the newest seek: neither the core nor the target goes back to it.
-                        if now < until && position_ms.abs_diff(at) > SEEK_LANDED_MS {
+                        if now < settle.until && !settle.landed(position_ms, now, self.want_playing)
+                        {
                             return;
                         }
                         self.seek_settle = None;
@@ -1761,6 +1931,21 @@ impl AppleEngine {
     ) {
         if playback != Playback::Paused {
             self.own_pause_at = None;
+        }
+        // Sound after loading or waiting for it. A resume, the end of a seek (which waits for sound too) or the next song
+        // running on are not that.
+        if playback == Playback::Seeking {
+            self.seek_under_way = true;
+        }
+        if playback == Playback::Playing {
+            if matches!(
+                before,
+                Some(Playback::Loading | Playback::Waiting | Playback::Stalled)
+            ) && !self.seek_under_way
+            {
+                self.fresh_play_at = Some(now);
+            }
+            self.seek_under_way = false;
         }
         let Some((entry, ended, started)) = self
             .current
@@ -1938,6 +2123,7 @@ impl AppleEngine {
         current.started = false;
         current.needs_load = true;
         self.pending_seek = None;
+        self.seek_wait_since = None;
         if check {
             current.check = Some(Check::Asked);
             out.push(EngineOut::Lookup {

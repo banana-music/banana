@@ -26,6 +26,12 @@
 
   var controller = window.BananaController.createController({
     equalizer: equalizer,
+    // The element MusicKit plays the song with, also while paused: MusicKit feeds it itself (blob:).
+    findTimeMedia: function () {
+      var all = Array.prototype.slice.call(document.querySelectorAll('audio,video'));
+      return all.filter(function (m) { return !m.paused; })[0] ||
+        all.filter(function (m) { return /^blob:/.test(m.currentSrc || ''); })[0] || null;
+    },
     getMusicKit: function () {
       return window.MusicKit;
     },

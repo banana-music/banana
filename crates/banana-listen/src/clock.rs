@@ -52,18 +52,34 @@ impl Tuning {
         max_lead_ms: 1_000,
     };
 
-    /// Apple Music's player, careful until it is measured. It starts and seeks over the network, takes at most four seeks a
-    /// second, reports its time more coarsely and holds while it loads, so the guest acts later, less often and on larger
-    /// gaps only.
+    /// Apple Music's player, as measured on 25 Dec with a signed-in Apple Music guest: the first sound 0.4 to 1.2 s after the
+    /// load, a seek heard after 0.3 to 0.5 s (about 0.45 s most often), and the time to the millisecond about every 0.27 s.
+    /// Where a seek lands varies by a few hundred milliseconds, so a smaller gap is left alone: with 100 ms the guest sought
+    /// every 2 s. A seek in the first seconds of a song waits in the Apple engine until the song has played for 4 s, so a
+    /// load is not tried again before 10 s.
     pub const APPLE: Self = Self {
         threshold_ms: 250,
         far_ms: 1_500,
         settle_us: 3_000_000,
-        stale_us: 1_500_000,
+        stale_us: 1_000_000,
         load_retry_us: 10_000_000,
         outlier_ms: 1_000,
-        first_lead_ms: 400,
-        max_lead_ms: 3_000,
+        first_lead_ms: 450,
+        max_lead_ms: 1_500,
+    };
+
+    /// Banana's own SoundCloud player, as measured on 25 Dec with public songs: the first sound 2.8 to 4.1 s after the load, a
+    /// seek heard after about 75 ms (55 to 190 ms), and the time about every 0.2 s. Its heard time jumps by up to about 100 ms
+    /// now and then, so the local 30 ms would seek again and again.
+    pub const SOUNDCLOUD: Self = Self {
+        threshold_ms: 100,
+        far_ms: 600,
+        settle_us: 1_500_000,
+        stale_us: 600_000,
+        load_retry_us: 8_000_000,
+        outlier_ms: 400,
+        first_lead_ms: 80,
+        max_lead_ms: 1_000,
     };
 }
 
@@ -706,14 +722,15 @@ mod tests {
     }
 
     #[test]
-    fn careful_values_keep_step_with_a_slow_coarse_player_and_learn_its_delays() {
-        let mut player = StandIn::new(1_500, 700, 250);
+    fn apple_values_keep_step_with_apple_s_player_and_learn_its_delays() {
+        // As measured: first sound after about 1 s, a seek heard after 0.45 s, the time to the millisecond.
+        let mut player = StandIn::new(1_000, 450, 1);
         let seen = follow_for(Tuning::APPLE, &mut player, 90);
         let learned: Vec<Learned> = seen.iter().filter_map(|(_, d)| d.learned).collect();
         let Some(Learned::Started { ms }) = learned.first().copied() else {
             panic!("the start is timed first: {learned:?}");
         };
-        assert!((1_500..1_600).contains(&ms), "started after {ms} ms");
+        assert!((1_000..1_100).contains(&ms), "started after {ms} ms");
         let took: Vec<i64> = learned
             .iter()
             .filter_map(|learned| match learned {
@@ -723,9 +740,9 @@ mod tests {
             .collect();
         assert!(!took.is_empty(), "a seek is timed");
         for ms in &took {
-            assert!((700..=950).contains(ms), "a seek took {ms} ms: {took:?}");
+            assert!((450..=600).contains(ms), "a seek took {ms} ms: {took:?}");
         }
-        assert!(player.seeks <= 4, "{} seeks", player.seeks);
+        assert!(player.seeks <= 3, "{} seeks", player.seeks);
         // After the first half minute it stays with the host and leaves the player alone.
         let late: Vec<&(u64, Decision)> = seen.iter().filter(|(at, _)| *at >= 30 * S).collect();
         assert!(late.iter().all(|(_, d)| d.action.is_none()), "{late:?}");
@@ -738,16 +755,33 @@ mod tests {
     }
 
     #[test]
-    fn local_values_would_chase_that_players_coarse_time() {
-        let mut careful = StandIn::new(1_500, 700, 250);
+    fn local_values_would_chase_that_players_slow_seeks() {
+        let mut careful = StandIn::new(1_000, 450, 1);
         follow_for(Tuning::APPLE, &mut careful, 90);
-        let mut eager = StandIn::new(1_500, 700, 250);
+        let mut eager = StandIn::new(1_000, 450, 1);
         follow_for(Tuning::LOCAL, &mut eager, 90);
         assert!(
             eager.seeks > 5 * careful.seeks,
             "{} seeks with local values, {} with careful ones",
             eager.seeks,
             careful.seeks
+        );
+    }
+
+    #[test]
+    fn soundcloud_values_keep_step_with_its_player() {
+        // As measured: first sound after about 3.5 s, a seek heard after 75 ms. Each reading is the heard time, which Banana
+        // moves on until the next one.
+        let mut player = StandIn::new(3_500, 75, 1);
+        let seen = follow_for(Tuning::SOUNDCLOUD, &mut player, 60);
+        assert!(player.seeks <= 3, "{} seeks", player.seeks);
+        let late: Vec<&(u64, Decision)> = seen.iter().filter(|(at, _)| *at >= 20 * S).collect();
+        assert!(late.iter().all(|(_, d)| d.action.is_none()), "{late:?}");
+        assert!(
+            late.iter()
+                .filter_map(|(_, d)| d.error_ms)
+                .all(|error| error.abs() <= Tuning::SOUNDCLOUD.threshold_ms),
+            "{late:?}"
         );
     }
 

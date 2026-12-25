@@ -1846,6 +1846,8 @@ pub fn apple_looked(found: AppleListenFound) -> Looked {
 fn tuning_for(identity: &TrackIdentity) -> Tuning {
     match identity {
         TrackIdentity::Catalog(_) => Tuning::APPLE,
+        TrackIdentity::SoundCloud(_) => Tuning::SOUNDCLOUD,
+        // Spotify keeps these until its player is measured with a real account.
         _ => Tuning::LOCAL,
     }
 }
@@ -2725,6 +2727,11 @@ mod tests {
         let local = TrackIdentity::Local(LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap());
         assert_eq!(tuning_for(&apple), Tuning::APPLE);
         assert_eq!(tuning_for(&local), Tuning::LOCAL);
+        let soundcloud = TrackIdentity::SoundCloud(
+            banana_core::soundcloud::Permalink::parse("https://soundcloud.com/some-one/a-song")
+                .unwrap(),
+        );
+        assert_eq!(tuning_for(&soundcloud), Tuning::SOUNDCLOUD);
         assert_eq!(
             delay_line(player_name(&apple), Learned::Started { ms: 1_480 }),
             "listen apple start 1480 ms"
