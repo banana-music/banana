@@ -3,12 +3,12 @@
    asks once before it signs out, disconnects, clears or removes, a list that opens, and the tooltip that names every icon.
    Everything is drawn as HTML for the Settings window, which redraws as a whole; what has to outlive a redraw (an open
    question, an open list, a check that just finished) is kept here. */
-import {APPLE_FRUIT, OFF_SLASH, P, SERVICE_PATHS, SLASH, bars, icon} from '../ui/icons.js';
+import {APPLE_FRUIT, F, OFF_SLASH, P, SERVICE_PATHS, SLASH, bars, icon} from '../ui/icons.js';
 import {esc} from '../ui/dom.js';
 import {openMenu} from '../ui/menu.js';
 
 /* An outline icon at the size the design gives it (19 in rows and on round buttons, 16 in marks and menus). */
-export const ic = (name, size = 19) => P[name] || name === 'timebar' ? icon(name, 1.9).replace('<svg', '<svg width="' + size + '" height="' + size + '"') : '';
+export const ic = (name, size = 19) => P[name] || name === 'timebar' ? icon(name, 1.9).replace('<svg', '<svg width="' + size + '" height="' + size + '"') : F[name] ? svg(F[name], size, true) : '';
 const svg = (inner, size, fill) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" ' + (fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"') + ' aria-hidden="true">' + inner + '</svg>';
 /* A service's own logo, filled. `apple` is the Apple fruit (marks); `appleMusic` the Apple Music tile (row icons). */
 export function logo(id, size = 19, slash = false) {
@@ -18,6 +18,9 @@ export function logo(id, size = 19, slash = false) {
 /* An outline icon with a slash through it: set up and off. */
 export const offIcon = (name, size = 19) => svg(P[name] + OFF_SLASH, size);
 export const barsIcon = (q, size = 17) => svg(bars(q), size, true);
+
+/* The yellow check on a tile or button that is set up and on. */
+export const BADGE = '<span class="kbdg" aria-hidden="true">' + icon('check', 3).replace('<svg', '<svg width="11" height="11"') + '</span>';
 
 /* ---------- Marks ---------- */
 /* A small mark after a row's name. Its words show in the tooltip and are what a screen reader says.
@@ -83,7 +86,7 @@ export function btnHtml(act, name, iconName, o = {}) {
  const face = o.state === 'done' ? ic('check') : o.state === 'working' ? ic('refresh-cw').replace('<svg', '<svg class="spin"') : o.iconHtml || ic(iconName);
  const data = Object.entries(o.data || {}).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
  return '<button type="button" class="' + cls + '"' + (act ? ' data-act="' + esc(act) + '"' : '') + data + ' aria-label="' + esc(name) + '" data-tip' + (o.disabled || (o.state === 'working' && !o.keep) ? ' disabled' : o.state === 'working' ? ' aria-disabled="true"' : '') + (o.attrs || '') + '>' + face +
-  (o.dot ? '<span class="kdot" aria-hidden="true"></span>' : '') + (o.badge ? '<span class="kbdg" aria-hidden="true">' + ic('check', 11) + '</span>' : '') + '</button>';
+  (o.dot ? '<span class="kdot" aria-hidden="true"></span>' : '') + (o.badge ? BADGE : '') + '</button>';
 }
 /* The ··· button with a row's rare actions. */
 export const moreHtml = (act, name, data) => btnHtml(act, name, 'more', {kind: 'bare', data, attrs: ' aria-haspopup="menu" aria-expanded="false"'});

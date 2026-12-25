@@ -30,9 +30,6 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .srow .lt{font-size:15px;font-weight:600}
 .srow .ld{font-size:13px;color:var(--text2);margin-top:3px;max-width:540px}
 .srow .val{font-size:14px;color:var(--text2)}
-.srow .verctl{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:12px}
-.srow .legalctl{display:flex;flex-wrap:wrap;gap:8px}
-.srow .legalctl a{text-decoration:none}
 /* Play songs from (Settings, Accounts): title 15/700, help 13px, 40px rows with a 16px logo and a yellow check. */
 .playfrom{padding:14px 10px 8px}
 .pfhead{padding:0 8px 8px}
@@ -51,13 +48,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .setwin .rng input[type=range]::-webkit-slider-thumb{opacity:1}
 .srow .rng output{width:36px;text-align:right;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 .srow.off .rng{opacity:.7}
-.srow .zoomctl{gap:8px;width:300px}
-.zoomctl input[type=range]{flex:1;min-width:0}
-.srow .zoomctl output{width:44px}
 .setwin input[type=range]{--fill:var(--text2)}
-.stepbtn{display:grid;place-items:center;flex:none;width:28px;height:28px;border:1px solid var(--b1);border-radius:8px;background:var(--s3);color:var(--text);font-size:16px;font-weight:600;line-height:1;transition:background var(--t-fast),border-color var(--t-fast)}
-.stepbtn:hover:not(:disabled),.stepbtn.hv:not(:disabled){background:var(--s4);border-color:var(--b2)}
-.stepbtn:disabled{opacity:.4}
 .switch{position:relative;flex:none;width:46px;height:28px;border-radius:14px;background:var(--track-off);transition:background var(--t)}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--knob-off);transition:transform var(--t) var(--ease),background var(--t)}
 .switch[aria-checked="true"]{background:var(--accent)}
@@ -162,56 +153,31 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .addonurl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .addoncode{letter-spacing:.08em}
 
-/* ---------- Integrations: the Discord row, the card's options beside its preview, then Last.fm ---------- */
-.integ{container-type:inline-size;display:flex;flex-direction:column;gap:22px;padding-top:12px;margin-bottom:-4px}
-.igservice{display:flex;align-items:center;gap:14px;height:48px}
-.igtile{display:flex;align-items:center;justify-content:center;flex:none;width:44px;height:44px;border-radius:12px}
-.igtile.discord{background:var(--dc-blurple)}
-.igtile.lastfm{background:var(--ctl-sel);box-shadow:inset 0 0 0 1px var(--ctl-line);color:var(--text)}
-.igtile.applemusic{background:var(--applemusic)}
+/* ---------- Integrations: the Discord card's options beside its preview, then Last.fm and Apple ---------- */
+.ktile.discord{background:var(--dc-blurple)}
+.ktile.lastfm{color:var(--text)}
+.ktile.applemusic{background:var(--applemusic)}
+.kacct{flex:none;margin-left:8px;font-size:13px;font-weight:400;color:var(--text2)}
 /* Last.fm's credit and the link that opens its page again: small, in the muted text color, never the browser's. */
-.igcredit a,.igcredit a:visited,.iglink{color:var(--text2);text-decoration:underline;text-underline-offset:2px}
-.igcredit a:hover,.iglink:hover{color:var(--text)}
-.iglink{padding:0;border:0;background:none;font:inherit;cursor:pointer}
-.igservice .addonmore{flex:none}
-.igname{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.igtitle{font:600 16px/1.25 var(--ui);color:var(--text)}
-.igsub{font:400 13px/1.3 var(--ui);color:var(--text2)}
-.igbody{display:flex;align-items:flex-start;gap:32px}
-.igbody.reveal{animation:igReveal 160ms ease-out}
-@keyframes igReveal{from{opacity:0;transform:translateY(-4px)}}
-.igoptions{flex:1;min-width:0;display:flex;flex-direction:column;gap:18px}
-.iggroup{display:flex;flex-direction:column}
-.integ h3{margin:0 0 2px;font:600 12px/1.25 var(--ui);color:var(--faint)}
-.igrow{display:flex;align-items:center;justify-content:space-between;gap:16px;height:44px}
+.iglink,.iglink:visited{padding:0;border:0;background:none;font:inherit;color:var(--text2);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+.iglink:hover,.iglink.hv{color:var(--text)}
+.igstatus{display:block}
+.kcard:has(>.igbody){container-type:inline-size}
+.igbody{display:flex;align-items:flex-start;gap:24px;padding:4px 18px;border-top:1px solid var(--b1)}
+.igbody.reveal{animation:kfade 160ms ease-out}
+.igoptions{flex:1;min-width:0}
+.igrow{display:flex;align-items:center;gap:8px;height:40px}
 .iglabel{font:600 14px/1.2 var(--ui);color:var(--text);white-space:nowrap}
-.ighelp{margin:-4px 0 8px;font:400 13px/1.35 var(--ui);color:var(--text2)}
-/* The app's switch, segmented control and select at the sizes of the design. */
-.integ .switch{background:var(--ctl-line);transition:background 140ms ease}
-.integ .switch::after{top:4px;left:4px;width:20px;height:20px;background:var(--text);transition:transform 140ms cubic-bezier(.2,.8,.2,1),background 140ms ease}
-.integ .switch[aria-checked="true"]{background:var(--accent)}
-.integ .switch[aria-checked="true"]::after{background:var(--knob-on)}
-.integ .seg{flex-wrap:nowrap;padding:3px;gap:2px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent}
-.integ .seg [role=radio]{height:30px;padding:0 11px;border-radius:9px;font-weight:600;color:var(--text2);transition:background 120ms ease,color 120ms ease}
-.integ .seg [role=radio][aria-checked="true"]{background:var(--ctl-sel);color:var(--text)}
-.integ .select select{height:36px;padding:0 32px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font-weight:600;color:var(--text)}
-.integ .select svg{right:10px;top:11px;width:14px;height:14px}
-/* Line order opens Banana's own menu (ui/menu.js). In dark theme the tokens sit on the board's measured colours:
-   line #2A2620, chosen row #24211A, tick #FFD23F and menu #1F1C16; light theme follows the same tokens. */
-.igselect{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var(--ctl-line);border-radius:12px;background:transparent;font:600 14px/1 var(--ui);color:var(--text);white-space:nowrap;transition:border-color var(--t-fast)}
-.igselect:hover:not(:disabled),.igselect.hv:not(:disabled){border-color:var(--b2)}
-.igselect:disabled{opacity:.7}
-.igselect svg{flex:none;width:14px;height:14px;color:var(--text2)}
-.menu[data-kind="line-order"]{width:220px;min-width:0;padding:6px;border:1px solid var(--ctl-line);border-radius:14px;background:var(--s5);box-shadow:var(--shadow);transform-origin:top right;animation:lineOrderIn 140ms cubic-bezier(.2,.8,.2,1)}
-.menu[data-kind="line-order"] [role^="menuitem"]{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var(--text)}
-.menu[data-kind="line-order"] [role^="menuitem"]+[role^="menuitem"]{margin-top:2px}
-.menu[data-kind="line-order"] [role^="menuitem"][aria-checked="true"]{background:var(--ctl-sel)}
-@keyframes lineOrderIn{from{opacity:0;transform:translateY(-6px) scale(.98)}}
+.kseg.sl .o{min-width:32px}
+/* Line order: the three lines of the card as icons, on the button and before the words in its menu. */
+.kord{display:flex;flex:none;gap:7px}
+#menu[data-kind="kit"]:has(.kord){width:268px}
+#menu[data-kind="kit"] .kord{width:58px;gap:5px;color:var(--text2)}
+#menu[data-kind="kit"] .mi-ic:has(.kord){width:auto}
 /* The preview: Discord's own card and member row, in Discord's colours in either theme. */
-.igpreview{flex:none;width:312px;display:flex;flex-direction:column;gap:12px}
-.igpreview h3{margin-bottom:-10px}
-/* Says the preview is the sample song, on the heading's line, so the card keeps its place. */
-.igsample{margin-left:4px;font-weight:400;color:var(--faint)}
+.igpreview{flex:none;width:312px;display:flex;flex-direction:column;gap:10px;padding-top:2px}
+/* Says the preview is the sample song, beside Playing and Paused, so the card keeps its place. */
+.igsample{position:absolute;left:0;top:10px;font-size:13px;line-height:17px;color:var(--faint)}
 .dccard{width:312px;padding:14px 16px 16px;border-radius:8px;background:var(--dc-card);color:var(--dc-text);font-family:'gg sans','Noto Sans',var(--ui)}
 .dchead{margin-bottom:10px;font-size:12px;line-height:15px;font-weight:700;letter-spacing:.02em}
 .dcmain{display:flex;align-items:flex-start;gap:12px}
@@ -230,7 +196,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .dcline{overflow:hidden;font-size:14px;line-height:18px;color:var(--dc-text2);white-space:nowrap;text-overflow:ellipsis}
 .dcline.first{font-size:15px;line-height:19px;font-weight:700;color:var(--dc-text)}
 .dcelapsed,.dcbar{font-variant-numeric:tabular-nums}
-.dcbar{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:12px;color:var(--dc-muted)}
+.dcbar{display:flex;align-items:center;gap:8px;height:15px;margin-top:10px;font-size:12px;color:var(--dc-muted)}
 .dctrack{flex:1;display:block;height:4px;border-radius:2px;overflow:hidden}
 .dctrack .bg{fill:var(--dc-button)}
 .dctrack .fill{fill:var(--dc-text)}
@@ -243,9 +209,9 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .dcwho{display:flex;flex-direction:column;min-width:0}
 .dcname{font-size:15px;font-weight:600;color:var(--dc-text)}
 .dcstatus{overflow:hidden;font-size:12px;color:var(--dc-muted);white-space:nowrap;text-overflow:ellipsis}
-.igmode{display:flex;justify-content:center}
+.igmode{position:relative;display:flex;justify-content:center}
 /* Too narrow for two columns: the preview goes under the options, and the card keeps its size. */
-@container (max-width:640px){.igbody{flex-direction:column;align-items:stretch;gap:24px}.igpreview{width:100%}}
+@container (max-width:640px){.igbody{flex-direction:column;align-items:stretch;gap:24px}.igpreview{width:312px;align-self:center}}
 /* Soloist: the setup guide, the turn-off warning and its part of Accounts. */
 .prompt.solguide{width:min(460px,calc(var(--ui-view-w,100vw) - 32px))}
 .solguide .solhead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
@@ -275,11 +241,8 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .solrow .addonproblem b,.solrow .solold{color:var(--text)}
 /* Theme gallery */
 /* The buttons go under the name when the window has no room beside it. */
-.srow.gtheme{gap:10px 16px}
-.srow.gtheme .l{flex-basis:96px}
-.gprev{flex:none;width:96px;height:61px;border-radius:8px;border:1px solid var(--b3)}
+.gprev{flex:none;width:52px;height:34px;border-radius:8px;border:1px solid var(--b3)}
 .gprev.none{background:var(--s4)}
-.gctl{display:flex;align-items:center;gap:12px;margin-left:auto}
 /* ---------- The Settings design (docs/settings-rules.md, the settings-0.2.2 handoff) ---------- */
 /* Window: the left menu with its icons, the top bar's round close button. */
 .snav [role=tab]{gap:12px;border-radius:10px}
@@ -308,7 +271,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .kval{flex:none;font-size:14px;color:var(--text2);white-space:nowrap;font-variant-numeric:tabular-nums}
 .ksp{flex:1}
 /* Marks after a name */
-.kmark{position:relative;flex:none;display:flex;align-items:center;justify-content:center;height:24px;gap:5px;border-radius:7px;color:var(--faint);cursor:help;transition:color var(--t-fast)}
+.kmark{position:relative;flex:none;min-width:20px;display:flex;align-items:center;justify-content:center;height:24px;gap:5px;border-radius:7px;color:var(--faint);cursor:help;transition:color var(--t-fast)}
 .kmark:hover,.kmark.hv,.kmark:focus-visible{color:var(--text)}
 .kmark.w,.kmark.w:hover,.kmark.w.hv{color:var(--set-warn)}
 .kmark .cut{stroke:var(--s2)}
@@ -366,7 +329,8 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 #menu[data-kind="kit"] .mh{display:flex;align-items:center;height:30px;padding:0 10px;font-size:13px;font-weight:600}
 /* Slider */
 .ksld{flex:none;display:flex;align-items:center;gap:12px}
-.ksld input[type=range]{width:180px}
+.ksld input[type=range]{width:180px;touch-action:none}
+.ksld input[type=range]::-webkit-slider-thumb{opacity:1}
 .ksld.w160 input[type=range]{width:160px}
 .ksld output{min-width:30px;text-align:right;font-size:14px;color:var(--text2);font-variant-numeric:tabular-nums}
 /* Lists that open */
@@ -378,3 +342,30 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .ktip.wide{width:270px;white-space:normal;padding:9px 12px}
 .ktip[hidden]{display:none}
 @keyframes ktip{from{opacity:0}}
+/* Appearance: the zoom's value, a dot in a color theme's accent, the theme gallery under its row. */
+.kval.kzoom{min-width:42px;text-align:right}
+.kddt{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#menu[data-kind="kit"]:has([data-mi=""]){min-width:180px}
+.kgal{border-top:1px solid var(--b1)}
+.kgal .krow{min-height:60px;padding-left:18px}
+.kgal:focus{outline:none}
+/* Shortcuts: the lists and their keys. */
+.kopen{display:flex;align-items:center;gap:12px;width:100%;height:46px;padding:0 18px;font-size:15px;font-weight:600;text-align:left;color:var(--text);transition:background var(--t-fast)}
+.kopen:first-child{border-radius:13px 13px 0 0}
+.kopen:last-child{border-radius:0 0 13px 13px}
+.kopen:hover,.kopen.hv{background:var(--set-hover)}
+.kopen+.kopen,.kopen+.kkeylist,.kkeylist+.kopen{border-top:1px solid var(--b1)}
+.kopen .kval{font-weight:400}
+.kopenarrow{display:flex;color:var(--text2);transition:transform 160ms}
+.kopen[aria-expanded="true"] .kopenarrow{transform:rotate(180deg)}
+.kkeylist{padding:4px 0 8px;animation:kfade 140ms ease-out}
+.kkeyrow{display:flex;align-items:center;gap:8px;min-height:36px;padding:3px 18px 3px 52px;font-size:14px;font-weight:500;color:var(--text-soft)}
+.kkeyname{min-width:0;line-height:18px}
+.kkeys{display:flex;flex:none;align-items:center;gap:6px}
+.kkey{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:26px;height:24px;padding:0 6px;border:1px solid var(--b3);border-radius:7px;font:600 12px/1 var(--ui);color:var(--text)}
+.kor{min-width:17px;text-align:center;font-size:12px;color:var(--faint)}
+/* Banana's mark where a row or a choice shows it. */
+.kbanana svg{display:block;width:21px;height:13px}
+.klead.kbanana{color:var(--accent)}
+.o .kbanana svg{width:17px;height:11px}
+a.kib,a.kib:visited{color:var(--text);text-decoration:none}

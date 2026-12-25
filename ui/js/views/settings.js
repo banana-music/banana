@@ -10,17 +10,15 @@ import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {P, providerActionsAvailable, servicePlaylistCount} from '../providers.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
-import {isMacPlatform, keysHtml, shortcutGroups} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
-import {activeTheme, themeNote, themeOptions} from '../themes.js';
-import {galleryHtml} from '../themeGallery.js';
-import {UPDATE, updateButtons, updateLine} from '../updates.js';
+import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {closeMenu, seatMenu} from '../ui/menu.js';
 import {integrationsHtml, resetDiscordPreview} from './integrations.js';
 import {bindKit, ic} from './settingsKit.js';
+import {appearanceHtml, shortcutsHtml, systemHtml} from './settingsPages.js';
 
 /* ---------- Settings ---------- */
 export const SECTIONS = [
@@ -139,7 +137,6 @@ export const pick = (k, label, desc, opts, disabled) => {
 };
 export const row = (k, label, desc, control, cls = '') => '<div class="srow ' + cls + '"><div class="l"><div class="lt" id="lbl-' + k + '">' + label + '</div>' + (desc ? '<div class="ld" id="dsc-' + k + '">' + desc + '</div>' : '') + '</div>' + control + '</div>';
 export const group = (title, rows) => '<section class="sgroup" aria-label="' + title + '"><h3>' + title + '</h3><div class="scard">' + rows.join('') + '</div></section>';
-export const keys = ks => keysHtml([ks]);
 const accountRow = (id, line, act, label, disabled = false) => '<div class="srow acctrow"><div class="l"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div><button class="btn ghost acctbtn" data-act="' + act + '" data-service="' + id + '"' + (disabled ? ' disabled title="Service actions are coming in a later update"' : '') + '>' + label + '</button></div>';
 // A row with nothing to press yet: the line is all there is to say.
 const waitingRow = (id, line) => '<div class="srow acctrow"><div class="l" role="status"><div class="lt">' + esc(SERVICE_NAMES[id]) + '</div><div class="ld">' + esc(line) + '</div></div></div>';
@@ -196,22 +193,6 @@ function playFromHtml() {
  }).join('');
  return '<section class="sgroup" aria-labelledby="lbl-playFrom"><div class="scard playfrom"><div class="pfhead"><div class="lt" id="lbl-playFrom">Play songs from</div><div class="ld" id="dsc-playFrom">' + esc(PLAY_FROM_NOTE) + '</div></div><div role="radiogroup" class="pflist" aria-labelledby="lbl-playFrom" aria-describedby="dsc-playFrom">' + rows + '</div></div></section>';
 }
-// The host opens exactly these two pages of the repository (external_link in config.rs).
-const docLink = (file, name) => '<a class="btn ghost" href="https://github.com/banana-music/banana/blob/main/' + file + '" target="_blank" rel="noopener noreferrer">' + name + '</a>';
-function appVersionLabel() {
- const version = document.documentElement.getAttribute?.('data-app-version');
- return version ? 'Banana ' + version : 'Browser preview';
-}
-
-// The version, what the last check found, and the buttons for it where the host can ask.
-function versionRow() {
- const asks = hasOp('checkForUpdate') && typeof H.settings?.autoUpdate === 'boolean' && !H.settings.locked?.includes('autoUpdate');
- const open = asks && ['available', 'downloading', 'installing', 'updateFailed'].includes(UPDATE.state) ? updateButtons(false) : '';
- const check = asks ? '<button class="btn ghost" data-act="checkForUpdate"' + (UPDATE.state === 'checking' ? ' disabled' : '') + '>Check now</button>' : '';
- const line = asks ? '<span role="status">' + esc(updateLine()) + '</span>' : '';
- return row('version', 'Version', line, '<div class="verctl"><span class="val">' + esc(appVersionLabel()) + '</span>' + open + check + '</div>');
-}
-
 const NORMALIZATION_NOTE = 'Track evens out every song; Album keeps each album\'s dynamics.';
 function normalizationRow() {
  // Where the loudness of the song playing comes from is only said while the setting can apply to it.
@@ -294,35 +275,10 @@ export function sectionHtml(id) {
      row('rescan', 'Rescan library', hs ? scanLines(hs.scan).map(esc).join('<br>') : st.lastScan ? 'Last scan ' + esc(st.lastScan) : 'Not scanned yet', rescanBtn)
     ]) + appleCardHtml();
   }
-  case 'appearance': {
-   const z = cleanZoom(valueOf('zoom'));
-   const zoom = row('zoom', 'Zoom', '', '<div class="rng zoomctl"><button class="stepbtn" data-act="zoomOut" aria-label="Zoom out"' + (z <= ZOOM.min ? ' disabled' : '') + '>-</button><input type="range" id="zoomRange" min="' + ZOOM.min + '" max="' + ZOOM.max + '" step="' + ZOOM.step + '" data-set="zoom" value="' + z + '" aria-labelledby="lbl-zoom"><output id="zoomOut" for="zoomRange">' + z + '%</output><button class="stepbtn" data-act="zoomIn" aria-label="Zoom in"' + (z >= ZOOM.max ? ' disabled' : '') + '>+</button></div>');
-   return group('Look', [
-    seg('theme', 'Theme', '', [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match system']]),
-    pick('themePack', 'Color theme', themeNote(), themeOptions()),
-    seg('accent', 'Accent color', '', [['banana', activeTheme() ? 'From the theme' : 'Banana yellow'], ['art', 'From album art']]),
-    zoom
-   ]) + group('Layout and motion', [
-   sw('showNowPlaying', 'Show Now playing panel', ''),
-   sw('reduceMotion', 'Reduce animations', '')
-  ]) + galleryHtml();
-  }
-  case 'shortcuts': {
-   const groups = shortcutGroups(isMacPlatform()).map(g => group(g.title, g.items.map(it => row('sc-' + it.id, it.label, it.desc, keysHtml(it.keys)))));
-   return group('Shortcut sheet', [
-    row('scSheet', 'Keyboard shortcut sheet', '', '<button class="btn ghost" data-act="shortcutHelp" aria-keyshortcuts="?">Open shortcut sheet</button>')
-   ]) + groups.join('') + group('System', [sw('mediaKeys', 'Use keyboard media keys', '')]);
-  }
+  case 'appearance': return appearanceHtml();
+  case 'shortcuts': return shortcutsHtml();
   case 'integrations': return integrationsHtml();
-  case 'system': return group('Window', [
-   sw('openAtStartup', 'Open Banana when Windows starts', ''),
-   sw('keepInTray', 'Keep playing in the tray when closed', '')
-  ]) + group('About', [
-   sw('autoUpdate', 'Check for updates automatically', 'Asks GitHub about once a day.'),
-   versionRow(),
-   H.settings && hasOp('clearArtCache') ? row('cache', 'Cache', 'Local artwork; rescanned when needed.', '<button class="btn ghost" data-act="clearArtCache"' + (H.settings.scan && H.settings.scan.state === 'scanning' ? ' disabled' : '') + '>Clear cache</button>') : row('cache', 'Cache', 'Artwork and waveforms.', '<button class="btn ghost" disabled title="Nothing is cached yet">Clear cache</button>'),
-   row('legal', 'Terms and privacy', '', '<div class="legalctl">' + docLink('TERMS.md', 'Terms of Service') + docLink('PRIVACY.md', 'Privacy Policy') + '</div>')
-  ]);
+  case 'system': return systemHtml();
  }
  return '';
 }
@@ -438,7 +394,7 @@ export function refreshSettings() {
  const sel = !inside ? null : kit ? kit : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : null;
  renderSettings();
  // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened.
- const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'themeGallery' ? '[aria-label="Theme gallery"]' : null;
+ const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'retryThemeGallery' ? '[aria-label="Theme gallery"]' : null;
  const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) || (next && $('#settings .sbody ' + next)) : null;
  if (target && !target.disabled) target.focus({preventScroll: true});
  // A control that is gone hands focus to the panel, so it never drops out to the page.
