@@ -100,6 +100,9 @@ jobs:
           # Listen together is off in normal builds; this keeps its desktop part compiling and tested.
           cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
+          # Its Apple Music songs have their own switch, off too.
+          cargo clippy -p banana-desktop --features listen-apple --all-targets --locked -- -D warnings
+          cargo test -p banana-desktop --features listen-apple --lib --locked listen::
           # Banana accounts are off in normal builds too. Their app side is for Windows only so far, so
           # here this just checks that a build with them compiles.
           cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
