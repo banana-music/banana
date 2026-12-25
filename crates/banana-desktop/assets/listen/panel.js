@@ -213,7 +213,9 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.unshared, status.reason, status.connected, m && m.state.curSong()?.id]);
+        status.missing, status.unshared, status.reason, status.connected,
+        // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
+        status.state === "together" ? m && m.state.curSong()?.id : null]);
 
     function place(m) {
         if (!isOpen() || !button) return;
@@ -245,10 +247,10 @@
         const focusedInside = panel.contains(document.activeElement);
         panel.replaceChildren(...content(m));
         place(m);
-        // Focus goes into the panel: Join after a link filled the code, else the code field when there is one, else the
-        // panel itself (Tab reaches its buttons).
+        // Focus goes into the panel: the panel itself after a link filled the code, so a key meant for the page can't press
+        // Join; else the code field when there is one, else the panel (Tab reaches its buttons).
         const filled = panel.querySelector('input[data-offered="1"]');
-        if (filled) filled.closest("form").querySelector("button").focus();
+        if (filled) panel.focus();
         else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
 

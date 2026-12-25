@@ -217,6 +217,9 @@ fn tls(
                 return Err(ErrorKind::UnexpectedEof.into());
             }
             connection.process_new_packets().map_err(io::Error::other)?;
+        } else {
+            // Neither to read nor to write while still shaking hands: not a state to wait in.
+            return Err(io::Error::other("TLS handshake stalled"));
         }
     }
     while connection.wants_write() {
