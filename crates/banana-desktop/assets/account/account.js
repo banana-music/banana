@@ -191,7 +191,9 @@ body:has(#acctLeave) #updateNotice{display:none}
         return r;
     }
     // Somebody asked the website to delete this account. The same words as on the website.
-    const leaving = () => (status.state === "signedIn" && status.deletion && typeof status.deletion === "object" ? status.deletion : null);
+    // With Sync off Banana doesn't ask the website again, so one it showed before ends with its day.
+    const over = (d) => !status.sync && !d.keep && d.from > 0 && d.from < Date.now();
+    const leaving = () => (status.state === "signedIn" && status.deletion && typeof status.deletion === "object" && !over(status.deletion) ? status.deletion : null);
     const leavesOn = (d) => (Number.isFinite(d.from) && d.from > 0 ? "on " + new Date(d.from).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" }) : "soon");
     const leaveText = (d) => ({
         sending: "Telling the website that you want to keep it...",

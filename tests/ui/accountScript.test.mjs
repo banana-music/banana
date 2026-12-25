@@ -56,7 +56,7 @@ function page() {
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
-  day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } }; },
+  day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
   tick
@@ -147,4 +147,18 @@ test('"Not now" puts the card away until the next day', async () => {
  p.everyMinute();
  assert.ok(p.card());
  assert.equal(p.sent.some(m => m.do === 'keep'), false);
+});
+
+test('with Sync off, a deletion shown before goes once its day is over, unless a no still waits', async () => {
+ const p = page(), from = new Date(2027, 0, 7, 12).getTime();
+ p.day(from - 3600000);
+ p.status({ sync: false, deletion: { from, keep: '' } });
+ assert.ok(p.card());
+ p.day(from + 60000);
+ p.everyMinute();
+ assert.equal(p.card(), null);
+ p.status({ sync: false, deletion: { from, keep: 'waiting' } });
+ assert.ok(p.card());
+ p.status({ sync: true, deletion: { from, keep: '' } });
+ assert.ok(p.card(), 'with Sync on the website says when it is over');
 });
