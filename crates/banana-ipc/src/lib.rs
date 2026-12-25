@@ -398,10 +398,12 @@ pub enum Inbound {
         source: String,
         query: String,
     },
-    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`.
+    /// Artist page request for an add-on with the `browse` capability. Answered by `providerArtist`. `shelf` marks one that
+    /// Home asked for by itself, for a shelf, never one the listener opened or a Try again.
     ProviderArtist {
         source: String,
         target: String,
+        shelf: bool,
     },
     /// Album or playlist page request for an add-on with the `browse` capability. Answered by `providerCollection`. With
     /// `cover_only` the answer leaves out the tracks, and only the page's own picture follows.
@@ -593,10 +595,15 @@ impl fmt::Debug for Inbound {
                 .field("source", source)
                 .field("query_len", &query.len())
                 .finish(),
-            Self::ProviderArtist { source, target } => f
+            Self::ProviderArtist {
+                source,
+                target,
+                shelf,
+            } => f
                 .debug_struct("ProviderArtist")
                 .field("source", source)
                 .field("target_len", &target.len())
+                .field("shelf", shelf)
                 .finish(),
             Self::ProviderCollection {
                 source,
@@ -2555,6 +2562,16 @@ struct ProviderBrowsePayload {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProviderArtistPayload {
+    source: String,
+    #[serde(rename = "ref")]
+    target: String,
+    #[serde(default)]
+    shelf: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProviderCollectionPayload {
     source: String,
     #[serde(rename = "ref")]
@@ -2828,12 +2845,20 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
         }
         ProviderArtist => {
-            let ProviderBrowsePayload { source, target } = parse(payload)?;
+            let ProviderArtistPayload {
+                source,
+                target,
+                shelf,
+            } = parse(payload)?;
             if !banana_addon::is_source(&source) || !banana_addon::is_browse_ref(&target) {
                 return Err(IpcError::Bounds);
             }
             let target = target.trim().to_owned();
-            Inbound::ProviderArtist { source, target }
+            Inbound::ProviderArtist {
+                source,
+                target,
+                shelf,
+            }
         }
         ProviderCollection => {
             let ProviderCollectionPayload {

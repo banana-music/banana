@@ -87,7 +87,7 @@ function endWait() {
   return;
  }
  if (likes) retrySpotifyLikes();
- if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set()}); }
+ if (pages) { SPOTIFY_BROWSE.refusedIn = null; Object.assign(SPH, {stopped: false, asked: new Set(), again: false}); }
 }
 
 /* Asks for the next artist page that is wanted, unless one is on its way already. Not while a Listen together session is
@@ -102,7 +102,9 @@ function pump(artists) {
  const i = states.findIndex((e, n) => !e || refusedBefore(e, n));
  if (i < 0) return;
  SPH.asked.add(refs[i]);
- requestProviderArtist('spotify', refs[i], !!states[i]);
+ // Home's own read waits out a slow-down in the host. A page Try again asks for once more goes to the add-on; one Home
+ // asks for the first time stays Home's own, also after a Try again.
+ requestProviderArtist('spotify', refs[i], !!states[i], !(SPH.again && states[i]?.state === 'failed'));
 }
 
 /* Try again: what failed is asked for once more, one after another as before. */

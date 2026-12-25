@@ -1127,11 +1127,16 @@ impl Router {
                 });
                 return Vec::new();
             }
-            Inbound::ProviderArtist { source, target } if self.addons.enabled => {
+            Inbound::ProviderArtist {
+                source,
+                target,
+                shelf,
+            } if self.addons.enabled => {
                 self.addons.requests.push(AddonRequest::Artist {
                     query_id: id,
                     source,
                     target,
+                    shelf,
                 });
                 return Vec::new();
             }

@@ -67,6 +67,11 @@ const LOOKUP_SOON_CAP: usize = 5;
 const LOOKUP_AFTER: Duration = Duration::from_secs(5);
 const LOOKUP_CAP: usize = 10;
 const LOOKUP_WINDOW: Duration = Duration::from_secs(60);
+/// After a slow-down from the service no lookup goes out for this long. The add-on supervisor holds Home's reads of it as
+/// long, whichever read got the slow-down. Each further slow-down in one session rests twice as long, up to
+/// [`LOOKUP_REST_MAX`], so a host that keeps bringing it back gets about one an hour.
+const LOOKUP_REST: Duration = Duration::from_secs(5 * 60);
+const LOOKUP_REST_MAX: Duration = Duration::from_secs(60 * 60);
 /// The file the measurements go to, when `BANANA_LISTEN_MEASURE` is set.
 const MEASURE_FILE: &str = "listen-measure.csv";
 
@@ -265,7 +270,7 @@ enum Missing {
     NotHere,
     /// The host changes songs faster than the lookups may go out.
     TooMany,
-    /// The service asked Banana to slow down.
+    /// The service asked Banana to slow down: lookups rest a while.
     SlowDown,
     /// Every try failed in passing: offline, busy or slow.
     Failed,
@@ -282,8 +287,8 @@ struct Asked {
 }
 
 /// A guest's lookups of the host's Spotify and SoundCloud songs through its own add-on: only for a song that stayed
-/// [`LOOKUP_SOON`] (or [`LOOKUP_AFTER`] past a few a minute), at most [`LOOKUP_CAP`] a minute, one at a time, and none after a
-/// sign-out or a slow-down.
+/// [`LOOKUP_SOON`] (or [`LOOKUP_AFTER`] past a few a minute), at most [`LOOKUP_CAP`] a minute, one at a time, none after a
+/// sign-out, and none for [`LOOKUP_REST`] after a slow-down.
 #[derive(Default)]
 struct Lookups {
     asked: Option<Asked>,
@@ -293,8 +298,12 @@ struct Lookups {
     recent: VecDeque<Instant>,
     /// Why the guest's add-on can't play the song. Shown on the guest's side only.
     why: Option<Missing>,
-    /// Set after a sign-out or a slow-down from the service: no more lookups in this session.
+    /// Set after a sign-out: no more lookups in this session.
     stopped: Option<Missing>,
+    /// After a slow-down from the service: no lookup until then.
+    resting_until: Option<Instant>,
+    /// Slow-downs in this session, for the length of the next rest.
+    rests: u32,
 }
 
 /// What became of an answer to a lookup.
@@ -334,7 +343,9 @@ impl Lookups {
         match &mut self.asked {
             // A lookup that failed for a passing reason goes out again, a few times, within the cap.
             Some(asked) => {
-                if !asked.again_at.is_some_and(|at| now >= at) || !under_cap(&mut self.recent, now)
+                if !asked.again_at.is_some_and(|at| now >= at)
+                    || self.resting_until.is_some_and(|until| now < until)
+                    || !under_cap(&mut self.recent, now)
                 {
                     return None;
                 }
@@ -349,6 +360,11 @@ impl Lookups {
                 if let Some(stopped) = self.stopped {
                     self.why = Some(stopped);
                     self.looked_n = Some(n);
+                    return None;
+                }
+                // Resting after a slow-down: this song is looked up once the rest is over, if the host still plays it.
+                if self.resting_until.is_some_and(|until| now < until) {
+                    self.why = Some(Missing::SlowDown);
                     return None;
                 }
                 // Only a song's first try comes soon; one that failed waits LOOKUP_AGAIN above.
@@ -384,7 +400,14 @@ impl Lookups {
         // from: a host that changes songs right after each lookup can't keep the guest's add-on asking.
         match looked {
             Looked::SignedOut => self.stopped = Some(Missing::SignedOut),
-            Looked::Limited => self.stopped = Some(Missing::SlowDown),
+            Looked::Limited => {
+                let rest = LOOKUP_REST
+                    .saturating_mul(1 << self.rests.min(4))
+                    .min(LOOKUP_REST_MAX);
+                self.rests = self.rests.saturating_add(1);
+                let until = now + rest;
+                self.resting_until = Some(self.resting_until.map_or(until, |was| was.max(until)));
+            }
             _ => {}
         }
         let Some(asked) = self
@@ -409,6 +432,10 @@ impl Lookups {
         };
         self.asked = None;
         self.why = why;
+        // After the rest the song the host still plays is asked for again.
+        if why == Some(Missing::SlowDown) {
+            self.looked_n = None;
+        }
         Settled::Done(why)
     }
 
@@ -1448,13 +1475,11 @@ mod tests {
     }
 
     #[test]
-    fn after_a_sign_out_or_a_slow_down_nothing_more_is_looked_up_and_a_passing_failure_is_tried_three_times()
+    fn after_a_sign_out_nothing_more_is_looked_up_a_slow_down_rests_and_a_passing_failure_is_tried_three_times()
      {
         let (now, mut ids) = (Instant::now(), 0);
-        for (answer, stopped) in [
-            (Looked::SignedOut, Missing::SignedOut),
-            (Looked::Limited, Missing::SlowDown),
-        ] {
+        {
+            let (answer, stopped) = (Looked::SignedOut, Missing::SignedOut);
             let mut lookups = Lookups::default();
             let (id, ..) = lookups
                 .step(
@@ -1485,7 +1510,83 @@ mod tests {
             assert_eq!(lookups.why, Some(stopped), "said again for the next song");
             assert!(lookups.settled(2));
         }
-        // A sign-out that answers a song the host has already moved on from still holds.
+        // A slow-down rests the lookups for a while, the next song's too, then the song that plays is asked for again.
+        let mut lookups = Lookups::default();
+        let (id, ..) = lookups
+            .step(1, Some(&spotify_song(1)), false, LOOKUP_SOON, now, &mut ids)
+            .unwrap();
+        assert_eq!(
+            lookups.answer(id, &Looked::Limited, now),
+            Settled::Done(Some(Missing::SlowDown))
+        );
+        assert_eq!(
+            lookups.step(
+                1,
+                Some(&spotify_song(1)),
+                false,
+                LOOKUP_AFTER,
+                now,
+                &mut ids
+            ),
+            None
+        );
+        lookups.new_song();
+        let resting = now + LOOKUP_REST - Duration::from_secs(1);
+        assert_eq!(
+            lookups.step(
+                2,
+                Some(&spotify_song(2)),
+                false,
+                LOOKUP_AFTER,
+                resting,
+                &mut ids
+            ),
+            None
+        );
+        assert_eq!(
+            lookups.why,
+            Some(Missing::SlowDown),
+            "said for the next song"
+        );
+        let rested = now + LOOKUP_REST;
+        let (mut id, ..) = lookups
+            .step(
+                2,
+                Some(&spotify_song(2)),
+                false,
+                LOOKUP_AFTER,
+                rested,
+                &mut ids,
+            )
+            .expect("asked again once the rest is over");
+        // Each further slow-down in the session rests twice as long: 10, 20, 40, then 60 minutes, and no longer.
+        let mut at = rested;
+        for minutes in [10, 20, 40, 60, 60] {
+            assert_eq!(
+                lookups.answer(id, &Looked::Limited, at),
+                Settled::Done(Some(Missing::SlowDown))
+            );
+            let rest = Duration::from_secs(minutes * 60);
+            let almost = at + rest - Duration::from_secs(1);
+            assert_eq!(
+                lookups.step(
+                    2,
+                    Some(&spotify_song(2)),
+                    false,
+                    LOOKUP_AFTER,
+                    almost,
+                    &mut ids
+                ),
+                None,
+                "{minutes} minutes"
+            );
+            at += rest;
+            id = lookups
+                .step(2, Some(&spotify_song(2)), false, LOOKUP_AFTER, at, &mut ids)
+                .expect("after the rest")
+                .0;
+        }
+        // A slow-down that answers a song the host has already moved on from still holds.
         let mut lookups = Lookups::default();
         let (id, ..) = lookups
             .step(1, Some(&spotify_song(1)), false, LOOKUP_SOON, now, &mut ids)
