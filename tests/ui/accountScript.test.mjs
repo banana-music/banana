@@ -204,3 +204,10 @@ test('with Sync off, the card goes once its day is over, and Settings says that 
  p.status({ sync: true, deletion: { from, keep: '' } });
  assert.ok(p.card(), 'with Sync on the website says when it is over');
 });
+
+test('Friends ended by the window puts back what it opened, as its button does', () => {
+  const code = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
+  const watch = code.slice(code.indexOf('async function watchFriends()'), code.indexOf('async function seatFullscreenAction'));
+  assert.match(watch, /if \(gone\) closeFriends\(true\);/);
+  assert.doesNotMatch(watch, /closeFriends\(false\)/);
+});

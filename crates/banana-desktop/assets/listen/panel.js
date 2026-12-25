@@ -195,6 +195,7 @@
                 parts.push(el("div", "mh", host ? "You're the host" : "Following the host"));
                 if (status.title) parts.push(songRow(m));
                 if (status.missing) parts.push(el("p", "lt-line lt-warn", missingText(host)));
+                else if (status.untitled) parts.push(el("p", "lt-line lt-warn", "This song has no title of its own, so it isn't shared"));
                 else if (status.unshared) parts.push(el("p", "lt-line lt-warn", "This song can't be shared yet"));
                 parts.push(foot([btn(host ? "End" : "Leave", "ghost", () => send({ do: "leave" }))]));
                 break;
@@ -228,7 +229,7 @@
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.reason, status.connected,
+        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null]);
 
@@ -268,6 +269,9 @@
         if (filled) panel.focus();
         else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
     }
+
+    // Something the panel can't show above: the mini player, or a dialog.
+    const covered = () => document.documentElement.classList.contains("mini-mode") || !!document.querySelector("dialog[open]");
 
     async function open() {
         if (!panel) return;
@@ -333,7 +337,8 @@
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
                     lastOffer = offer.n;
                     offered = offer.code;
-                    if (isOpen()) draw(true); else open();
+                    // Under the mini player or a dialog the code waits in the field for the next time the panel opens.
+                    if (isOpen()) draw(true); else if (!covered()) open();
                 } else draw(false);
                 notify();
                 // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
@@ -381,7 +386,8 @@
         const message = document.querySelector("body > #toast");
         if (message) message.before(panel, said); else document.body.append(panel, said);
         document.addEventListener("keydown", (event) => {
-            if (event.key === "Escape" && isOpen()) {
+            // The mini player or a dialog over the panel takes its own Escape.
+            if (event.key === "Escape" && isOpen() && !covered()) {
                 event.stopPropagation();
                 close(true);
             }
@@ -390,6 +396,9 @@
             if (isOpen() && !panel.contains(event.target) && !(button && button.contains(event.target))) close(false);
         }, true);
         addEventListener("resize", () => load().then(place).catch(() => {}));
+        // The mini player has no room for the panel, so the panel goes when it comes.
+        new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
+            .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
         // The song in the panel follows the player while it is open.
         setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
         // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
