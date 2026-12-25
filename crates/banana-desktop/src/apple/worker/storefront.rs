@@ -22,6 +22,8 @@ pub(super) enum AfterStorefront {
     Browse(u32, AppleBrowseRequest),
     /// A Listen together lookup: its number and the song's catalog id.
     ListenLookup(u32, CatalogId),
+    /// A Listen together find: its number, the recording's ISRC when known, and the search term.
+    ListenFind(u32, Option<String>, String),
 }
 
 impl<P: HelperPort> Worker<P> {
@@ -155,6 +157,14 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::ListenLookup(lookup, song) => {
                 self.listen_lookup(storefront, lookup, song, ListenRead::Song, out);
             }
+            AfterStorefront::ListenFind(lookup, isrc, term) => {
+                let read = if isrc.is_some() {
+                    FindRead::Isrc
+                } else {
+                    FindRead::Search
+                };
+                self.listen_find(storefront, lookup, isrc, term, read, out);
+            }
         }
     }
 
@@ -169,7 +179,8 @@ impl<P: HelperPort> Worker<P> {
             | AfterStorefront::Artist(..)
             | AfterStorefront::Mix { .. }
             // The router answered it when the account went.
-            | AfterStorefront::ListenLookup(..) => {}
+            | AfterStorefront::ListenLookup(..)
+            | AfterStorefront::ListenFind(..) => {}
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
             AfterStorefront::Browse(id, request) => {
                 let code = if self.browse.connected {
@@ -212,7 +223,9 @@ impl<P: HelperPort> Worker<P> {
             AfterStorefront::Artist(request, ..) => out.push(Self::artist_failed(request, error)),
             AfterStorefront::Mix { .. } => self.fail_mix(error, out),
             AfterStorefront::Lookup(_, _, items) => self.lookup_failed(&items),
-            AfterStorefront::ListenLookup(lookup, _) => Self::listen_failed(lookup, error, out),
+            AfterStorefront::ListenLookup(lookup, _) | AfterStorefront::ListenFind(lookup, ..) => {
+                Self::listen_failed(lookup, error, out);
+            }
             AfterStorefront::Browse(id, request) => {
                 let code = map_browse_error(error);
                 out.push(self.browse_failed(id, request.view, request.detail, code));

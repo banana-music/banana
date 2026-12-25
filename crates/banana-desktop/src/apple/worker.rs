@@ -774,6 +774,9 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::ListenLookup { lookup, song } => {
                 self.with_storefront(AfterStorefront::ListenLookup(lookup, song), out);
             }
+            AppleRequest::ListenFind { lookup, isrc, term } => {
+                self.with_storefront(AfterStorefront::ListenFind(lookup, isrc, term), out);
+            }
         }
     }
 

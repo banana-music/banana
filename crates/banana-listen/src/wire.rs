@@ -55,7 +55,7 @@ pub fn isrc(text: &str) -> Option<String> {
 
 /// The services whose songs the guest can play with its own account: Spotify and SoundCloud through its add-on, Apple
 /// Music through its own sign-in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Service {
     Spotify,

@@ -37,8 +37,9 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `playbackReason`: `reason` on a `failed` `playback` event.
 /// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
 /// - `outputReason`: the reasons `outputBusy` and `noOutput` on a `failed` `playback` event, with `playbackReason`.
+/// - `isrc`: `isrc` on a track.
 pub const FEATURES: &str =
-    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason";
+    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.

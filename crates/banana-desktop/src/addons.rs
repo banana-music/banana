@@ -435,6 +435,9 @@ enum Request {
     /// A song looked up for Listen together, with its own number. The answer goes to [Addons::take_looked], never to
     /// the page.
     Lookup(u32),
+    /// A song another listener plays from another service, searched for by its artist and title for Listen together, with
+    /// its own number. The answer goes to [Addons::take_looked] as the songs found, never to the page.
+    Find(u32),
     /// A song kept from an earlier run that the listener pressed, looked up as a Listen together song is, with the page's
     /// query id. The answer is a `providerLookup`.
     Kept(u32),
@@ -621,9 +624,12 @@ impl Running {
 
     /// Whether a lookup is out, for Listen together or for a kept song: only one goes at a time.
     fn looking_up(&self) -> bool {
-        self.pending
-            .values()
-            .any(|pending| matches!(pending.request, Request::Lookup(_) | Request::Kept(_)))
+        self.pending.values().any(|pending| {
+            matches!(
+                pending.request,
+                Request::Lookup(_) | Request::Find(_) | Request::Kept(_)
+            )
+        })
     }
 
     /// The service asked to slow down at `now`. A later time is kept, never an earlier one.
@@ -752,6 +758,7 @@ impl Running {
             | Request::ArtistTracks(_)
             | Request::Related(_)
             | Request::Lookup(_)
+            | Request::Find(_)
             | Request::Kept(_)
             | Request::Library { .. }
             | Request::Home { .. } => false,
@@ -1309,6 +1316,33 @@ impl Addons {
         }
     }
 
+    /// Searches `source` for a song another listener plays from another service, for Listen together: `term` is its
+    /// "artist title". Only an add-on of that source that searches is asked, as a lookup is, one at a time and never while
+    /// the service's slow-down lasts. The answer comes from [Addons::take_looked] under `lookup` as the songs found, for
+    /// Listen to pick the same recording from.
+    pub fn find(&mut self, lookup: u32, source: &str, term: String, now: Instant) {
+        let running = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Search)
+            })
+        });
+        let Some(running) = running else {
+            self.looked.push((lookup, Looked::NoService));
+            return;
+        };
+        if running.is_limited(now) {
+            self.looked.push((lookup, Looked::Limited));
+            return;
+        }
+        let busy = running.looking_up();
+        let message = |id| HostMessage::Search { id, query: term };
+        if busy || !running.send(Request::Find(lookup), message, now) {
+            self.looked.push((lookup, Looked::Failed));
+        }
+    }
+
     /// Looks up one song of `source` for the page: a song recently played on an earlier day that the listener pressed,
     /// which no add-on named since Banana started. It goes as a Listen together lookup does, to an add-on that resolves
     /// links, never while the service's slow-down lasts, and only when no other lookup is out. The answer is a
@@ -1844,7 +1878,9 @@ impl Addons {
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
                     }
-                    Request::Lookup(lookup) => self.looked.push((lookup, Looked::Failed)),
+                    Request::Lookup(lookup) | Request::Find(lookup) => {
+                        self.looked.push((lookup, Looked::Failed));
+                    }
                     Request::Kept(query_id) => {
                         out.push(failed_lookup(
                             &running.source,
@@ -3305,6 +3341,28 @@ impl Addons {
                 self.looked
                     .push((lookup, found.map_or(Looked::NotHere, Looked::Found)));
             }
+            (Request::Find(lookup), Reply::Tracks(tracks)) => {
+                // Each song with its ISRC, by the add-on's id; the songs themselves pass the same checks as search results.
+                let codes: BTreeMap<&str, &str> = tracks
+                    .iter()
+                    .filter_map(|track| Some((track.id.as_str(), track.checked_isrc()?)))
+                    .collect();
+                let listed = listed::from_addon(&source, tracks, plays);
+                let songs: Vec<_> = listed::for_page(&listed)
+                    .tracks
+                    .into_iter()
+                    .map(|track| {
+                        let code = match &track.identity {
+                            TrackIdentity::Addon(found) => {
+                                codes.get(found.id()).map(|code| (*code).to_owned())
+                            }
+                            _ => None,
+                        };
+                        (track, code)
+                    })
+                    .collect();
+                self.looked.push((lookup, Looked::Candidates(songs)));
+            }
             (Request::Kept(query_id), Reply::Tracks(tracks)) => {
                 let listed = listed::from_addon(&source, tracks, plays);
                 let track = listed::for_page(&listed).tracks.into_iter().next();
@@ -3324,7 +3382,7 @@ impl Addons {
                 };
                 out.push(failed_lookup(&source, query_id, problem));
             }
-            (Request::Lookup(lookup), Reply::Error(code)) => {
+            (Request::Lookup(lookup) | Request::Find(lookup), Reply::Error(code)) => {
                 let looked = match running.browse_problem(code) {
                     Some(BrowseProblem::SignedOut) => Looked::SignedOut,
                     Some(BrowseProblem::RateLimited) => Looked::Limited,
@@ -3617,6 +3675,9 @@ pub enum Looked {
     Limited,
     /// Busy, offline, slow or out of time: worth another try.
     Failed,
+    /// What a search on another service found, each song with its ISRC when the service gave one. They have passed the
+    /// same checks as search results; Listen picks the recording among them, and only that one may play.
+    Candidates(Vec<(TrackMeta, Option<String>)>),
 }
 
 /// What an add-on sent back for a request.
@@ -3920,7 +3981,7 @@ fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outb
                 Some(BrowseProblem::Off),
             )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
-            Request::Lookup(lookup) => {
+            Request::Lookup(lookup) | Request::Find(lookup) => {
                 looked.push((lookup, Looked::NoService));
                 None
             }

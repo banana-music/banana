@@ -12,6 +12,32 @@ impl Router {
     /// Asks Apple Music for a song Listen together needs; the answer comes later. Nothing is asked, and the answer is given
     /// at once, when Apple Music is off or can't play, still starting, signed out, or the account's songs are set aside.
     pub fn ask_apple_listen(&mut self, lookup: u32, song: CatalogId) -> Option<AppleListenFound> {
+        self.ask_apple_listen_with(lookup, AppleRequest::ListenLookup { lookup, song })
+    }
+
+    /// Asks Apple Music to find a song another listener plays from another service, by `isrc` or else a song search for
+    /// `term`. The same gates as [`Router::ask_apple_listen`]; the answer is [`AppleListenFound::Candidates`].
+    pub fn ask_apple_listen_find(
+        &mut self,
+        lookup: u32,
+        isrc: Option<String>,
+        term: String,
+    ) -> Option<AppleListenFound> {
+        self.ask_apple_listen_with(lookup, AppleRequest::ListenFind { lookup, isrc, term })
+    }
+
+    /// The song Listen picked among the candidates of a find: it may play like a search result.
+    pub fn allow_apple_listen_track(&mut self, track: &TrackMeta) {
+        if matches!(track.identity, TrackIdentity::Catalog(_)) {
+            self.allow_apple_tracks([track.clone()]);
+        }
+    }
+
+    fn ask_apple_listen_with(
+        &mut self,
+        lookup: u32,
+        request: AppleRequest,
+    ) -> Option<AppleListenFound> {
         if !self.apple.enabled {
             return Some(AppleListenFound::Off);
         }
@@ -39,9 +65,7 @@ impl Router {
             self.apple.listen_asks.pop_front();
         }
         self.apple.listen_asks.push_back(lookup);
-        self.apple
-            .requests
-            .push(AppleRequest::ListenLookup { lookup, song });
+        self.apple.requests.push(request);
         None
     }
 
@@ -70,6 +94,12 @@ impl Router {
             }
             // Only a catalog song plays for Listen together, never a library upload.
             AppleListenFound::Song(_) => AppleListenFound::NotHere,
+            AppleListenFound::Candidates(songs) => AppleListenFound::Candidates(
+                songs
+                    .into_iter()
+                    .filter(|(track, _)| matches!(track.identity, TrackIdentity::Catalog(_)))
+                    .collect(),
+            ),
             other => other,
         };
         self.apple.listen_looked.push((lookup, found));
