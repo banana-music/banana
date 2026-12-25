@@ -69,6 +69,7 @@ test('queue entry keys and unavailable reasons', () => {
   assert.equal(reasonText('unsupportedFormat'), 'This format isn\'t supported');
   assert.equal(reasonText('decodeFailed'), 'Couldn\'t read this file');
   assert.equal(reasonText('outputUnavailable'), 'No audio output');
+  assert.equal(reasonText('outputBusy'), 'Another app is using your sound output');
   assert.equal(reasonText('toString'), 'Unavailable');
   assert.equal(reasonText('somethingNew'), 'Unavailable');
 });

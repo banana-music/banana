@@ -36,7 +36,9 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `appearsOn`: `appearsOn` on a collection summary of an `artist` answer.
 /// - `playbackReason`: `reason` on a `failed` `playback` event.
 /// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
-pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner";
+/// - `outputReason`: the reasons `outputBusy` and `noOutput` on a `failed` `playback` event, with `playbackReason`.
+pub const FEATURES: &str =
+    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -427,6 +429,10 @@ pub enum PlaybackState {
 pub enum FailReason {
     /// The service refused the key of the song: it refuses this account, not just this song.
     KeyRefused,
+    /// Another program holds the sound output for itself (Windows says `AUDCLNT_E_DEVICE_IN_USE`).
+    OutputBusy,
+    /// There is no sound output.
+    NoOutput,
     /// A reason this Banana does not know. Read as no reason, so a later add-on does not stop this Banana.
     #[serde(other)]
     Other,

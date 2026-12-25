@@ -65,6 +65,7 @@ fn wave5_types_round_trip_with_exact_json() {
             UnavailableReason::OutputUnavailable,
             r#""outputUnavailable""#,
         ),
+        (UnavailableReason::OutputBusy, r#""outputBusy""#),
     ] {
         round_trip(reason, wire);
     }
