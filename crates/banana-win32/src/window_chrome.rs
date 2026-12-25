@@ -8,6 +8,9 @@
 
 use std::ffi::c_void;
 
+pub use banana_os::{
+    BLACK_BACKGROUND, CHRISTMAS_BACKGROUND, DARK_BACKGROUND, Frame, LIGHT_BACKGROUND,
+};
 use tao::{platform::windows::WindowExtWindows, window::Window};
 use windows::{
     Win32::{
@@ -20,15 +23,6 @@ use windows::{
     },
     core::BOOL,
 };
-
-/// Window background for the dark theme, matching `--bg` in `ui/styles/tokens.css` (`#0E0D0B`).
-pub const DARK_BACKGROUND: (u8, u8, u8, u8) = (14, 13, 11, 255);
-/// Window background for the light theme, matching `--bg` in `ui/styles/tokens.css` (`#F7F3EA`).
-pub const LIGHT_BACKGROUND: (u8, u8, u8, u8) = (247, 243, 234, 255);
-/// Window background for the Blackout theme, matching `--bg` in `ui/js/logic/blackout.js` (`#000000`).
-pub const BLACK_BACKGROUND: (u8, u8, u8, u8) = (0, 0, 0, 255);
-/// Window background for the Christmas theme, matching `--bg` in `ui/js/logic/christmas.js` (`#0b1524`).
-pub const CHRISTMAS_BACKGROUND: (u8, u8, u8, u8) = (11, 21, 36, 255);
 
 /// `COLORREF` is `0x00BBGGRR`.
 const fn colorref(r: u8, g: u8, b: u8) -> u32 {
@@ -81,16 +75,6 @@ pub const CHRISTMAS: WindowChrome = WindowChrome {
     text: colorref(244, 248, 252),
     dark_mode: true,
 };
-
-/// Which palette the page asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Frame {
-    #[default]
-    Dark,
-    Light,
-    Black,
-    Christmas,
-}
 
 /// The native chrome that matches the app's theme.
 pub const fn for_theme(frame: Frame) -> WindowChrome {
