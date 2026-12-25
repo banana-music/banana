@@ -405,7 +405,7 @@ test('Try again after an artist page was refused asks for the pages that are mis
  assert.deepEqual(sent(), [['spotify:artist:' + ART(2), false]], 'Try again goes to the add-on');
  artistPage(2, [album(2, 1, '2020-01-01')]);
  spotifyHomeDraw();
- assert.deepEqual(asked(), ['spotify:artist:' + ART(1)]);
+ assert.deepEqual(sent(), [['spotify:artist:' + ART(1), true]], 'a page asked for the first time stays Home\'s own');
 });
 
 test('Home is not drawn again for the later pages of the liked songs', () => {
