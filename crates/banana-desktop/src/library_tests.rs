@@ -1,3 +1,4 @@
+use crate::tests::PATIENCE;
 use crate::{
     art::{ArtKey, ArtKind, ArtSource, serve_art},
     config::test_pick_folder,
@@ -27,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = PATIENCE;
 
 struct Scratch(PathBuf);
 

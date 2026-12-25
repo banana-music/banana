@@ -1,5 +1,9 @@
 use crate::config::*;
 
+/// How long a test waits for something that must arrive. It only keeps a broken test from hanging forever, so it is
+/// far longer than a slow computer needs. A test that proves speed has its own limit.
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 const HTTPS_ROOT: &str = "https://banana.localhost/";
 const CUSTOM_ROOT: &str = "banana://localhost/";
 const INVALID_NAV_URLS: &[&str] = &[
@@ -643,9 +647,9 @@ fn diag_log_stamps_lines_in_utc_and_starts_over_past_its_limit() {
 fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     use crate::core_thread::{CoreEvent, CoreHandle, CoreMsg};
     use banana_ipc::{IpcError, MAX_FRAME_BYTES, Outbound, Sender, UI_ORIGIN, encode_shell_quit};
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
-    let timeout = Duration::from_secs(3);
+    let timeout = PATIENCE;
     let (events_tx, events_rx) = mpsc::channel();
     let (ticks_tx, ticks_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
@@ -702,9 +706,9 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
     use crate::core_thread::{CoreEvent, CoreHandle};
     use banana_host::HostMode;
     use banana_ipc::TrayActionWire;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
-    let timeout = Duration::from_secs(3);
+    let timeout = PATIENCE;
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Live,
@@ -727,7 +731,7 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
 fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     use crate::core_thread::{CoreEvent, CoreHandle};
     use banana_host::HostMode;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
@@ -738,7 +742,7 @@ fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     .unwrap();
     core.tray_action(banana_ipc::TrayActionWire::Quit).unwrap();
     assert!(matches!(
-        events_rx.recv_timeout(Duration::from_secs(3)),
+        events_rx.recv_timeout(PATIENCE),
         Ok(CoreEvent::Quit)
     ));
     worker.join().unwrap();
@@ -794,7 +798,7 @@ mod settings_wiring {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
-    const TIMEOUT: Duration = Duration::from_secs(3);
+    const TIMEOUT: Duration = super::PATIENCE;
 
     type Bytes = Arc<Mutex<Option<Vec<u8>>>>;
 

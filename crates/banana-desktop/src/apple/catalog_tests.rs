@@ -12,6 +12,7 @@ use super::catalog::{
     Catalog, CatalogConfig, CatalogError, HelperLink, LinkRecv, MAX_IN_FLIGHT, MAX_LOOKUP_IDS,
     MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Pending, REQUEST_TIMEOUT,
 };
+use crate::tests::PATIENCE;
 use banana_api::apple_json::{BrowseItem, BrowseTrack, SongList};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
@@ -35,7 +36,7 @@ fn catalog_id(s: &str) -> CatalogId {
 
 /// Waits for a pending request without ever hanging the test run.
 fn settle<T>(pending: Pending<T>) -> Result<T, CatalogError> {
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     loop {
         if let Some(result) = pending.try_result() {
             return result;
@@ -236,7 +237,7 @@ fn library_id(s: &str) -> LibraryId {
 
 /// Waits until `count` commands have been sent on the link.
 fn sent_at_least(link: &ScriptedLink, count: usize) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while link.sent_count() < count {
         assert!(Instant::now() < end, "commands were not sent");
         std::thread::sleep(Duration::from_millis(1));
@@ -736,7 +737,7 @@ fn notices_that_are_not_ours_are_forwarded_in_order_and_ours_are_not() {
     // An answer for an id nobody waits for is dropped, not passed on.
     link.push(answer_ok(mine + 2000, search_data(&["stray"])));
     assert_eq!(settle(pending).expect("answered").songs.len(), 1);
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").len() < 5 {
         assert!(Instant::now() < end, "notices were not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -777,7 +778,7 @@ fn notices_are_drained_on_a_dedicated_thread() {
     )
     .expect("starts");
     link.push(Notice::Status(Status::Ready));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while names.lock().expect("names").is_empty() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(2));
@@ -872,7 +873,7 @@ fn the_owner_is_told_after_every_answer_and_timeout() {
         quick(300),
     )
     .expect("starts");
-    let wait = Duration::from_secs(5);
+    let wait = PATIENCE;
     let good = catalog.search_songs(&us(), "good", 5, 0).expect("sent");
     sent_at_least(&link, 1);
     assert!(told.try_recv().is_err(), "nothing to see yet");
@@ -1000,7 +1001,7 @@ fn a_late_error_or_drop_for_an_expired_request_is_consumed_not_forwarded() {
     // A notice about some other command still reaches the owner of the link, in order, and so does one id seen twice.
     link.push(helper_error(Some(9_999), ErrorCode::Busy));
     link.push(helper_error(Some(id_one), ErrorCode::Busy));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").len() < 2 {
         assert!(Instant::now() < end, "the other notices were not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -1035,7 +1036,7 @@ fn the_memory_of_expired_requests_is_bounded() {
     }
     // The oldest id has been forgotten, so its late error is treated like any other notice.
     link.push(helper_error(Some(first_id), ErrorCode::Busy));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").is_empty() {
         assert!(Instant::now() < end, "the notice was not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -1945,7 +1946,7 @@ mod wire {
         }
 
         fn wait_for_requests(&self, count: usize) {
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + PATIENCE;
             while self.logged_requests().len() < count {
                 assert!(
                     Instant::now() < end,

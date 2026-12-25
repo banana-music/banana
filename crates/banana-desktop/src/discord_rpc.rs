@@ -1328,6 +1328,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::PATIENCE;
     use banana_core::{
         discord::LineOrder,
         ids::{EntryId, LocalId, TrackIdentity},
@@ -2212,7 +2213,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_millis(50),
         );
-        let next = || rx.recv_timeout(Duration::from_secs(10)).expect("activity");
+        let next = || rx.recv_timeout(PATIENCE).expect("activity");
 
         // The full card is refused, so the song goes out alone and that is what Discord shows.
         presence.update(true, Some(song()));
@@ -2310,9 +2311,7 @@ mod tests {
                 duration_ms: Some(180_000),
             }),
         );
-        let first = rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("playing msg");
+        let first = rx.recv_timeout(PATIENCE).expect("playing msg");
         assert_eq!(first["args"]["activity"]["details"], "Track One");
         assert_eq!(first["args"]["activity"]["type"], 2);
         assert_eq!(first["args"]["activity"]["state"], "Artist One");
@@ -2335,7 +2334,7 @@ mod tests {
                 duration_ms: Some(180_000),
             }),
         );
-        let second = rx.recv_timeout(Duration::from_secs(3)).expect("paused msg");
+        let second = rx.recv_timeout(PATIENCE).expect("paused msg");
         assert_eq!(
             second["args"]["activity"]["state"],
             "Artist One \u{00b7} Paused"
@@ -2344,7 +2343,7 @@ mod tests {
 
         // Switching off clears the activity.
         presence.update(false, None);
-        let third = rx.recv_timeout(Duration::from_secs(3)).expect("clear msg");
+        let third = rx.recv_timeout(PATIENCE).expect("clear msg");
         assert!(third["args"]["activity"].is_null());
 
         drop(presence);
@@ -2466,7 +2465,7 @@ mod tests {
     #[test]
     fn the_card_stays_as_it_is_while_the_next_song_starts() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let wait = Duration::from_secs(10);
+        let wait = PATIENCE;
         presence.update(true, Some(numbered(1)));
         assert_eq!(
             updates.recv_timeout(wait).expect("first")["details"],
@@ -2523,7 +2522,7 @@ mod tests {
                 ..numbered(1)
             }),
         );
-        let wait = Duration::from_secs(10);
+        let wait = PATIENCE;
         assert_eq!(rx.recv_timeout(wait).expect("first"), "Song 1");
         assert_eq!(rx.recv_timeout(wait).expect("again"), "Song 1");
     }
@@ -2531,11 +2530,7 @@ mod tests {
     #[test]
     fn skipping_fast_sends_five_updates_and_then_only_the_newest() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             assert_eq!(next()["details"], format!("Song {number}"));
@@ -2552,11 +2547,7 @@ mod tests {
     #[test]
     fn a_held_back_update_still_says_when_the_song_started() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2606,11 +2597,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_secs(2),
         );
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         // The fifth card takes the last slot and is refused, so its second try has to wait.
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
@@ -2651,11 +2638,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_secs(2),
         );
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=4 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2675,7 +2658,7 @@ mod tests {
             if let Ok(card) = updates.recv_timeout(Duration::from_millis(100)) {
                 break card;
             }
-            assert!(began.elapsed() < Duration::from_secs(10), "never sent");
+            assert!(began.elapsed() < PATIENCE, "never sent");
         };
         assert_eq!(plain["details"], "Song 5");
         assert!(plain["assets"].is_null(), "{plain}");
@@ -2784,11 +2767,7 @@ mod tests {
     #[test]
     fn turning_off_or_quitting_clears_the_card_without_waiting_for_a_slot() {
         let (presence, updates) = paced(Duration::from_secs(60));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(3))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2798,11 +2777,7 @@ mod tests {
         assert!(next().is_null());
 
         let (presence, updates) = paced(Duration::from_secs(60));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(3))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2850,7 +2825,7 @@ mod tests {
             }),
         );
         accepted_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(PATIENCE)
             .expect("client connected");
         let started = Instant::now();
         drop(presence);

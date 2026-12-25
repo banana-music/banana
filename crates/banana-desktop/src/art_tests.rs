@@ -1,11 +1,11 @@
 use crate::art::*;
 use crate::config::serve_ui_asset;
+use crate::tests::PATIENCE;
 use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
 };
 
 const HEX: &str = "0123456789abcdef0123456789abcdef";
@@ -329,7 +329,7 @@ fn the_reader_thread_answers_off_the_calling_thread() {
         let _ = post.send((thread::current().id(), served));
     });
 
-    let wait = Duration::from_secs(5);
+    let wait = PATIENCE;
     let (first_thread, first) = rx.recv_timeout(wait).unwrap();
     let (second_thread, second) = rx.recv_timeout(wait).unwrap();
     let (third_thread, third) = rx.recv_timeout(wait).unwrap();

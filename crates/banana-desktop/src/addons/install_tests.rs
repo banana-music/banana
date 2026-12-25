@@ -1250,7 +1250,7 @@ impl Harness {
     /// Feeds the events of the check that is running until it is finished.
     fn finish_check(&mut self) -> Vec<Outbound> {
         let mut out = Vec::new();
-        let give_up = Instant::now() + Duration::from_secs(5);
+        let give_up = Instant::now() + PATIENCE;
         while self.addons.checking {
             let left = give_up.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "the check never ended; got {out:?}");
@@ -1647,7 +1647,7 @@ fn an_update_waits_for_a_stubborn_add_on_without_holding_up_anything() {
     Release::new("0.3.0", b"second program").publish(&github);
     harness.install(ID);
     let mut longest = Duration::ZERO;
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now() + PATIENCE;
     let mut out = Vec::new();
     while !has_state(ID, AddonState::On)(&out) {
         assert!(Instant::now() < give_up, "timed out; got {out:?}");
@@ -1716,7 +1716,7 @@ fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
     Release::new("0.3.0", b"second program").publish(&github);
     harness.install(ID);
     while harness.addons.stopping.is_empty() {
-        let event = harness.events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let event = harness.events.recv_timeout(PATIENCE).unwrap();
         harness.addons.event(event, harness.now);
     }
     let After::Install(Prepared::Staged { folder, .. }) = &harness.addons.stopping[ID].after else {

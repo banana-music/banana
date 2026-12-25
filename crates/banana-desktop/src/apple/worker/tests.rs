@@ -7,6 +7,7 @@ use crate::apple::art_registry::{
 };
 use crate::apple::catalog::{HelperLink, LinkRecv};
 use crate::art::THUMB_ART_CAP;
+use crate::tests::PATIENCE;
 use banana_api::apple_json::ArtworkTemplate;
 use banana_api::apple_json::MotionUrl;
 use banana_apple::art::ArtError;
@@ -528,9 +529,9 @@ impl Rig {
         out
     }
 
-    /// Polls (and takes art results) until `done` holds for everything seen so far. Fails after 10 s.
+    /// Polls (and takes art results) until `done` holds for everything seen so far. Fails after `PATIENCE`.
     fn until(&mut self, mut done: impl FnMut(&[WorkerOut]) -> bool) -> Vec<WorkerOut> {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let mut seen = Vec::new();
         while !done(&seen) {
             assert!(Instant::now() < end, "timed out; saw {seen:?}");
@@ -539,9 +540,9 @@ impl Rig {
         seen
     }
 
-    /// Polls until `done` holds for the rig itself, such as the reads it has sent. Fails after 10 s.
+    /// Polls until `done` holds for the rig itself, such as the reads it has sent. Fails after `PATIENCE`.
     fn until_rig(&mut self, mut done: impl FnMut(&Self) -> bool) -> Vec<WorkerOut> {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let mut seen = Vec::new();
         while !done(self) {
             assert!(Instant::now() < end, "timed out; saw {seen:?}");
@@ -636,7 +637,7 @@ impl Rig {
     /// Polls the worker by hand until every browse job has been answered or retired (for tests that release held
     /// replies part way through).
     fn settle_browse_work(&mut self) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let mut out = Vec::new();
         loop {
             while let Ok(message) = self.rx.try_recv() {
@@ -1272,9 +1273,9 @@ fn demand(
     rig.worker.apply_demand(batch, &mut Vec::new())
 }
 
-/// Polls until no cover is queued, downloading or waiting for a retry. Fails after 20 s.
+/// Polls until no cover is queued, downloading or waiting for a retry. Fails after `PATIENCE`.
 fn art_idle(rig: &mut Rig) -> Vec<WorkerOut> {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + PATIENCE;
     let mut seen = Vec::new();
     loop {
         let from = seen.len();

@@ -21,13 +21,13 @@ fn told(out: &[WorkerOut], known: &mut HashMap<u64, ArtRecord>) {
     }
 }
 
-/// Polls until `done` holds for what was told. Fails after 20 s.
+/// Polls until `done` holds for what was told. Fails after `PATIENCE`.
 fn told_until(
     rig: &mut Rig,
     known: &mut HashMap<u64, ArtRecord>,
     done: impl Fn(&HashMap<u64, ArtRecord>) -> bool,
 ) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + PATIENCE;
     while !done(known) {
         assert!(Instant::now() < end, "never told: {known:?}");
         let out = rig.drain(Duration::from_millis(10));
@@ -254,9 +254,9 @@ fn skip(rig: &mut Rig, seconds: u64) {
     rig.worker.clock -= Duration::from_secs(seconds);
 }
 
-/// Polls until cover lookups were sent `count` times and the last one was answered. Fails after 5 s.
+/// Polls until cover lookups were sent `count` times and the last one was answered. Fails after `PATIENCE`.
 fn cover_lookups_answered(rig: &mut Rig, count: usize) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while song_lookups(rig) < count || rig.worker.art_lookup.is_some() {
         assert!(
             Instant::now() < end,
@@ -341,7 +341,7 @@ fn a_cover_lookup_waits_while_only_two_catalog_slots_are_free() {
         let first = answers.held.remove(0);
         answers.inbox.push_back(first);
     }
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while rig.worker.art_lookup.is_none() {
         assert!(Instant::now() < end, "never looked up");
         rig.drain(Duration::from_millis(5));

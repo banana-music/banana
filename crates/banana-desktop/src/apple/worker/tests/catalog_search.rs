@@ -283,7 +283,7 @@ fn a_repeated_search_comes_from_cache_and_an_older_waiting_search_is_never_sent(
     assert!(page_for(&out, 511).is_some());
     assert_eq!(search_terms(&rig).len(), 1);
     // Earlier reads end first, so both slots are free.
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while rig.worker.catalog.in_flight() > 0 {
         assert!(Instant::now() < end, "the slots are still taken");
         rig.drain(Duration::from_millis(5));

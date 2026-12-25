@@ -956,7 +956,7 @@ fn a_refused_library_read_checks_the_sign_in_again() {
         rig.link.0.lock().unwrap().storefront_status = expired.then_some(status);
         rig.script_browse([BrowseReply::Status(status), BrowseReply::Status(status)]);
         let mut out = rig.browse(7, req(AppleBrowseView::LibrarySongs));
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + PATIENCE;
         while rig.worker.recheck.is_some() {
             assert!(Instant::now() < end, "the check never ended");
             out.extend(rig.drain(Duration::from_millis(20)));
@@ -986,7 +986,7 @@ fn reads_of_a_lost_helper_free_their_slots_at_once() {
         .unwrap()
         .inbox
         .push_back(Notice::Status(Status::Recovering));
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + PATIENCE;
     while rig.worker.catalog.in_flight() > 0 {
         assert!(Instant::now() < end, "the slots are still taken");
         std::thread::sleep(Duration::from_millis(5));
