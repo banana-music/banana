@@ -1004,6 +1004,16 @@ test('the sample rate stays at Match source on a Mac and says why, and is the sa
   }
 });
 
+test('Settings names the rate of a Mac device that runs above 384 kHz', () => {
+  const line = (sourceRate, streamRate) => {
+    onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput: { selected: '', devices: [], path: { sourceRate, streamRate, sourceBits: 16, mode: 'shared' } } } });
+    return onMac(() => /id="dsc-outputPath">([^<]*)</.exec(sectionHtml('audio'))[1]);
+  };
+  for (const [rate, text] of [[705600, '705.6 kHz'], [768000, '768 kHz']])
+    assert.equal(line(44100, rate), 'Source 44.1 kHz 16-bit, output stream ' + text + '. Resampled by Banana. Shared mode: macOS mixes this stream with other apps and may convert it.');
+  assert.equal(line(44100, 768001), 'Play a local file to see its format.');
+});
+
 test('resume needs a local host that sends the saved choice', () => {
   // Each reply is the host's fresh state here. Starting from no previous reply keeps mode switches from asking
   // the host for another library, which this test does not exercise.
