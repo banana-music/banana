@@ -121,7 +121,7 @@ function cardHtml(a) {
  const cover = a.large && a.large !== preview.logo ? artHtml({art: preview.art}, 'dccover', {tint: false}) : '<span class="dccover dclogo">' + MARK_SMALL + '</span>';
  const badge = a.small === preview.smallLogo
   ? '<span class="dcsmall dcwave">' + MARK_SMALL + '</span>'
-  : a.small ? '<span class="dcsmall dcartist">' + ARTIST_PICTURE + (preview.artistArt ? '<img alt="" src="' + preview.artistArt + '">' : '') + '</span>' : '';
+  : a.small ? '<span class="dcsmall dcartist' + (preview.artistArt ? ' haspic' : '') + '">' + ARTIST_PICTURE + (preview.artistArt ? '<img alt="" src="' + preview.artistArt + '">' : '') + '</span>' : '';
  const t = timeParts(a);
  const elapsedLine = t && t.total === undefined ? '<div class="dcline dcelapsed"><span class="dcnow">' + mmss(t.elapsed) + '</span> elapsed</div>' : '';
  // An SVG bar: the page's rules allow no style attribute in generated markup.

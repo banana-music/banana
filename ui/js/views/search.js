@@ -600,7 +600,7 @@ function songByline(x, s, top = false) {
  const icons = ids.map(id => {
   const page = pages.get(id);
   return page ? artistButton(id, page, logo(id,size), id === src ? 'artistSource preferred' : 'artistSource')
-   : `<span role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
+   : `<span class="artistOff" role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
  }).join('');
  return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
   (year ? '<span class="artistYear">' + year + '</span>' : '');
@@ -613,7 +613,7 @@ function artistServices(x, label, size) {
  const routes = {local: 'artist', apple: 'appleArtist', soundcloud: 'scArtist'};
  const icons = x.srcs.map(src => ids[src] && (src === 'local' || canProviderBrowse(src) || src === 'apple')
   ? artistButton(src, {name: x.name, route: routes[src], id: ids[src]}, logo(src, size), 'artistSource')
-  : `<span role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
+  : `<span class="artistOff" role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
  return `<span class="artistChip">${label}${logos(x, size, icons)}</span>`;
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).

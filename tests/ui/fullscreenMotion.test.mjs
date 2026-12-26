@@ -5,10 +5,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
+import { installScreen } from './screen.mjs';
 
 const env = installEnv();
 const m = await import('../../ui/js/player/fullscreenMotion.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
+const { applyMotion } = await import('../../ui/js/motion.js');
+const { S, store } = await import('../../ui/js/state.js');
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 
 const run = (step, from, target, ms, frame = 16) => { let v = from; for (let t = frame; t <= ms; t += frame) v = step(v, target, frame); return v; };
@@ -112,6 +115,61 @@ test('the host sends levels only while the view is open, and what one opening he
  assert.deepEqual(env.take(), [], 'a closed view asks for nothing');
 });
 
+test('the page moves the background and the bars itself, 25 times a second also on a fast screen, and rests when nobody can see them', () => {
+ const screen = installScreen();
+ try {
+  const made = animationName => { let at = 100, state = 'running'; return { animationName, turns: 0, get playState() { return state; }, pause() { state = 'paused'; }, get currentTime() { return at; }, set currentTime(v) { at = v; this.turns++; } }; };
+  const drift = made('fsDrift1'), bar = made('fsBar'), other = made('spin');
+  const root = { classList: { toggle() {} }, style: { setProperty() {}, removeProperty() {} }, querySelectorAll: () => [], getAnimations: () => [drift, bar, other] };
+  m.startMotion(root);
+  screen.run(6000, 180);
+  assert.equal(drift.playState, 'paused', 'the browser no longer moves it in every frame');
+  const from = drift.currentTime, turns = drift.turns, began = screen.now;
+  screen.run(4000, 180);
+  assert.ok(Math.abs(drift.turns - turns - 100) <= 5, 'turns in 4 s: ' + (drift.turns - turns));
+  assert.ok(Math.abs(drift.currentTime - from - (screen.now - began)) <= 50, 'it moves by as much as has passed');
+  assert.deepEqual([other.playState, other.turns], ['running', 0], 'what belongs to others is left alone');
+  // One that begins later, as the bars do after a pause, is taken over from where it is.
+  const late = made('fsBreathe');
+  root.getAnimations = () => [drift, late];
+  screen.run(1000, 180);
+  assert.equal(late.playState, 'paused');
+  assert.ok(Math.abs(late.currentTime - 1100) <= 50, String(late.currentTime));
+  const still = () => { const before = drift.turns; screen.run(1000, 180); return drift.turns === before && screen.waiting === 0; };
+  m.onPageVisibility(true);
+  assert.ok(still(), 'minimized');
+  m.onPageVisibility(false);
+  assert.ok(!still(), 'back in sight');
+  store.settings.reduceMotion = true; applyMotion();
+  assert.ok(still(), 'reduced motion');
+  store.settings.reduceMotion = false; applyMotion();
+  assert.ok(!still(), 'and back');
+  m.stopMotion();
+  assert.ok(still(), 'closed');
+ } finally { screen.remove(); }
+});
+
+test('a local song moves the breath and the bars in the same turns', () => {
+ const screen = installScreen(), playing = S.playing;
+ try {
+  const written = [], bars = Array.from({ length: 5 }, () => ({ style: {} }));
+  const root = { classList: { toggle() {} }, style: { setProperty: (name, value) => { if (name === '--fs-b') written.push(+value); }, removeProperty() {} }, querySelectorAll: s => s === '.fs-wave i' ? bars : [] };
+  S.playing = true;
+  m.startMotion(root);
+  m.onAudioLevels({ rms: 255, bands: [255, 200, 150, 100, 50] });
+  m.syncMotion({ id: 'made-up' });
+  screen.run(1000, 180);
+  // The first second also finds out how fast the screen is. From then on it is 25 a second.
+  written.length = 0;
+  screen.run(2000, 180);
+  assert.ok(written.length > 40 && written.length <= 52, 'turns in 2 s: ' + written.length);
+  assert.ok(written.every((v, k) => !k || v >= written[k - 1]), 'the breath rises');
+  assert.ok(m.motionState().breath > .7);
+  assert.match(bars[0].style.transform, /^scaleY\(0\.[89]\d*\)$/);
+  m.stopMotion();
+ } finally { S.playing = playing; screen.remove(); }
+});
+
 test('the markup: three cover copies in one breathing layer, and the wave mark just before the elapsed time', () => {
  const html = fs.shellHtml();
  assert.match(html, /^<div class="fs-bg" aria-hidden="true"><div class="fs-breath"><div class="fs-copy c1"><\/div><div class="fs-copy c2"><\/div><div class="fs-copy c3"><\/div><\/div><\/div>/);
@@ -130,6 +188,8 @@ test('the CSS: the board\'s drift, breath, glow and bars, only transform and fil
  assert.match(frames('fsBreathe'), /50%\{filter:brightness\(1\.06\)\}/);
  assert.match(frames('fsBar'), /from\{transform:scaleY\(\.45\)\}to\{transform:scaleY\(\.9\)\}/);
  assert.match(flat, /\.fs-old\{position:absolute;inset:0\}/, 'the old picture of a crossfade lies inside the copy');
+ assert.match(flat, /\.fs-copy\{[^}]*will-change:transform[^}]*\}/, 'a copy is moved, not drawn again');
+ assert.match(flat, /\.fs-art::before,\.fs-oldglow::before\{[^}]*will-change:transform,filter[^}]*\}/, 'and so is the glow');
  assert.match(flat, /\.fs-copy\.c1\{left:-20%;top:-30%;width:90%;filter:blur\(90px\) saturate\(1\.5\);opacity:\.8;animation:fsDrift1 46s ease-in-out infinite alternate\}/);
  assert.match(flat, /\.fs-copy\.c2\{right:-25%;top:-10%;width:85%;filter:blur\(100px\) saturate\(1\.5\);opacity:\.7;transform:rotate\(180deg\) scale\(1\.1\);animation:fsDrift2 58s ease-in-out infinite alternate\}/);
  assert.match(flat, /\.fs-copy\.c3\{left:10%;bottom:-60%;width:100%;filter:blur\(110px\) saturate\(1\.4\);opacity:\.6;transform:rotate\(90deg\);animation:fsDrift3 38s ease-in-out infinite alternate\}/);

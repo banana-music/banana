@@ -1406,6 +1406,9 @@ fn run(
         let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
         #[cfg(all(feature = "accounts", windows))]
         let wake = account.wake(Instant::now()).map_or(wake, |at| at.min(wake));
+        let wake = router
+            .library_wake(Instant::now())
+            .map_or(wake, |at| at.min(wake));
         #[cfg(feature = "listen-together")]
         let wake = listen
             .wake(Instant::now())
@@ -1802,7 +1805,11 @@ fn run(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if !deliver(&mut sink, router.library_pages()) {
+                    break;
+                }
+            }
         }
         // Before anything below asks the add-ons to do something: the switch counts at once.
         if let Some(supervisor) = addons.as_mut() {
