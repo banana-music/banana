@@ -2,7 +2,8 @@ import {addSongsToPlaylist, addedText, newPlaylist, playlistableSong, restorePla
 import {A, live} from './host.js';
 import {motionReduced} from './motion.js';
 import {isReorderRow, reorderBlock} from './reorder.js';
-import {ROW, isSelected, selectedRows, selectedEntries} from './selection.js';
+import {ROW, drawnRows, isSelected, selectedRows, selectedEntries} from './selection.js';
+import {rowsDrawn} from './listRows.js';
 import {isSongPlayable} from './providers.js';
 import {openMenu} from './ui/menu.js';
 import {Lib, S, album, artistName, metaOf, song, store} from './state.js';
@@ -47,8 +48,7 @@ export function payloadOf(el, transfer = false) {
  const row = el.closest(ROW);
  if (row) {
   if (!transfer && isReorderRow(row)) return null;
-  const els = isSelected(row) ? selectedRows() : [row];
-  return labelled(els.map(r => r.dataset.song), els);
+  return isSelected(row) ? labelled(selectedRows().map(r => r.dataset.song), drawnRows().filter(isSelected)) : labelled([row.dataset.song], [row]);
  }
  const songCard = el.closest('.card[data-song], .findCard[data-song]');
  if (songCard) return labelled([songCard.dataset.song], [songCard]);
@@ -177,7 +177,7 @@ function land(d, to) {
    but for its sorting, its filter or its length. */
 function blockedMove(src, x, y) {
  const over = document.elementFromPoint(x, y)?.closest?.(ROW);
- return over && over !== src && over.parentElement === src.parentElement ? reorderBlock(src) : '';
+ return over && over !== src && over.closest('.tt') === src.closest('.tt') ? reorderBlock(src) : '';
 }
 function drop(ev) {
  const d = cleanup(), t = d.target, ids = d.p.ids;
@@ -233,7 +233,13 @@ function keyboardDrop(e) {
 function abort() { const d = cleanup(); land(d, null); announce('Drag cancelled.'); }
 
 /* ---------- Pointer wiring ---------- */
+/* Rows of a long table that come into the page during a drag look like the others it carries. */
+function dimNew(bodies) {
+ if (!g?.p.els.some(el => el.matches?.(ROW) && isSelected(el))) return;
+ for (const body of bodies) for (const row of body.rows) if (isSelected(row)) { row.classList.add('dd-src'); g.p.els.push(row); }
+}
 export function initDragDrop() {
+ rowsDrawn.add(dimNew);
  document.addEventListener('keydown', keyboardDrop, true);
  // The browser's own image drag would cancel the pointer in the middle of a pick-up.
  document.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(SOURCE)) e.preventDefault(); }, true);

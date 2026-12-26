@@ -7,6 +7,7 @@ import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
 import {coverTint, paleCovers, sampleImage} from '../ui/art.js';
+import {rowInFocus, settleRows} from '../listRows.js';
 import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
@@ -133,8 +134,9 @@ function paint(v, opts, page) {
  saveShelves(v);
  const name = opts.keepFocus ? typedName(v) : null;
  keepingName = !!name;
- const header = opts.keepFocus ? shownHeader(v) : null;
+ const header = opts.keepFocus ? shownHeader(v) : null, row = opts.keepFocus ? rowInFocus() : null;
  if (typeof page === 'string') v.innerHTML = page; else v.replaceChildren(...page);
+ settleRows(!!opts.keepFocus, row);
  keepingName = false;
  if (name) restoreName(name);
  evictLeftSongs();

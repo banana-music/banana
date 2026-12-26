@@ -37,6 +37,8 @@ const VOLUME_CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lines kept in the local diagnostics buffer.
 const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
+/// The same while the helper runs and nothing is waited for. Its messages and the end of its output wake the loop at once.
+const QUIET_POLL: Duration = Duration::from_millis(250);
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
 
@@ -164,6 +166,9 @@ pub struct Handle {
     spawned: Arc<AtomicU32>,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
     thread: Option<JoinHandle<()>>,
+    /// How often the supervisor thread woke up.
+    #[cfg(test)]
+    pub(crate) looks: Arc<AtomicU32>,
 }
 
 /// The send-only part of a [`Handle`]: commands, the restore target and retry, from any thread. Cloning it is cheap. The
@@ -253,6 +258,12 @@ impl Handle {
 
     pub fn notices(&self) -> &Receiver<Notice> {
         &self.notices
+    }
+
+    /// The notices for a thread of their own, which can then wait for them without holding the handle. [`Handle::notices`]
+    /// gives nothing after this.
+    pub fn take_notices(&mut self) -> Receiver<Notice> {
+        std::mem::replace(&mut self.notices, mpsc::channel().1)
     }
 
     /// How many helper processes this supervisor has started so far.
@@ -345,6 +356,7 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         spawned: Arc::clone(&spawned),
         diagnostics: Arc::clone(&diagnostics),
         process: None,
+        stdout_closed: false,
         files: HeldFiles::default(),
         generation: 0,
         internal_id: INTERNAL_ID_BASE,
@@ -360,6 +372,8 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         held: VecDeque::new(),
         #[cfg(test)]
         ungated: false,
+        #[cfg(test)]
+        looks: Arc::default(),
     };
     let handle = Handle {
         commander: Commander {
@@ -371,6 +385,8 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         spawned,
         diagnostics,
         thread: None,
+        #[cfg(test)]
+        looks: Arc::clone(&core.looks),
     };
     (core, handle)
 }
@@ -395,6 +411,8 @@ struct Core<T: TokenSource> {
     spawned: Arc<AtomicU32>,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
     process: Option<HelperProcess>,
+    /// The process closed its output.
+    stdout_closed: bool,
     /// The packaged helper's files, open from their check until the supervisor ends, so that a restart does not have to read
     /// them again.
     files: HeldFiles,
@@ -422,6 +440,8 @@ struct Core<T: TokenSource> {
     /// Test builds only: start the helper even though the gate is closed.
     #[cfg(test)]
     ungated: bool,
+    #[cfg(test)]
+    looks: Arc<AtomicU32>,
 }
 
 impl<T: TokenSource> Core<T> {
@@ -432,10 +452,12 @@ impl<T: TokenSource> Core<T> {
     fn run(&mut self) {
         self.drive(Input::Start);
         loop {
+            #[cfg(test)]
+            self.looks.fetch_add(1, Ordering::Relaxed);
             let now = self.now();
             let mut wait = Duration::from_secs(1);
             if self.process.is_some() {
-                wait = POLL;
+                wait = if self.quiet() { QUIET_POLL } else { POLL };
             }
             if let Some(d) = self.machine.next_deadline(now) {
                 wait = wait.min(d.saturating_sub(now));
@@ -463,6 +485,16 @@ impl<T: TokenSource> Core<T> {
             }
         }
         self.process = None;
+    }
+
+    /// Whether only a message or a deadline of the machine can bring the next thing to do.
+    fn quiet(&self) -> bool {
+        self.machine.status() == Status::Ready
+            && !self.stdout_closed
+            && self.in_flight.is_empty()
+            && self.held.is_empty()
+            && self.volume_in_flight.is_none()
+            && self.volume_retry_at.is_none()
     }
 
     fn on_msg(&mut self, msg: Msg) {
@@ -627,7 +659,8 @@ impl<T: TokenSource> Core<T> {
                     }
                 }
                 Wire::Malformed => self.drive(Input::Malformed),
-                Wire::StdoutClosed => {}
+                // It ends any moment now.
+                Wire::StdoutClosed => self.stdout_closed = true,
             },
             Msg::Helper(..) => {}
         }
@@ -948,6 +981,7 @@ impl<T: TokenSource> Core<T> {
         match started {
             Ok(p) => {
                 self.spawned.fetch_add(1, Ordering::Relaxed);
+                self.stdout_closed = false;
                 self.process = Some(p);
                 Input::Spawned
             }

@@ -40,7 +40,8 @@ import {lyricSeekMs} from './player/lyricsOffset.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
-import {drawAllRows, initListRows} from './listRows.js';
+import {initListRows} from './listRows.js';
+import {rowElement, rowEntry, tableRows} from './logic/rowWindow.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
 import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
@@ -428,7 +429,7 @@ const BEHIND_ACTIONS = new Set(['search', 'find', 'back', 'fwd', 'togglePanel', 
 function moveRowFocus(rows, current, key) {
  const n = listTargetIndex(rows.indexOf(current), rows.length, key, LIST_PAGE);
  if (n < 0) return false;
- const row = rows[n], target = row && typeof row.querySelector === 'function' ? row.querySelector('.upbtn') || row : row;
+ const row = rowElement(rows[n]), target = row && typeof row.querySelector === 'function' ? row.querySelector('.upbtn') || row : row;
  if (target && typeof target.focus === 'function') target.focus();
  return true;
 }
@@ -493,9 +494,8 @@ document.addEventListener('keydown', e => {
  }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-  if (e.key === 'End') drawAllRows();
-  const rows = $$('.tt tbody tr', t.closest('.tt'));
-  if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
+  const rows = tableRows(t.closest('.tt'));
+  if (moveRowFocus(rows, rowEntry(t), e.key)) { e.preventDefault(); return; }
  }
  const upRow = t.closest && t.closest('.uprow');
  if (upRow && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {

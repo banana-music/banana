@@ -677,6 +677,14 @@ mod desktop {
             }
         }
 
+        /// Hands a status to the script that draws it, through its function in `window`.
+        fn tell_script(&self, hears: &str, status: &str) {
+            if let Some(webview) = &self.webview {
+                let script = format!("window.{hears} && window.{hears}({status})");
+                let _ = webview.evaluate_script(&guard_delivery_script(&script));
+            }
+        }
+
         fn probe(&self, generation: u64) {
             if let Some(webview) = &self.webview {
                 let proxy = self.proxy.clone();
@@ -1341,10 +1349,11 @@ mod desktop {
                 }
                 #[cfg(all(feature = "accounts", windows))]
                 Event::UserEvent(UserEvent::Account(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaAccount && window.__bananaAccount({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaAccount", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaAccount", status);
                     }
                 }
                 Event::UserEvent(UserEvent::Deliver(messages)) => {
@@ -1357,10 +1366,11 @@ mod desktop {
                 }
                 #[cfg(feature = "listen-together")]
                 Event::UserEvent(UserEvent::Listen(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaListen && window.__bananaListen({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaListen", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaListen", status);
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
@@ -1482,6 +1492,10 @@ mod desktop {
                         // The first thing the page gets, before the window shows.
                         let early = view.early.borrow_mut().take(generation);
                         view.deliver(early);
+                        let statuses = view.early.borrow_mut().take_statuses(generation);
+                        for (hears, status) in statuses {
+                            view.tell_script(hears, &status);
+                        }
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);

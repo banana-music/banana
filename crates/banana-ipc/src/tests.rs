@@ -2495,6 +2495,7 @@ fn apple_outbound_messages_have_exact_json() {
         (AppleReason::DataDirUnusable, "dataDirUnusable"),
         (AppleReason::AnotherInstance, "anotherInstance"),
         (AppleReason::ConfigureFailed, "configureFailed"),
+        (AppleReason::HelperAltered, "helperAltered"),
         (AppleReason::TokenInvalid, "tokenInvalid"),
         (AppleReason::TokenExpired, "tokenExpired"),
         (AppleReason::TokenExpiring, "tokenExpiring"),

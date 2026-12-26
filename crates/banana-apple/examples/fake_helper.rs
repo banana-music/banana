@@ -244,6 +244,14 @@ fn main() {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                     exit(1);
                 }
+                if mode == "exit-later-once" && runs == 1 {
+                    let dir = dir.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        log(&dir, "exits");
+                        exit(1);
+                    });
+                }
                 if mode == "stall-once" && runs == 1 {
                     // The first run stops reading its stdin, so the host's write queue fills up, then it fails.
                     std::thread::sleep(std::time::Duration::from_millis(3000));

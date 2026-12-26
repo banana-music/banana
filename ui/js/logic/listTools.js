@@ -153,11 +153,10 @@ export function createTypeAhead(resetMs = TYPE_AHEAD_MS) {
       lastAt = now; lastKey = lower;
       const n = labels.length;
       if (!n) return -1;
-      const needles = labels.map(l => normalizeListValue(l));
       const start = (repeat || buffer.length === 1) ? current + 1 : current;
       for (let step = 0; step < n; step++) {
         const idx = ((start + step) % n + n) % n;
-        const hay = needles[idx];
+        const hay = normalizeListValue(labels[idx]);
         if (!hay) continue;
         if (hay.startsWith(buffer)) return idx;
         if (hay.split(' ').some(w => w.startsWith(buffer))) return idx;
