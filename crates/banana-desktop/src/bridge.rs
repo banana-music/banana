@@ -1,6 +1,7 @@
 use crate::core_thread::{CoreHandle, CoreMsg};
 use banana_ipc::{
-    IpcError, MAX_FRAME_BYTES, OpName, PROTOCOL_VERSION, RateLimiter, Reject, Sender, admit,
+    IpcError, MAX_FRAME_BYTES, OpName, Outbound, PROTOCOL_VERSION, RateLimiter, Reject, Sender,
+    admit,
 };
 use banana_os::Frame;
 use serde::Deserialize;
@@ -326,17 +327,25 @@ impl RebuildReason {
     }
 }
 
+/// Whether a page that nobody can see still gets `message`. The place in the song only moves what the page draws. The
+/// page's own clock goes on without it, and a snapshot brings the place when the window is back.
+pub fn reaches_unseen_page(message: &Outbound) -> bool {
+    !matches!(message, Outbound::Position { .. })
+}
+
 /// Watches that the page still runs. The window thread calls [`Probe::deadline`] every two seconds and sends the page
 /// a tiny script; the answer comes back through [`Probe::callback`].
 ///
 /// WebView2 slows a page down a lot when its window is covered by other windows or minimized, and Windows gives it
 /// less CPU while another app (a game) is busy. A healthy page can then take several seconds to answer. So a page is
-/// rebuilt only after it has not answered for [`UNANSWERED_LIMIT_MS`], after a load that never finishes, or after
-/// WebView2 reports that its process ended. Rebuilds are limited to [`REBUILDS_PER_WINDOW`] in
-/// [`REBUILD_WINDOW_MS`]; past that the next one waits. Nothing here ever ends the app.
+/// rebuilt only after it has not answered for [`UNANSWERED_LIMIT_MS`] ([`UNSEEN_LIMIT_MS`] while nobody can see it),
+/// after a load that never finishes, or after WebView2 reports that its process ended. Rebuilds are limited to
+/// [`REBUILDS_PER_WINDOW`] in [`REBUILD_WINDOW_MS`]; past that the next one waits. Nothing here ever ends the app.
 #[derive(Debug, Default)]
 pub struct Probe {
     generation: u64,
+    /// Nobody can see the page: its window is minimized or in the tray.
+    unseen: bool,
     /// When the oldest probe that has not been answered yet was sent.
     unanswered_since: Option<u64>,
     /// When `deadline` last ran, to notice time the window thread or the whole PC stood still.
@@ -352,6 +361,9 @@ pub struct Probe {
 /// A loaded page that has not answered for this long is rebuilt. A page that is only slowed down answers well within
 /// it; one that is really stuck is recovered.
 pub const UNANSWERED_LIMIT_MS: u64 = 30_000;
+/// The same for a page that nobody can see. Healthy pages of minimized windows took up to 27 seconds, and a rebuild
+/// would lose the place the listener comes back to.
+pub const UNSEEN_LIMIT_MS: u64 = 120_000;
 /// A page that has not finished loading after this long is rebuilt.
 pub const PAGE_LOAD_DEADLINE_MS: u64 = 30_000;
 /// The first load of the process gets a longer budget: a cold WebView2 profile
@@ -398,6 +410,15 @@ impl Probe {
             .map(|at| now_ms.saturating_sub(at))
     }
 
+    /// Whether anybody can see the page now. One that comes back in sight gets a fresh wait: it was slow because nobody
+    /// saw it.
+    pub fn in_sight(&mut self, seen: bool) {
+        if seen && self.unseen {
+            self.unanswered_since = None;
+        }
+        self.unseen = !seen;
+    }
+
     /// WebView2 reported that the page of `generation` lost its process. The next tick rebuilds it.
     pub fn process_exited(&mut self, generation: u64) {
         if generation == self.generation {
@@ -424,6 +445,11 @@ impl Probe {
         } else {
             PAGE_LOAD_DEADLINE_MS
         };
+        let limit = if self.unseen {
+            UNSEEN_LIMIT_MS
+        } else {
+            UNANSWERED_LIMIT_MS
+        };
         let waited = |since: Option<u64>| since.map(|at| now_ms.saturating_sub(at));
         let reason = if self.exited {
             Some(RebuildReason::ProcessExited)
@@ -432,7 +458,7 @@ impl Probe {
             (waited_ms >= budget).then_some(RebuildReason::LoadTimeout { waited_ms })
         } else {
             waited(self.unanswered_since)
-                .filter(|&waited_ms| waited_ms >= UNANSWERED_LIMIT_MS)
+                .filter(|&waited_ms| waited_ms >= limit)
                 .map(|waited_ms| RebuildReason::Unanswered { waited_ms })
         };
         let Some(reason) = reason else {

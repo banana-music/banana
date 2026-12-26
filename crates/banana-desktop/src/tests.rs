@@ -443,6 +443,62 @@ fn bridge_probe_never_rebuilds_a_page_that_answers_late_while_covered() {
 }
 
 #[test]
+fn bridge_probe_waits_longer_for_a_page_nobody_sees_and_afresh_once_it_is_back() {
+    use crate::bridge::{Probe, ProbeAction, RebuildReason, UNSEEN_LIMIT_MS};
+
+    assert_eq!(UNSEEN_LIMIT_MS, 120_000);
+    let mut probe = Probe::default();
+    probe.in_sight(false);
+    for now in (2000..122_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
+    // The window comes back right before the limit. The page has 30 seconds from then.
+    probe.in_sight(true);
+    for now in (122_000..152_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        probe.in_sight(true);
+    }
+    assert_eq!(
+        probe.deadline(152_000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1,
+            reason: RebuildReason::Unanswered { waited_ms: 30_000 }
+        }
+    );
+
+    // A page that is stuck out of sight is still rebuilt.
+    probe.in_sight(false);
+    for now in (154_000..274_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(1), "at {now} ms");
+    }
+    assert_eq!(
+        probe.deadline(274_000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2,
+            reason: RebuildReason::Unanswered { waited_ms: 120_000 }
+        }
+    );
+}
+
+#[test]
+fn bridge_a_page_nobody_sees_gets_everything_but_the_place_in_the_song() {
+    use crate::bridge::reaches_unseen_page;
+    use banana_core::ids::EntryId;
+    use banana_ipc::Outbound;
+
+    assert!(!reaches_unseen_page(&Outbound::Position {
+        entry: EntryId::from_raw(1),
+        position_ms: 1000,
+        age_ms: 0,
+    }));
+    // The last levels say that none follow, so the page must get them.
+    assert!(reaches_unseen_page(&Outbound::AudioLevels(None)));
+    assert!(reaches_unseen_page(&Outbound::SettingsSaveFailed));
+}
+
+#[test]
 fn bridge_probe_counts_only_the_load_deadline_while_a_page_loads() {
     use crate::bridge::{
         FIRST_LOAD_DEADLINE_MS, PAGE_LOAD_DEADLINE_MS, Probe, ProbeAction, RebuildReason,

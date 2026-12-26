@@ -92,8 +92,8 @@ mod desktop {
         window::{Window, WindowBuilder},
     };
     use wry::{
-        NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-        WebViewBuilderExtWindows, WebViewExtWindows,
+        MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView,
+        WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
     };
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
@@ -352,6 +352,8 @@ mod desktop {
         mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
+        /// Whether anybody can see the page: its window is neither minimized nor in the tray.
+        seen: bool,
         context: WebContext,
         window: Window,
         ipc: Rc<IpcBridge>,
@@ -527,6 +529,8 @@ mod desktop {
             }
 
             self.webview = Some(webview);
+            // A new web view starts like one on screen.
+            self.seen = true;
             Ok(())
         }
 
@@ -610,6 +614,8 @@ mod desktop {
                     self.mini_taskbar_controls.hidden();
                 }
                 self.resize(self.active_window().inner_size());
+                // The other window may stand differently, such as a mini window that was minimized.
+                self.follow_window(!show);
             }
         }
 
@@ -624,6 +630,9 @@ mod desktop {
                     return;
                 }
                 for message in messages {
+                    if !self.seen && !banana_desktop::bridge::reaches_unseen_page(&message) {
+                        continue;
+                    }
                     if let Ok(Some(script)) = to_ui_script(&message) {
                         // The document URL can change without a WebView navigation.
                         let _ = webview.evaluate_script(&guard_delivery_script(&script));
@@ -719,7 +728,7 @@ mod desktop {
         }
 
         /// Shows, restores and focuses the window, then resyncs the page.
-        fn show_window(&self) {
+        fn show_window(&mut self) {
             self.set_page_visible(true);
             let window = self.active_window();
             window.set_visible(true);
@@ -734,13 +743,38 @@ mod desktop {
 
         /// Tells the web view that its window is in the tray, or back. Hiding the window alone leaves the page
         /// believing it is on screen, and it goes on drawing its animations.
-        fn set_page_visible(&self, visible: bool) {
+        fn set_page_visible(&mut self, visible: bool) {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_visible(visible);
             }
+            self.set_seen(visible);
         }
 
-        fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
+        /// While nobody can see the page, WebView2 gives back the memory it can do without.
+        fn set_seen(&mut self, seen: bool) {
+            self.seen = seen;
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_memory_usage_level(if seen {
+                    MemoryUsageLevel::Normal
+                } else {
+                    MemoryUsageLevel::Low
+                });
+            }
+        }
+
+        /// Notes when the page's window is minimized, which hides the page as the tray does (`hidden`), and when it is
+        /// back. WebView2 stops drawing a minimized page by itself. Back on screen, the page is told where the song is.
+        fn follow_window(&mut self, hidden: bool) {
+            let seen = !hidden && !self.active_window().is_minimized();
+            if seen != self.seen {
+                self.set_seen(seen);
+                if seen {
+                    let _ = self.core.activate();
+                }
+            }
+        }
+
+        fn run_action(&mut self, action: TrayAction, ready: bool, hidden: &mut bool) {
             match route_tray(action) {
                 TrayRoute::ShowWindow => {
                     // Before the first page load the window stays hidden, so no blank frame shows.
@@ -1199,6 +1233,7 @@ mod desktop {
             mini_taskbar_controls: TaskbarControls::default(),
             shell_errors: HashSet::new(),
             webview: None,
+            seen: true,
             context: WebContext::new(Some(data_dir)),
             window,
             ipc: Rc::default(),
@@ -1279,6 +1314,7 @@ mod desktop {
                     }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
+                    probe.in_sight(view.seen);
                     match probe.deadline(now_ms) {
                         ProbeAction::Send(generation) => {
                             held = false;
@@ -1673,7 +1709,10 @@ mod desktop {
                     window_id,
                     event: WindowEvent::Resized(size),
                     ..
-                } if window_id == view.active_window().id() => view.resize(size),
+                } if window_id == view.active_window().id() => {
+                    view.resize(size);
+                    view.follow_window(hidden);
+                }
                 Event::WindowEvent {
                     window_id,
                     event:
