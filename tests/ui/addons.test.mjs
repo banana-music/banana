@@ -80,6 +80,40 @@ test('search says that a stopped add-on stopped, and offers the restart from Set
  resetAddons();
 });
 
+test('search does not ask a signed out add-on, says it is not connected where it was picked or nothing was found, and asks again signed in', async () => {
+ resetAddons();
+ loadLibrary({artists: [], albums: [], songs: [], playlists: []});
+ setRoute({name: 'search', q: 'paper kites'});
+ const sent = [];
+ let id = 900;
+ const spotify = state => ({id: 'spotify-librespot', name: 'Spotify', version: '1.0.0', source: 'spotify', capabilities: ['search', 'account'], state: 'on', official: true, account: {state, display: ''}});
+ const line = /<p class="scmsg">Spotify isn&#39;t connected\. <button class="textlink" data-act="appleSettings">Open Settings<\/button><\/p>/;
+ await withBridge({providerSearch: payload => { sent.push(payload.source); return ++id; }}, async () => {
+  for (const state of ['signedOut', 'signingIn']) {
+   onAddons({addons: [spotify(state)]});
+   selectSource('all');
+   assert.match(viewSearch('paper kites'), line, state + ': nothing was found, so it says why Spotify had nothing');
+   selectSource('spotify');
+   const html = viewSearch('paper kites');
+   assert.match(html, line, state);
+   assert.doesNotMatch(html, /Could not reach|Searching Spotify|can't search/, state);
+  }
+  assert.deepEqual(sent, [], 'a signed out add-on is not asked');
+  loadLibrary({artists: [], albums: [], songs: [{id: 's1', title: 'Paper Kites', artistId: null, albumId: null, durationMs: 40000}], playlists: []});
+  selectSource('all');
+  assert.doesNotMatch(viewSearch('paper kites'), /isn&#39;t connected/, 'with results on screen the line stays away');
+  onAddons({addons: [spotify('signedIn')]});
+  selectSource('spotify');
+  viewSearch('paper kites');
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.deepEqual(sent, ['spotify'], 'signed in, it is asked');
+  onProviderSearchResults({source: 'spotify', query_id: id, tracks: [], failed: true});
+  assert.match(viewSearch('paper kites'), /Could not reach Spotify\. <button data-act="providerSearchRetry"/, 'a real failure keeps its line');
+ });
+ selectSource('all');
+ resetAddons();
+});
+
 test('SoundCloud add-on search renders standard search layout, handles loading/empty/error, and plays via addSoundCloudLink', async () => {
  resetAddons();
  setRoute({name: 'search', q: 'night drive'});
