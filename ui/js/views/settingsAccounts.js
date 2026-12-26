@@ -25,6 +25,11 @@ function appleRowHtml() {
   const wait = a.sent && a.note;
   return serviceRow('apple', {...lines(a.note ? [a.note] : []), control: wait ? btnHtml(null, 'Signing in', 'refresh-cw', {state: 'working'}) : connectBtn('apple')});
  }
+ // The player ships with Banana, so this means its files went missing later. Installing Banana again brings them back.
+ if (a.state === 'notInstalled') {
+  const gone = a.line + '. Install Banana again.';
+  return serviceRow('apple', {marks: [{kind: 'risk', text: gone}], ...lines([gone])});
+ }
  const retry = a.actions.find(x => x.act === 'appleRetry');
  const busy = a.state === 'starting' || a.state === 'recovering';
  return serviceRow('apple', {...lines(said), control: retry ? btnHtml('appleRetry', 'Retry', 'rotate-cw', {disabled: retry.disabled}) : busy ? btnHtml(null, a.line, 'refresh-cw', {state: 'working'}) : ''});
