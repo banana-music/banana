@@ -370,8 +370,12 @@ impl Soloist {
         }
     }
 
+    fn program_dir(&self) -> PathBuf {
+        self.dir.join("program")
+    }
+
     fn program_path(&self) -> PathBuf {
-        self.dir.join("program").join(PROGRAM)
+        self.program_dir().join(PROGRAM)
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -446,10 +450,8 @@ impl Soloist {
             return Err(Problem::NotSoloist);
         }
         let exe = program_in(bytes).map_err(|_| Problem::NotSoloist)?;
-        let folder = self.program_path().with_file_name("");
-        own_folder(&self.dir)
-            .and_then(|()| own_folder(&folder))
-            .map_err(|_| Problem::StartFailed)?;
+        let folder = self.program_dir();
+        own_folders([&self.dir, &folder]).map_err(|_| Problem::StartFailed)?;
         let fresh = folder.join(format!("{PROGRAM}.new"));
         write_new(&fresh, &exe, 0o700).map_err(|_| Problem::StartFailed)?;
         if let Err(error) = self.launcher.check(&fresh) {
@@ -907,18 +909,32 @@ fn program_in(download: Vec<u8>) -> io::Result<Vec<u8>> {
     unpack::mac_program(download)
 }
 
-/// Makes a folder of Banana's for Soloist. Banana's data folder is only the user's on Windows.
+/// Makes the two folders of Banana's for Soloist, one in the other. Banana's data folder is only the user's on Windows.
 #[cfg(not(target_os = "macos"))]
-fn own_folder(folder: &Path) -> io::Result<()> {
-    fs::create_dir_all(folder)
+fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
+    folders.into_iter().try_for_each(fs::create_dir_all)
 }
 
-/// Makes a folder of Banana's for Soloist, which nobody else on this Mac can look into, also when it was there already.
+/// Makes the two folders of Banana's for Soloist, one in the other. Nobody else on this Mac can look into them, also when
+/// they were there already. With anything else in the place of one, such as a link, it is an error and nothing changes:
+/// what a link leads to is not Banana's to close or to write in.
 #[cfg(target_os = "macos")]
-fn own_folder(folder: &Path) -> io::Result<()> {
+fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::create_dir_all(folder)?;
-    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+    for folder in folders {
+        let there = match fs::symlink_metadata(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            found => found?,
+        };
+        if !there.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+    }
+    for folder in folders {
+        fs::create_dir_all(folder)?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]

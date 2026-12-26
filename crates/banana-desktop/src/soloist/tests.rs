@@ -537,6 +537,105 @@ fn only_soloist_signed_by_spotify_is_taken_in() {
     assert_eq!(setup.runs.count(), 0);
 }
 
+/// The folders for Soloist on a Mac, which are only the user's.
+#[cfg(target_os = "macos")]
+mod mac_folders {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn open_to_all(folder: &Path) {
+        fs::set_permissions(folder, Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn mode(folder: &Path) -> u32 {
+        fs::metadata(folder).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The names in `folder`, in order.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn only_the_user_can_open_the_folders_also_when_they_were_there_before() {
+        let setup = setup("private");
+        let mut soloist = soloist(&setup);
+        let folder = setup.dir.join("Soloist");
+        let folders = [folder.clone(), folder.join("program")];
+        for what in ["new", "there before"] {
+            soloist
+                .take_download(&setup.download, Instant::now())
+                .unwrap();
+            for folder in &folders {
+                assert_eq!(mode(folder), 0o700, "{what}: {folder:?}");
+                open_to_all(folder);
+            }
+        }
+    }
+
+    /// Puts a link at `place` that leads to a folder of somebody else, and has Banana take in a download.
+    fn a_link_is_refused(setup: &Setup, place: &Path) {
+        // It has the names that Banana would close, delete or write, one level down as well.
+        let theirs = setup.dir.join("theirs");
+        let inner = theirs.join("program");
+        fs::create_dir_all(&inner).unwrap();
+        for folder in [&theirs, &inner] {
+            fs::write(folder.join("soloist.new"), "theirs").unwrap();
+            open_to_all(folder);
+        }
+        symlink(&theirs, place).unwrap();
+
+        let refused = soloist(setup).take_download(&setup.download, Instant::now());
+        assert_eq!(refused, Err(Problem::StartFailed));
+        assert_eq!(setup.runs.count(), 0);
+        assert_eq!(fs::read_link(place).unwrap(), theirs);
+        assert_eq!(names(&theirs), ["program", "soloist.new"]);
+        assert_eq!(names(&inner), ["soloist.new"]);
+        for folder in [&theirs, &inner] {
+            assert_eq!(mode(folder), 0o755, "{folder:?}");
+            let file = folder.join("soloist.new");
+            assert_eq!(fs::read_to_string(file).unwrap(), "theirs");
+        }
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_folder_is_refused_and_what_it_leads_to_stays() {
+        let setup = setup("link");
+        a_link_is_refused(&setup, &setup.dir.join("Soloist"));
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_folder_of_the_program_is_refused_before_anything_changes() {
+        let setup = setup("link-program");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        open_to_all(&folder);
+        a_link_is_refused(&setup, &folder.join("program"));
+        assert_eq!(names(&folder), ["program"]);
+        assert_eq!(mode(&folder), 0o755);
+    }
+
+    #[test]
+    fn a_file_in_place_of_a_folder_is_refused_before_anything_changes() {
+        let setup = setup("file");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        open_to_all(&folder);
+        fs::write(folder.join("program"), "a file").unwrap();
+        let refused = soloist(&setup).take_download(&setup.download, Instant::now());
+        assert_eq!(refused, Err(Problem::StartFailed));
+        assert_eq!(names(&folder), ["program"]);
+        assert_eq!(fs::read(folder.join("program")).unwrap(), b"a file");
+        assert_eq!(mode(&folder), 0o755);
+    }
+}
+
 #[test]
 fn the_key_goes_to_standard_input_only() {
     let setup = setup("key");
