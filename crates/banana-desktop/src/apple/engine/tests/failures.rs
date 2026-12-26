@@ -550,3 +550,26 @@ fn a_song_the_player_did_not_find_waits_for_the_catalog_before_its_second_try() 
         ["target a2 0 playing", "setQueue a2", "play"]
     );
 }
+
+#[test]
+fn altered_player_files_are_told_apart_from_a_start_that_failed() {
+    use banana_apple::machine::UnavailableReason as Why;
+    for (why, reason) in [
+        (Why::HelperAltered, AppleReason::HelperAltered),
+        (Why::ConfigureFailed, AppleReason::ConfigureFailed),
+    ] {
+        let (mut engine, mut helper) = playing(0);
+        engine.notice(
+            ms(1_000),
+            Notice::Status(Status::Unavailable(why)),
+            &mut helper,
+        );
+        assert_eq!(
+            engine.status_event(),
+            AppleEvent::Status {
+                state: AppleState::Unavailable,
+                reason: Some(reason),
+            }
+        );
+    }
+}
