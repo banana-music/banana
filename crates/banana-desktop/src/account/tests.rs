@@ -1613,6 +1613,8 @@ fn a_site_that_sends_no_mark_of_the_settings_is_asked_every_15_minutes_as_before
         assert!(call_of(&jobs).is_none(), "{status} {body}");
     }
     assert_eq!(account.next_state, next);
+    // The missing site's answer took the mark of the friends too.
+    account.friends.rev = Some("a1".into());
     // A mark that only the signal has doesn't ask again and again.
     let body = open_with("on");
     for times in 0..3 {
