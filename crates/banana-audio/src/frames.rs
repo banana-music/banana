@@ -109,7 +109,7 @@ mod tests {
     use super::*;
 
     fn frame(index: u64, samples: &[f32]) -> Frame {
-        Frame::new(index / 10, index, samples, Norm::UNITY).exact16(index % 2 == 0)
+        Frame::new(index / 10, index, samples, Norm::UNITY).exact16(index.is_multiple_of(2))
     }
 
     #[test]
@@ -134,7 +134,7 @@ mod tests {
                 for _ in 0..take {
                     assert_eq!(reader.next_generation(), Some(got / 10));
                     let out = reader.pop().expect("a frame waits");
-                    assert_eq!((out.index, out.exact16), (got, got % 2 == 0));
+                    assert_eq!((out.index, out.exact16), (got, got.is_multiple_of(2)));
                     assert_eq!(out.samples[..channels], samples(got));
                     assert!(out.samples[channels..].iter().all(|sample| *sample == 0.0));
                     got += 1;
