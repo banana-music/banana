@@ -572,6 +572,8 @@ pub struct Session {
     crossfade: Option<(EntryId, u32)>,
     ever_advanced: bool,
     rev: u64,
+    /// `rev` as it was after the last change that was more than the song's place.
+    state_rev: u64,
     window_rev: u64,
     slot_status: BTreeMap<EntryId, SlotStatus>,
     unavailable: BTreeMap<TrackIdentity, UnavailableReason>,
@@ -696,6 +698,7 @@ impl Session {
         let mut effects = Vec::new();
         if changes.state {
             self.rev += 1;
+            self.state_rev = self.rev;
             effects.push(Effect::State(self.snapshot()));
         } else if changes.position
             && let Some(entry) = &self.queue.current
@@ -718,6 +721,11 @@ impl Session {
     /// samples that did not change.
     pub fn resume_revision(&self) -> u64 {
         self.rev
+    }
+
+    /// Like [`Session::resume_revision`], but it stays the same while only the song's place moves.
+    pub fn state_revision(&self) -> u64 {
+        self.state_rev
     }
 
     /// Whether anything is playing or waiting in Up next.
@@ -2951,6 +2959,7 @@ impl AccountScoped for Session {
             id_base: self.last_id,
             last_id: self.last_id,
             rev: self.rev,
+            state_rev: self.state_rev,
             window_rev: self.window_rev,
             last_prompt: self.last_prompt,
             last_undo: self.last_undo,
