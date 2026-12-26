@@ -97,6 +97,30 @@ test("the host's half keeps the cover heard with the host, and never shows the g
   assert.deepEqual(page.art(), { cover: ['drawn', 'Later\u0000Band'] });
 });
 
+test("the guest's own cover shows with the accents of its file written another way than the host's", () => {
+  const row = panel.slice(panel.indexOf('function songRow'), panel.indexOf('// The cover of the song heard with the host'));
+  const kept = panel.slice(panel.indexOf('let hostCover = null;'), panel.indexOf("// The host's song, while the guest plays"));
+  const whole = 'Caf\u00e9', apart = 'Cafe\u0301';
+  for (const [host, guest] of [[whole, apart], [apart, whole]]) {
+    const cur = { id: 'l.1', title: guest, artist: guest };
+    const M = {
+      state: { curSong: () => cur, artistName: s => s.artist },
+      color: { fallbackCover: () => ['drawn'] },
+      cover: { coverArt: () => 'own cover' },
+      art: { artHtml: () => 'drawn cover', songCover: () => ({ art: '/art/own.jpg' }) }
+    };
+    const el = () => ({ html: '', insertAdjacentHTML(_, html) { this.html += html; }, append() {} });
+    const page = new Function('M', 'el', `let status = {}; ${row} ${kept} return { say(next) { status = next; keepCover(); }, row: () => songRow(M).html, kept: () => hostArt(M) };`)(M, el);
+    page.say({ state: 'together', title: host, artist: host });
+    assert.equal(page.row(), 'own cover');
+    page.say({ state: 'together', own: true, title: 'Mine', artist: 'Me', hostSong: { title: host, artist: host } });
+    assert.deepEqual(page.kept(), { art: '/art/own.jpg' });
+    // Without the accent it is another song.
+    page.say({ state: 'together', title: 'Cafe', artist: 'Cafe' });
+    assert.equal(page.row(), 'drawn cover');
+  }
+});
+
 test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {
   const fs = await import('../../ui/js/player/fullscreen.js');
   mq.setMashQueue([{ id: 'q1', title: 'Host Song', artist: 'Nate' }, { id: 'q2', title: 'Guest Pick', artist: 'Ana', by: 'p1' }], people);
@@ -192,4 +216,69 @@ test('a host without an account is named once', () => {
   assert.equal(name({ name: 'Host', host: true, me: true }), 'You (host)');
   assert.equal(name({ name: 'Guest 1' }), 'Guest 1');
   assert.equal(name({ name: 'Guest 1', me: true }), 'You');
+});
+
+// The part of the pop-up that asks for a code, run as it is with a made-up clock, page and Banana.
+function codePart() {
+  const src = panel.slice(panel.indexOf('const CODE_WAIT_MS'), panel.indexOf("// Banana's own modules"));
+  let clock = 0, next = 1;
+  const timers = new Map(), sent = [], said = [];
+  const node = (cls, text) => ({ cls, text, kids: [], append(...k) { this.kids.push(...k); } });
+  const run = new Function('status0', 'send', 'draw', 'say', 'setTimeout', 'clearTimeout', 'el', 'btn', 'codeRow', 'friendsPart',
+    'let status = status0;' + src + `return {set(s){status=s; if (status.more || status.state !== "together") codeSettled();}, part: () => morePart().kids};`);
+  const page = run({ state: 'together', can: { invite: true } }, m => sent.push(m.do), () => {}, t => said.push(t),
+    (fn, ms) => { timers.set(next, { fn, at: clock + ms }); return next++; }, id => timers.delete(id),
+    (tag, cls, text) => node(cls, text), (label, kind, click) => ({ text: label, click }), code => node('code', code), () => []);
+  return { ...page, sent, said, texts: () => page.part().map(k => k.text), press: () => page.part().find(k => k.click).click(),
+    wait(ms) { clock += ms; for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.fn(); } } };
+}
+assert.match(panel, /if \(status\.more \|\| status\.state !== "together"\) codeSettled\(\);/);
+const inMash = extra => ({ state: 'together', can: { invite: true }, ...extra });
+
+test('Get a code says that it waits, and after 20 seconds that no code came, with the button back', () => {
+  const p = codePart();
+  assert.deepEqual(p.texts(), ['Get a code']);
+  p.press();
+  assert.deepEqual(p.sent, ['more']);
+  assert.deepEqual(p.texts(), ['Getting a code…']);
+  p.set(inMash({ title: 'Another song' }));
+  p.wait(19999);
+  assert.deepEqual(p.texts(), ['Getting a code…'], 'other news does not end the wait');
+  p.wait(1);
+  assert.deepEqual(p.texts(), ['No code came. Try again', 'Get a code']);
+  assert.deepEqual(p.said, ['No code came. Try again']);
+  p.press();
+  assert.deepEqual(p.texts(), ['Getting a code…']);
+  assert.deepEqual(p.sent, ['more', 'more']);
+});
+
+test('a code in time ends the wait without a word, and a late one still shows', () => {
+  const p = codePart();
+  p.press();
+  p.set(inMash({ more: 'K7MQ4-XP2RT9' }));
+  assert.deepEqual(p.texts(), ['Code for one more', 'K7MQ4-XP2RT9']);
+  p.wait(60000);
+  assert.deepEqual(p.said, []);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code'], 'the code was used');
+  p.press();
+  p.wait(20000);
+  p.set(inMash({ more: 'AAAAA-BBBBBB' }));
+  assert.deepEqual(p.texts(), ['Code for one more', 'AAAAA-BBBBBB']);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code'], 'the old line does not come back');
+});
+
+test('leaving the Mash, or a host who stops guests from inviting, ends the wait without a word', () => {
+  const p = codePart();
+  p.press();
+  p.set({ state: 'ended' });
+  p.wait(60000);
+  p.set(inMash());
+  p.press();
+  p.set(inMash({ can: { invite: false } }));
+  p.wait(60000);
+  assert.deepEqual(p.said, []);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code']);
 });

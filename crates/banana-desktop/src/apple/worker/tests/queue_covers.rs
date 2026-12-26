@@ -21,13 +21,13 @@ fn told(out: &[WorkerOut], known: &mut HashMap<u64, ArtRecord>) {
     }
 }
 
-/// Polls until `done` holds for what was told. Fails after 20 s.
+/// Polls until `done` holds for what was told. Fails after `PATIENCE`.
 fn told_until(
     rig: &mut Rig,
     known: &mut HashMap<u64, ArtRecord>,
     done: impl Fn(&HashMap<u64, ArtRecord>) -> bool,
 ) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + PATIENCE;
     while !done(known) {
         assert!(Instant::now() < end, "never told: {known:?}");
         let out = rig.drain(Duration::from_millis(10));
@@ -254,9 +254,9 @@ fn skip(rig: &mut Rig, seconds: u64) {
     rig.worker.clock -= Duration::from_secs(seconds);
 }
 
-/// Polls until cover lookups were sent `count` times and the last one was answered. Fails after 5 s.
+/// Polls until cover lookups were sent `count` times and the last one was answered. Fails after `PATIENCE`.
 fn cover_lookups_answered(rig: &mut Rig, count: usize) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while song_lookups(rig) < count || rig.worker.art_lookup.is_some() {
         assert!(
             Instant::now() < end,
@@ -324,7 +324,7 @@ fn a_cover_lookup_waits_while_only_two_catalog_slots_are_free() {
         let mut answers = rig.link.0.lock().unwrap();
         answers.search_artists = true;
         answers.hold_search = true;
-        answers.hold_lookup = true;
+        answers.hold_refs = true;
     }
     rig.send(search(7));
     rig.send(search(8));
@@ -341,7 +341,7 @@ fn a_cover_lookup_waits_while_only_two_catalog_slots_are_free() {
         let first = answers.held.remove(0);
         answers.inbox.push_back(first);
     }
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while rig.worker.art_lookup.is_none() {
         assert!(Instant::now() < end, "never looked up");
         rig.drain(Duration::from_millis(5));
@@ -377,4 +377,59 @@ fn a_row_far_down_whose_record_was_pushed_out_gets_a_new_token_when_it_is_asked_
     told(&out, &mut known);
     assert_ne!(known[&30].token, old.token);
     assert_eq!(known[&30].state, ArtStatus::Registered, "{:?}", known[&30]);
+}
+
+/// A queue from the last run: nothing has named its songs yet, so their pictures are asked for anyway.
+#[test]
+fn the_lookup_for_the_covers_of_a_queue_also_names_the_artists() {
+    let ids = numbered("q", 40);
+    let playable: Vec<&'static str> = ids
+        .iter()
+        .map(|id| &*Box::leak(id.clone().into_boxed_str()))
+        .collect();
+    let mut rig = art_rig(&playable);
+    rig.link.0.lock().unwrap().lookup_art = Art::Own;
+    rig.link.0.lock().unwrap().duo_artists = true;
+    let mut known = HashMap::new();
+    let out = rig.send(queue_art(7, &ids));
+    assert!(pairs(&out).is_empty());
+    told(&out, &mut known);
+    told_until(&mut rig, &mut known, |known| {
+        (1..=26).all(|entry| ready(&known[&entry]))
+    });
+    art_idle(&mut rig);
+    let lookups = |rig: &Rig| rig.link.0.lock().unwrap().refs_sent.len();
+    assert_eq!(lookups(&rig), 2);
+    for at in 0..10 {
+        let entry = |n: usize| Some(slot(n as u64 + 1, &ids[n]));
+        rig.send(load(entry(at), [entry(at + 1), entry(at + 2)]));
+        let out = rig.send(now_playing(&ids[at], None));
+        assert!(
+            (pairs(&out).iter())
+                .any(|(song, artist)| *song == ids[at] && *artist == format!("a{}", ids[at])),
+            "the song that plays links to its artist at once: {:?}",
+            pairs(&out)
+        );
+        rig.drain(Duration::from_millis(30));
+    }
+    assert_eq!(lookups(&rig), 2, "none of the ten had to be asked about");
+    // Two for the covers, and one for each song that comes next, to see whether it plays. It was 23.
+    let all = song_lookups(&rig);
+    assert!(all <= 14, "{all} lookups");
+}
+
+#[test]
+fn covers_are_asked_for_without_the_artists_after_a_failure() {
+    let ids = numbered("q", 3);
+    let mut rig = art_rig(&["q0", "q1", "q2"]);
+    rig.link.0.lock().unwrap().lookup_art = Art::Own;
+    rig.link.0.lock().unwrap().refs_status = Some(500);
+    let mut known = HashMap::new();
+    told(&rig.send(queue_art(7, &ids)), &mut known);
+    cover_lookups_answered(&mut rig, 1);
+    // The wait after a failure. Polling hardly moves the worker's clock on a slow computer.
+    skip(&mut rig, 2);
+    told_until(&mut rig, &mut known, |known| known.values().all(ready));
+    assert_eq!(rig.link.0.lock().unwrap().refs_sent.len(), 1);
+    assert_eq!(song_lookups(&rig), 2);
 }

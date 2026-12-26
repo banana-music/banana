@@ -80,6 +80,32 @@ test('the sidebar drag binds to other rows through hooks: own row and handle, th
  } finally { globalThis.setTimeout = realSet; for (const [f, ms] of timers) if (ms === 0) f(); }
 });
 
+test('a list with only some rows in the page drags over all of them: new rows make way as they come, and the drop counts every row', () => {
+ // 1000 rows of 60px, five of them drawn from `at` on, and the dragged one wherever the list is.
+ const U = fakeUp(1000), all = U.box.children, drawn = new Set([0, 1, 2, 3, 4]), drops = [];
+ const part = { ids: all.map((_, i) => String(i)), tops: all.map((_, i) => i * 60), heights: all.map(() => 60), els: () => { const els = new Array(1000); for (const i of drawn) els[i] = all[i]; return els; } };
+ motion.bindListDrag(U.root, upHooks({ skip: () => false, part: () => part, onDrop: (ids, box, info) => drops.push({ ids, info }) }));
+ const realSet = globalThis.setTimeout; globalThis.setTimeout = f => { f(); return 0; };
+ try {
+  press(U, 2, 300);
+  win('pointermove', { clientY: 310 });
+  assert.equal(motion.isDragging(), true);
+  // The page scrolls by 600 rows under the held pointer.
+  U.scroller.scrollTop = 36000;
+  win('pointermove', { clientY: 310 });
+  assert.equal(all[2].style.transform, 'translateY(36010px)');
+  assert.equal(all[3].style.transform, 'translateY(-60px)');
+  for (const i of [600, 601, 602, 603, 604]) drawn.add(i);
+  assert.equal(all[602].style.transform, '');
+  motion.spreadDrag();
+  assert.deepEqual([601, 602, 603].map(i => all[i].style.transform), ['translateY(-60px)', 'translateY(-60px)', ''], 'the rows it has passed make way, the next one stays');
+  win('pointerup', {});
+ } finally { globalThis.setTimeout = realSet; }
+ assert.deepEqual({ from: drops[0].info.from, to: drops[0].info.to, id: drops[0].info.id }, { from: 2, to: 602, id: '2' });
+ assert.equal(drops[0].ids.length, 1000); assert.equal(drops[0].ids[602], '2'); assert.equal(drops[0].ids[2], '3');
+ assert.ok([2, 3, 602].every(i => !all[i].style.transform && !all[i].cls.has('lifted')), 'nothing is left of the drag');
+});
+
 test('the Up next row drags from its body, while links and action buttons keep their clicks', () => {
  const U = fakeUp(4);
  const drops = [];
@@ -264,8 +290,8 @@ test('a sorted playlist says why a song cannot be moved only when somebody drags
  const key = 'playlist:' + p.id, table = '.tt[data-ctx="' + key + '"]';
  store.playlists.push(p); loadLibrary(Lib.data);
  const body = {}, rows = p.songIds.map((id, i) => {
-  const r = { dataset: { song: id, i: String(i) }, parentElement: body, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, top: i * 64 }) };
-  r.closest = sel => sel === table || /tbody tr/.test(sel) ? r : null;
+  const r = { dataset: { song: id, i: String(i) }, parentElement: body, tt: body, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, top: i * 64 }) };
+  r.closest = sel => sel === '.tt' ? r.tt : sel === table || /tbody tr/.test(sel) ? r : null;
   return r;
  });
  const toast = env.el('#toast'), under = document.elementFromPoint, append = document.body.appendChild;
@@ -287,6 +313,22 @@ test('a sorted playlist says why a song cannot be moved only when somebody drags
   assert.equal(toast.innerHTML, '', 'let go outside the table');
   drag(rows[1]);
   assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  // The row that is dragged leaves a long table once it is far away, and can come back as a new element.
+  const leaves = onto => { document.elementFromPoint = () => onto; dd.transferRow(rows[0], { clientX: 5, clientY: 5 }); rows[0].tt = null; win('pointerup', { clientX: 5, clientY: 70 }); rows[0].tt = body; };
+  toast.innerHTML = '';
+  const again = { ...rows[0], closest: sel => sel === '.tt' ? body : /tbody tr/.test(sel) ? again : null };
+  leaves(again);
+  assert.equal(toast.innerHTML, '', 'let go on itself');
+  leaves(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  toast.innerHTML = '';
+  // A short Apple Music table has no data-i.
+  for (const [i, r] of rows.entries()) { delete r.dataset.i; r.dataset.fk = 'i' + i; }
+  drag(rows[0]);
+  assert.equal(toast.innerHTML, '');
+  drag(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  for (const [i, r] of rows.entries()) { delete r.dataset.fk; r.dataset.i = String(i); }
   toast.innerHTML = '';
   const bound = [], view = env.el('#view'), add = view.addEventListener;
   view.addEventListener = (type, f) => { if (type === 'keydown') bound.push(f); };

@@ -2,7 +2,8 @@ import {addSongsToPlaylist, addedText, newPlaylist, playlistableSong, restorePla
 import {A, live} from './host.js';
 import {motionReduced} from './motion.js';
 import {isReorderRow, reorderBlock} from './reorder.js';
-import {ROW, isSelected, selectedRows, selectedEntries} from './selection.js';
+import {ROW, drawnRows, isSelected, selectedRows, selectedEntries} from './selection.js';
+import {rowsDrawn} from './listRows.js';
 import {isSongPlayable} from './providers.js';
 import {openMenu} from './ui/menu.js';
 import {Lib, S, album, artistName, metaOf, song, store} from './state.js';
@@ -47,8 +48,7 @@ export function payloadOf(el, transfer = false) {
  const row = el.closest(ROW);
  if (row) {
   if (!transfer && isReorderRow(row)) return null;
-  const els = isSelected(row) ? selectedRows() : [row];
-  return labelled(els.map(r => r.dataset.song), els);
+  return isSelected(row) ? labelled(selectedRows().map(r => r.dataset.song), drawnRows().filter(isSelected)) : labelled([row.dataset.song], [row]);
  }
  const songCard = el.closest('.card[data-song], .findCard[data-song]');
  if (songCard) return labelled([songCard.dataset.song], [songCard]);
@@ -108,7 +108,7 @@ function build(p) {
  ghost.className = 'dd-ghost' + (p.ids.length > 1 ? ' multi' : '');
  ghost.setAttribute('aria-hidden', 'true');
  const first = songCover(p.ids[0]);
- ghost.innerHTML = '<div class="dd-card">' + (first ? artHtml(first) : '') + '<span class="dd-tx"><b>' + esc(p.title) + '</b><i>' + esc(p.sub || '') + '</i></span>' + (p.ids.length > 1 ? '<span class="dd-n">' + p.ids.length + '</span>' : '') + '</div><div class="dd-tip" hidden></div>';
+ ghost.innerHTML = '<div class="dd-card">' + (first ? artHtml(first, '', {px: 40}) : '') + '<span class="dd-tx"><b>' + esc(p.title) + '</b><i>' + esc(p.sub || '') + '</i></span>' + (p.ids.length > 1 ? '<span class="dd-n">' + p.ids.length + '</span>' : '') + '</div><div class="dd-tip" hidden></div>';
  document.body.appendChild(ghost);
  return ghost;
 }
@@ -175,15 +175,18 @@ function land(d, to) {
 }
 /* A row let go over another row of its own table was meant to move there. Says why it can't, when the list could be reordered
    but for its sorting, its filter or its length. */
-function blockedMove(src, x, y) {
+function blockedMove({src, table}, x, y) {
  const over = document.elementFromPoint(x, y)?.closest?.(ROW);
- return over && over !== src && over.parentElement === src.parentElement ? reorderBlock(src) : '';
+ // In a long table the row that was picked up can have left the page, or be there again as a new element. An Apple Music row
+ // says its place in data-fk, any other in data-i.
+ const place = r => r.dataset.fk ?? r.dataset.i;
+ return over && place(over) !== place(src) && over.closest('.tt') === table ? reorderBlock(over) : '';
 }
 function drop(ev) {
  const d = cleanup(), t = d.target, ids = d.p.ids;
  if (!valid(t, ids)) {
   land(d, null);
-  const why = t ? (t.kind === 'refuse' ? 'Only your own playlists take songs.' : '') : blockedMove(d.src, ev.clientX, ev.clientY);
+  const why = t ? (t.kind === 'refuse' ? 'Only your own playlists take songs.' : '') : blockedMove(d, ev.clientX, ev.clientY);
   if (why) toast(why);
   return;
  }
@@ -233,7 +236,13 @@ function keyboardDrop(e) {
 function abort() { const d = cleanup(); land(d, null); announce('Drag cancelled.'); }
 
 /* ---------- Pointer wiring ---------- */
+/* Rows of a long table that come into the page during a drag look like the others it carries. */
+function dimNew(bodies) {
+ if (!g?.p.els.some(el => el.matches?.(ROW) && isSelected(el))) return;
+ for (const body of bodies) for (const row of body.rows) if (isSelected(row)) { row.classList.add('dd-src'); g.p.els.push(row); }
+}
 export function initDragDrop() {
+ rowsDrawn.add(dimNew);
  document.addEventListener('keydown', keyboardDrop, true);
  // The browser's own image drag would cancel the pointer in the middle of a pick-up.
  document.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(SOURCE)) e.preventDefault(); }, true);
@@ -254,7 +263,7 @@ export function transferRow(row, e) {
 function followPointer(src, p, e, immediate = false) {
   const x0 = e.clientX, y0 = e.clientY, b = src.getBoundingClientRect();
   let started = false;
-  const state = {p, src, home: {x: b.left, y: b.top}};
+  const state = {p, src, table: src.closest('.tt'), home: {x: b.left, y: b.top}};
   const move = ev => {
    if (!started) {
     if (!immediate && Math.hypot(ev.clientX - x0, ev.clientY - y0) < MOTION.dragThreshold) return;

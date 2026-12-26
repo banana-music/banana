@@ -28,6 +28,7 @@ use friends::{Friends, Note, Op};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,6 +89,10 @@ pub struct Site {
 
 impl Site {
     pub fn from_build() -> Option<Self> {
+        // Unit tests start the whole core thread. Without a site it reads no key and calls nobody.
+        if cfg!(test) {
+            return None;
+        }
         if cfg!(feature = "cdp-test") {
             return std::env::var("BANANA_ACCOUNT_SITE")
                 .ok()
@@ -121,13 +126,27 @@ impl Site {
     }
 }
 
-/// Test builds with their own data folder keep their own key, so two test copies never share one or touch Banana's.
+/// What this program adds to the two names in Credential Manager. Empty only in a normal build: those names must never
+/// change, or an update signs everybody out.
 fn credential_suffix() -> String {
-    if !cfg!(feature = "cdp-test") {
+    suffix_for(
+        cfg!(test),
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_DATA_DIR").as_deref(),
+    )
+}
+
+/// Unit tests and `cdp-test` builds never use Banana's own names. Two test copies with their own data folders each keep
+/// their own key.
+fn suffix_for(unit_test: bool, cdp_test: bool, data_dir: Option<&OsStr>) -> String {
+    if unit_test {
+        return ".Test.unit".to_owned();
+    }
+    if !cdp_test {
         return String::new();
     }
-    let Some(dir) = std::env::var_os("BANANA_DATA_DIR") else {
-        return String::new();
+    let Some(dir) = data_dir else {
+        return ".Test".to_owned();
     };
     // FNV-1a: a short, stable name for the folder, not a secret.
     let mut hash: u32 = 0x811c_9dc5;
@@ -408,6 +427,20 @@ pub enum Kind {
     MashTakeBack,
 }
 
+impl Kind {
+    /// The call tells the site something, so Banana doesn't end in the middle of it. The others only read.
+    fn tells(self) -> bool {
+        !matches!(
+            self,
+            Self::State
+                | Self::LikesDown
+                | Self::FriendsNow
+                | Self::FriendsAll
+                | Self::FriendRequests
+        )
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
@@ -442,6 +475,8 @@ struct Status<'a> {
     handle: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pic: Option<String>,
     sync: bool,
     history_paused: bool,
     waiting_plays: usize,
@@ -619,7 +654,7 @@ impl Account {
         account.token = read_text(&account.key_target);
         if account.token.is_some() && account.revoke.as_deref() == account.token.as_deref() {
             // A sign-out whose key couldn't be deleted: it stays signed out.
-            let _ = banana_win32::delete_generic_credential(&account.key_target);
+            let _ = delete_key(&account.key_target);
             account.token = None;
         }
         if let Some(token) = &account.token {
@@ -963,7 +998,7 @@ impl Account {
         }
         self.following = None;
         if let Some(token) = self.token.take() {
-            let _ = banana_win32::delete_generic_credential(&self.key_target);
+            let _ = delete_key(&self.key_target);
             if ask_site {
                 self.cancel_on_site(token);
             }
@@ -1018,7 +1053,7 @@ impl Account {
     /// Manager, so a quit doesn't lose it; any further one waits in memory.
     fn cancel_on_site(&mut self, token: Zeroizing<String>) {
         if self.revoke.is_none() {
-            let _ = banana_win32::write_generic_credential(
+            let _ = write_key(
                 &self.revoke_target,
                 "Banana account sign-out",
                 token.as_bytes(),
@@ -1050,13 +1085,7 @@ impl Account {
                 }
                 self.sign_in = None;
                 self.connect_url = None;
-                if banana_win32::write_generic_credential(
-                    &self.key_target,
-                    "Banana account",
-                    token.as_bytes(),
-                )
-                .is_err()
-                {
+                if write_key(&self.key_target, "Banana account", token.as_bytes()).is_err() {
                     self.phase = Phase::SignedOut;
                     self.problem = Some(Problem::SignInFailed);
                     self.cancel_on_site(token);
@@ -1118,7 +1147,7 @@ impl Account {
         if kind == Kind::Revoke {
             // Done, or the site no longer knows the key: either way it's over.
             if matches!(status, 200..=299 | 401) {
-                let _ = banana_win32::delete_generic_credential(&self.revoke_target);
+                let _ = delete_key(&self.revoke_target);
                 self.revoke = None;
             } else {
                 self.failed(now);
@@ -1655,13 +1684,11 @@ impl Account {
             ));
         }
         if !self.sync_told {
-            let body =
-                serde_json::json!({"sync": if self.saved.sync { "on" } else { "off" }}).to_string();
             return self.send(net::Job::call(
                 Kind::SetSync,
                 "PUT",
                 "/api/v1/device/state",
-                Some(body),
+                Some(self.sync_body()),
                 token,
             ));
         }
@@ -1971,7 +1998,14 @@ impl Account {
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
         self.fill_pictures();
+        let pic = match (&self.picture, &mut self.pictures) {
+            (Some(path), Some(pictures)) if self.phase == Phase::SignedIn => {
+                pictures.for_page(path, Instant::now())
+            }
+            _ => None,
+        };
         let status = Status {
+            pic,
             available: self.available(),
             state: match self.phase {
                 Phase::SignedOut => "signedOut",
@@ -2041,27 +2075,58 @@ impl Account {
         Some(text)
     }
 
-    /// At quit: the last state goes to disk, the song playing now is cleared on the site, and one short try sends what
-    /// waits.
-    pub fn shut(&mut self, router: &mut Router) {
+    /// When Banana ends: the last state goes to disk.
+    pub fn save_last(&mut self, router: &mut Router) {
         self.follow(router);
         self.save(Instant::now(), true);
-        if let (Some(token), true) = (self.token.clone(), self.saved.keep) {
-            net::send_now(self.site.as_ref(), "POST", "/api/v1/me/keep", None, &token);
+    }
+
+    /// After [`Account::save_last`]: what the site still has to hear goes out. The account's own thread sends it, after the
+    /// call it is on, so a song sent a moment ago can't come after the word that nothing plays. `telling` is dropped when
+    /// it is done, or at once when there is nothing to say.
+    pub fn tell_last(&mut self, telling: mpsc::Sender<()>) {
+        // A sign-in that waits for the browser would hold the thread.
+        self.stop_sign_in();
+        let calls = self.last_calls();
+        if (!calls.is_empty() || self.busy.is_some_and(Kind::tells))
+            && let Some(jobs) = &self.jobs
+        {
+            let _ = jobs.send(net::Job::Last { calls, telling });
         }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
-            net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
-        }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.mash.close_call()) {
-            net::send_now(
-                self.site.as_ref(),
-                "DELETE",
-                "/api/v1/me/open",
+    }
+
+    /// What the site hears when Banana ends, the most important first. The site forgets the song and that this Banana is
+    /// open by itself, and the rest stays on disk until the site has it, so a call left out is made up for later.
+    fn last_calls(&mut self) -> Vec<net::LastCall> {
+        let mut calls = Vec::new();
+        // A sign-out clears the song playing now too.
+        if let Some(token) = self.revoke.clone().filter(|_| !self.sending(Kind::Revoke)) {
+            calls.push(net::LastCall::new(
+                "POST",
+                "/api/v1/device/revoke",
                 None,
-                &token,
-            );
+                token,
+            ));
         }
-        if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
+        let Some(token) = self.token.clone() else {
+            return calls;
+        };
+        let mut add = |method, path, body| {
+            calls.push(net::LastCall::new(method, path, body, token.clone()));
+        };
+        if self.now_shared.take().is_some() {
+            add("DELETE", "/api/v1/me/now", None);
+        }
+        if !self.sync_told && !self.sending(Kind::SetSync) {
+            add("PUT", "/api/v1/device/state", Some(self.sync_body()));
+        }
+        if self.mash.close_call().is_some() || self.sending(Kind::MashOpen) {
+            add("DELETE", "/api/v1/me/open", None);
+        }
+        if self.saved.keep && !self.sending(Kind::Keep) {
+            add("POST", "/api/v1/me/keep", None);
+        }
+        if self.saved.sync && !self.history_paused && !self.sending(Kind::Plays) {
             let plays: Vec<serde_json::Value> = self
                 .saved
                 .outbox
@@ -2069,16 +2134,20 @@ impl Account {
                 .iter()
                 .map(play_json)
                 .collect();
-            if !plays.is_empty() && !self.history_paused {
-                net::send_now(
-                    self.site.as_ref(),
-                    "POST",
-                    "/api/v1/me/plays",
-                    Some(&serde_json::Value::Array(plays).to_string()),
-                    &token,
-                );
+            if !plays.is_empty() {
+                let body = serde_json::Value::Array(plays).to_string();
+                add("POST", "/api/v1/me/plays", Some(body));
             }
         }
+        calls
+    }
+
+    fn sending(&self, kind: Kind) -> bool {
+        self.busy == Some(kind)
+    }
+
+    fn sync_body(&self) -> String {
+        serde_json::json!({"sync": if self.saved.sync { "on" } else { "off" }}).to_string()
     }
 }
 
@@ -2143,6 +2212,22 @@ fn key_check(token: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Saves a key in Credential Manager. Unit tests don't reach it, so they leave nothing behind.
+fn write_key(target: &str, comment: &str, key: &[u8]) -> std::io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    banana_win32::write_generic_credential(target, comment, key)
+}
+
+/// Deletes a key from Credential Manager, except in unit tests (see [`write_key`]).
+fn delete_key(target: &str) -> std::io::Result<bool> {
+    if cfg!(test) {
+        return Ok(false);
+    }
+    banana_win32::delete_generic_credential(target)
 }
 
 fn read_text(target: &str) -> Option<Zeroizing<String>> {

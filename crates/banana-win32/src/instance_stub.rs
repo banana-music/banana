@@ -14,6 +14,9 @@ impl Win32InstanceGuard {
     pub fn new() -> Self {
         Self
     }
+
+    /// Nothing to mark: no instance is ever primary here.
+    pub fn ending(&mut self, _app_id: &str) {}
 }
 
 impl InstanceGuard for Win32InstanceGuard {

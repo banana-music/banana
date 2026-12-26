@@ -145,6 +145,25 @@ test('removing a track updates playlist, view, sidebar count and toast undo rest
  assert.deepEqual(store.playlists[0].songIds, ['c001', 'c002', 'c003']);
 });
 
+test('after a removal in a filtered or sorted playlist the keyboard is on the row that came up in its place, and Undo brings it to the song', () => {
+ const all = document.querySelectorAll, songs = ['c001', 'c002', 'c003', 'c004', 'c005', 'c006'];
+ let focused = null;
+ document.querySelectorAll = sel => sel !== '#view .tt tbody tr' ? all(sel) : [...html().matchAll(/<tr tabindex[^>]*data-song="([^"]+)" data-i="(\d+)" data-playlist-index="(\d+)"/g)].map(([, song, i, playlistIndex]) => ({ dataset: { song, i, playlistIndex }, focus() { focused = song; } }));
+ try {
+  for (const arrange of [() => setListQuery('playlist:' + PID, 'a'), () => { store.listSort = { ['playlist:' + PID]: { key: 'title', dir: 'desc' } }; }, () => {}]) {
+   reset({ songIds: songs.slice() }); arrange(); renderView({ keepFocus: true });
+   const shown = rowIds(html());
+   assert.ok(shown.length > 2);
+   for (const k of [0, 1, shown.length - 1]) {
+    assert.equal(editor.removePlaylistTrack(PID, songs.indexOf(shown[k]), shown[k]).ok, true);
+    assert.equal(focused, shown[k + 1] || shown[k - 1], 'row ' + k + ' of ' + shown);
+    env.el('#toast')._undo();
+    assert.equal(focused, shown[k]);
+   }
+  }
+ } finally { document.querySelectorAll = all; reset(); }
+});
+
 test('keyboard moves reorder tracks, keep focus context and ignore invalid edges, and the menu removes a track', () => {
  reset();
  assert.equal(editor.movePlaylistTrack(PID, 0, 2).ok, true);

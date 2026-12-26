@@ -91,14 +91,18 @@ const NOTICE_TEXT = {
 
 const ACCOUNT_PROBLEM_TEXT = {
  signInFailed: 'Sign-in did not work. Try again.',
+ signInOffline: name => 'Couldn\'t reach ' + name + '. Check your connection, then try again.',
+ signInLimited: name => name + ' asked Banana to slow down. Try again in a few minutes.',
+ // A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
+ signInPremium: 'Sign-in did not work. Check that your account has Premium, then try again.',
  signOutFailed: 'Sign-out did not work. Try again.',
  reconnect: 'Last.fm needs you to connect again.',
  sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
-// A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
-const accountProblemText = account => account.problem === 'signInFailed' && account.needsPremium
- ? 'Sign-in did not work. Check that your account has Premium, then try again.'
- : ACCOUNT_PROBLEM_TEXT[account.problem];
+const accountProblemText = (account, name) => {
+ const text = ACCOUNT_PROBLEM_TEXT[account.problem];
+ return typeof text === 'function' ? text(name) : text;
+};
 
 // `canCheck` is true while the host offers a manual update check, `checking` while one runs.
 export const ADDONS = {list: [], canCheck: false, checking: false};
@@ -132,7 +136,6 @@ function cleanAccount(raw) {
  return {
   state: raw.state,
   display: cleanText(raw.display, 80),
-  needsPremium: raw.needs === 'premium',
   url,
   code,
   // True while the sign-in waits in a window of Banana's own, which has no address or code to show.
@@ -388,7 +391,16 @@ export function searchAddonFor(source) {
  return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('search')) || null;
 }
 
-export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source);
+/* Whether the add-on of `source` would only answer that nobody is signed in. Banana hands that answer to the page as a plain
+   failure, so such an add-on is not asked. SoundCloud is searched signed out: its account is for the listener's library. */
+export function searchSignedOut(source) {
+ const account = source !== 'soundcloud' && searchAddonFor(source)?.account?.state;
+ return account === 'signedOut' || account === 'signingIn';
+}
+
+export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source) && !searchSignedOut(source);
+
+export const signedOutSearchSources = () => [...new Set(ADDONS.list.map(a => a.source))].filter(searchSignedOut);
 
 /* The add-on of `source` that has stopped and can be restarted, as in Settings > Accounts. */
 export function stoppedSearchAddon(source) {
@@ -396,8 +408,10 @@ export function stoppedSearchAddon(source) {
  return ADDONS.list.find(a => a.state === 'failed' && a.source === source && !OFFICIAL_SOURCES.has(a.source)) || null;
 }
 
-/* What a search in `source` waits for: `missing` (its add-on is not installed), `off`, `starting`, or '' when none of these is it. */
+/* What a search in `source` waits for: `signedOut`, `missing` (its add-on is not installed), `off`, `starting`, or '' when none
+   of these is it. */
 export function searchAddonNeed(source) {
+ if (searchSignedOut(source)) return 'signedOut';
  if (!canInstallAddons() || !listed || canProviderSearch(source)) return '';
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
  return !own.length ? 'missing' : ['off', 'starting'].find(state => own.some(a => a.state === state)) || '';
@@ -450,7 +464,7 @@ export function activeSearchProviderSources() {
  if (!hasOp('providerSearch')) return [];
  const out = [];
  for (const a of ADDONS.list) {
-  if (a.state === 'on' && a.source && !OFFICIAL_SOURCES.has(a.source) && a.capabilities.includes('search') && !out.includes(a.source)) {
+  if (a.state === 'on' && a.source && !OFFICIAL_SOURCES.has(a.source) && a.capabilities.includes('search') && !out.includes(a.source) && !searchSignedOut(a.source)) {
    out.push(a.source);
   }
  }
@@ -587,7 +601,7 @@ export function confirmUninstallAddon(id) {
  return true;
 }
 
-function sourceInfo(sourceId) {
+export function sourceInfo(sourceId) {
  const known = sources.find(s => s.id === sourceId);
  if (known) {
   const mark = '<svg class="addonsrc-ic" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="' + known.logo + '"/></svg>';
@@ -784,12 +798,12 @@ function rowModel(addon, label) {
   // The check on the tile says that it is connected.
   model.status = account.display;
   // A Disconnect that did not work leaves the account connected; the row says so and keeps Disconnect to try again.
-  if (account.problem) model.lines.push({kind: 'note', text: accountProblemText(account)});
+  if (account.problem) model.lines.push({kind: 'note', text: accountProblemText(account, label)});
   accountMain = canAct ? [{...rowBtn('addonSignOut', 'Disconnect', id), name: 'Disconnect ' + label, ask: 'Disconnect'}] : [];
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
   if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', icon: spotifyLibraryChosen() ? 'eye-off' : 'eye', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
  } else {
-  model.status = account.problem ? accountProblemText(account) : '';
+  model.status = account.problem ? accountProblemText(account, label) : '';
   accountMain = [{...rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct}), name: 'Connect ' + label}];
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
  }
@@ -922,13 +936,13 @@ export function lastfmView() {
   const name = account.display ? 'Connected as ' + account.display : 'Connected';
   // Disconnect from the menu asks first: its word and x stand before the switch.
   const ask = askingSignOut(addon.id) && hasOp('addonAccount') ? askHtml('addonSignOut', 'Disconnect Last.fm', 'Disconnect', accountButton('addonSignOut', 'Disconnect').icon, {addon: addon.id}) : '';
-  return {...view, on: true, connected: true, ask, account: account.display || '', sub: account.problem ? accountProblemText(account) : name};
+  return {...view, on: true, connected: true, ask, account: account.display || '', sub: account.problem ? accountProblemText(account, 'Last.fm') : name};
  }
  // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
  const asked = lastfmPending?.askedAt;
  if (lastfmPending && (!asked || now - asked < LASTFM_ASK_MS)) return {...view, on: true, sub: 'Opening Last.fm...', disabled: !hasOp('addonAccount')};
  lastfmPending = null;
- return {...view, on: false, sub: account.problem ? accountProblemText(account) : lastfmSends(), disabled: !hasOp('addonAccount')};
+ return {...view, on: false, sub: account.problem ? accountProblemText(account, 'Last.fm') : lastfmSends(), disabled: !hasOp('addonAccount')};
 }
 
 /* The next step of a connect the listener started, as the add-on gets there. `heard` is true for an add-ons message that

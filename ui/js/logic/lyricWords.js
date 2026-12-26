@@ -1,4 +1,4 @@
-import {LYRICS_MOTION, letterFrames} from '../player/lyricsMotion.js';
+import {LYRICS_MOTION, smoothstep} from '../player/lyricsMotion.js';
 import {FSL, fslLayers} from './fullscreenLyricsMotion.js';
 
 /* ---------- Lines whose words have times ----------
@@ -67,12 +67,21 @@ export function wordProgress(clock, ms, {fillEnd, waveEnd} = LYRICS_MOTION) {
  return {fill: fillEnd + (1 - fillEnd) * past, p: waveEnd + (1 - waveEnd) * past};
 }
 
-/* letterFrames for `count` letters. `fill` is the fill's own progress where the words have times. */
-export function wordFrames(count, frame, fill = frame.p) {
- const text = 'x'.repeat(count), moves = letterFrames(text, frame);
- if (fill === frame.p) return moves;
- const fills = letterFrames(text, {...frame, p: fill});
- return moves.map((f, k) => ({...f, background: fills[k].background}));
+/* The design's motion of a line's letters as plain numbers: how far each is lifted (`ty`, px), how far the fill has come across
+   it (`edge`, percent of its width, where the soft edge ends) and how strongly it glows (`crest`). The same math as letterFrames
+   in lyricsMotion.js, which writes it out as CSS for every letter; a canvas would have to read that back 60 times a second.
+   `fill` is the fill's own progress where the words have times. */
+export function letterMoves(count, {p, t, lineIndex}, fill = p) {
+ const M = LYRICS_MOTION, swell = M.swellPx * smoothstep(p / M.swellEase) * (1 - smoothstep((p - (1 - M.swellEase)) / M.swellEase));
+ const sung = Math.min(1, fill / M.fillEnd) * count, wave = p / M.waveEnd * count, amp = 1 - smoothstep((wave - count) / M.waveFadeLetters);
+ return Array.from({length: count}, (_, j) => {
+  const crest = amp * Math.exp(-(((j + .5 - wave) / M.crestWidth) ** 2));
+  return {
+   ty: swell * Math.sin(2 * Math.PI * (t / M.swellPeriod) - j * M.swellLetterPhase - lineIndex * M.swellLinePhase) - M.restLift * smoothstep((wave - j) / M.restRamp) - M.crestLift * crest,
+   edge: Math.max(-M.fillSoft, Math.min(100 + M.fillSoft, (sung - j) * 100)),
+   crest: crest > .05 ? crest : 0
+  };
+ });
 }
 
 /* The same for a line of full screen. Its motion works out the progress from the line's start and end, which also time how the

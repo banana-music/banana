@@ -214,6 +214,31 @@ fn router() -> Router {
 }
 
 #[test]
+fn unit_tests_have_no_site_so_the_saved_key_stays_unread() {
+    assert_eq!(Site::from_build(), None);
+}
+
+#[test]
+fn only_a_normal_build_uses_bananas_own_key_names() {
+    let dir = Some(std::ffi::OsStr::new(r"C:\test\Banana"));
+    // The released app keeps these names, or its next update signs everybody out.
+    assert_eq!(KEY_TARGET, "Banana.Account.v1");
+    assert_eq!(REVOKE_TARGET, "Banana.Account.Revoke.v1");
+    assert_eq!(suffix_for(false, false, None), "");
+    assert_eq!(suffix_for(false, false, dir), "");
+
+    assert_eq!(suffix_for(false, true, None), ".Test");
+    assert_eq!(suffix_for(false, true, dir), ".Test.c3cde3bd");
+    for cdp_test in [false, true] {
+        assert_eq!(suffix_for(true, cdp_test, None), ".Test.unit");
+        assert_eq!(suffix_for(true, cdp_test, dir), ".Test.unit");
+    }
+    let (account, _jobs) = signed_in();
+    assert_eq!(account.key_target, "Banana.Account.v1.Test.unit");
+    assert_eq!(account.revoke_target, "Banana.Account.Revoke.v1.Test.unit");
+}
+
+#[test]
 fn an_idle_signed_in_account_lets_the_core_thread_sleep() {
     let (mut account, _jobs) = signed_in();
     let now = Instant::now();
@@ -783,7 +808,7 @@ fn call_of(
             body,
             ..
         } => Some((kind, method, path, body)),
-        net::Job::SignIn { .. } => None,
+        net::Job::SignIn { .. } | net::Job::Last { .. } => None,
     }
 }
 
@@ -1472,6 +1497,178 @@ fn only_a_picture_in_the_site_s_own_form_is_asked_for() {
     assert!(!pictures::is_picture(&jpeg(2)), "another size");
     assert!(!pictures::is_picture(&jpeg(1)[..20]), "cut off");
     assert!(!pictures::is_picture(b"<svg onload=x>"));
+}
+
+/// A site on this PC that answers `answers` requests on the first connection and closes each connection after that.
+/// Gives the request lines it read, and how many connections came.
+fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usize)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Not "localhost", which is tried as `::1` first.
+    let site = Site {
+        base: format!("http://127.0.0.1:{port}"),
+        local: true,
+    };
+    let server = std::thread::spawn(move || {
+        let (mut lines, mut connections) = (Vec::new(), 0);
+        while let Ok((stream, _)) = listener.accept() {
+            connections += 1;
+            let mut reader = BufReader::new(stream);
+            loop {
+                let (mut first, mut length) = (String::new(), 0);
+                if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                    break;
+                }
+                if first.starts_with("STOP") {
+                    return (lines, connections - 1);
+                }
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let _ = reader.read_exact(&mut vec![0; length]);
+                lines.push(first.trim().trim_end_matches(" HTTP/1.1").to_owned());
+                if lines.len() > answers {
+                    break;
+                }
+                let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+        }
+        (lines, connections)
+    });
+    (site, server)
+}
+
+#[test]
+fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() {
+    use std::io::Write;
+    let all = [
+        "DELETE /api/v1/me/now",
+        "PUT /api/v1/device/state",
+        "POST /api/v1/me/keep",
+        "POST /api/v1/me/plays",
+    ];
+    // How many calls the site answers, and which ones it then hears of: the one after the last answer gets none.
+    for (answers, heard) in [(9, 4), (1, 2), (0, 1)] {
+        let (mut account, _jobs) = signed_in();
+        let mut router = router();
+        account.saved.keep = true;
+        account.sync_told = false;
+        account.now_shared = Some(1);
+        playing(&mut account, 0);
+        let play = account.following.as_mut().unwrap().play.hear(200_000);
+        account.saved.outbox.push_play(play.expect("a play"));
+        account.following = None;
+        let (site, server) = quit_site(answers);
+        let port = site.base.rsplit(':').next().unwrap().to_owned();
+        let (back, gone) = mpsc::channel();
+        account.jobs = net::start(site.clone(), back);
+        account.site = Some(site);
+        // Nobody reads the account thread's answers any more once Banana ends.
+        drop(gone);
+        account.save_last(&mut router);
+        let (telling, told) = mpsc::channel();
+        account.tell_last(telling);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        // The account's thread ends with it and closes its connection, so the site can take the next one.
+        account.jobs = None;
+        std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+            .unwrap()
+            .write_all(b"STOP\n")
+            .unwrap();
+        let (lines, connections) = server.join().unwrap();
+        assert_eq!(lines, all[..heard], "{answers} answered");
+        assert_eq!(connections, 1, "{answers} answered");
+        // Nothing is taken as sent: what the site didn't hear goes out at the next start.
+        assert!(account.saved.keep);
+        assert_eq!(account.saved.outbox.waiting_plays(), 1);
+    }
+}
+
+#[test]
+fn banana_ends_at_once_unless_the_site_has_something_to_hear() {
+    let last = |account: &mut Account, jobs: &mpsc::Receiver<net::Job>| {
+        let (telling, told) = mpsc::channel();
+        account.tell_last(telling);
+        match jobs.try_recv() {
+            Ok(net::Job::Last { calls, .. }) => Some(calls.iter().map(|c| c.path).collect()),
+            Ok(job) => panic!("{job:?}"),
+            Err(_) => {
+                assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+                None::<Vec<_>>
+            }
+        }
+    };
+    // Signed out, signed in with nothing to say, and while Banana only reads something.
+    let (mut account, jobs) = signed_in();
+    account.token = None;
+    account.phase = Phase::SignedOut;
+    assert_eq!(last(&mut account, &jobs), None);
+    let (mut account, jobs) = signed_in();
+    assert_eq!(last(&mut account, &jobs), None);
+    account.busy = Some(Kind::LikesDown);
+    assert_eq!(last(&mut account, &jobs), None);
+    // A song paused a moment ago: the call that says so is still out.
+    account.busy = Some(Kind::NowClear);
+    assert_eq!(last(&mut account, &jobs), Some(vec![]));
+    // A song sent a moment ago: the word that it ended comes after it.
+    account.busy = Some(Kind::NowPut);
+    account.now_shared = Some(1);
+    assert_eq!(last(&mut account, &jobs), Some(vec!["/api/v1/me/now"]));
+    // Signed out a moment ago: the key goes, and the song with it.
+    let (mut account, jobs) = signed_in();
+    account.revoke = account.token.take();
+    account.phase = Phase::SignedOut;
+    assert_eq!(
+        last(&mut account, &jobs),
+        Some(vec!["/api/v1/device/revoke"])
+    );
+}
+
+#[test]
+fn settings_shows_only_the_current_accounts_picture() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    let (want, wanted) = mpsc::channel();
+    let art = Arc::new(MemoryArt::default());
+    account.pictures = Some(pictures::Pictures::new(Arc::clone(&art), want));
+    let status = |a: &mut Account| -> serde_json::Value {
+        serde_json::from_str(&a.take_status().unwrap()).unwrap()
+    };
+    account.picture = Some("face:2".into());
+    assert_eq!(status(&mut account)["pic"], "face:2");
+    assert!(wanted.try_recv().is_err());
+    answer(
+        &mut account,
+        &mut router,
+        Kind::State,
+        200,
+        r#"{"picture":null}"#,
+    );
+    assert!(status(&mut account).get("pic").is_none());
+    account.picture = Some(NAME.into());
+    assert!(account.take_status().is_none(), "still showing the initial");
+    assert_eq!(wanted.try_recv().as_deref(), Ok(NAME));
+    account.handle(AccountMsg::Picture(NAME.into(), Some(jpeg(1))), &mut router);
+    let shown = status(&mut account);
+    assert!(art.holds(shown["pic"].as_str().unwrap()));
+    account.sign_out(&mut router, false);
+    assert!(account.picture.is_none());
+    assert!(status(&mut account).get("pic").is_none());
+    account.phase = Phase::SignedIn;
+    account.token = Some(Zeroizing::new("other".to_owned()));
+    assert!(status(&mut account).get("pic").is_none());
 }
 
 #[test]

@@ -38,8 +38,9 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
 /// - `outputReason`: the reasons `outputBusy` and `noOutput` on a `failed` `playback` event, with `playbackReason`.
 /// - `isrc`: `isrc` on a track.
+/// - `uploaderVerified`: `uploaderVerified` on a track.
 /// - `coverOnly`: `coverOnly` on the add-on's `hello`. Banana then marks its cover reads: see [`HostMessage::Collection`].
-pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc coverOnly";
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc uploaderVerified coverOnly";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.

@@ -33,6 +33,28 @@ pub(super) fn catalog_ids<'a>(tracks: impl IntoIterator<Item = &'a TrackMeta>) -
         .collect()
 }
 
+/// The playable catalog songs among the rows of a browse page, also those in a shelf.
+pub(super) fn row_songs(items: &[AppleBrowseItem]) -> Vec<CatalogId> {
+    fn rows(items: &[AppleBrowseItem], ids: &mut Vec<CatalogId>) {
+        for item in items {
+            match item {
+                AppleBrowseItem::Song(row)
+                    if row.availability == AppleRowAvailability::Playable =>
+                {
+                    if let TrackIdentity::Catalog(id) = &row.track.identity {
+                        ids.push(id.clone());
+                    }
+                }
+                AppleBrowseItem::Shelf(shelf) => rows(&shelf.items, ids),
+                _ => {}
+            }
+        }
+    }
+    let mut ids = Vec::new();
+    rows(items, &mut ids);
+    ids
+}
+
 /// Whether these are a song's full credits: a plain lookup gives the artists' ids without their names.
 fn all_named(credits: &[AppleArtistCredit]) -> bool {
     !credits.is_empty() && credits.iter().all(|credit| credit.name.is_some())
@@ -341,6 +363,11 @@ impl<P: HelperPort> Worker<P> {
 
     /// Looks up the artists of catalog songs that are not settled yet (see `artists_settled`), a chunk at a time.
     pub(super) fn ask_artists(&mut self, ids: Vec<CatalogId>) {
+        self.ask_artists_and(ids, &[]);
+    }
+
+    /// [`Self::ask_artists`], where songs that come next fill up the last lookup. They never cause one of their own.
+    fn ask_artists_and(&mut self, ids: Vec<CatalogId>, next: &[CatalogId]) {
         let Some(storefront) = self.storefront.clone() else {
             return;
         };
@@ -350,6 +377,12 @@ impl<P: HelperPort> Worker<P> {
             .collect();
         ids.sort_unstable();
         ids.dedup();
+        let full = ids.len().next_multiple_of(MAX_LOOKUP_IDS);
+        for id in next {
+            if ids.len() < full && !self.artists_settled(id) && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
         for (n, chunk) in ids.chunks(MAX_LOOKUP_IDS).enumerate() {
             // The links are a convenience: they leave two of the catalog's slots free for a search, a queue lookup or an
             // artist page, which the user is waiting for. The rest of a long list waits for room.
@@ -451,34 +484,22 @@ impl<P: HelperPort> Worker<P> {
     pub(super) fn browse_artist_links(
         &mut self,
         items: &[AppleBrowseItem],
+        behind: &[CatalogId],
         out: &mut Vec<WorkerOut>,
     ) {
-        fn rows(items: &[AppleBrowseItem], ids: &mut Vec<CatalogId>) {
-            for item in items {
-                match item {
-                    AppleBrowseItem::Song(row)
-                        if row.availability == AppleRowAvailability::Playable =>
-                    {
-                        if let TrackIdentity::Catalog(id) = &row.track.identity {
-                            ids.push(id.clone());
-                        }
-                    }
-                    AppleBrowseItem::Shelf(shelf) => rows(&shelf.items, ids),
-                    _ => {}
-                }
-            }
-        }
-        let mut ids = Vec::new();
-        rows(items, &mut ids);
-        self.artist_links_for(ids, out);
+        let ids = row_songs(items);
+        self.tell_known_artists(&ids, out);
+        self.ask_artists_and(ids, behind);
     }
 
     /// The artist links of catalog songs the page already holds: the credits known so far go out now and the songs with
     /// names still missing are looked up. Used for browse rows and for songs that start playing or are about to, however they were queued.
     pub(super) fn artist_links_for(&mut self, ids: Vec<CatalogId>, out: &mut Vec<WorkerOut>) {
-        if ids.is_empty() {
-            return;
-        }
+        self.tell_known_artists(&ids, out);
+        self.ask_artists(ids);
+    }
+
+    fn tell_known_artists(&mut self, ids: &[CatalogId], out: &mut Vec<WorkerOut>) {
         let known: Vec<(CatalogId, Vec<AppleArtistCredit>)> = ids
             .iter()
             .filter_map(|id| Some((id.clone(), self.artist_of.get(id)?.clone())))
@@ -486,6 +507,5 @@ impl<P: HelperPort> Worker<P> {
         if !known.is_empty() {
             self.tell_track_artists(known, out);
         }
-        self.ask_artists(ids);
     }
 }

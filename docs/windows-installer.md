@@ -58,7 +58,7 @@ The packaged copy of `electron.exe` is then renamed to `BananaMusicPlayer.exe` a
 
 Volume and mute from the Windows Volume mixer are saved per program path, so they start at 100 % once after an update from a version that still had `electron.exe`.
 
-Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before each start of the helper (`crates/banana-apple/src/integrity.rs`). If a file is missing, changed or added, the helper doesn't start and the Apple Music row in Settings > Accounts says that it couldn't finish starting up. Installing Banana again repairs it.
+Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before the helper starts (`crates/banana-apple/src/integrity.rs`) and keeps the files open until it quits, so nothing can change them. When the helper starts again, Banana only looks for added files. If a file is missing, changed or added, the helper doesn't start and the Apple Music row in Settings > Accounts says that the player isn't installed and to install Banana again. That repairs it. Retry checks the files again.
 
 A release build made without `package.ps1` has no list and refuses a helper placed next to it. Debug builds with `apple-dev` use the development copy and skip this check.
 
@@ -67,6 +67,8 @@ The check finds a damaged install, a half-finished update or a swapped helper. I
 ## The update file
 
 Banana's **Update** button installs a release only with its signed update file. After the draft release has `Banana-Setup-<version>.exe` and its tag is pushed, run `gh workflow run sign-update.yml --ref v<version>` and approve it. The workflow takes the installer from the draft, writes `banana-update.json` (version, file name, size and SHA-256) from that file, signs it with the update key in the `release-sign` environment, and adds `banana-update.json` and `banana-update.json.sig` to the draft. The key never leaves that environment. `sign-update.mjs` stops when `BANANA_UPDATE_PUBLIC_KEY` isn't the key in `self_update.rs` at the tag, because a release signed with another key could never update. Download both from the draft and compare the size and SHA-256 with the tested installer before publishing. A release without them still installs by hand: the button then offers the release page.
+
+The button downloads the installer into a new folder in `%TEMP%\banana-update`. About 10 seconds after its page has loaded, Banana deletes the installers there that are for its own version or an older one. A newer one belongs to an update that didn't finish: it stays until the next press of **Update**, which deletes it and downloads the installer again.
 
 The update key is not the add-on key. Its public half is `UPDATE_PUBLIC_KEY` in `crates/banana-desktop/src/self_update.rs`, and changing it means a Banana that everyone installs by hand. The `update-test` feature swaps in a test key and a stand-in release folder for test copies; `package.ps1` refuses to build with it.
 

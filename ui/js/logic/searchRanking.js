@@ -179,6 +179,10 @@ export function rankSongs(list) {
   || (b.score + b.pop) - (a.score + a.pop) || (b.pop || 0) - (a.pop || 0));
 }
 
+/* What each song scored for the last text searched, by its row in the catalog. The page asks again for every answer that comes
+   in, and keeps the rows of the songs on this PC meanwhile (views/search.js). */
+let scores = new WeakMap(), scoredFor = '';
+
 // catalog: { artists, songs, albums, playlists }; source: 'all' or a source id; preferred: the source merged songs play from.
 // Every item has pop (0 to 30): local play counts or the provider's shelf order (higher is earlier).
 // Songs and albums have one src, artists have srcs[], playlists have src ('library' for the user's own) and songs[] (song ids).
@@ -226,8 +230,11 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
   const byQueryArtist = (artist) => !!freeNorm
     && (normalize(artist || '') === freeNorm || creditNames(artist).includes(freeNorm));
 
+  const asked = query + '\u0000' + hasTags;
+  if (scoredFor !== asked) { scoredFor = asked; scores = new WeakMap(); }
   const found = catalog.songs.filter(ok).filter((s) => matchesAllFields('song', s, otherTags)).map((s) => {
     if (browseAll) return {...s, kind: 'song', score: 1};
+    if (scores.has(s)) return scores.get(s);
     const cover = coverOf([s.title, s.artist, s.album, s.albumArtist || '']);
     const whole = hasContains(s.title) || hasContains(s.artist) || hasContains(s.album) || hasContains(s.albumArtist || '');
     let score = 0;
@@ -254,8 +261,11 @@ export function search(catalog, query, source, preferred = R.defaultPrefer[0], e
     } else if ((s.providerMatch && !hasTags) || s.lyric) {
       score = 1;
     }
-    return { ...s, kind: 'song', score, byArtist: score > 1 && (byQueryArtist(s.artist) || byQueryArtist(s.albumArtist)) };
-  }).filter((s) => s.score > 0);
+    // Only a song that is in the results is copied.
+    const row = score > 0 ? { ...s, kind: 'song', score, byArtist: score > 1 && (byQueryArtist(s.artist) || byQueryArtist(s.albumArtist)) } : null;
+    scores.set(s, row);
+    return row;
+  }).filter(Boolean);
   // The same song from several sources is one result that plays from the preferred one.
   const songs = rankSongs(mergeSongs(found, preferOrder(preferred)).filter((s) => matchesAllFields('song', s, yearTags))
     .map((s) => (s.lyric && s.score < R.fullMatch ? {...s, lyricOnly: true} : s)));
