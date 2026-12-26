@@ -108,7 +108,12 @@ fn an_unclear_answer_is_checked_once_and_never_sent_again() {
             (Some(false), Told::Unconfirmed),
             (None, Told::Unconfirmed),
         ] {
-            let mut rig = signed_in(Duration::from_millis(150));
+            let timeout = if reply.is_none() {
+                Duration::from_millis(150)
+            } else {
+                Duration::from_secs(30)
+            };
+            let mut rig = signed_in(timeout);
             {
                 let mut a = rig.link.0.lock().unwrap();
                 a.favorite_silent = reply.is_none();
@@ -127,16 +132,24 @@ fn an_unclear_answer_is_checked_once_and_never_sent_again() {
 
 #[test]
 fn likes_go_one_at_a_time_in_the_order_of_the_clicks() {
-    let mut rig = signed_in(Duration::from_millis(300));
-    rig.link.0.lock().unwrap().favorite_silent = true;
-    rig.link.0.lock().unwrap().in_favorites = Some(true);
+    let mut rig = signed_in(Duration::from_secs(30));
+    rig.link.0.lock().unwrap().hold_next_favorite = true;
     rig.send(like(7, "101"));
     rig.send(like(8, "102"));
     rig.drain(Duration::from_millis(60));
     assert_eq!(sent(&rig), ["101"], "the second waits for the first");
+    {
+        let mut answers = rig.link.0.lock().unwrap();
+        let reply = answers
+            .held_favorite
+            .take()
+            .expect("held first like answer");
+        answers.inbox.push_back(reply);
+    }
     let out = rig.until(|seen| told(seen).len() == 2);
     assert_eq!(told(&out), [(7, Told::Added), (8, Told::Added)]);
     assert_eq!(sent(&rig), ["101", "102"]);
+    assert_eq!(checks(&rig), 0);
 }
 
 #[test]
@@ -161,7 +174,7 @@ fn a_like_is_not_sent_without_a_sign_in_or_into_the_next_account() {
     assert_eq!(told(&out), [(7, Told::AppleUnavailable)]);
     assert!(sent(&rig).is_empty());
 
-    let mut rig = signed_in(Duration::from_millis(300));
+    let mut rig = signed_in(Duration::from_secs(30));
     rig.link.0.lock().unwrap().favorite_silent = true;
     rig.send(like(7, "101"));
     rig.send(like(8, "102"));

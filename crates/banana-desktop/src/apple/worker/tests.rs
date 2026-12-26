@@ -217,6 +217,9 @@ struct Answers {
     favorite_replies: VecDeque<Option<u16>>,
     /// No like is answered.
     favorite_silent: bool,
+    /// Hold the next like's answer until the test releases it.
+    hold_next_favorite: bool,
+    held_favorite: Option<Notice>,
     /// The songs whose lyrics were asked for, as storefront/id, and the scripted answer for each: Apple's text or a status.
     lyrics_sent: Vec<String>,
     lyrics_replies: VecDeque<Result<Value, u16>>,
