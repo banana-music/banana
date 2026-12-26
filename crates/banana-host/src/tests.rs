@@ -3825,6 +3825,62 @@ fn a_kept_song_is_looked_up_by_its_add_on_and_plays_once_the_answer_named_it() {
     assert!(router.take_addon_requests().is_empty());
 }
 
+/// A list of saved SoundCloud songs is looked up one by one when it plays. What an answer named before is given at once.
+#[test]
+fn a_soundcloud_song_an_answer_named_is_looked_up_without_asking_again() {
+    use banana_core::{ids::TrackIdentity, soundcloud::Permalink, track::TrackMeta};
+    use banana_host::AddonRequest;
+    let link = |n: usize| format!("https://soundcloud.com/uploader/song-{n}");
+    let song = |n: usize| TrackMeta {
+        identity: TrackIdentity::SoundCloud(Permalink::parse(&link(n)).unwrap()),
+        library_id: None,
+        title: format!("Song {n}").into(),
+        artist: "Uploader".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let ask = |router: &mut Router, id: u32, target: String| {
+        router.relay_with_id(
+            id,
+            Inbound::ProviderLookup {
+                source: "soundcloud".into(),
+                target,
+            },
+        )
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    for play in 0..2 {
+        let mut asked = 0;
+        for n in 0..40 {
+            let id = play * 100 + n as u32;
+            let mut out = ask(&mut router, id, link(n));
+            for request in router.take_addon_requests() {
+                assert!(matches!(request, AddonRequest::Lookup { query_id, .. } if query_id == id));
+                asked += 1;
+                out.push(Outbound::ProviderLookup {
+                    source: "soundcloud".into(),
+                    query_id: id,
+                    track: Some(song(n)),
+                    problem: None,
+                });
+                router.allow_addon_tracks(&out);
+            }
+            assert!(matches!(
+                &out[..],
+                [Outbound::ProviderLookup { query_id, track: Some(track), problem: None, .. }]
+                    if *query_id == id && *track == song(n)
+            ));
+        }
+        assert_eq!(asked, if play == 0 { 40 } else { 0 });
+    }
+    // One that no answer named, and one the page wrote in another way, go to the add-on.
+    for target in [link(40), link(0).replace("https://", "https://www.")] {
+        assert!(ask(&mut router, 300, target).is_empty());
+        assert_eq!(router.take_addon_requests().len(), 1);
+    }
+}
+
 #[test]
 fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
     use banana_core::{
