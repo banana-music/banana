@@ -584,6 +584,28 @@ test('Settings is darker neutral near-black with yellow kept for switches and fo
   assert.doesNotMatch(css['settings.css'], /#[0-9A-Fa-f]{3,8}\b/, 'Settings colours come from the theme tokens');
 });
 
+// A 720px window at 120% zoom leaves a Settings card 239px: names were cut to nothing, controls went past the card, and the
+// page scrolled sideways. The card's own width decides, because @media sees the window without the zoom.
+test('a narrow Settings card keeps whole names, and controls with no room beside them go below', () => {
+  const narrow = 'settings:520', narrowest = 'settings:326';
+  assert.match(find('.sbody', 'container'), /^settings\s*\/\s*inline-size$/);
+  // In a wide card the group is not a box: each control is laid out by the row, as before.
+  assert.equal(find('.kctl', 'display'), 'contents');
+  for (const row of ['.krow', '.igrow', '.kkeyrow']) assert.equal(find(row, 'flex-wrap', narrow), 'wrap', row);
+  assert.equal(find('.kctl', 'display', narrow), 'flex');
+  for (const group of ['.kctl', '.kkeys']) assert.equal(find(group, 'margin-left', narrow), 'auto', group + ' ends at the right edge, beside the name or below it');
+  // The name takes the lines it needs. A long second line wraps beside the controls and does not send them below.
+  assert.equal(find('.kname', 'white-space', narrow), 'normal');
+  assert.equal(find('.kname', 'overflow', narrow), 'visible');
+  assert.equal(find('.ktx>.ksm', 'width', narrow), '0');
+  assert.equal(find('.ktx>.ksm', 'min-width', narrow), '100%');
+  // A control wider than the card gives way instead of leaving it, and ten bands become two lines of five.
+  for (const wide of ['.kdd', '.ksld', '.ksld input', '.kseg']) assert.equal(find(wide, 'flex-shrink', narrow), '1', wide);
+  assert.equal(find('.igpreview', 'max-width', narrow), '100%');
+  assert.equal(find('.keqb', 'flex-wrap', narrowest), 'wrap');
+  assert.equal(find('.keqb .eqband', 'flex', narrowest), '0 0 20%');
+});
+
 test('selected nav icons are filled and the Library bookshelf animates only when leaving', () => {
   assert.match(css['sidebar.css'], /\.ic-lib \.bk\{transform-box:fill-box;transform-origin:50% 100%\}/);
   assert.equal(find('.ic-lib .bk', 'animation'), null);
