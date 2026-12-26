@@ -13,15 +13,13 @@ use windows::Win32::Graphics::Imaging::{
     IWICBitmapDecoder, IWICBitmapEncoder, IWICBitmapFrameDecode, IWICColorContext,
     IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
     WICBitmapInterpolationModeHighQualityCubic, WICBitmapPaletteTypeCustom, WICColorContextProfile,
-    WICDecodeMetadataCacheOnDemand, WICJpegYCrCbSubsampling444,
+    WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::StructuredStorage::{IPropertyBag2, PROPBAG2};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, STREAM_SEEK_END, STREAM_SEEK_SET,
 };
-use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::{GUID, Interface, PCWSTR, Result, w};
+use windows::core::{GUID, Interface, Result};
 
 use crate::exclusive_audio::Com;
 
@@ -30,8 +28,6 @@ const MAX_SIDE: u32 = 4096;
 /// Far more scans than any program writes into a JPEG. Each one goes over the whole picture again, so a small file with
 /// thousands of empty ones would keep Windows busy for minutes.
 const MAX_SCANS: usize = 100;
-/// High enough that the copy shows no trace of having been saved once more.
-const QUALITY: f32 = 0.9;
 /// The ways a file may hold its pixels. Print colours (CMYK) are not among them, because browsers turn them into screen
 /// colours in another way than Windows does.
 const ORDINARY: [GUID; 6] = [
@@ -43,18 +39,17 @@ const ORDINARY: [GUID; 6] = [
     GUID_WICPixelFormat8bppGray,
 ];
 
-/// `picture`, the bytes of a JPEG or PNG file, as a JPEG whose shorter side is `edge` pixels long. `None` when the picture is
-/// hardly longer than that, when the copy could look different, and when Windows cannot read it.
+/// `picture`, the bytes of a JPEG or PNG file, as a JPEG whose shorter side is `edge` pixels long. `None` when the picture is no
+/// longer than that, when the copy could look different, and when Windows cannot read it.
 pub fn small_jpeg(picture: &[u8], edge: u32) -> Option<Vec<u8>> {
     let _com = Com::init()?;
     let small = read(picture, |width, height| {
         let short = width.min(height);
         let scaled = |side| (side * edge + short / 2) / short;
-        (short * 4 > edge * 5).then(|| (scaled(width), scaled(height)))
+        (short > edge).then(|| (scaled(width), scaled(height)))
     })
     .ok()??;
-    let jpeg = write(&small).ok()?;
-    (jpeg.len() < picture.len()).then_some(jpeg)
+    write(&small).ok()
 }
 
 /// Pixels as blue, green and red bytes from the top left, and the profile that says which colours they stand for.
@@ -219,17 +214,12 @@ fn write(picture: &Pixels) -> Result<Vec<u8>> {
     unsafe {
         let file = SHCreateMemStream(None).ok_or(E_OUTOFMEMORY)?;
         encoder.Initialize(&file, WICBitmapEncoderNoCache)?;
-        let (mut frame, mut options) = (None, None);
-        encoder.CreateNewFrame(&mut frame, &mut options)?;
-        let (frame, options) = (frame.ok_or(E_FAIL)?, options.ok_or(E_FAIL)?);
-        set(&options, w!("ImageQuality"), QUALITY.into())?;
-        // Colours keep the full resolution: a red edge would be soft otherwise.
-        set(
-            &options,
-            w!("JpegYCrCbSubsampling"),
-            (WICJpegYCrCbSubsampling444.0 as u8).into(),
-        )?;
-        frame.Initialize(&options)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or(E_FAIL)?;
+        // Without settings Windows saves at quality 0.9, with colours at half the resolution. In the page such a picture takes
+        // less than half the memory of one with colours at full resolution.
+        frame.Initialize(None)?;
         frame.SetSize(picture.width, picture.height)?;
         frame.SetPixelFormat(&mut { GUID_WICPixelFormat24bppBGR })?;
         if picture.profile.is_some() {
@@ -251,16 +241,6 @@ fn write(picture: &Pixels) -> Result<Vec<u8>> {
         }
         Ok(jpeg)
     }
-}
-
-#[allow(unsafe_code)]
-fn set(options: &IPropertyBag2, name: PCWSTR, value: VARIANT) -> Result<()> {
-    let option = PROPBAG2 {
-        pstrName: windows::core::PWSTR(name.as_ptr().cast_mut()),
-        ..Default::default()
-    };
-    // SAFETY: one option and one value, both alive during the call. The name is a static string that is only read.
-    unsafe { options.Write(1, &option, &value) }
 }
 
 #[cfg(test)]
@@ -468,14 +448,15 @@ mod tests {
 
     #[test]
     fn a_picture_that_is_small_or_cannot_be_read_gets_no_copy() {
-        assert!(small_jpeg(&fields(500, 900), 400).is_none());
-        assert!(small_jpeg(&fields(520, 900), 400).is_some());
+        assert!(small_jpeg(&fields(400, 900), 400).is_none());
+        assert!(small_jpeg(&fields(401, 900), 400).is_some());
         assert!(small_jpeg(&fields(4097, 600), 400).is_none());
         let jpeg = fields(1000, 1000);
         for bad in [&b""[..], b"\xFF\xD8", b"\x89PNG", b"GIF89a", &jpeg[..200]] {
             assert!(small_jpeg(bad, 400).is_none());
         }
     }
+
     /// Reads `picture` as the app would a cover. It may give no copy or a proper one, and nothing else.
     fn stands(picture: &[u8]) {
         let _com = Com::init().unwrap();
@@ -486,21 +467,23 @@ mod tests {
     }
 
     #[test]
-    fn hostile_files_get_no_copy() {
+    fn of_all_hostile_files_only_true_pictures_get_a_copy() {
         let fixtures = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../banana-library/tests/fixtures"
         );
-        let mut tried = 0;
+        let mut copied = Vec::new();
         for folder in ["hostile", "good", "art"] {
             for entry in std::fs::read_dir(format!("{fixtures}/{folder}")).unwrap() {
-                let path = entry.unwrap().path();
-                let file = std::fs::read(&path).unwrap();
-                assert!(small_jpeg(&file, 10).is_none(), "{path:?}");
-                tried += 1;
+                let entry = entry.unwrap();
+                let file = std::fs::read(entry.path()).unwrap();
+                if small_jpeg(&file, 10).is_some() {
+                    copied.push(entry.file_name().into_string().unwrap());
+                }
             }
         }
-        assert!(tried > 15);
+        copied.sort();
+        assert_eq!(copied, ["cover64.jpg", "cover64.png", "png_named.flac"]);
     }
 
     #[test]

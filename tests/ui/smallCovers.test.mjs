@@ -28,8 +28,8 @@ test('a cover from your files loads its small copy where that is as sharp as the
  assert.equal(artHtml(fileCover(album), '', {px: 44}), '<span class="art "><img alt="" src="' + JPG + '" data-tint-src srcset="' + SMALL + '"></span>');
  assert.deepEqual(offered(artHtml(fileCover({cover: album.cover, art: '/art/' + HEX + '.png'}), '', {px: 44})), ['/art/' + HEX + '.small.png']);
  for (const [px, scale, zoom, fits] of [
-  [44, 1, 100, true], [44, 3, 120, true], [333, 1, 100, true], [334, 1, 100, false], [225, 1.25, 100, true],
-  [225, 1.25, 120, false], [225, 1.5, 100, false], [140, 2, 100, true], [140, 2, 120, false], [undefined, 1, 100, false]
+  [44, 1, 100, true], [44, 3, 120, true], [240, 1, 100, true], [241, 1, 100, false], [192, 1.25, 100, true],
+  [192, 1.25, 110, false], [192, 1.5, 100, false], [140, 1.5, 100, true], [140, 2, 100, false], [undefined, 1, 100, false]
  ]) {
   screen(scale, zoom);
   assert.deepEqual(offered(artHtml(fileCover(album), '', {px})), [fits ? SMALL : undefined], px + ' px at ' + scale + ' and ' + zoom + ' %');
@@ -58,9 +58,9 @@ test('the page is drawn again when its cards need the other picture', () => {
  screen(2); assert.equal(drawn(), true, 'another screen');
  assert.equal(drawn(), false);
  screen(1); drawn();
- page(6 * 330 + 100); assert.equal(drawn(), true, 'other columns');
- page(6 * 340 + 100); assert.equal(drawn(), true, 'the same columns, but wider cards');
- page(6 * 350 + 100); assert.equal(drawn(), false);
+ page(6 * 235 + 100); assert.equal(drawn(), true, 'other columns');
+ page(6 * 245 + 100); assert.equal(drawn(), true, 'the same columns, but wider cards');
+ page(6 * 248 + 100); assert.equal(drawn(), false);
  // The browser only says that the scale is not the one asked about any more, so the next one is asked about each time.
  page(960); measureShelves(); watchScale();
  for (const [from, to] of [[1, 1.5], [1.5, 2]]) {
@@ -100,7 +100,7 @@ test('a cover gives its color from the small copy a row has loaded, and keeps it
  const tag = /<img [^>]*>/.exec(trackTable([first.id], {key: 'covers', ids: [], src: null}))[0];
  const attribute = name => new RegExp(' ' + name + '="([^"]*)"').exec(tag)?.[1] ?? null;
  // As the browser has it: found by its `src`, drawn from the only picture its `srcset` offers.
- const row = {complete: true, naturalWidth: 711, currentSrc: attribute('srcset'), getAttribute: attribute}, read = [];
+ const row = {complete: true, naturalWidth: 853, currentSrc: attribute('srcset'), getAttribute: attribute}, read = [];
  const {querySelectorAll, createElement} = document;
  document.querySelectorAll = selector => selector === 'img[src="' + attribute('src') + '"]' ? [row] : [];
  document.createElement = () => ({getContext: () => ({drawImage: img => read.push(img.currentSrc), getImageData: () => ({data: Uint8ClampedArray.from({length: 24 * 24 * 4}, (_, i) => [200, 80, 40, 255][i % 4])})})});

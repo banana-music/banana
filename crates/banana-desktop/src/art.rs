@@ -37,7 +37,7 @@ pub const ART_PREFIX: &str = "banana://localhost/art/";
 pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
 /// The length of the shorter side of a small copy. The page knows how large it can show one (`SMALL_COVER_PX` in
 /// `ui/js/ui/art.js`).
-pub const SMALL_COVER_EDGE: u32 = 400;
+pub const SMALL_COVER_EDGE: u32 = 480;
 /// The rest before each small copy, so that making many of them never takes more than a small part of one core.
 const COPY_PAUSE: Duration = Duration::from_millis(250);
 /// The last two bytes of every JPEG. A copy that a power cut left unwritten does not have them, and neither does the empty
