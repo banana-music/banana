@@ -11,7 +11,7 @@ const {APPLE_ART} = await import('../../ui/js/views/integrations.js');
 
 const settings = extra => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false,
  folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, locked: [], ...extra}});
-const row = () => (/<div class="igservice"><span class="igtile applemusic">[\s\S]*?<\/button><\/div>/.exec(sectionHtml('integrations')) || [''])[0];
+const row = () => (/<div class="krow"><span class="ktile applemusic">[\s\S]*?<\/button><\/div>/.exec(sectionHtml('integrations')) || [''])[0];
 const press = () => settingControl({dataset: {set: 'appleArtistLook'}, disabled: false, getAttribute: () => 'switch', setAttribute() {}});
 
 test('a host without the feature shows no row', () => {
@@ -23,8 +23,8 @@ test('a host without the feature shows no row', () => {
 
 test('not asked yet reads off; a press says yes to the host, which answers', () => {
  settings({appleArtistLook: null});
- assert.match(row(), /<span class="igtitle">Apple Music artist art<\/span><span class="igsub">Asks Apple about the Spotify and SoundCloud artists you open\.<\/span>/);
- assert.match(row(), /role="switch" data-set="appleArtistLook" aria-checked="false" aria-label="Show artist art from Apple Music"/);
+ assert.match(row(), />Apple Music artist art<\/span><button type="button" class="kmark" aria-label="Asks Apple about the Spotify and SoundCloud artists you open\."/);
+ assert.match(row(), /role="switch" data-set="appleArtistLook" aria-checked="false" aria-label="Show artist art from Apple Music" aria-describedby="dsc-appleArtistLook"/);
  env.take();
  press();
  assert.deepEqual(env.take().filter(([op]) => op === 'setSetting'), [['setSetting', {key: 'appleArtistLook', value: true}]]);

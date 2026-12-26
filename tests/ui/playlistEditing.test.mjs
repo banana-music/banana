@@ -145,7 +145,7 @@ test('removing a track updates playlist, view, sidebar count and toast undo rest
  assert.deepEqual(store.playlists[0].songIds, ['c001', 'c002', 'c003']);
 });
 
-test('keyboard and menu moves reorder tracks, keep focus context and ignore invalid edges', () => {
+test('keyboard moves reorder tracks, keep focus context and ignore invalid edges, and the menu removes a track', () => {
  reset();
  assert.equal(editor.movePlaylistTrack(PID, 0, 2).ok, true);
  assert.deepEqual(store.playlists[0].songIds, ['c002', 'c003', 'c001']);
@@ -155,21 +155,11 @@ test('keyboard and menu moves reorder tracks, keep focus context and ignore inva
  assert.equal(editor.movePlaylistTrack(PID, 2, 9).ok, false);
  assert.deepEqual(store.playlists[0].songIds, ['c002', 'c003', 'c001']);
 
- // Context menu on a local playlist track offers move and remove; edges omit dead move actions.
- let labels = songMenuItems('c003', { playlistEdit: { id: PID, title: 'Road trip', index: 1, count: 3 } }).filter(x => x !== '-' && !x.heading).map(x => x.label);
- assert.ok(labels.includes('Move up') && labels.includes('Move down'));
+ // The menu of a local playlist track offers Remove; dragging and Alt with the arrow keys move it.
+ const labels = songMenuItems('c003', { playlistEdit: { id: PID, title: 'Road trip', index: 1 } }).filter(x => x !== '-').map(x => x.label);
  assert.ok(labels.includes('Remove from Road trip'));
- labels = songMenuItems('c002', { playlistEdit: { id: PID, title: 'Road trip', index: 0, count: 3 } }).filter(x => x !== '-' && !x.heading).map(x => x.label);
- assert.equal(labels.includes('Move up'), false, 'first row has no Move up');
- assert.equal(labels.includes('Move down'), true);
- labels = songMenuItems('c001', { playlistEdit: { id: PID, title: 'Road trip', index: 2, count: 3 } }).filter(x => x !== '-' && !x.heading).map(x => x.label);
- assert.equal(labels.includes('Move down'), false, 'last row has no Move down');
- assert.equal(labels.includes('Move up'), true);
- assert.equal(runSongPick('c003', 'plmoveup', { playlistEdit: { id: PID, title: 'Road trip', index: 1, count: 3 } }), true);
- assert.deepEqual(store.playlists[0].songIds, ['c003', 'c002', 'c001']);
- assert.equal(runSongPick('c003', 'plmovedown', { playlistEdit: { id: PID, title: 'Road trip', index: 0, count: 3 } }), true);
- assert.deepEqual(store.playlists[0].songIds, ['c002', 'c003', 'c001']);
- assert.equal(runSongPick('c003', 'plremove', { playlistEdit: { id: PID, title: 'Road trip', index: 1, count: 3 } }), true);
+ assert.equal(labels.some(l => l.startsWith('Move')), false);
+ assert.equal(runSongPick('c003', 'plremove', { playlistEdit: { id: PID, title: 'Road trip', index: 1 } }), true);
  assert.deepEqual(store.playlists[0].songIds, ['c002', 'c001']);
  // Alt+Arrow on a focused row goes through the main keydown wiring.
  reset();
@@ -254,7 +244,9 @@ test('duplicating a local playlist copies tracks, description, cover and folder 
  const third = editor.duplicatePlaylist(PID);
  assert.equal(third.title, 'Road trip copy 3');
  assert.equal(editor.duplicatePlaylist('apple:catalog:playlist:missing'), null, 'remote playlists are read-only');
- assert.ok(localPlaylistMenuItems(PID).some(i => i && i.id === 'duplicate') && localPlaylistMenuItems(PID).some(i => i && i.id === 'edit'));
+ const ids = opts => localPlaylistMenuItems(PID, opts).map(i => i.id || i);
+ assert.deepEqual(ids(), ['play', 'queue', '-', 'edit', 'delete'], 'in the sidebar and on cards');
+ assert.deepEqual(ids({ page: true }), ['next', 'queue', '-', 'duplicate', 'delete'], 'on its page, beside Play, Shuffle and the pencil');
  assert.equal(runLocalPlaylistPick(PID, 'duplicate'), true);
  assert.equal(env.el('#toast').innerHTML.includes('Duplicated Road trip'), true);
  // Deleting a local playlist still works through the controller and its toast undo restores it.
@@ -272,8 +264,11 @@ test('description, custom cover and folders can be edited through the dialog and
  assert.equal(editor.openPlaylistEditor(PID), true);
  assert.equal(env.el('#plEdit').open, true);
  let dialog = env.el('#plEdit').innerHTML;
- assert.match(dialog, /<h2 id="plEditTitle">Edit playlist<\/h2>/);
+ assert.match(dialog, /<h2 id="plEditTitle">Edit details<\/h2>/);
+ assert.match(dialog, /id="plEditName" type="text" maxlength="100" value="Road trip"/);
+ assert.ok(dialog.indexOf('plEditName') < dialog.indexOf('plEditDesc'), 'the name comes first');
  assert.match(dialog, /id="plEditDesc"[^>]*maxlength="400"/);
+ env.el('#plEditName').value = 'Road trip';
  assert.match(dialog, /data-act="plCoverKind" data-kind="arch"/);
  assert.match(dialog, /data-act="plCoverKind" data-kind="sunset"/);
  assert.match(dialog, /id="plEditCoverKind" value="orb"/);
@@ -341,6 +336,7 @@ test('saving only description or folder keeps the stored cover and art intact', 
  // The env stubs do not parse the dialog HTML, so mirror the values the browser would populate from the stored cover.
  editor.selectPlaylistCoverKind('orb');
  env.el('#plEditC1').value = '#ff0000'; env.el('#plEditC2').value = '#445566'; env.el('#plEditC3').value = '#778899'; env.el('#plEditC4').value = '#99aabb';
+ env.el('#plEditName').value = 'Road trip';
  env.el('#plEditDesc').value = 'Only the description changed';
  env.el('#plEditFolder').value = '';
  env.el('#plEditNewFolder').value = '';
@@ -352,12 +348,62 @@ test('saving only description or folder keeps the stored cover and art intact', 
  editor.openPlaylistEditor(PID);
  editor.selectPlaylistCoverKind('orb');
  env.el('#plEditC1').value = '#112233'; env.el('#plEditC2').value = '#ff0000'; env.el('#plEditC3').value = '#778899'; env.el('#plEditC4').value = '#99aabb';
+ env.el('#plEditName').value = 'Road trip';
  env.el('#plEditDesc').value = 'Only the description changed';
  env.el('#plEditFolder').value = '';
  env.el('#plEditNewFolder').value = '';
  assert.equal(editor.savePlaylistEditor(), true);
  assert.deepEqual(store.playlists[0].cover, ['orb', '#112233', '#ff0000', '#778899', '#99aabb']);
  assert.equal('art' in store.playlists[0], false);
+});
+
+test('Edit details renames a playlist with the checks of its title', () => {
+ reset();
+ env.el('#plEditNewFolder').value = ''; env.el('#plEditFolder').value = ''; env.el('#plEditDesc').value = '';
+ editor.openPlaylistEditor(PID);
+ const name = env.el('#plEditName'), attrs = {};
+ name.setAttribute = (k, v) => { attrs[k] = v; };
+ name.value = '   ';
+ assert.equal(editor.savePlaylistEditor(), false, 'a playlist keeps a name');
+ assert.equal(attrs['aria-invalid'], 'true');
+ assert.equal(env.el('#plEdit').open, true, 'the dialog stays, with the field marked');
+ assert.equal(store.playlists[0].title, 'Road trip');
+ name.value = '  Late   drives  ' + 'x'.repeat(200);
+ assert.equal(editor.savePlaylistEditor(), true);
+ assert.equal(store.playlists[0].title, ('Late drives ' + 'x'.repeat(200)).slice(0, 100));
+ assert.equal(Lib.playlists.get(PID).title, store.playlists[0].title);
+ assert.match(html(), /id="plTitle"[^>]*>Late drives x/);
+ editor.setPlaylistDetails(PID, { title: 'Road trip' });
+ assert.equal(store.playlists[0].title, 'Road trip');
+ editor.setPlaylistDetails(PID, { description: '' });
+ assert.equal(store.playlists[0].title, 'Road trip', 'a change of something else keeps the name');
+ editor.setPlaylistDetails(PID, { title: '<b>Loud</b>' });
+ editor.openPlaylistEditor(PID);
+ assert.match(env.el('#plEdit').innerHTML, /value="&lt;b&gt;Loud&lt;\/b&gt;"/);
+ editor.cancelPlaylistEditor();
+});
+
+test('Delete playlist asks first with the playlist\'s name, on its page and in the sidebar, and keeps Undo', () => {
+ for (const page of [true, false]) {
+  reset();
+  assert.ok(localPlaylistMenuItems(PID, { page }).some(i => i.id === 'delete'));
+  assert.equal(runLocalPlaylistPick(PID, 'delete'), true);
+  assert.equal(store.playlists.length, 1, 'nothing is gone yet');
+  assert.equal(env.el('#plEdit').open, true);
+  assert.match(env.el('#plEdit').innerHTML, /<h2 id="plEditTitle">Delete Road trip\?<\/h2>/);
+  const press = act => { const b = { dataset: { act, id: PID }, disabled: false, closest: sel => sel === '[data-act]' ? b : null }; fire('click', { target: b }); };
+  press('plEditCancel');
+  assert.equal(env.el('#plEdit').open, false);
+  assert.equal(store.playlists.length, 1, 'Cancel keeps it');
+  runLocalPlaylistPick(PID, 'delete');
+  press('plDeleteOk');
+  assert.equal(env.el('#plEdit').open, false);
+  assert.equal(store.playlists.length, 0);
+  assert.match(env.el('#toast').innerHTML, /Deleted Road trip/);
+  env.el('#toast')._undo();
+  assert.equal(store.playlists[0].id, PID);
+ }
+ assert.equal(editor.askDeletePlaylist('pl.golden-hour'), false, 'only the listener\'s own playlists');
 });
 
 test('undoing playlist delete restores the folder pruned with it', () => {

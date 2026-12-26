@@ -3,11 +3,14 @@
    (`soloist`); the page only shows that and asks for the next step. The listener's key is read from its box, sent once
    and kept nowhere. */
 import {hasOp, send} from './host.js';
+import {soloistButton} from './logic/accountRows.js';
 import {save, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
+import {closeMenu, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {refreshSettings, settingsTab} from './views/settings.js';
+import {btnHtml, ic, offIcon} from './views/settingsKit.js';
 
 const STATES = ['notSetUp', 'notPaired', 'checking', 'savingKey', 'pairing', 'starting', 'ready', 'expired', 'stopped', 'noWebSocket'];
 const PROBLEMS = ['notFound', 'notSoloist', 'notSpotify', 'keyInvalid', 'keyNotSaved', 'pairFailed', 'startFailed', 'ended', 'removeFailed'];
@@ -255,7 +258,7 @@ function dismissGuide() {
 function focusSettings() {
  const settings = $('#settings'), a = document.activeElement;
  if (!settings.open || (a && a !== document.body && settings.contains?.(a))) return;
- ($('#settings [data-act="solSetup"]') || $('#settings [data-act="solToggle"]') || $('#setPanel'))?.focus?.();
+ ($('#settings [data-act="solSetup"]') || $('#settings [data-act="solMenu"]') || $('#setPanel'))?.focus?.();
 }
 
 // The key goes from its box to the host, once. The box is emptied before anything else happens.
@@ -296,61 +299,39 @@ export function closeOffWarning() {
  if (d.open) d.close();
 }
 
-/* ---------- Settings > Accounts, under the Spotify row ---------- */
-const rowBtn = (act, label, opts = {}) => '<button type="button" class="btn ' + (opts.main ? 'primary' : 'ghost') + ' acctbtn" data-act="' + act + '"' + (opts.disabled ? ' disabled' : '') + '>' + label + '</button>';
-
-export function rowStatus(v) {
- if (!v.useSoloist) return 'Off. Spotify may refuse to play your songs.';
- if (v.state === 'checking') return 'Checking the file...';
- if (v.state === 'savingKey') return 'Saving your key...';
- if (v.state === 'pairing') return 'Waiting for you to pick Banana in the Spotify app.';
- if (v.state === 'starting') return 'Starting...';
+/* ---------- Settings > Accounts, in the Spotify row ---------- */
+const trouble = v => {
  if (expired(v)) return 'This Soloist is too old and has stopped working.';
  if (v.state === 'noWebSocket') return 'Soloist started, but Banana couldn\'t connect to it.';
- if (v.state === 'notSetUp' || v.state === 'notPaired') {
-  if (v.refused) return 'Spotify won\'t play your songs here. Soloist can fix that.';
-  return v.program || v.keySaved ? 'Setup isn\'t finished.' : 'Not set up. Only needed if Spotify won\'t play your songs.';
- }
- return v.state === 'ready' ? 'Ready.' : 'Set up. It starts when you play a Spotify song.';
-}
-function ageLine(v) {
- if (!v.program || expired(v) || v.daysLeft === null) return '';
- if (v.daysLeft <= WARN_DAYS) return 'Stops working ' + inDays(v.daysLeft) + '. Update it.';
- return v.daysLeft + ' days left before it needs an update.';
-}
+ return endsSoon(v) ? 'Soloist stops working ' + inDays(v.daysLeft) + '. Update it.' : '';
+};
+const endsSoon = v => v.program && v.daysLeft !== null && v.daysLeft <= WARN_DAYS;
+const statusLine = html => '<span class="ksm addonproblem" role="status">' + html + '</span>';
+const buttonNow = () => soloistButton(SOLOIST.view, {installed: SOLOIST.installed, soon: !!SOLOIST.view && endsSoon(SOLOIST.view)});
 
-// Shown only while the Spotify add-on is installed, except when its uninstall could not delete Soloist.
-export function soloistRowHtml() {
+/* Soloist's part of the Spotify row: its button, and a line only when something is wrong or asked. `asks`: the row holds a
+   question, so nothing else in it can be pressed. Null when there is nothing of Soloist to show: it goes with the add-on
+   (`gone`), except when its uninstall could not delete Soloist. */
+export function soloistPart(gone = false) {
  const v = SOLOIST.view;
- if (!v || !can('soloistPick')) return '';
- if (!SOLOIST.installed) return v.problem === 'removeFailed' ? leftoverRowHtml() : '';
- const set = v.program && v.keySaved && v.paired;
- const anything = v.program || v.keySaved;
- const old = v.program && (expired(v) || (v.daysLeft !== null && v.daysLeft <= WARN_DAYS));
- const lines = ['<div class="ld addonstate" role="status">' + esc(rowStatus(v)) + '</div>'];
- const age = ageLine(v);
- if (age) lines.push('<div class="ld' + (old ? ' solold' : '') + '">' + esc(age) + '</div>');
+ if (!v || !can('soloistPick')) return null;
+ const removeBtn = () => btnHtml('solRemoveYes', 'Remove', 'trash-2');
+ if (!SOLOIST.installed || gone) return v.problem === 'removeFailed' ? {asks: false, line: statusLine(PROBLEM_TEXT.removeFailed), button: removeBtn()} : null;
+ if (SOLOIST.removing) return {asks: true, line: statusLine('Remove Soloist, your key and the pairing from this PC?'), button: btnHtml('solKeep', 'Keep', 'x') + removeBtn()};
+ const b = buttonNow();
  // Settings shows a problem of its own steps; the guide shows it while it is open.
- if (v.problem) lines.push('<div class="ld addonproblem" role="status">' + PROBLEM_TEXT[v.problem] + '</div>');
- let acts = '';
- if (SOLOIST.removing) {
-  lines.push('<div class="ld">Remove Soloist, your key and the pairing from this PC?</div>');
-  acts = rowBtn('solKeep', 'Keep') + rowBtn('solRemoveYes', 'Remove');
- } else {
-  if (old) acts += rowBtn('solOpenDownload', 'Open Spotify\'s page') + rowBtn('solPick', 'Choose the new zip', {main: true});
-  else if (!set) acts += rowBtn('solSetup', anything ? 'Continue setup' : 'Set up', {main: v.refused && v.useSoloist});
-  if (v.state === 'noWebSocket' || v.problem === 'ended' || v.problem === 'startFailed') acts += rowBtn('solRetry', 'Try again');
-  if (v.state === 'pairing') acts += rowBtn('solCancelPair', 'Cancel');
-  else if (set) acts += rowBtn('solPairAgain', 'Pair again');
-  if (anything) acts += rowBtn('solRemove', 'Remove');
- }
- return '<div class="srow acctrow solrow"><div class="l"><div class="lt" id="solRowTitle">Use Soloist</div><div class="ld" id="solRowText">Spotify\'s own player, for when Spotify refuses to play your songs here.</div>' + lines.join('') +
-  (acts ? '<div class="addonacts solrowacts">' + acts + '</div>' : '') + '</div>' +
-  '<button type="button" class="switch" role="switch" data-act="solToggle" aria-checked="' + v.useSoloist + '" aria-labelledby="solRowTitle" aria-describedby="solRowText"></button></div>';
+ const line = [trouble(v) && esc(trouble(v)), v.problem && PROBLEM_TEXT[v.problem]].filter(Boolean).map(statusLine).join('');
+ const face = b.busy ? ic(b.icon).replace('<svg', '<svg class="spin"') : b.slash ? offIcon(b.icon) : ic(b.icon);
+ const button = btnHtml(b.press === 'menu' ? 'solMenu' : 'solSetup', b.name, b.icon, {kind: b.dashed ? 'dash' : '', dot: b.dot, badge: b.badge, iconHtml: face, attrs: b.press === 'menu' ? ' aria-haspopup="menu" aria-expanded="false"' : ''});
+ return {asks: false, line, button};
 }
-
-const leftoverRowHtml = () => '<div class="srow acctrow solrow"><div class="l"><div class="lt">Soloist</div><div class="ld addonproblem" role="status">' +
- PROBLEM_TEXT.removeFailed + '</div><div class="addonacts solrowacts">' + rowBtn('solRemoveYes', 'Remove') + '</div></div></div>';
+function soloistMenu() {
+ const btn = $('#settings [data-act="solMenu"]'), b = buttonNow();
+ if (!btn || !b) return;
+ if (btn.getAttribute('aria-expanded') === 'true') { closeMenu(true); return; }
+ openMenu(btn, b.menu.map(i => ({id: i.act, label: i.label, icon: ic(i.icon, 16), ...(i.checked === undefined ? {} : {checked: i.checked, checkbox: true})})),
+  {align: 'right', kind: 'kit', title: 'Soloist', onPick: soloistAction});
+}
 
 const redrawRow = () => { if ($('#settings').open) refreshSettings(); };
 /* Every button of the guide, the Settings part and the warning. `trusted` is false for a click made by a script, which
@@ -385,9 +366,10 @@ export function soloistAction(act, trusted) {
    break;
   case 'solClose': closeGuide(); break;
   case 'solSetup': openGuide(); break;
+  case 'solMenu': soloistMenu(); break;
   case 'solPairAgain': openGuide(4); ask('soloistPair'); break;
   case 'solRemove': SOLOIST.removing = true; redrawRow(); $('#settings [data-act="solKeep"]')?.focus?.(); break;
-  case 'solKeep': SOLOIST.removing = false; redrawRow(); break;
+  case 'solKeep': SOLOIST.removing = false; redrawRow(); $('#settings [data-act="solMenu"]')?.focus?.(); break;
   case 'solRemoveYes': SOLOIST.removing = false; ask('soloistRemove'); redrawRow(); break;
   case 'solToggle': if (v.useSoloist) openOffWarning(); else ask('setUseSoloist', {on: true}); break;
   case 'solOffKeep': closeOffWarning(); break;

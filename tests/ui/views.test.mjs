@@ -25,6 +25,7 @@ const cols = () => [shared.shelfCols, shared.circleCols];
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { sectionHtml, SECTIONS, isLocked, lockOf, valueOf, settingControl, setSetting } = await import('../../ui/js/views/settings.js');
+const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { LINE_ORDERS, cleanDiscordPreview, discordPreviewState, lineOrderMenu, resetDiscordPreview, setDiscordPreviewMode } = await import('../../ui/js/views/integrations.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
 const { DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, ALWAYS_ON_NOTE, GAPLESS_NOTE } = await import('../../ui/js/logic/settingsModel.js');
@@ -99,8 +100,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, />Not available on this PC\.<\/div><\/div><button class="switch" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-watchFolders">Not available on this PC\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-preferEmbedded">Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -110,7 +111,7 @@ test('settings say what Banana really does', () => {
 test('Open Banana when Windows starts is the host switch: live and as the system says, locked where the host cannot', () => {
   const base = { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } };
   const press = () => settingControl({ dataset: { set: 'openAtStartup' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  const startup = () => /<button class="switch" role="switch" data-set="openAtStartup"[^>]*>/.exec(sectionHtml('system'))[0];
+  const startup = () => /<button type="button" class="ksw" role="switch" data-set="openAtStartup"[^>]*>/.exec(sectionHtml('system'))[0];
   // Windows says it is off: the switch is live, shows off, and one press asks the host to turn it on.
   onBridge({ op: 'settings', payload: { ...base, openAtStartup: false, locked: ['discord', 'autoUpdate'] } });
   assert.match(startup(), /aria-checked="false"/);
@@ -141,7 +142,7 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['discord', 'autoUpdate'] } });
   assert.deepEqual(lockOf('discord'), { value: false, note: 'Not available in this build.' });
   onBridge({ op: 'settings', payload: { ...base, discord: false, locked: ['autoUpdate'] } });
-  const discordSw = () => /<button class="switch" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('integrations'))[0];
+  const discordSw = () => /<button type="button" class="ksw" role="switch" data-set="discord"[^>]*>/.exec(sectionHtml('integrations'))[0];
   assert.match(discordSw(), /aria-checked="false"/);
   assert.doesNotMatch(discordSw(), /disabled|data-locked/);
   env.take();
@@ -151,12 +152,17 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.match(discordSw(), /aria-checked="true"/);
 });
 
+// Every id once, and each description a control points to is on the page.
+function idsAreUnique(html, name) {
+ const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
+ assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], name + ': ids used twice');
+ for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(ids.includes(m[1]), name + ': ' + m[1] + ' describes a control');
+}
 test('Integrations holds Discord and its choices, which the host owns, and the Last.fm add-on\'s row', () => {
  const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  const controls = key => [...page().matchAll(new RegExp('<(?:button|select)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
- const options = key => [...(new RegExp('<select data-set="' + key + '"[\\s\\S]*?</select>').exec(page()) || [''])[0].matchAll(/<option value="([^"]+)"/g)].map(m => m[1]);
  const keys = Object.keys(DISCORD_CHOICES);
  const press = (key, val) => settingControl({ dataset: { set: key, val }, disabled: false, getAttribute: () => val === undefined ? 'switch' : 'radio', setAttribute() {} });
  settings();
@@ -166,6 +172,9 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
   else assert.ok(controls(key).length, key);
   for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
  }
+ idsAreUnique(page(), 'integrations');
+ for (const key of ['discord', 'discordLiveLyrics']) assert.match(controls(key)[0], new RegExp('aria-describedby="dsc-' + key + '"'));
+ assert.equal(page().split('They can lag').length - 1, 2, 'the Live lyrics note: once in its mark, once for the switch');
  // Short labels and no descriptions; the old long names stay the controls' accessible names.
  assert.doesNotMatch(page(), /class="ld"/);
  for (const [label, name] of [['Album cover', 'Show album cover'], ['Member list', 'Name in the member list'], ['Open song', 'Open Song button'], ['Listen on Banana', 'Listen on Banana button']]) {
@@ -176,17 +185,17 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
  // Every value a control offers is one the host takes, and the default is the one shown.
  for (const [key, [, values]] of Object.entries(DISCORD_CHOICES)) {
   assert.equal(valueOf(key), values[0], key);
-  const offered = key === 'discordOrder' ? LINE_ORDERS.map(([id]) => id) : key === 'discordOpenIn' ? options(key) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
+  const offered = key === 'discordOrder' ? LINE_ORDERS.map(([id]) => id) : controls(key).map(c => /data-val="([^"]+)"/.exec(c)?.[1]).filter(Boolean);
   // Apple Music is offered only where Banana has it, as everywhere else.
   if (typeof values[0] === 'string') assert.deepEqual(offered, key === 'discordOpenIn' ? values.filter(v => v !== 'apple') : values, key);
  }
  // The line orders keep their wording, and the current one names and shows on its button.
  assert.doesNotMatch(page(), /<select data-set="discordOrder"/);
  for (const [, label] of LINE_ORDERS) assert.ok(label);
- assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg[^>]*>/);
+ assert.match(page(), /<button type="button" class="kdd w124" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album" data-tip><span class="kddv"><span class="kord">(<svg[\s\S]*?<\/svg>){3}<\/span>/);
  // A saved Apple Music choice still shows as chosen.
  settings({ discordCard: { ...card, openSongIn: 'apple' } });
- assert.match(page(), /<option value="apple" selected>Apple Music<\/option>/);
+ assert.match(page(), /data-set="discordOpenIn" data-val="apple" aria-checked="true"[^>]*aria-label="Apple Music"/);
  settings();
  // One choice goes out by its own name, and the page waits for the host's answer.
  env.take();
@@ -224,7 +233,7 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
  press('discordCover');
  assert.deepEqual(env.take(), [], 'a locked control sends nothing');
  // Last.fm keeps Discord's row shape; without its add-on it says what it sends.
- assert.match(page(), /<span class="igtile lastfm">[\s\S]*Last\.fm<\/span><span class="igsub" role="status">Sends your [^<]*Spotify songs, and the one playing now\./);
+ assert.match(page(), /<span class="ktile no lastfm" role="img" aria-label="Last\.fm, not connected"[\s\S]*Last\.fm<\/span><button type="button" class="kmark" aria-label="Sends your [^<]*Spotify songs, and the one playing now\."/);
  assert.match(page(), /href="https:\/\/www\.last\.fm\/"[^>]*>Powered by AudioScrobbler/);
 });
 
@@ -245,7 +254,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
  const page = () => sectionHtml('integrations');
  settings();
- assert.match(page(), /<button type="button" class="igselect" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"><span class="igselect-value">Song, artist, album<\/span><svg/);
+ assert.match(page(), /<button type="button" class="kdd w124" data-act="lineOrderMenu" aria-haspopup="menu" aria-expanded="false" aria-label="Line order: Song, artist, album"/);
  // The app's own menu: radio items in today's order and wording, the current one checked.
  const btn = { disabled: false, attrs: {}, getBoundingClientRect: () => ({ left: 900, right: 1000, top: 300, bottom: 336 }), setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused = true; } };
  env.el('#menu').offsetWidth = 220; env.el('#menu').offsetHeight = 250;
@@ -253,7 +262,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
  lineOrderMenu(btn);
  const menu = env.el('#menu');
  assert.equal(menu.hidden, false);
- assert.equal(menu.dataset.kind, 'line-order');
+ assert.equal(menu.dataset.kind, 'kit');
  assert.equal(menu.style.left, '780px', 'the menu right edge sits on the button right edge');
  assert.equal(menu.style.top, '342px', 'the menu sits 6px under the button');
  assert.equal(btn.attrs['aria-expanded'], 'true');
@@ -262,7 +271,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
  assert.deepEqual([...html.matchAll(/data-mi="([^"]+)"/g)].map(m => m[1]), LINE_ORDERS.map(([id]) => id));
  assert.deepEqual([...html.matchAll(/<span class="mi-t">([^<]+)<\/span>/g)].map(m => m[1]), LINE_ORDERS.map(([, label]) => label));
  assert.equal((html.match(/role="menuitemradio"/g) || []).length, 6);
- assert.match(html, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="songArtistAlbum"><span class="mi-t">Song, artist, album<\/span><svg[^>]*class="tick"/);
+ assert.match(html, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="songArtistAlbum"><span class="mi-ic"><span class="kord">[\s\S]*?<span class="mi-t">Song, artist, album<\/span><svg[^>]*class="tick"/);
  assert.equal((html.match(/aria-checked="true"/g) || []).length, 1);
  // Picking an option sends the same Discord card value as the old select, and only for a real order.
  env.take();
@@ -275,7 +284,7 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
  assert.equal(btn.attrs['aria-expanded'], 'false');
  // The host answers with the new card: the button names and shows the choice, and the menu checks it.
  settings({ discordCard: { ...card, order: 'albumArtistSong' } });
- assert.match(page(), /aria-label="Line order: Album, artist, song"><span class="igselect-value">Album, artist, song<\/span>/);
+ assert.match(page(), /aria-label="Line order: Album, artist, song"/);
  lineOrderMenu(btn);
  assert.match(menu.innerHTML, /<button role="menuitemradio" aria-checked="true" tabindex="-1" data-mi="albumArtistSong">/);
  closeMenu();
@@ -288,10 +297,8 @@ test('Line order opens Banana\'s own menu from its button, checks the current ch
  assert.equal(menu.hidden, true, 'a disabled button opens nothing');
  // The button and menu carry the design sizes shipped in the settings stylesheet.
  const css = readFileSync(new URL('../../ui/styles/settings.css', import.meta.url), 'utf8');
- assert.match(css, /\.igselect\{display:inline-flex;align-items:center;gap:8px;flex:none;height:36px;padding:0 10px 0 14px;border:1px solid var\(--ctl-line\);border-radius:12px/);
- assert.match(css, /\.menu\[data-kind="line-order"\]\{width:220px;min-width:0;padding:6px;border:1px solid var\(--ctl-line\);border-radius:14px;background:var\(--s5\)/);
- assert.match(css, /\.menu\[data-kind="line-order"\] \[role\^="menuitem"\]\{height:38px;padding:0 10px;border-radius:9px;font-weight:600;color:var\(--text\)\}/);
- assert.match(css, /@keyframes lineOrderIn\{from\{opacity:0;transform:translateY\(-6px\) scale\(\.98\)\}\}/);
+ assert.match(css, /\.kdd\.w124\{width:124px\}/);
+ assert.match(css, /#menu\[data-kind="kit"\]:has\(\.kord\)\{width:268px\}/);
  assert.doesNotMatch(sectionHtml('integrations'), /data-set="discordOrder"/);
 });
 
@@ -358,22 +365,19 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
   assert.equal(preview(), '', JSON.stringify(bad));
  }
  assert.equal(cleanDiscordPreview({ playing: { ...playing, details: 'x'.repeat(999) }, now: NOW }).playing.details.length, 256);
- // Before anything has played, the desktop's sample song is drawn like any song, with a quiet note that says it is a sample.
+ // Before anything has played, the desktop's sample song is drawn like any song, and Playing and Paused stand alone under it.
  send({ playing, paused, advancing: false, sample: true, now: NOW, art: null, cover: COVER, logo: LOGO, smallLogo: SMALL });
  p = preview();
- assert.match(p, /<h3>Preview <span class="igsample">Sample song<\/span><\/h3><div class="dccard">/);
+ assert.match(p, /<div class="igmode"><div class="kseg"/);
  assert.match(p, /<div class="dcline first">Lovers Rock<\/div>/);
  assert.match(sectionHtml('integrations'), /class="igbody"/, 'the preview keeps its column');
- // A real song replaces it, and the note goes.
- send({ playing, paused, advancing: true, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
- assert.doesNotMatch(preview(), /igsample|Sample song/);
- assert.equal(cleanDiscordPreview({ playing, now: NOW, sample: 'yes' }).sample, false, 'only true marks a sample');
+ assert.doesNotMatch(p, /sample/i);
  send(null);
 });
 
 test('the artwork choice belongs to the host: live when the host sends it, honestly fixed when it does not', () => {
   const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
-  const control = () => /<button class="switch" role="switch" data-set="preferEmbedded"[^>]*>/.exec(sectionHtml('library'))[0];
+  const control = () => /<button type="button" class="ksw" role="switch" data-set="preferEmbedded"[^>]*>/.exec(sectionHtml('library'))[0];
   // A host that does not send the choice: the cover inside the file first, locked, with the reason.
   settings({});
   assert.match(control(), /aria-checked="true"[^>]* disabled data-locked="true"/);
@@ -385,8 +389,8 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
   settings({ preferEmbedded: true });
   assert.match(control(), /aria-checked="true"/);
   assert.doesNotMatch(control(), /disabled|data-locked/);
-  assert.match(sectionHtml('library'), /changing this rescans your library\.<\/div>/);
-  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/div><\/div><button class="switch" role="switch" data-set="preferEmbedded"/);
+  assert.match(sectionHtml('library'), /changing this rescans your library\.<\/span>/);
+  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded"/);
   // A click asks the host and the page does not move until the host answers.
   settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: false }]]);
@@ -454,27 +458,33 @@ test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is of
 });
 
 // R3 chrome: settings window, player bar, Now playing and motion.
-const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-set="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-(?:set|drop)="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
 
 test('settings the engine cannot honour are disabled and show what Banana really does', () => {
   // A saved value from an older build must not change what a locked control shows.
   Object.assign(store.settings, { crossfade: true, eq: true, exclusive: true, sampleRate: '96000', bitDepth: '16', resampler: 'fast', normalization: 'album', gapless: false });
+  // The format choices are in a list that opens; open here. Gapless never changes: a lock instead of a switch.
+  setListOpen('fmt', true);
   const html = SECTIONS.map(([id]) => sectionHtml(id)).join('');
+  setListOpen('fmt', false);
+  assert.match(html, /id="lbl-gapless">Gapless playback<\/span>[^]*?class="klock" role="img" tabindex="0" aria-label="Always on"/);
   for (const [key, lock] of Object.entries(ENGINE_LOCKS)) {
+    if (key === 'gapless') { assert.equal(controls(html, key).length, 0); assert.ok(lockOf(key) === lock && lock.note); continue; }
     const found = controls(html, key);
     assert.ok(found.length >= 1, key + ' has a control');
     for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
     assert.ok(lockOf(key) === lock && lock.note, key + ' has a note');
   }
   // The equalizer and normalization belong to a host that plays the audio. Without its word they are locked and show nothing applied.
-  for (const key of ['eq', 'eqPreset', 'eqBands', 'normalization']) {
+  for (const key of ['eq', 'normalization']) {
     const found = controls(html, key);
     assert.ok(found.length >= 1, key + ' has a control');
     for (const c of found) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
   }
   assert.equal(lockOf('eq').note, LATER_NOTE);
-  assert.equal(controls(html, 'eqBands').length, 10, 'one slider for each band');
-  assert.match(controls(html, 'gapless')[0], /aria-checked="true"/, 'gapless shows the engine\'s real behaviour');
+  // The preset and the bands hide while the equalizer is off.
+  assert.equal(controls(html, 'eqBands').length + controls(html, 'eqPreset').length, 0);
+  for (const key of ['eqPreset', 'eqBands']) assert.ok(lockOf(key), key + ' is locked');
   // Crossfade belongs to the host as well: without its word it is locked off, like the equalizer.
   for (const key of ['crossfade', 'crossfadeSec']) {
     for (const c of controls(html, key)) { assert.match(c, / disabled/, key + ' is disabled'); assert.match(c, /data-locked="true"/, key + ' is marked locked'); }
@@ -493,7 +503,7 @@ test('settings the engine cannot honour are disabled and show what Banana really
   assert.ok(html.includes('id="dsc-gapless">' + GAPLESS_NOTE));
   assert.match(GAPLESS_NOTE, /AAC and some MP3 files can still have a short gap/);
   assert.notEqual(GAPLESS_NOTE, ALWAYS_ON_NOTE);
-  assert.match(html, /<output id="xfOut">6 s<\/output>/);
+  assert.doesNotMatch(html, /id="xfOut"/, 'the length shows only while crossfade is on');
   assert.equal(lockOf('resume') !== null, live, 'resume is real only where the page restores the last song');
 });
 
@@ -507,15 +517,15 @@ test('settings that work stay adjustable', () => {
   }
   assert.equal(controls(html, 'theme').length, 3, 'Dark, Light and Match system');
   assert.match(controls(html, 'theme').find(c => c.includes('data-val="dark"')), /aria-checked="true"/);
-  assert.match(html, /<span class="val">Browser preview<\/span>/);
+  assert.match(html, /id="lbl-version">Browser preview<\/span>/);
   const root = document.documentElement, previous = root.getAttribute;
   root.getAttribute = key => key === 'data-app-version' ? '1.2.3' : null;
-  try { assert.match(sectionHtml('system'), /<span class="val">Banana 1\.2\.3<\/span>/); }
+  try { assert.match(sectionHtml('system'), /id="lbl-version">Banana 1\.2\.3<\/span>/); }
   finally { root.getAttribute = previous; }
 });
 
 test('Settings and setup link the terms and the privacy policy, at pages the host opens', () => {
-  const links = [...sectionHtml('system').matchAll(/<a [^>]*href="([^"]+)" target="_blank"[^>]*>([^<]+)</g)].map(m => [m[2], m[1]]);
+  const links = [...sectionHtml('system').matchAll(/<a [^>]*href="([^"]+)" target="_blank"[^>]*aria-label="([^"]+)"/g)].map(m => [m[2], m[1]]);
   const page = 'https://github.com/banana-music/banana/blob/main/';
   assert.deepEqual(links, [['Terms of Service', page + 'TERMS.md'], ['Privacy Policy', page + 'PRIVACY.md']]);
   const host = readFileSync(new URL('../../crates/banana-desktop/src/config.rs', import.meta.url), 'utf8');
@@ -531,16 +541,24 @@ test('every settings section renders labelled, inline-style-free controls', () =
     assert.ok(html.length > 100, id + ' has content');
     // Attribute values are dropped first: an escaped hostile folder name may contain "onerror=" as plain text.
     assert.doesNotMatch(html.replace(/="[^"]*"/g, '=""'), /<[^>]*\s(?:style|on[a-z]+)=|<script/i, id);
-    for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' labels a control');
-    for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' describes a control');
+    for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) for (const label of m[1].split(' ')) assert.ok(html.includes('id="' + label + '"'), id + ': ' + label + ' labels a control');
+    // A button or link that shows only an icon has its name in aria-label, and the tooltip shows that same name.
+    for (const m of html.matchAll(/<(?:button|a)\b([^>]*class="k(?:ib|mark)[^>]*)>/g)) assert.match(m[1], /aria-label="[^"]+"[^>]* data-tip/, id + ': ' + m[0]);
+    idsAreUnique(html, id);
     // A control is labelled by its row, by an aria-label, or by its own text (the folder buttons).
     for (const m of html.matchAll(/<(button|select|input)\b([^>]*)>([^<]*)/g)) assert.ok(/aria-label|aria-labelledby/.test(m[2]) || m[3].trim(), id + ': ' + m[0] + ' is labelled');
   }
-  const shortcuts = sectionHtml('shortcuts');
- assert.match(shortcuts, /data-act="shortcutHelp"[^>]*>Open shortcut sheet<\/button>/);
- assert.match(shortcuts, /<kbd class="kbd">Space<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">→<\/kbd>[^]*<kbd class="kbd">L<\/kbd>/);
- assert.match(shortcuts, /Move between list rows[^]*?<kbd class="kbd">↑<\/kbd>[^]*?<kbd class="kbd">↓<\/kbd>/);
- assert.match(shortcuts, /<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">F<\/kbd>[^]*<kbd class="kbd">Alt<\/kbd><kbd class="kbd">Shift<\/kbd><kbd class="kbd">R<\/kbd>[^]*<kbd class="kbd">Ctrl<\/kbd><kbd class="kbd">,<\/kbd>/);
+  // One list of shortcuts is open at a time, Playback first; the arrows are icons with words for a screen reader.
+  const LISTS = ['playback', 'search-and-lists', 'songs-and-selection', 'interface'];
+  const opened = html => [...html.matchAll(/data-list="keys-([a-z-]+)" aria-expanded="true"/g)].map(m => m[1]);
+  assert.deepEqual(opened(sectionHtml('shortcuts')), ['playback']);
+  assert.deepEqual([...sectionHtml('shortcuts').matchAll(/<span class="kval">(\d+)<\/span>/g)].map(m => +m[1]), [8, 6, 6, 9]);
+  const shortcuts = LISTS.map(id => { setListOpen('keys-' + id, true, true); const html = sectionHtml('shortcuts'); assert.deepEqual(opened(html), [id]); return html; }).join('');
+  setListOpen('keys-playback', true, true);
+  assert.match(shortcuts, /aria-label="While lyrics have focus\."/);
+ assert.match(shortcuts, /<kbd class="kkey">Space<\/kbd>[^]*aria-label="Ctrl plus Right arrow"><kbd class="kkey">Ctrl<\/kbd><kbd class="kkey"><svg[^]*<kbd class="kkey">L<\/kbd>/);
+ assert.match(shortcuts, /Move between list rows[^]*?aria-label="Up arrow or Down arrow"/);
+ assert.match(shortcuts, /<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">F<\/kbd>[^]*<kbd class="kkey">Alt<\/kbd><kbd class="kkey">Shift<\/kbd><kbd class="kkey">R<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">,<\/kbd>/);
  assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
 });
 

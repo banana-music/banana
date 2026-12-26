@@ -9,10 +9,11 @@ import {
 const { REREAD_MS, WRITES, WRITE_SONGS, WRITE_TIMEOUT_MS, addToApplePlaylist, appleWritable, applePlaylistItems, createApplePlaylist, editableApplePlaylists, appleFavoriteItem, favoriteOnApple, followOnApple, unfavoriteOnApple, openNewApplePlaylist, resetWrites, saveAppleAlbum, saveToAppleLibrary, setFollow, applePlaylistRights, closeNewApplePlaylist, confirmApplePrompt, openAppleDelete, openAppleRename, removeFromApplePlaylist } = await import('../../ui/js/appleLibraryWrites.js');
 const { appleTrackId } = await import('../../ui/js/apple.js');
 const { store } = await import('../../ui/js/state.js');
-const { songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
+const { openSongContextMenu, songMenuItems, runSongPick } = await import('../../ui/js/actions.js');
 const { ORDER_MAX, appleOrderBlock, appleReorderable, appleSteps, dropAppleRow, moveAppleRow, placeRow, stepAppleRow } = await import('../../ui/js/appleReorder.js');
 const { clearAllListQueries, setListQuery } = await import('../../ui/js/logic/listTools.js');
 const { reg } = await import('../../ui/js/browse/collections.js');
+const { openSubMenu } = await import('../../ui/js/ui/menu.js');
 
 const toastEl = env.el('#toast'), menu = env.el('#menu');
 const text = () => toastEl.innerHTML;
@@ -50,7 +51,7 @@ after(resetWrites);
 test('only a library playlist Apple calls editable is offered', () => {
  setup();
  assert.deepEqual(editableApplePlaylists().map(c => c.title), ['Mine']);
- assert.deepEqual(applePlaylistItems().items.map(i => i.label), ['Mine', 'New Apple Music playlist']);
+ assert.deepEqual(applePlaylistItems().items.map(i => i.label), ['New Apple Music playlist', 'Mine']);
  status('signedOut');
  assert.deepEqual(editableApplePlaylists(), []);
 });
@@ -484,13 +485,17 @@ test('uploads, local songs and lists that are too long are never sent', () => {
 
 test('the song menu offers both only while Apple Music is connected and the host can do it', () => {
  setup();
- const id = apple(9001), ids = () => songMenuItems(id).map(i => i.id).filter(i => i === 'applePl' || i === 'appleSave');
- assert.deepEqual(ids(), ['applePl', 'appleSave']);
- runSongPick(id, 'applePl', { at: { x: 1, y: 1 } });
+ const id = apple(9001), ids = () => (songMenuItems(id).find(i => i.id === 'addTo')?.sub.items || []).map(i => i.label);
+ assert.deepEqual(ids(), ['New Apple Music playlist', 'Mine', 'Apple Music library']);
+ openSongContextMenu(id, { x: 1, y: 1 });
+ assert.equal(openSubMenu('addTo'), true);
  assert.match(menu.innerHTML, />Mine</);
- assert.doesNotMatch(menu.innerHTML, />Shared</);
+ assert.doesNotMatch(menu.innerHTML, />Shared<|>New playlist</);
  menu._onPick('apl:0');
  assert.deepEqual(sent.at(-1).songs, ['9001']);
+ assert.equal(runSongPick(id, 'appleSave'), true);
+ assert.deepEqual(sent.at(-1), { action: 'saveSongs', songs: ['9001'] });
+ sent.length = 0;
  window.banana.appleLibraryWrite = undefined;
  assert.deepEqual(ids(), []);
  setup();
@@ -600,14 +605,15 @@ test('rows that load or leave while a move is on its way keep their places', () 
 test('only an editable playlist in Apple\'s own order can be changed', () => {
  setupEdit();
  const { items } = openPlaylist('m1', [9001, 9002]), entry = AB.cols.get('playlistTracks:library.playlist.m1');
- const labels = item => songMenuItems(apple(9001), { appleRow: { entry, item } }).map(i => i.label).filter(l => /^Move/.test(l));
+ const steps = item => appleSteps({ entry, item });
+ assert.ok(!songMenuItems(apple(9001), { appleRow: { entry, item: items[0] } }).some(i => /^Move/.test(i.label)), 'dragging and Alt with the arrow keys move a song, not its menu');
  assert.equal(appleReorderable(entry), true);
  assert.equal(appleOrderBlock(entry), '', 'nothing to say while songs can be moved');
- assert.deepEqual([labels(items[0]), labels(items[1])], [['Move down'], ['Move up']]);
+ assert.deepEqual([steps(items[0]), steps(items[1])], [{ up: false, down: true }, { up: true, down: false }]);
  store.listSort[entry.key] = { key: 'title', dir: 'asc' };
  assert.equal(appleReorderable(entry), false);
  assert.equal(appleOrderBlock(entry), 'Choose Original order to move songs.');
- assert.deepEqual(labels(items[0]), []);
+ assert.deepEqual(steps(items[0]), { up: false, down: false });
  setListQuery(entry.key, 'a');
  assert.equal(appleOrderBlock(entry), 'Choose Original order and clear the filter to move songs.');
  delete store.listSort[entry.key];

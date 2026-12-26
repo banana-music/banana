@@ -144,6 +144,8 @@ pub struct Router {
     watching_levels: bool,
     /// The page asked for the color themes; the shell reads the folder.
     themes_asked: bool,
+    /// The listener asked for the themes folder; the shell opens it.
+    themes_folder_asked: bool,
     /// What the page asked of the theme gallery, in order, for the shell.
     gallery_asked: Vec<GalleryAsk>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
@@ -282,6 +284,7 @@ impl Router {
             levels_seen: None,
             watching_levels: false,
             themes_asked: false,
+            themes_folder_asked: false,
             gallery_asked: Vec::new(),
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
@@ -666,6 +669,11 @@ impl Router {
     /// Whether the page asked for the color themes since the last call. The shell answers with `Outbound::Themes`.
     pub fn take_themes_request(&mut self) -> bool {
         std::mem::take(&mut self.themes_asked)
+    }
+
+    /// Whether the listener asked for the themes folder since the last call.
+    pub fn take_themes_folder(&mut self) -> bool {
+        std::mem::take(&mut self.themes_folder_asked)
     }
 
     /// What the page asked of the theme gallery since the last call.
@@ -1344,6 +1352,10 @@ impl Router {
             Inbound::RequestLyrics { entry } => return self.request_lyrics(entry),
             Inbound::RequestThemes => {
                 self.themes_asked = true;
+                return Vec::new();
+            }
+            Inbound::OpenThemesFolder => {
+                self.themes_folder_asked = true;
                 return Vec::new();
             }
             Inbound::RequestThemeGallery => return self.ask_gallery(GalleryAsk::Open),

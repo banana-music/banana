@@ -14,7 +14,7 @@ export const STATE_LINES = {
 };
 export const SETUP_NOTE = 'Save an Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
 /* A stored token that has expired leaves Apple Music in a status-only mode until Banana restarts,
-   so the card says what to do. Retry stays: once the player is live it works again. */
+   so the row says what to do. Retry stays: once the player is live it works again. */
 export const TOKEN_RESTART_NOTE = 'Save a new Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
 export const TOKEN_RESTART_REASONS = ['tokenExpired'];
 /* No developer token from anywhere: Apple's site, the backup server and this PC. The listener can't fix that, and the host
@@ -225,7 +225,7 @@ export const ERROR_TOASTS = {
 export const LOCAL_ONLY_KEYS = ['exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
 
-/* The Settings card for one status: the line, an optional calm note, and at most two buttons.
+/* The Settings row for one status: the line, an optional calm note, and at most two buttons.
    `ready.signIn` says whether the Sign in button may be pressed (a fresh click token, not used yet), `ready.sent` that the click
    was already sent, and `ready.busy` that a Retry or Sign out is already on its way. */
 export function describeStatus(status, ready = {}) {

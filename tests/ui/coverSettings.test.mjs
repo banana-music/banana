@@ -702,6 +702,7 @@ test('local output picker uses host devices and reports the actual stream format
  const {H} = await import('../../ui/js/state.js');
  const {cleanSettings} = await import('../../ui/js/logic/settingsModel.js');
  const {sectionHtml, setSetting} = await import('../../ui/js/views/settings.js');
+ const {dropChoices} = await import('../../ui/js/views/settingsKit.js');
  const old = H.settings;
  const previous = window.banana.setSetting;
  const sent = [];
@@ -716,9 +717,9 @@ test('local output picker uses host devices and reports the actual stream format
    }
   });
   const html = sectionHtml('audio');
-  assert.match(html, /data-set="outputDevice"[^>]*><option/);
-  assert.match(html, /value="headphones" selected/);
-  assert.match(html, /Speakers &lt;USB&gt; \(system default\)/);
+  // The device list is Banana's own menu: the button shows the chosen one, the menu all of them.
+  assert.match(html, /data-drop="outputDevice" data-value="headphones"/);
+  assert.deepEqual(dropChoices('outputDevice').map(c => c.label), ['System default', 'Speakers <USB> (system default)', 'Headphones']);
   assert.match(html, /Source 44\.1 kHz, output stream 48 kHz\. Resampled by Banana/);
   assert.match(html, /Using the system default because the selected device is unavailable/);
   assert.match(html, /data-set="exclusive"[^>]* disabled/);
@@ -736,7 +737,7 @@ test('local output picker uses host devices and reports the actual stream format
   assert.match(sectionHtml('audio'), /Could not switch output\. Playback is still on the previous device/);
   assert.doesNotMatch(sectionHtml('audio'), /Using the system default because/);
   H.settings.audioOutput.devices.pop();
-  assert.match(sectionHtml('audio'), /value="headphones" selected>Saved device unavailable/);
+  assert.match(sectionHtml('audio'), /data-value="headphones"[^>]*><span class="kddv"[^>]*>Saved device unavailable/);
   assert.match(sectionHtml('audio'), /The saved device is not connected, so Banana plays on the Windows default/);
  } finally {
   H.settings = old;
@@ -750,6 +751,9 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
  const {cleanSettings} = await import('../../ui/js/logic/settingsModel.js');
  const {sectionHtml, setSetting, settingControl, lockOf, notBitPerfect, SHARED_DEPTH_NOTE, REFUSAL_TEXT} = await import('../../ui/js/views/settings.js');
  const {LOCAL_ONLY_KEYS} = await import('../../ui/js/logic/appleText.js');
+ // Rate, depth and resampler are in the list under Local playback format, open here.
+ const kit = await import('../../ui/js/views/settingsKit.js');
+ kit.setListOpen('fmt', true);
  const old = H.settings;
  const previous = window.banana.setSetting;
  const sent = [];
@@ -780,7 +784,7 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
   assert.equal(lockOf('bitDepth').note, SHARED_DEPTH_NOTE);
   assert.match(html, /Takes the output device for local files; other apps go silent until paused\./);
   // Resume stays concise.
-  assert.match(sectionHtml('playback'), /id="dsc-resume">Remembers only songs from your folders\./);
+  assert.match(sectionHtml('playback'), /id="dsc-resume">Only for songs from your folders\./);
   // In shared mode nothing claims a bit depth Windows does not report, even if a host sent one.
   assert.match(html, /Source 44\.1 kHz 16-bit, output stream 48 kHz\. Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and may convert it\./);
   const pathLine = /id="dsc-outputPath">([^<]*)</.exec(html)[1];
@@ -852,6 +856,7 @@ test('exclusive mode, rate, depth and resampler are the host\'s, honest about th
    Lib.songs.delete('sc-song');
   }
  } finally {
+  kit.setListOpen('fmt', false);
   H.settings = old;
   if (previous) window.banana.setSetting = previous;
   else delete window.banana.setSetting;
