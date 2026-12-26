@@ -156,6 +156,7 @@ export const recentPull = () => { const now = performance.now(); return [LIB, SE
    pages of an older generation are ignored. */
 export const PG = {gen: null, demo: false, next: 0, parts: null, applied: null, timer: 0};
 export const PAGE_STALL_MS = 3000;
+export const libraryPending = () => !LIB.got || PG.gen !== null || !SET.got || H.settings?.scan?.state === 'scanning';
 export const u32 = v => Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
 export function dropStaging() { clearTimeout(PG.timer); PG.gen = null; PG.parts = null; PG.next = 0; }
 export function armStall() { clearTimeout(PG.timer); const gen = PG.gen; PG.timer = setTimeout(() => { if (PG.gen === gen) { dropStaging(); reaskLibrary(); } }, PAGE_STALL_MS); }
