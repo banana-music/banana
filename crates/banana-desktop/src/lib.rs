@@ -40,6 +40,7 @@ pub mod shell;
 pub mod signin_window;
 pub mod soloist;
 pub mod soundcloud;
+pub mod soundcloud_pictures;
 #[cfg(windows)]
 pub mod soundcloud_signin;
 #[cfg(windows)]
