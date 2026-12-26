@@ -2,40 +2,245 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv, localId, localLibrary} from './env.mjs';
 
-installEnv();
-const {ROW_STEP, forgetRows, rowDepths, takeRows, useRowDepths} = await import('../../ui/js/logic/rowWindow.js');
-const {loadLibrary} = await import('../../ui/js/state.js');
+const env = installEnv();
+const {BLOCK, LONG, forgetRows, listOf, rowDepths, rowElement, rowEntry, tableRows, useRowDepths} = await import('../../ui/js/logic/rowWindow.js');
+const {S, loadLibrary, song, store} = await import('../../ui/js/state.js');
 const {ctxs, trackTable} = await import('../../ui/js/views/shared.js');
 const {viewAlbum} = await import('../../ui/js/views/album.js');
+const selection = await import('../../ui/js/selection.js');
+const batch = await import('../../ui/js/batch.js');
+const {rowTypeAheadKey} = await import('../../ui/js/listActions.js');
+const {normalizeListValue, typeAhead} = await import('../../ui/js/logic/listTools.js');
+const {LIST_PAGE, listTargetIndex} = await import('../../ui/js/shortcuts.js');
+const {initListRows, rowsDrawn, settleRows} = await import('../../ui/js/listRows.js');
+const {dropTrack} = await import('../../ui/js/reorder.js');
+const {setRoute} = await import('../../ui/js/router.js');
 
-const TOTAL = ROW_STEP * 2 + 50;
+const TOTAL = LONG * 5 + 10, ROW = 64;
 loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
 const ids = Array.from({length: TOTAL}, (_, i) => localId(i + 1));
-const rowsIn = html => [...html.matchAll(/<tr tabindex="0" data-song="[^"]+" data-i="(\d+)"/g)].map(m => +m[1]);
-const table = () => trackTable(ids, {key: 'library', ids, src: null}, {label: 'Library'});
+const rowsIn = html => [...html.matchAll(/<tr[^>]* data-song="[^"]+" data-i="(\d+)"/g)].map(m => +m[1]);
+const blocksIn = html => [...html.matchAll(/<tbody data-block="(\d+)">/g)].map(m => +m[1]);
+const table = (list = ids, opts = {}) => trackTable(list, {key: 'library', ids: list, src: null}, {label: 'Library', ...opts});
+const held = () => listOf({dataset: {long: '', ctx: 'library'}});
 
-test('a long list draws its first rows, then the rest in order, while Play still covers every song', () => {
+/* ---------- A page with one long table ----------
+   Rows have the height and place the real page gives them, so scrolling and focus can be followed. */
+const main = env.el('#main'), view = env.el('#view');
+main.scrollTop = 0; main.handlers = [];
+main.addEventListener = (type, f) => { if (type === 'scroll') main.handlers.push(f); };
+main.getBoundingClientRect = () => ({top: 0, bottom: 900, left: 0, right: 1000});
+globalThis.ResizeObserver = class { observe() {} };
+globalThis.innerHeight = 900;
+const kebab = {playlistIndex: 'data-playlist-index', unavailable: 'data-unavailable', song: 'data-song', i: 'data-i'};
+function show(html, long = listOf({dataset: {long: '', ctx: html.match(/data-ctx="([^"]+)"/)[1]}})) {
+ const list = {dataset: {long: '', ctx: long.ctx}, style: {setProperty: (k, v) => { list[k] = parseFloat(v); }}, tBodies: []};
+ const body = html => {
+  const part = html.slice(html.indexOf('<tbody'));
+  const b = {dataset: {block: part.match(/data-block="(\d+)"/)[1]}, style: {setProperty: (k, v) => { b[k] = parseFloat(v); }}, remove() { list.tBodies.splice(list.tBodies.indexOf(b), 1); }};
+  b.rows = [...part.matchAll(/<tr[^>]*>/g)].map(([tag]) => {
+   const marks = new Set(), dataset = {};
+   for (const [k, a] of Object.entries(kebab)) { const m = tag.match(new RegExp(' ' + a + '="([^"]*)"')); if (m) dataset[k] = m[1]; }
+   const row = {
+    tag, dataset, marks, parentElement: b, tagName: 'TR',
+    classList: {toggle: (c, on) => { if (on) marks.add(c); else marks.delete(c); }, contains: c => marks.has(c), add: c => marks.add(c), remove: c => marks.delete(c)},
+    setAttribute() {}, removeAttribute() {}, querySelector: () => null, matches: sel => sel === '.tt tbody tr',
+    closest: sel => /tr/.test(sel) ? row : /table|\.tt/.test(sel) ? list : null,
+    getBoundingClientRect: () => { const top = place(row); return {top, bottom: top + ROW}; },
+    focus: () => { document.activeElement = row; const top = place(row); if (top < 0 || top + ROW > 900) scroll(main.scrollTop + top - 400); }
+   };
+   return row;
+  });
+  b.closest = () => list;
+  b.children = b.rows;
+  b.insertAdjacentHTML = (_, h) => add(list.tBodies.indexOf(b) + 1, h);
+  Object.defineProperty(b, 'nextElementSibling', {get: () => list.tBodies[list.tBodies.indexOf(b) + 1]});
+  return b;
+ };
+ const add = (at, h) => list.tBodies.splice(at, 0, ...h.split('</tbody>').filter(p => p.includes('<tbody')).map(body));
+ // The place of a row from the gaps and rows before it, as the page lays it out.
+ const place = row => {
+  let y = 200 - main.scrollTop;
+  for (const b of list.tBodies) { y += b['--gap'] || 0; for (const r of b.rows) { if (r === row) return y; y += ROW; } }
+  throw new Error('the row left the page');
+ };
+ list.tHead = {getBoundingClientRect: () => ({bottom: 200 - main.scrollTop}), insertAdjacentHTML: (_, h) => add(0, h), get nextElementSibling() { return list.tBodies[0]; }};
+ const drawn = () => list.tBodies.flatMap(b => b.rows);
+ list.querySelectorAll = sel => /expanded/.test(sel) ? [] : drawn();
+ list.querySelector = sel => drawn().find(r => r.dataset.i === sel.match(/data-i="(\d+)"/)?.[1]) || null;
+ list.contains = el => drawn().includes(el);
+ view.querySelectorAll = sel => /data-song/.test(sel) ? drawn() : [];
+ document.querySelectorAll = sel => sel.includes('data-long') ? [list] : [];
+ document.activeElement = null;
+ add(0, html);
+ const scroll = y => { main.scrollTop = Math.max(0, y); for (const f of main.handlers) f(); };
+ main.scrollTop = 0; settleRows(true);
+ const rows = () => drawn().map(r => +r.dataset.i);
+ const height = () => list.tBodies.reduce((h, b) => h + b['--gap'] + b.rows.length * ROW, 0) + list['--rest'];
+ return {list, long, drawn, rows, scroll, height, place, row: i => list.querySelector('data-i="' + i + '"')};
+}
+initListRows();
+
+test('a short list is all there; a long one has the rows near the window, while the rest of the page knows every row', () => {
+ const short = table(ids.slice(0, LONG));
+ assert.equal(rowsIn(short).length, LONG);
+ assert.doesNotMatch(short, /data-long|aria-row|data-block/);
+ assert.equal(held(), null);
  const html = table();
- assert.equal(rowsIn(html).length, ROW_STEP);
- assert.match(html, / data-more /);
- assert.equal(ctxs.get('library').ids.length, TOTAL);
- const next = takeRows('library');
- assert.deepEqual([rowsIn(next.html)[0], rowsIn(next.html).at(-1), next.done], [ROW_STEP, ROW_STEP * 2 - 1, false]);
- const last = takeRows('library', true);
- assert.deepEqual([rowsIn(last.html)[0], rowsIn(last.html).at(-1), last.done], [ROW_STEP * 2, TOTAL - 1, true]);
- assert.equal(takeRows('library'), null);
+ assert.deepEqual(rowsIn(html), Array.from({length: BLOCK * 3}, (_, i) => i));
+ assert.equal(ctxs.get('library').ids.length, TOTAL, 'Play covers every song');
+ assert.equal(held().rows.length, TOTAL);
+ assert.deepEqual({...held().rows[TOTAL - 1].dataset}, {song: ids[TOTAL - 1], i: String(TOTAL - 1)});
+ // A screen reader counts the header as the first row.
+ assert.match(html, new RegExp('aria-rowcount="' + (TOTAL + 1) + '"'));
+ assert.match(html, /<thead><tr aria-rowindex="1">/);
+ assert.match(html, /<tr aria-rowindex="2"[^>]* data-i="0"/);
 });
 
-test('a redraw keeps the depth reached, Back restores it and a forgotten list starts over', () => {
- assert.equal(rowsIn(table()).length, TOTAL);
+test('the jump by letters reads the same words as the row shows', () => {
+ const [a, b, c] = [song(ids[0]), song(ids[1]), song(ids[2])];
+ Object.assign(a, {title: 'Ünder  the Bridge', service: 'spotify'});
+ Object.assign(b, {unplayable: 'opusSurround', performer: 'Guest'}); c.sc = {link: 'https://soundcloud.com/x/y'};
+ try {
+  for (const opts of [{serviceLogos: true, unavailable: [a.id]}, {covers: false}]) {
+   const html = table(ids, opts), text = h => h?.replace(/<[^>]*>/g, '') ?? '';
+   html.match(/<tr aria-rowindex="\d+" .*?<\/tr>/g).slice(0, 4).forEach((row, i) => {
+    const title = text(row.match(/<div class="tl ellipsis">(.*?)<\/div>/)[1]), artist = text(row.match(/<div class="ar [a-z]+">(.*?)<\/div>/)?.[1]);
+    assert.equal(held().labels[i], normalizeListValue(title + ' ' + artist));
+    assert.equal(held().rows[i].dataset.unavailable === 'true', row.includes('data-unavailable="true"'));
+   });
+  }
+ } finally { loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}])); }
+});
+
+test('a redraw has the same rows, Back finds them again and a forgotten list starts over', () => {
+ table();
+ held().setDrawn([20, 21]);
+ assert.deepEqual(blocksIn(table()), [20, 21]);
  const saved = rowDepths();
- forgetRows('library');
- assert.equal(rowsIn(table()).length, ROW_STEP);
+ useRowDepths();
+ assert.deepEqual(blocksIn(table()), [0, 1, 2], 'a page opened anew');
  useRowDepths(saved);
- assert.equal(rowsIn(table()).length, TOTAL);
+ assert.deepEqual(blocksIn(table()), [20, 21]);
+ assert.deepEqual(blocksIn(table(ids.slice(0, BLOCK * 21 - 5))), [20], 'a list that got shorter');
+ forgetRows('library');
+ assert.deepEqual(blocksIn(table()), [0, 1, 2]);
 });
 
-// A list draws 200 rows at once, and each can have a cover of its own to fetch and decode.
+test('scrolling draws what comes near and drops what is far, and the list never changes its height or a row its place', () => {
+ forgetRows('library');
+ const p = show(table());
+ const full = TOTAL * ROW;
+ assert.equal(p.height(), full);
+ for (const y of [0, 900, 5000, 5100, 40000, 39000, full, 300]) {
+  p.scroll(y);
+  const near = p.drawn().filter(r => p.place(r) < 900 + 1900 && p.place(r) > -1900).map(r => +r.dataset.i);
+  const first = Math.max(0, Math.ceil((y - 200 - 1900) / ROW)), last = Math.min(TOTAL - 1, Math.floor((y - 200 + 900 + 1900) / ROW) - 1);
+  assert.ok(near.includes(first) && near.includes(last) || first > last, 'rows ' + first + ' to ' + last + ' at ' + y);
+  assert.ok(p.rows().length <= 200, p.rows().length + ' rows at ' + y);
+  assert.equal(p.height(), full);
+  for (const r of p.drawn()) assert.equal(p.place(r), 200 - y + r.dataset.i * ROW);
+  assert.deepEqual(p.rows(), p.rows().slice().sort((a, b) => a - b));
+ }
+ // The stripes follow :nth-child(odd), so each block starts with an even row.
+ assert.equal(BLOCK % 2, 0);
+ // Going back and forth a little draws nothing new.
+ p.scroll(20000); let fresh = 0; const count = () => { fresh++; }; rowsDrawn.add(count);
+ for (const y of [20400, 20000, 19600, 20000]) p.scroll(y);
+ fresh = 0; for (const y of [20400, 20000, 19600, 20000]) p.scroll(y);
+ rowsDrawn.delete(count); assert.equal(fresh, 0);
+});
+
+test('a block with taller rows keeps its height when it leaves, also over a redraw', () => {
+ forgetRows('library'); table();
+ const list = held(), full = list.top(list.blocks);
+ assert.equal(list.measured(2, BLOCK * ROW), false);
+ assert.equal(list.measured(2, BLOCK * ROW + 12), true);
+ assert.equal(list.top(2), 2 * BLOCK * ROW); assert.equal(list.top(3), 3 * BLOCK * ROW + 12); assert.equal(list.top(list.blocks), full + 12);
+ list.setDrawn([0, 1, 2]); table();
+ assert.equal(held().top(list.blocks), full + 12);
+ assert.equal(held().blockAt(3 * BLOCK * ROW + 11), 2); assert.equal(held().blockAt(3 * BLOCK * ROW + 12), 3);
+ forgetRows('library');
+});
+
+test('the row with the keyboard stays while the list scrolls away, and the arrow keys go on from it', () => {
+ forgetRows('library');
+ const p = show(table());
+ const press = key => { const rows = tableRows(p.list), at = rows.indexOf(rowEntry(document.activeElement)); rowElement(rows[listTargetIndex(at, rows.length, key, LIST_PAGE)]).focus(); return +document.activeElement.dataset.i; };
+ p.row(3).focus();
+ p.scroll(50000);
+ assert.ok(p.rows().includes(3) && p.rows().includes(4), 'its neighbours stay too, for Tab');
+ assert.ok(!p.rows().includes(BLOCK * 3));
+ assert.equal(press('ArrowDown'), 4);
+ assert.ok(main.scrollTop < 1000, 'the window went back to it');
+ assert.equal(press('End'), TOTAL - 1);
+ assert.ok(p.rows().length <= 200, 'End draws the end of the list, not all of it');
+ assert.equal(press('ArrowUp'), TOTAL - 2);
+ assert.equal(press('PageUp'), TOTAL - 2 - LIST_PAGE);
+ assert.equal(press('Home'), 0);
+ assert.equal(press('PageDown'), LIST_PAGE);
+});
+
+test('Ctrl+A, a Shift range and Shift+Arrow take rows that are not drawn, and a row that comes back is still marked', () => {
+ forgetRows('library'); setRoute({name: 'library', source: 'pc'}); selection.clearSel();
+ const p = show(table());
+ selection.afterRender({name: 'library', source: 'pc'});
+ const e = {key: 'a', ctrlKey: true, target: p.row(0), preventDefault() {}};
+ assert.equal(batch.batchKeys(e), true);
+ assert.equal(selection.count(), TOTAL);
+ assert.deepEqual(batch.selectionInfo().ids, ids);
+ assert.ok(p.rows().length <= 200);
+ selection.selectRow(p.row(5), {});
+ p.scroll(600 * ROW);
+ selection.selectRow(p.row(600), {shift: true});
+ assert.deepEqual(selection.selectedIds(), ids.slice(5, 601));
+ p.scroll(0);
+ assert.deepEqual([4, 5, 6].map(i => p.row(i).marks.has('selected')), [false, true, true]);
+ // From the last drawn row on.
+ const last = p.rows().at(-1);
+ selection.selectRow(p.row(last), {});
+ assert.equal(selection.extendFrom(p.row(last), 1), true);
+ assert.equal(+document.activeElement.dataset.i, last + 1);
+ assert.deepEqual(selection.selectedIds(), [ids[last], ids[last + 1]]);
+ selection.clearSel();
+});
+
+test('typing a letter jumps to a song that is not drawn', () => {
+ const far = song(ids[700]), was = far.title;
+ far.title = 'Zebra';
+ try {
+  forgetRows('library');
+  const p = show(table());
+  p.row(0).focus(); typeAhead.reset();
+  assert.equal(rowTypeAheadKey(p.row(0), {key: 'z', preventDefault() {}}), true);
+  assert.equal(document.activeElement.dataset.i, '700');
+  assert.ok(p.rows().length <= 200);
+ } finally { far.title = was; typeAhead.reset(); }
+});
+
+test('a song dropped far from the drawn rows lands there, alone or with the others that are selected', () => {
+ const p = {id: 'local.pl.far', title: 'Mine', source: 'banana', cover: ['orb', '#111', '#222', '#333'], songIds: ids.slice()};
+ store.playlists.push(p); loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
+ setRoute({name: 'playlist', id: p.id});
+ const draw = () => { const list = store.playlists.find(x => x.id === p.id).songIds; return show(trackTable(list, {key: 'playlist:' + p.id, ids: list, src: null}, {playlistEdit: {id: p.id, title: p.title}})); };
+ const now = () => store.playlists.find(x => x.id === p.id).songIds;
+ try {
+  selection.clearSel();
+  let page = draw();
+  dropTrack(page.row(2).parentElement, {from: 2, to: 900, id: '2'});
+  assert.equal(now()[900], ids[2]); assert.equal(now()[2], ids[3]); assert.equal(now().length, TOTAL);
+  page = draw();
+  const before = now().slice();
+  selection.selectRow(page.row(1), {});
+  page.scroll(500 * ROW); selection.selectRow(page.row(500), {ctrl: true});
+  page.scroll(0);
+  dropTrack(page.row(1).parentElement, {from: 1, to: 800, id: '1'});
+  assert.deepEqual(now().slice(799, 801), [before[1], before[500]]);
+  assert.match(env.el('#announce').textContent, new RegExp('2 songs moved to position 800 of ' + TOTAL));
+ } finally { selection.clearSel(); store.playlists.pop(); setRoute({name: 'home'}); loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}])); }
+});
+
+// Each row can have a cover of its own to fetch and decode, and more rows are drawn than are in sight.
 test('a row loads its cover only near the window, and the large cover of a page loads at once', () => {
  const lib = localLibrary([{id: 'al.covers', size: 3}]), art = '/art/' + 'ab'.repeat(16) + '.jpg';
  lib.albums[0].art = art;

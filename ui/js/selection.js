@@ -1,4 +1,5 @@
 import {keyOk} from './logic/availability.js';
+import {listOf, rowElement, rowEntry} from './logic/rowWindow.js';
 import {clickSelect, extendSelect, selectAll} from './logic/selection.js';
 import {S} from './state.js';
 import {$, $$} from './ui/dom.js';
@@ -16,7 +17,19 @@ export const sel = {ids: new Set(), anchor: -1, queue: false};
 let routeKey = '', anchorKey;
 const listeners = new Set();
 export const watchSelection = fn => { listeners.add(fn); return () => listeners.delete(fn); };
-export const rows = () => $$(ROW, $('#view'));
+export const drawnRows = () => $$(ROW, $('#view'));
+/* Every song row of the page from top to bottom. The rows of a long table are its entries, also those that are not drawn. */
+export function rows() {
+ const out = [];
+ let last = null;
+ for (const el of drawnRows()) {
+  const list = listOf(el.closest?.('.tt'));
+  if (!list) out.push(el);
+  else if (list !== last) for (const row of list.rows) out.push(row);
+  last = list;
+ }
+ return out;
+}
 const queueButton = row => row.querySelector?.('.upbtn[data-key]');
 const queueKey = row => Number(queueButton(row)?.dataset.key);
 const slotKey = (song, slot) => JSON.stringify([song, String(slot)]);
@@ -24,7 +37,7 @@ function pageKey(row) {
  const {song, playlistIndex, i, ai} = row.dataset;
  if (playlistIndex !== undefined) return slotKey(song, playlistIndex);
  if (ai !== undefined) return slotKey(song, row.dataset.fk || ai);
- if (row.closest?.('.tt')?.dataset?.ctx?.startsWith('playlist:')) return slotKey(song, i);
+ if ((row.list?.ctx ?? row.closest?.('.tt')?.dataset?.ctx)?.startsWith('playlist:')) return slotKey(song, i);
  return song;
 }
 export const isSelected = row => !sel.queue && sel.ids.has(pageKey(row));
@@ -48,8 +61,9 @@ export function paintQueue() {
   if (button) button.setAttribute('aria-description', (on ? 'Selected. ' : '') + 'Ctrl+Space toggles selection.');
  }
 }
-function paint() {
- for (const r of rows()) {
+/* Marks the selected rows among these. */
+function mark(rows) {
+ for (const r of rows) {
   const on = isSelected(r);
   r.classList.toggle('selected', on);
   const play = r.querySelector?.('.findNum');
@@ -57,6 +71,11 @@ function paint() {
   else if (on) r.setAttribute('aria-selected', 'true');
   else r.removeAttribute('aria-selected');
  }
+}
+/* New rows of a long table (listRows.js): the selection itself has not changed. */
+export function paintRows(bodies) { if (!sel.queue && count()) for (const body of bodies) mark(body.rows); }
+function paint() {
+ mark(drawnRows());
  $('#view')?.classList?.toggle('has-sel', !sel.queue && count() > 0);
  paintQueue();
  for (const f of listeners) f(sel);
@@ -100,7 +119,7 @@ export function moveSelection(old, base, order) {
 function context(row) {
  const key = queueKey(row), queue = keyOk(key);
  const ids = keys(queue);
- const at = queue ? ids.indexOf(key) : rows().indexOf(row);
+ const at = queue ? ids.indexOf(key) : rows().indexOf(rowEntry(row));
  const current = queue === sel.queue ? sel : {ids: new Set(), anchor: -1};
  return {ids, at, current, queue};
 }
@@ -115,7 +134,7 @@ export function extendFrom(row, delta) {
  if (at < 0) return false;
  const r = extendSelect(current, ids, at, delta);
  if (!r) return false;
- const target = queue ? row.parentElement.querySelector('.upbtn[data-key="' + ids[r.to] + '"]') : rows()[r.to];
+ const target = queue ? row.parentElement.querySelector('.upbtn[data-key="' + ids[r.to] + '"]') : rowElement(rows()[r.to]);
  if (!target) return false;
  setSel(r.sel, queue, ids);
  (target.querySelector?.('.findNum') || target).focus();
