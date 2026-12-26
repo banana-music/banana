@@ -42,9 +42,16 @@ export function toast(text, undo, dismissed, label = 'Undo', ms = undo ? 7000 : 
   undo();
  } : undefined;
  t.hidden = false;
- toastTimer = setTimeout(() => {
+ const close = () => {
   t.hidden = true;
   t._undo = undefined;
   dismiss();
- }, ms);
+ };
+ const timer = toastTimer = setTimeout(close, ms);
+ // A loading message can end early without closing a newer toast.
+ return () => {
+  if (toastTimer !== timer) return;
+  clearTimeout(timer);
+  close();
+ };
 }
