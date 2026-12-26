@@ -579,6 +579,14 @@ impl Router {
         self.local.songs()
     }
 
+    /// A song of a service as its own answers named it to this Banana, when one did. Nothing is asked for it.
+    pub fn named_song(&self, song: &TrackIdentity) -> Option<&TrackMeta> {
+        match song {
+            TrackIdentity::Catalog(_) => self.allowed_apple_track(song),
+            _ => self.addons.allowed_track(song),
+        }
+    }
+
     /// The public address of a picture of the first artist of an Apple Music song, when Apple named one in an answer Banana
     /// already had. Nothing is asked for it.
     pub fn artist_picture(&self, song: &TrackIdentity) -> Option<&str> {
