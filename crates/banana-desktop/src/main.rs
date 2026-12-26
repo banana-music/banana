@@ -353,7 +353,7 @@ mod desktop {
         mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
-        /// While nobody can see the page, because its window is minimized or in the tray: what it still gets.
+        /// Set while nobody can see the page: its window is minimized or in the tray.
         unseen: Option<UnseenPage>,
         context: WebContext,
         window: Window,
@@ -757,8 +757,13 @@ mod desktop {
             self.set_seen(visible);
         }
 
-        /// While nobody can see the page, WebView2 gives back the memory it can do without.
+        /// While nobody can see the page, WebView2 gives back the memory it can do without. Back in sight, the page gets
+        /// the place in the song at once.
         fn set_seen(&mut self, seen: bool) {
+            let place = self
+                .unseen
+                .take()
+                .and_then(|page| page.place(Instant::now()));
             self.unseen = (!seen).then(UnseenPage::default);
             if let Some(webview) = &self.webview {
                 let _ = webview.set_memory_usage_level(if seen {
@@ -766,6 +771,9 @@ mod desktop {
                 } else {
                     MemoryUsageLevel::Low
                 });
+            }
+            if let Some(place) = place {
+                self.deliver(vec![place]);
             }
         }
 

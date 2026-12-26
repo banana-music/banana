@@ -328,43 +328,47 @@ impl RebuildReason {
     }
 }
 
-/// How far the clock of a page that nobody can see may be from the player before the page hears the place in the song.
-const UNSEEN_CLOCK_OFF_MS: u64 = 250;
+/// No place in the song is older than this for the page. It takes an older one as this old.
+const OLDEST_PLACE_MS: u128 = 1000;
 
-/// What a page that nobody can see still gets: everything but the places in the song that its own clock is at already.
-/// It draws none of them. After a wait for the sound, or after the PC slept, its clock is off and the place goes out, so
-/// the page is right at once when its window is back.
+/// Holds the place in the song back from a page that nobody can see, which would draw nothing with it. The last one waits
+/// until the page is back in sight. Everything else goes out as always.
 #[derive(Debug, Default)]
 pub struct UnseenPage {
-    /// What the page heard last: the song, the place in it in ms and when the song was there.
-    told: Option<(EntryId, u64, Instant)>,
+    /// The song, the place in it in ms, how old that was when it came, and when it came.
+    place: Option<(EntryId, u32, u32, Instant)>,
 }
 
 impl UnseenPage {
+    /// Whether `message` goes to the page now.
     pub fn gets(&mut self, message: &Outbound, now: Instant) -> bool {
-        match message {
-            // The page's clock starts again at the snapshot's place, which can be a quarter second old.
-            Outbound::Snapshot(_) => self.told = None,
+        match *message {
             Outbound::Position {
                 entry,
                 position_ms,
                 age_ms,
             } => {
-                let place = u64::from(*position_ms) + u64::from(*age_ms);
-                if let Some((song, then, at)) = self.told
-                    && song == *entry
-                {
-                    let since = now.saturating_duration_since(at).as_millis();
-                    let clock = then.saturating_add(u64::try_from(since).unwrap_or(u64::MAX));
-                    if clock.abs_diff(place) <= UNSEEN_CLOCK_OFF_MS {
-                        return false;
-                    }
-                }
-                self.told = Some((*entry, place, now));
+                self.place = Some((entry, position_ms, age_ms, now));
+                false
             }
-            _ => {}
+            // It brings a place of its own.
+            Outbound::Snapshot(_) => {
+                self.place = None;
+                true
+            }
+            _ => true,
         }
-        true
+    }
+
+    /// The place that waited, as old as it is by now.
+    pub fn place(&self, now: Instant) -> Option<Outbound> {
+        let (entry, position_ms, age_ms, came) = self.place?;
+        let age = u128::from(age_ms) + now.saturating_duration_since(came).as_millis();
+        Some(Outbound::Position {
+            entry,
+            position_ms,
+            age_ms: u32::try_from(age.min(OLDEST_PLACE_MS)).unwrap_or(0),
+        })
     }
 }
 
