@@ -233,3 +233,17 @@ test('a sign-in that did not work says only that, never the update check\'s answ
  show(lastfm({account: {state: 'signedIn', display: '<b>x</b>'}}));
  assert.equal(line(), 'Connected as &lt;b&gt;x&lt;/b&gt;');
 });
+
+test('a sign-in that Last.fm did not answer, or asked to slow down, names Last.fm', () => {
+ for (const [problem, words] of [
+  ['signInOffline', 'Couldn&#39;t reach Last.fm. Check your connection, then try again.'],
+  ['signInLimited', 'Last.fm asked Banana to slow down. Try again in a few minutes.']
+ ]) {
+  resetAddons();
+  show(signedOut({problem}));
+  assert.equal(line(), words);
+  assert.match(sw(), /aria-checked="false"/);
+  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener', problem}}));
+  assert.ok(row().includes(words), problem);
+ }
+});

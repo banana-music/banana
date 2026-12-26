@@ -277,7 +277,8 @@ pub struct AccountView {
     /// then brings that window to the front. Left out when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub window: bool,
-    /// A fixed code for the last thing that did not work: `signInFailed`, `signOutFailed`.
+    /// A fixed code for the last thing that did not work: `signInFailed`, `signInOffline`, `signInLimited`,
+    /// `signInPremium`, `signOutFailed` or `sessionRestoreFailed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
 }
