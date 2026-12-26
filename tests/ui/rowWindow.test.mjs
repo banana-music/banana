@@ -6,6 +6,7 @@ installEnv();
 const {ROW_STEP, forgetRows, rowDepths, takeRows, useRowDepths} = await import('../../ui/js/logic/rowWindow.js');
 const {loadLibrary} = await import('../../ui/js/state.js');
 const {ctxs, trackTable} = await import('../../ui/js/views/shared.js');
+const {viewAlbum} = await import('../../ui/js/views/album.js');
 
 const TOTAL = ROW_STEP * 2 + 50;
 loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
@@ -32,4 +33,15 @@ test('a redraw keeps the depth reached, Back restores it and a forgotten list st
  assert.equal(rowsIn(table()).length, ROW_STEP);
  useRowDepths(saved);
  assert.equal(rowsIn(table()).length, TOTAL);
+});
+
+// A list draws 200 rows at once, and each can have a cover of its own to fetch and decode.
+test('a row loads its cover only near the window, and the large cover of a page loads at once', () => {
+ const lib = localLibrary([{id: 'al.covers', size: 3}]), art = '/art/' + 'ab'.repeat(16) + '.jpg';
+ lib.albums[0].art = art;
+ loadLibrary(lib);
+ const covers = html => html.match(/<img [^>]*>/g);
+ const row = '<img alt="" src="' + art + '" data-tint-src loading="lazy">';
+ assert.deepEqual(covers(trackTable([1, 2, 3].map(localId), {key: 'covers', ids: [], src: null})), [row, row, row]);
+ assert.deepEqual(covers(viewAlbum('al.covers')), ['<img alt="" src="' + art + '" data-tint-src>']);
 });
