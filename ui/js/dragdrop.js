@@ -108,7 +108,7 @@ function build(p) {
  ghost.className = 'dd-ghost' + (p.ids.length > 1 ? ' multi' : '');
  ghost.setAttribute('aria-hidden', 'true');
  const first = songCover(p.ids[0]);
- ghost.innerHTML = '<div class="dd-card">' + (first ? artHtml(first) : '') + '<span class="dd-tx"><b>' + esc(p.title) + '</b><i>' + esc(p.sub || '') + '</i></span>' + (p.ids.length > 1 ? '<span class="dd-n">' + p.ids.length + '</span>' : '') + '</div><div class="dd-tip" hidden></div>';
+ ghost.innerHTML = '<div class="dd-card">' + (first ? artHtml(first, '', {px: 40}) : '') + '<span class="dd-tx"><b>' + esc(p.title) + '</b><i>' + esc(p.sub || '') + '</i></span>' + (p.ids.length > 1 ? '<span class="dd-n">' + p.ids.length + '</span>' : '') + '</div><div class="dd-tip" hidden></div>';
  document.body.appendChild(ghost);
  return ghost;
 }

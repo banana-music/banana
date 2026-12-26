@@ -1,8 +1,9 @@
-//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp`.
+//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp`, and for the small copy of a cover from the
+//! library `.small.jpg|.small.png`.
 //!
 //! Three rules keep it small and safe:
 //!
-//! * The URL is matched byte by byte against that one form. It is never parsed
+//! * The URL is matched byte by byte against those two forms. It is never parsed
 //!   as a path and never joined to a directory.
 //! * The 32 hex characters are a key. The key is looked up in an
 //!   [`ArtSource`] (filled by the library scan) that maps it to a cached file
@@ -10,24 +11,37 @@
 //!   gets the ordinary 404, so only files the scan produced can be served.
 //! * Files are read on one reader thread ([`ArtReader`]), never on the thread
 //!   that owns the window, and a read is capped at [`MAX_ART_BYTES`].
+//!
+//! The small copy of a cover from the library lies beside it. While there is none the cover itself is the answer, and the
+//! copy is made on a thread of its own: nothing on screen waits for it.
 
 use crate::config::{UiHeaders, serve_ui_asset};
 use banana_api::soundcloud::ArtworkKind;
+use banana_library::{SmallCovers, small_cover_path};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
     fs::File,
     io::{self, Read},
+    panic::catch_unwind,
     path::PathBuf,
     sync::{Arc, RwLock, mpsc},
     thread,
+    time::Duration,
 };
 
 /// Every artwork URL starts with exactly this.
 pub const ART_PREFIX: &str = "banana://localhost/art/";
 /// The largest cached image the route will read and serve.
 pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+/// The length of the shorter side of a small copy. The page knows how large it can show one (`SMALL_COVER_PX` in
+/// `ui/js/ui/art.js`).
+pub const SMALL_COVER_EDGE: u32 = 400;
+/// The rest before each small copy, so that making many of them never takes more than a small part of one core.
+const COPY_PAUSE: Duration = Duration::from_millis(250);
+/// The last two bytes of every JPEG. A copy that a power cut left unwritten does not have them.
+const JPEG_END: &[u8] = &[0xFF, 0xD9];
 const KEY_HEX_LEN: usize = 32;
 
 /// A 128-bit artwork key, written as 32 lowercase hex characters in the URL.
@@ -812,11 +826,33 @@ pub fn match_art_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
     key_and_kind(uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?)
 }
 
+/// Matches the address of a cover's small copy in the same way: the cover's own, with `.small` before the type.
+pub fn match_small_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
+    if method != "GET" {
+        return None;
+    }
+    let name = uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?;
+    let (hex, extension) = name.split_at_checked(KEY_HEX_LEN)?;
+    let kind = match extension {
+        b".small.jpg" => ArtKind::Jpeg,
+        b".small.png" => ArtKind::Png,
+        _ => return None,
+    };
+    Some((ArtKey::from_hex_bytes(hex)?, kind))
+}
+
+/// Whether the artwork route answers this request, for a cover or its small copy.
+pub fn is_art_request(method: &str, uri: &str) -> bool {
+    match_art_request(method, uri).is_some() || match_small_request(method, uri).is_some()
+}
+
 /// A served image: the exact headers and the file bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArtBody {
     pub headers: UiHeaders,
     pub bytes: Vec<u8>,
+    /// The cover, when its small copy was asked for and is not there.
+    pub no_copy: Option<(ArtKey, PathBuf)>,
 }
 
 /// Reads one regular file of at most `cap` bytes. Anything else is `None`.
@@ -835,12 +871,15 @@ pub fn read_capped(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
 /// Resolves an artwork request. `None` means "answer with the ordinary 404":
 /// not an artwork URL, not a GET, an unlisted key, a type that differs from the
 /// one recorded at scan time, or a file that is missing, empty or over the cap.
+/// While a cover has no small copy, or if it gets none, the cover itself is the answer.
 pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtBody> {
-    let (key, requested) = match_art_request(method, uri)?;
+    let small = match_small_request(method, uri);
+    let (key, requested) = small.or_else(|| match_art_request(method, uri))?;
     if let Some(bytes) = source.bytes(&key, requested) {
         return Some(ArtBody {
             headers: requested.headers(),
             bytes: bytes.to_vec(),
+            no_copy: None,
         });
     }
     let listed = source.lookup(&key, requested)?;
@@ -848,10 +887,21 @@ pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtB
     if listed.kind != requested {
         return None;
     }
+    if small.is_some()
+        && let Some(bytes) = read_capped(&small_cover_path(&listed.path), MAX_ART_BYTES)
+        && bytes.ends_with(JPEG_END)
+    {
+        return Some(ArtBody {
+            headers: ArtKind::Jpeg.headers(),
+            bytes,
+            no_copy: None,
+        });
+    }
     let bytes = read_capped(&listed.path, MAX_ART_BYTES)?;
     Some(ArtBody {
         headers: listed.kind.headers(),
         bytes,
+        no_copy: small.map(|_| (key, listed.path)),
     })
 }
 
@@ -963,8 +1013,39 @@ enum ArtJob {
     },
 }
 
+/// Makes a small JPEG of a cover's bytes. `None` for a cover that is better shown as it is.
+pub type Shrink = fn(&[u8]) -> Option<Vec<u8>>;
+
+/// Makes the small copies that were asked for and not there. Each cover is tried once.
+///
+/// This is where Banana itself reads a picture, and a picture can be made to do harm. Only files of the art folder come here:
+/// covers the scan took out of the listener's own songs, or found beside them as `cover.jpg`, `folder.jpg` or `front.png`,
+/// up to [`MAX_ART_BYTES`] and 4096 pixels a side. No picture from the web, a service or an add-on does. One that is broken
+/// gets no copy, a panic included, and the page goes on showing the cover itself. The thread does nothing else, so one that
+/// takes forever holds up no other picture.
+fn make_small_covers(covers: mpsc::Receiver<(ArtKey, PathBuf)>, shrink: Shrink, pause: Duration) {
+    let mut tried = HashSet::new();
+    let mut copies = None;
+    for (key, cover) in covers {
+        if !tried.insert(key) {
+            continue;
+        }
+        thread::sleep(pause);
+        let copies = copies
+            .get_or_insert_with(|| SmallCovers::open(cover.parent().unwrap_or(cover.as_path())));
+        if copies.is_full() {
+            continue;
+        }
+        let small = read_capped(&cover, MAX_ART_BYTES)
+            .and_then(|bytes| catch_unwind(|| shrink(&bytes)).ok().flatten());
+        if let Some(small) = small {
+            let _ = copies.store(&cover, &small);
+        }
+    }
+}
+
 /// One reader thread for artwork. Requests queue here, so file reads never run
-/// on the window thread. Dropping the reader stops the thread.
+/// on the window thread. Dropping the reader stops the thread, and the one that makes the small copies.
 pub struct ArtReader {
     jobs: mpsc::Sender<ArtJob>,
 }
@@ -976,7 +1057,19 @@ impl fmt::Debug for ArtReader {
 }
 
 impl ArtReader {
-    pub fn spawn(source: Arc<dyn ArtSource>) -> io::Result<Self> {
+    pub fn spawn(source: Arc<dyn ArtSource>, shrink: Shrink) -> io::Result<Self> {
+        Self::spawn_with(source, shrink, COPY_PAUSE)
+    }
+
+    pub(crate) fn spawn_with(
+        source: Arc<dyn ArtSource>,
+        shrink: Shrink,
+        pause: Duration,
+    ) -> io::Result<Self> {
+        let (covers, wanted) = mpsc::channel();
+        thread::Builder::new()
+            .name("banana-small-art".into())
+            .spawn(move || make_small_covers(wanted, shrink, pause))?;
         let (jobs, queue) = mpsc::channel::<ArtJob>();
         thread::Builder::new()
             .name("banana-art".into())
@@ -984,7 +1077,12 @@ impl ArtReader {
                 for job in queue {
                     match job {
                         ArtJob::Image { method, uri, reply } => {
-                            reply(serve_art(&*source, &method, &uri));
+                            let mut served = serve_art(&*source, &method, &uri);
+                            let no_copy = served.as_mut().and_then(|art| art.no_copy.take());
+                            reply(served);
+                            if let Some(cover) = no_copy {
+                                let _ = covers.send(cover);
+                            }
                         }
                         ArtJob::Clip { key, range, reply } => {
                             reply(

@@ -6,7 +6,7 @@ import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {coverTint, paleCovers, sampleImage} from '../ui/art.js';
+import {coverTint, paleCovers, sampleImage, screenScale, smallCoverFits} from '../ui/art.js';
 import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
@@ -27,7 +27,7 @@ import {viewScShelf} from './scHome.js';
 import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist, viewSpotifyPlaylist} from './spotify.js';
 import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
 import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
-import {circleCols, ctxs, measureCols, setTint, shelfCols} from './shared.js';
+import {cardPx, circleCols, ctxs, measureCols, setTint, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
 
@@ -205,4 +205,7 @@ export function artNamed() {
 }
 
 export let resizeRaf = 0, lastCols = '';
-export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = shelfCols + ':' + circleCols + ':' + searchCols(); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card:not(.pick) .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+/* The page is drawn again when its shelves get other columns, and when its cards grow past what their small covers can fill. */
+export function measureShelves() { cancelAnimationFrame(resizeRaf); resizeRaf = requestAnimationFrame(() => { measureCols(); const k = [shelfCols, circleCols, searchCols(), smallCoverFits(cardPx), screenScale()].join(':'); if (k !== lastCols) { const first = !lastCols; lastCols = k; if (!first) renderView({keepFocus: true}); } const card = $('.card:not(.pick) .art'); if (card) document.documentElement.style.setProperty('--cardw', card.offsetWidth + 'px'); }); }
+/* A window that moves to a screen with another scale keeps its size on the page, so nothing else tells. */
+export function watchScale() { matchMedia('(resolution: ' + (globalThis.devicePixelRatio || 1) + 'dppx)').addEventListener('change', () => { watchScale(); measureShelves(); }, {once: true}); }

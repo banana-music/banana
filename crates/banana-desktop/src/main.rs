@@ -450,7 +450,7 @@ mod desktop {
                         }
                         // The page and fonts answer inline. Only an artwork URL
                         // goes to the reader thread, so no file read runs here.
-                        if art::match_art_request(&method, &uri).is_none() {
+                        if !art::is_art_request(&method, &uri) {
                             responder
                                 .respond(ui_response(art::response_parts(&method, &uri, None)));
                             return;
@@ -1185,11 +1185,14 @@ mod desktop {
 
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art =
-            ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art))).map_err(|_| {
-                start.failed("art reader", "");
-                StartupError::Setup("art reader")
-            })?;
+        let covers = Arc::new(ArtSources::new(indexes, memory_art));
+        let art = ArtReader::spawn(covers, |cover| {
+            banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)
+        })
+        .map_err(|_| {
+            start.failed("art reader", "");
+            StartupError::Setup("art reader")
+        })?;
 
         let mut view = DesktopView {
             media,
