@@ -165,6 +165,55 @@ fn pictures(out: &[Outbound], query: u32) -> BTreeMap<u32, String> {
         .collect()
 }
 
+/// The same add-on, but one that reads the mark of a cover read.
+fn pages_and_covers(message: &Value) -> Vec<Value> {
+    let mut answers = pages(message);
+    if message["type"] == "hello" {
+        answers[0]["coverOnly"] = true.into();
+    }
+    answers
+}
+
+/// Reads the cover of a page nobody opened, then opens the page, and gives what the add-on was asked.
+fn cover_then_page(tag: &str, behavior: Behavior) -> Vec<Value> {
+    let mut harness = started(tag, behavior);
+    for (query, cover) in [(1, true), (2, false)] {
+        let mut request = collection(query, ALBUM);
+        if let AddonRequest::Collection { cover_only, .. } = &mut request {
+            *cover_only = cover;
+        }
+        let mut out = harness.request(request);
+        out.extend(harness.until(|out| out.iter().any(is_page)));
+        assert!(
+            out.iter().any(|message| matches!(
+                message,
+                Outbound::ProviderCollection { query_id, failed: false, .. } if *query_id == query
+            )),
+            "{out:?}"
+        );
+    }
+    let mut asked = harness.spy.collections.lock().unwrap().clone();
+    for request in &mut asked {
+        request.as_object_mut().unwrap().remove("id");
+    }
+    asked
+}
+
+#[test]
+fn a_cover_read_is_marked_for_an_add_on_that_reads_the_mark_and_an_opened_page_is_not() {
+    let page = json!({"type": "collection", "ref": ALBUM});
+    let cover = json!({"type": "collection", "ref": ALBUM, "coverOnly": true});
+    assert_eq!(
+        cover_then_page("sp-cover-marked", pages_and_covers),
+        [cover, page.clone()]
+    );
+    // A released add-on ends on a field it does not know: it gets the requests it always did.
+    assert_eq!(
+        cover_then_page("sp-cover-older", pages),
+        [page.clone(), page]
+    );
+}
+
 #[test]
 fn a_spotify_page_brings_credits_and_pictures_from_spotifys_host_only() {
     let mut harness = started("sp-pages", pages);

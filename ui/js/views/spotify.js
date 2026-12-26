@@ -270,7 +270,8 @@ export function viewSpotifyPlaylist(id) {
  const ctx = {key: 'spotifyPlaylist:' + id, ids, all: ids, src: {kind: 'spotifyPlaylist', id, title}};
  ctxs.set(ctx.key, ctx);
  const account = spotifyPlaylistsAddon()?.account?.display;
- const byline = owner && owner !== account ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';
+ // `spotify` is Spotify's own account. The add-on says `Spotify` when it couldn't learn the owner's name, and then nobody is named.
+ const byline = owner && owner !== account && owner !== 'Spotify' ? '<div class="byline">' + esc(owner === 'spotify' ? 'Spotify' : owner) + '</div>' : '';
  const chips = [count ? plural(count, 'song', 'songs') : '', 'Spotify'].filter(Boolean).map(t => '<span class="chip">' + esc(t) + '</span>').join('');
  const play = ids.length
   ? '<button class="btn primary" data-act="playCtx" data-ctx="' + ctx.key + '">' + icon('play') + 'Play</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctx.key + '">' + icon('shuffle') + 'Shuffle</button>'

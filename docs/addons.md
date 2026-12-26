@@ -144,7 +144,7 @@ Banana to the add-on:
 | `search` | `id`, `query` (1 to 120 bytes) | `results` or `error` |
 | `catalogSearch` | `id`, `query` (1 to 120 bytes); only to an add-on that lists `catalogSearch` | `catalog` or `error` |
 | `artist` | `id`, `ref` (at most 500 bytes); only to an add-on that lists `browse` | `artist` or `error` |
-| `collection` | `id`, `ref` (at most 500 bytes); only to an add-on that lists `browse` | `collection` or `error` |
+| `collection` | `id`, `ref` (at most 500 bytes); only to an add-on that lists `browse`. `coverOnly: true` when Banana wants the picture alone and nobody opened the page, only to an add-on whose `hello` said `coverOnly: true`, otherwise left out | `collection` or `error` |
 | `account` | `id`, `action`: `status`, `signIn` or `signOut` | `account` or `error` |
 | `accountToken` | `id`, `token` (1 to 4096 printable ASCII bytes): a web session from Banana's sign-in window. Only for `soundcloud-web`, and only after it asked for the window | `account` or `error` |
 | `artistTracks` | `id`, `ref` (the artist's link, or the link of an album or playlist, which lists that release's songs in its own order), optional `cursor` (left out for the first page, otherwise the `next` of the page before). Sent only to an add-on whose `hello` listed `browseTracks`. | `artistTracks` or `error` |
@@ -165,7 +165,7 @@ The add-on to Banana:
 
 | `type` | Fields |
 |---|---|
-| `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters) |
+| `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters), optional `coverOnly: true` only when `coverOnly` is in `BANANA_ADDON_FEATURES` |
 | `results` | `id`, `tracks` (at most 50) |
 | `artistTracks` | `id`, `tracks` (at most 50; an artist's newest first, a release's in the release's own order), optional `next` (1 to 400 printable characters with no quotes or angle brackets: the `cursor` that asks for the page after this one; left out after the last page). A page may hold no tracks and still have a `next`. Optional `incomplete: true` says the list goes on past what the add-on could reach (a missing `next` is then not the end). |
 | `library` | `id` and the list asked for: `tracks` for `likes`, `artists` for `following`, `collections` for the two playlist lists (at most 50; the other two are left out). Optional `next` and `incomplete`, as in `artistTracks`. |
@@ -192,6 +192,7 @@ Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` 
 | `isrc` | `isrc` on a track: the recording's ISRC as the service gives it, twelve upper-case letters and digits without hyphens. Only Listen together reads it, to find the same recording on another service. A code in another form is ignored and the track stays. |
 | `uploaderVerified` | `uploaderVerified: true` on a track whose uploader's account the service verified. Left out, it counts as `false`. Only Listen together reads it, to prefer the artist's own SoundCloud upload to one from an account that took the artist's name. |
 | `artistBanner` | `bannerUrl` on the `artist` of an `artist` answer: the wide picture at the top of the artist's own page on the service. It follows the picture hosts of `artworkUrl`. For SoundCloud it is the profile's `visuals` picture (`https://i<n>.sndcdn.com/visuals-...`), for Spotify the page's header picture as `https://i.scdn.co/image/<id>`. An address that breaks this is left out and the artist stays. |
+| `coverOnly` | `coverOnly: true` on the add-on's `hello`: it reads the same field on a `collection` request, and asks its service for nothing the picture does not need, such as the owner's profile. Without the word, a `collection` request may be for a picture too, and Banana does not say. An add-on then leaves such requests out. |
 
 `artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
 
