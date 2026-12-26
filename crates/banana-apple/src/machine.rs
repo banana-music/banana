@@ -30,7 +30,9 @@
 //! * the plain idle restart waits until idle has held for [`IDLE_SETTLE`] and never fires on `ended`, which is only the gap
 //!   before the next track. It is announced and then waits [`RESTART_NOTICE`], so that the last reads from this helper can end.
 //!   Music, a load, a sign-out or a sign-in window drops that wait, and the next idle moment starts over. The restart at a track
-//!   boundary and the one at the hard margin never wait.
+//!   boundary and the one at the hard margin never wait;
+//! * a helper that nobody needs can rest: it is closed with nothing to restore, and [`Status::Resting`] stands for a ready
+//!   helper until it runs again. A start from there that fails is a failure like any other.
 
 use crate::protocol::{
     AuthState, Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback,
@@ -160,6 +162,8 @@ pub enum Status {
     Starting,
     CdmUnavailable(Option<CdmReason>),
     Ready,
+    /// Closed because nobody needs it, or on its way back from that. Commands wait until it is ready.
+    Resting,
     Recovering,
     ShuttingDown,
     Unavailable(UnavailableReason),
@@ -183,6 +187,10 @@ pub enum Input {
     TokenFailed,
     Tick,
     Retry,
+    /// Nobody needs the helper: close it. Does nothing while it plays or a sign-in window is open.
+    Rest,
+    /// Somebody needs it again.
+    Wake,
     Shutdown,
     /// The user sent a transport command, and it is being written to the ready helper. It is newer than the music a restore
     /// that is still waiting for its track would bring back, so it cancels that restore, in part or in full (see
@@ -245,13 +253,28 @@ pub enum Action {
 enum Phase {
     Stopped,
     Spawning,
-    AwaitingReady { deadline: Duration },
+    AwaitingReady {
+        deadline: Duration,
+    },
     CdmUnavailable(Option<CdmReason>),
-    Configuring { deadline: Duration },
+    Configuring {
+        deadline: Duration,
+    },
     Ready,
-    Backoff { until: Duration },
-    PlannedRestart { deadline: Duration },
-    ShuttingDown { deadline: Duration },
+    Backoff {
+        until: Duration,
+    },
+    PlannedRestart {
+        deadline: Duration,
+    },
+    /// The resting helper closes down, until this time.
+    ClosingToRest {
+        deadline: Duration,
+    },
+    Resting,
+    ShuttingDown {
+        deadline: Duration,
+    },
     Unavailable(UnavailableReason),
 }
 
@@ -266,6 +289,8 @@ pub struct Machine {
     restart_at: Option<Duration>,
     /// An Apple sign-in window is open: an idle restart would close it under the listener's hands.
     window_open: bool,
+    /// The helper starts again after a rest, or has to as soon as it has closed.
+    waking: bool,
     /// How many starts were tried without the user since the helper last ran well, and when the next one is due.
     auto_retries: usize,
     retry_at: Option<Duration>,
@@ -338,6 +363,7 @@ impl Machine {
             announced: false,
             restart_at: None,
             window_open: false,
+            waking: false,
             auto_retries: 0,
             retry_at: None,
             trial: false,
@@ -376,6 +402,12 @@ impl Machine {
             Phase::CdmUnavailable(r) => Status::CdmUnavailable(r),
             Phase::ShuttingDown { .. } => Status::ShuttingDown,
             Phase::Unavailable(r) => Status::Unavailable(r),
+            Phase::ClosingToRest { .. } | Phase::Resting => Status::Resting,
+            Phase::Spawning | Phase::AwaitingReady { .. } | Phase::Configuring { .. }
+                if self.waking =>
+            {
+                Status::Resting
+            }
             _ if self.configured_once => Status::Recovering,
             _ => Status::Starting,
         }
@@ -386,9 +418,20 @@ impl Machine {
         self.phase == Phase::Ready
     }
 
-    /// The helper was asked to end for a planned restart (token renewal) and is closing down.
+    /// The helper was asked to end, for a planned restart (token renewal) or a rest, and is closing down.
     pub fn is_planned_restart(&self) -> bool {
-        matches!(self.phase, Phase::PlannedRestart { .. })
+        matches!(
+            self.phase,
+            Phase::PlannedRestart { .. } | Phase::ClosingToRest { .. }
+        )
+    }
+
+    /// Whether [`Input::Rest`] would close the helper now.
+    pub fn can_rest(&self) -> bool {
+        self.phase == Phase::Ready
+            && !self.window_open
+            && !wants_playback(self.playback)
+            && !self.should_play()
     }
 
     pub fn restarts(&self) -> u32 {
@@ -420,6 +463,7 @@ impl Machine {
             Phase::AwaitingReady { deadline }
             | Phase::Configuring { deadline }
             | Phase::PlannedRestart { deadline }
+            | Phase::ClosingToRest { deadline }
             | Phase::ShuttingDown { deadline } => Some(deadline),
             Phase::Backoff { until } => Some(until),
             Phase::Unavailable(_) => self.retry_at,
@@ -511,6 +555,7 @@ impl Machine {
             Input::Tick => self.on_tick(now),
             Input::Retry => match self.phase {
                 Phase::Unavailable(_) => {
+                    self.waking = false;
                     self.restarts = 0;
                     self.trial = false;
                     self.auto_retries = 0;
@@ -520,11 +565,37 @@ impl Machine {
                     self.begin_spawn();
                 }
                 Phase::CdmUnavailable(_) => {
+                    self.waking = false;
                     self.forget_resume();
                     self.out.push(Action::Send(Command::RetryCdm));
                     self.phase = Phase::AwaitingReady {
                         deadline: now + self.policy.ready_deadline,
                     };
+                }
+                _ => {}
+            },
+            Input::Rest => {
+                if self.can_rest() {
+                    self.forgive_old_failures(now);
+                    // Nothing is current, so nothing comes back with the next helper.
+                    self.forget_resume();
+                    self.target = None;
+                    self.queue_ids.clear();
+                    self.queue_index = -1;
+                    self.current_track = None;
+                    self.seconds = 0.0;
+                    self.waking = false;
+                    self.out.push(Action::CloseStdin);
+                    self.phase = Phase::ClosingToRest {
+                        deadline: now + self.policy.shutdown_grace,
+                    };
+                }
+            }
+            Input::Wake => match self.phase {
+                Phase::ClosingToRest { .. } => self.waking = true,
+                Phase::Resting => {
+                    self.waking = true;
+                    self.begin_spawn();
                 }
                 _ => {}
             },
@@ -608,13 +679,16 @@ impl Machine {
                 | Phase::CdmUnavailable(_)
                 | Phase::Configuring { .. }
                 | Phase::Ready
-                | Phase::PlannedRestart { .. } => {
+                | Phase::PlannedRestart { .. }
+                | Phase::ClosingToRest { .. } => {
                     self.out.push(Action::CloseStdin);
                     self.phase = Phase::ShuttingDown {
                         deadline: now + self.policy.shutdown_grace,
                     };
                 }
-                Phase::Backoff { .. } | Phase::Unavailable(_) => self.phase = Phase::Stopped,
+                Phase::Backoff { .. } | Phase::Resting | Phase::Unavailable(_) => {
+                    self.phase = Phase::Stopped;
+                }
                 Phase::ShuttingDown { .. } | Phase::Stopped => {}
             },
         }
@@ -871,6 +945,7 @@ impl Machine {
 
     /// The helper must be replaced: restart after backoff, or give up for now.
     fn process_failure(&mut self, now: Duration) {
+        self.waking = false;
         self.forgive_old_failures(now);
         self.note_playing(now);
         self.out.push(Action::Kill);
@@ -887,6 +962,7 @@ impl Machine {
     }
 
     fn fail_final(&mut self, reason: UnavailableReason) {
+        self.waking = false;
         self.out.push(Action::Kill);
         self.phase = Phase::Unavailable(reason);
     }
@@ -913,6 +989,8 @@ impl Machine {
         match self.phase {
             Phase::ShuttingDown { .. } => self.phase = Phase::Stopped,
             Phase::PlannedRestart { .. } => self.begin_spawn(),
+            Phase::ClosingToRest { .. } if self.waking => self.begin_spawn(),
+            Phase::ClosingToRest { .. } => self.phase = Phase::Resting,
             Phase::Spawning
             | Phase::AwaitingReady { .. }
             | Phase::CdmUnavailable(_)
@@ -923,7 +1001,7 @@ impl Machine {
                 _ => self.process_failure(now),
             },
             // A late exit of a process we already killed.
-            Phase::Stopped | Phase::Backoff { .. } | Phase::Unavailable(_) => {}
+            Phase::Stopped | Phase::Resting | Phase::Backoff { .. } | Phase::Unavailable(_) => {}
         }
     }
 
@@ -938,7 +1016,9 @@ impl Machine {
             {
                 self.process_failure(now)
             }
-            Phase::PlannedRestart { deadline } | Phase::ShuttingDown { deadline }
+            Phase::PlannedRestart { deadline }
+            | Phase::ClosingToRest { deadline }
+            | Phase::ShuttingDown { deadline }
                 if now >= deadline =>
             {
                 // The helper ignored the closed pipe. The supervisor reports the exit after the kill.
@@ -946,6 +1026,7 @@ impl Machine {
                 let deadline = now + self.policy.shutdown_grace;
                 self.phase = match self.phase {
                     Phase::PlannedRestart { .. } => Phase::PlannedRestart { deadline },
+                    Phase::ClosingToRest { .. } => Phase::ClosingToRest { deadline },
                     _ => Phase::ShuttingDown { deadline },
                 };
             }
@@ -1106,7 +1187,8 @@ impl Machine {
     }
 
     fn finish_recovery(&mut self, now: Duration) {
-        let restore = self.configured_once;
+        // After a rest there is nothing to restore. What was asked for since then waits as commands of its own.
+        let restore = self.configured_once && !std::mem::take(&mut self.waking);
         self.configured_once = true;
         self.announced = false;
         self.restart_at = None;

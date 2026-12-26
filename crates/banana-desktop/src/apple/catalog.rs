@@ -1553,7 +1553,8 @@ impl Shared {
                 _ => false,
             },
             Notice::Status(status) => {
-                if *status != Status::Ready {
+                // A helper goes to rest with nothing under way. What was asked for since then waits for it.
+                if !matches!(status, Status::Ready | Status::Resting) {
                     self.helper_lost();
                 }
                 false

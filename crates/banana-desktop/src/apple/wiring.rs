@@ -102,6 +102,10 @@ impl AppleSide for Live {
     fn send(&mut self, requests: Vec<AppleRequest>) {
         let _ = self.tx.send(WorkerMsg::Requests(requests));
     }
+
+    fn page_seen(&mut self, seen: bool) {
+        let _ = self.tx.send(WorkerMsg::PageSeen(seen));
+    }
 }
 
 impl Drop for Live {
@@ -181,6 +185,13 @@ impl AppleSide for Waiting {
                 AppleState::Unavailable,
                 Some(AppleReason::HelperFailing),
             );
+        }
+    }
+
+    fn page_seen(&mut self, seen: bool) {
+        // A Sign in starts the helper, and that is pressed in a window on screen.
+        if let Some(running) = &mut self.running {
+            running.page_seen(seen);
         }
     }
 }

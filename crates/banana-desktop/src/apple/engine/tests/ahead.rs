@@ -50,6 +50,7 @@ impl HelperPort for Kit {
         Ok(())
     }
     fn retry(&mut self) {}
+    fn rest_after(&mut self, _: Option<Duration>) {}
 }
 
 impl Kit {

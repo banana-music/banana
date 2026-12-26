@@ -4621,3 +4621,144 @@ fn the_output_command_names_the_device_and_its_status_parses() {
         Event::OutputStatus(OutputStatus { seq: 4, ok: false })
     ));
 }
+
+// ---------- a helper that nobody needs ----------
+
+fn resting(m: &mut Machine, now: Duration) {
+    let a = m.step(now, Input::Rest);
+    assert!(has(&a, |x| matches!(x, Action::CloseStdin)));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Resting))));
+    assert!(m.step(now + secs(1), Input::Exited(Some(0))).is_empty());
+    assert_eq!(m.status(), Status::Resting);
+}
+
+#[test]
+fn a_rest_closes_the_helper_and_a_wake_brings_it_back_without_the_old_queue() {
+    let mut m = ready_machine(secs(86_400));
+    m.set_volume(0.4);
+    set_target(&mut m, secs(9), Some(target("b", 30.5, false)));
+    resting(&mut m, secs(10));
+    assert_eq!(m.next_deadline(secs(4000)), None, "nothing to look at");
+    assert!(m.step(secs(4000), Input::Tick).is_empty());
+    assert!(spawns(&m.step(secs(5000), Input::Wake)));
+    m.step(secs(5000), Input::Spawned);
+    assert_eq!(m.status(), Status::Resting, "not a recovery");
+    let a = reconfigure(&mut m, secs(5001));
+    assert_eq!(sent(&a), ["volume 0.4"]);
+    assert_eq!(m.status(), Status::Ready);
+    assert!(sent(&m.step(secs(5003), Input::Event(track("b")))).is_empty());
+}
+
+#[test]
+fn a_wake_while_the_helper_still_closes_starts_it_after_that() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Rest);
+    assert!(m.step(secs(10), Input::Wake).is_empty());
+    assert!(spawns(&m.step(secs(11), Input::Exited(Some(0)))));
+    assert_eq!(m.status(), Status::Resting);
+}
+
+#[test]
+fn a_helper_that_plays_or_shows_a_sign_in_window_does_not_rest() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(5), Input::Event(playback(Playback::Playing)));
+    assert!(m.step(secs(6), Input::Rest).is_empty());
+    m.step(secs(7), Input::Event(playback(Playback::Paused)));
+    m.step(
+        secs(8),
+        Input::Event(Event::SignInWindow(SignInWindow::Open)),
+    );
+    assert!(m.step(secs(9), Input::Rest).is_empty());
+    m.step(
+        secs(10),
+        Input::Event(Event::SignInWindow(SignInWindow::Closed)),
+    );
+    resting(&mut m, secs(11));
+}
+
+#[test]
+fn a_start_after_a_rest_that_fails_is_a_failure_like_any_other() {
+    let mut m = ready_machine(secs(86_400));
+    resting(&mut m, secs(10));
+    m.step(secs(20), Input::Wake);
+    m.step(secs(20), Input::Spawned);
+    let a = m.step(secs(21), Input::Exited(Some(1)));
+    assert!(has(&a, |x| matches!(x, Action::Status(Status::Recovering))));
+    assert!(spawns(&m.step(secs(23), Input::Tick)));
+    assert_eq!(m.status(), Status::Recovering);
+}
+
+#[test]
+fn a_helper_that_ignores_the_end_of_its_rest_is_killed_and_a_shutdown_ends_a_rest() {
+    let mut m = ready_machine(secs(86_400));
+    m.step(secs(10), Input::Rest);
+    assert!(has(&m.step(secs(14), Input::Tick), |x| matches!(
+        x,
+        Action::Kill
+    )));
+    m.step(secs(14), Input::Exited(None));
+    assert_eq!(m.status(), Status::Resting);
+    m.step(secs(20), Input::Shutdown);
+    assert_eq!(m.status(), Status::Stopped);
+}
+
+#[test]
+fn a_resting_helper_process_is_gone_and_comes_back_for_a_command() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle.sender().rest_after(Some(Duration::from_millis(200)));
+    wait_status(&handle, Status::Resting);
+    // A setting is only kept.
+    handle.send(&Command::Volume { level: 0.4 }).expect("sent");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sb.runs(), 1, "it stays closed");
+    let id = handle
+        .send(&Command::ApiRequest {
+            path: "/v1/catalog/us/songs/1".into(),
+            params: BTreeMap::new(),
+        })
+        .expect("sent");
+    let seen = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Event(r) if matches!(r.event, Event::ApiResult(_))),
+    );
+    assert!(
+        !seen.iter().any(|n| matches!(n, Notice::Dropped { .. })),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Status(Status::Starting | Status::Recovering)))
+    );
+    assert!(matches!(seen.last(), Some(Notice::Event(r)) if r.reply_to == Some(id)));
+    assert_eq!(sb.runs(), 2);
+    // Still allowed, so it rests again after the answer, and somebody who needs it soon has it before the first command.
+    wait_status(&handle, Status::Resting);
+    handle.sender().rest_after(None);
+    wait_status(&handle, Status::Ready);
+    assert_eq!(sb.runs(), 3);
+    assert!(
+        handle.diagnostics().is_empty(),
+        "{:?}",
+        handle.diagnostics()
+    );
+    handle.shutdown();
+}
+
+#[test]
+fn a_command_for_a_resting_helper_that_never_comes_back_is_dropped() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle.sender().rest_after(Some(Duration::from_millis(200)));
+    wait_status(&handle, Status::Resting);
+    sb.mode("crash-exit 9");
+    let id = handle.send(&Command::Play).expect("sent");
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Dropped { .. }));
+    assert!(
+        matches!(seen.last(), Some(Notice::Dropped { id: dropped, reason: DropReason::NotReady }) if *dropped == id)
+    );
+    handle.shutdown();
+}

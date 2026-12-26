@@ -818,6 +818,7 @@ mod desktop {
                 .take()
                 .and_then(|page| page.place(Instant::now()));
             self.unseen = (!seen).then(UnseenPage::default);
+            let _ = self.core.send(CoreMsg::PageSeen(seen));
             if let Some(webview) = &self.webview {
                 let _ = webview.set_memory_usage_level(if seen {
                     MemoryUsageLevel::Normal

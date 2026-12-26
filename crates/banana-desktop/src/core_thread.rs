@@ -82,6 +82,8 @@ pub trait AppleSide: Send {
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
+    /// Banana's window went to the tray or was minimized, or it is back on screen.
+    fn page_seen(&mut self, _seen: bool) {}
 }
 
 /// Builds the Apple side, given the way back into the core thread's queue for its events and log lines.
@@ -310,6 +312,8 @@ pub enum CoreMsg {
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
     /// request for it is ignored.
     PickerClosed,
+    /// Whether Banana's window is on screen: not minimized and not in the tray.
+    PageSeen(bool),
     /// From the scan worker.
     Scan(WorkerEvent),
     /// From the lyrics search thread: local songs whose lyrics hold the text of one search.
@@ -1626,6 +1630,11 @@ fn run(
                 }
             }
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
+            Ok(CoreMsg::PageSeen(seen)) => {
+                if let Some(side) = apple.as_mut() {
+                    side.page_seen(seen);
+                }
+            }
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
                 preview.picture.arrived(&address, path);
             }

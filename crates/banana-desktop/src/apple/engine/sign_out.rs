@@ -62,7 +62,7 @@ impl AppleEngine {
         helper: &mut impl HelperPort,
         out: &mut Vec<EngineOut>,
     ) -> bool {
-        if !self.signing_out.owed || !matches!(self.status, Some(Status::Ready)) {
+        if !self.signing_out.owed || !matches!(self.status, Some(Status::Ready | Status::Resting)) {
             return false;
         }
         self.signing_out.sign_in = Some(now + AUTHORIZE_DEADLINE);

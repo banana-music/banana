@@ -164,7 +164,8 @@ impl<P: HelperPort> Worker<P> {
                 Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
                     // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
-                    // Everything else is, also while a sign out is owed.
+                    // Everything else is, also while a sign out is owed. A helper back from its rest answers its configure this
+                    // way: it opened the profile that the one before it closed, so the account and its lists stay.
                     let repeats = received.reply_to.is_some_and(is_supervisor_id)
                         && auth.state == AuthState::SignedIn
                         && self.signed_in;
