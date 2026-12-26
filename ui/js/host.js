@@ -35,6 +35,7 @@ import {onScLikeCover} from './scLikeCovers.js';
 import {onRecentCoverArt} from './recentCovers.js';
 import {onProviderLookup} from './keptSongs.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
+import {isMacPlatform} from './shortcuts.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
 import {onAppleArtistFailed, onAppleArtistPage, onAppleTrackArtists} from './appleArtist.js';
 import {onArtistMotion} from './appleArtistMotion.js';
@@ -329,7 +330,26 @@ export function onBridge(m) {
  if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn() || UPDATE.state === 'idle') send('requestSettings'); }, PULL_GAP_MS); }
 }
 
-export const hasOp = op => live && typeof window.banana[op] === 'function';
+/* What Banana for Mac does not do yet. The bridge is the same on both systems and offers all of it there too, so on a Mac the
+   page takes these for missing, and hides or locks whatever needs them. A name leaves the list when the Mac app can do it. */
+const NOT_ON_MAC = new Set([
+ // Apple Music
+ 'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
+ 'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss',
+ // SoundCloud links
+ 'addSoundCloudLink', 'soundCloudCover',
+ // Add-ons, and what they bring from Spotify and SoundCloud
+ 'setAddonEnabled', 'installAddon', 'uninstallAddon', 'addonAccount', 'openAddonSignIn', 'checkAddonUpdates', 'providerSearch',
+ 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated', 'providerLibrary', 'providerHome',
+ 'providerLookup',
+ // Apple Music's art on the pages of their artists
+ 'artistLook', 'artistLookMotion',
+ // Soloist
+ 'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
+ // The mini player's window, the update check and the theme gallery
+ 'windowMode', 'checkForUpdate', 'dismissUpdate', 'openReleasePage', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
+]);
+export const hasOp = op => live && typeof window.banana[op] === 'function' && !(NOT_ON_MAC.has(op) && isMacPlatform());
 // Host messages reach the page through here only.
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();

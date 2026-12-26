@@ -1,10 +1,12 @@
 import {A, hasOp, live, send, songStarts} from './host.js';
 import {SC_LINK, artPath, scLink} from './logic/clean.js';
+import {MAC_UNAVAILABLE_NOTE} from './logic/settingsModel.js';
 import {onPlayerChange} from './player/nowplaying.js';
 import {cancelAutoplay} from './radio.js';
 import {cancelStation} from './appleStation.js';
 import {route} from './router.js';
 import {runBus} from './scRunBus.js';
+import {isMacPlatform} from './shortcuts.js';
 import {Lib, S, learnScLength, scTrackLink, song} from './state.js';
 import {esc} from './ui/dom.js';
 import {SERVICE_PATHS} from './ui/icons.js';
@@ -101,6 +103,7 @@ export const MESSAGES = {
  timeout: 'SoundCloud didn\'t answer. Try again in a moment.',
  unavailable: 'SoundCloud isn\'t available right now.',
  desktop: 'SoundCloud links play in the Banana desktop app.',
+ mac: MAC_UNAVAILABLE_NOTE,
  short: 'Short links don\'t work here. Open the link in your browser, then copy the full address.',
  private: 'Private links can\'t play here. Use a public track or playlist.',
  none: 'None of the songs in that playlist could be added.',
@@ -153,6 +156,8 @@ function settle(state, error = null, result = null) {
  else if (nextBatch) addLink(nextBatch, 'end');
 }
 export const canAdd = () => live && hasOp('addSoundCloudLink');
+/* Why this link cannot be added, or null. On a Mac no link can yet, so nothing in its text is worth putting right first. */
+const problemWith = parsed => canAdd() ? parsed.error || null : isMacPlatform() ? 'mac' : parsed.error || 'desktop';
 /* The queue entries that already hold `link`, so a copy of the song that was in the queue before the request is not
    mistaken for its result. */
 const entriesWith = link => new Set([S.cur, ...S.up].filter(e => e && song(e.song) && song(e.song).sc && song(e.song).sc.link === link).map(e => e.key));
@@ -170,8 +175,8 @@ export function addLink(text, placement = 'next') {
  }
  SC.link = parsed.link || null;
  SC.result = null;
- if (parsed.error) { settle('failed', parsed.error); return; }
- if (!canAdd()) { settle('failed', 'desktop'); return; }
+ const problem = problemWith(parsed);
+ if (problem) { settle('failed', problem); return; }
  // The default placement keeps the message the host has always been sent.
  send('addSoundCloudLink', placement === 'next' ? {permalink: parsed.link} : {permalink: parsed.link, placement});
  clearTimeout(SC.timer);
@@ -461,7 +466,7 @@ export function scCredit() {
 export function linkPanel(q) {
  const parsed = parseLink(q), adding = SC.state === 'adding';
  const shown = parsed.link || String(q).trim();
- const problem = parsed.error || (!canAdd() ? 'desktop' : null);
+ const problem = problemWith(parsed);
  // What is wrong with the text itself comes first; a host answer only shows for the link it was about.
  const mine = !adding && !problem && SC.link === parsed.link;
  const done = DONE.has(SC.state);

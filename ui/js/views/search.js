@@ -1,10 +1,12 @@
-import {A, L, live, send} from '../host.js';
+import {A, L, hasOp, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
 import {appleText, canSuggest, fieldTag, fold, localGenres, lyricHolds, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, emptyPills, offersPill, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
 import {go, route, setRoute} from '../router.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {Lib, addonSong, albumTitle, artist, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -14,6 +16,7 @@ import {dateYear} from '../logic/trackDates.js';
 import {albumLinkHtml, appleCredits, artistLinkHtml, localCredit, scOwnerHtml} from '../ui/links.js';
 import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
+import {toast} from '../ui/toast.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
 import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, sourceInfo, stoppedSearchAddon} from '../addons.js';
@@ -403,9 +406,15 @@ export function renderSourcePill() {
  }
  if (q) q.placeholder = source === 'all' ? PLACEHOLDER : 'Search ' + sourceName(source);
 }
+/* The operation that searches each source that is not on this computer. */
+const SERVICE_SEARCH = {apple: 'appleSearch', spotify: 'providerSearch', soundcloud: 'providerSearch'};
+/* Whether `id` is a service that Banana for Mac does not have yet. */
+const notOnMac = id => isMacPlatform() && !!SERVICE_SEARCH[id] && !hasOp(SERVICE_SEARCH[id]);
 // The source picked in the field stays while a new query is typed; only the result type tab goes back to All.
 export function selectSource(id) {
  if (!['all', ...sources.map(s => s.id)].includes(id)) return;
+ // A service that is not there yet says so at once and leaves the source as it was.
+ if (notOnMac(id)) { toast(MAC_UNAVAILABLE_NOTE); return; }
  if (id!==source) {
   source=id;
   sourceVersion++;

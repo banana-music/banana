@@ -25,7 +25,7 @@ import {bigCoverArt} from './cover.js';
 import {queuedCreditKey, restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
-import {miniActive} from './mini.js';
+import {miniActive, openMiniState} from './mini.js';
 import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {playMotion} from '../appleArtistMotion.js';
 
@@ -132,7 +132,7 @@ export function headHtml(s) {
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');
  return own + '<button class="iconbtn" data-act="fsQueue" id="fsQueueBtn" aria-controls="fsQueue" aria-pressed="' + queueOpen + '" aria-label="Up next" title="Up next">' + icon('queue', 2) + '</button>' +
-  '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>';
+  '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + openMiniState() + '>' + icon('mini', 2) + '</button>';
 }
 export function queueHtml() {
  const up = S.up.slice(0, upShown.fs);

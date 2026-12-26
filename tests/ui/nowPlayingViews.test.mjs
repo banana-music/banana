@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 const shellEvents = new EventTarget();
@@ -23,6 +23,7 @@ const sliders = await import('../../ui/js/player/sliders.js');
 const transport = await import('../../ui/js/player/transport.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
 const mini = await import('../../ui/js/player/mini.js');
+const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { likeableSong } = await import('../../ui/js/views/shared.js');
 const { shortcutGroups, resolveShortcut } = await import('../../ui/js/shortcuts.js');
 const reorder = await import('../../ui/js/reorder.js');
@@ -417,6 +418,29 @@ test('the mini player and full screen exclude each other; without the desktop sh
  assert.equal(mini.miniCanPin(), true);
  assert.match(mini.winHtml(), /title="Keep on top of other windows"/);
  assert.match(mini.winHtml(), /data-act="closeMini" aria-label="Back to the full window"/);
+});
+
+test('a Mac has no mini player yet: its two buttons are locked and say so, and nothing else opens it', () => {
+ const buttons = () => { renderNP(); return [env.el('#np').innerHTML, fs.toolsHtml()].map(html => html.match(/<button[^>]*data-act="openMini"[^>]*>/g)); };
+ const button = state => ['<button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + state + '>'];
+ playing(0);
+ env.take();
+ onMac(() => {
+  assert.deepEqual(buttons(), [button(' disabled title="Not available on Mac yet."'), button(' disabled title="Not available on Mac yet."')], 'the panel and full screen');
+  fs.openFullscreen({ from: fsBtn });
+  assert.equal(mini.enterMini(), false);
+  assert.equal(fs.fsOpen(), true, 'full screen stays as it was');
+  fs.closeFullscreen();
+  // The menu bar and the app's own window can ask too.
+  shellEvents.dispatchEvent(new Event('banana:open-mini'));
+  assert.equal(mini.miniActive(), false);
+ });
+ assert.equal(miniEl.hidden, true);
+ assert.equal(env.classes.has('mini-mode'), false);
+ assert.deepEqual(env.take().filter(([op]) => op === 'windowMode'), [], 'the app is asked for no window');
+ assert.deepEqual(buttons(), [button(' title="Mini player"'), button(' title="Mini player"')], 'Windows keeps both');
+ // A locked one is faint and does not light up under the pointer.
+ assert.match(read('ui/styles/nowplaying-views.css'), /\.iconbtn\[data-act="openMini"\]:disabled\{opacity:\.4;background:none\}/);
 });
 
 /* ---------- Wiring ---------- */

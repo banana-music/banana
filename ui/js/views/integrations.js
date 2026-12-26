@@ -1,6 +1,9 @@
 import {lastfmSends, lastfmView} from '../addons.js';
 import {appleOn} from '../apple.js';
+import {hasOp} from '../host.js';
 import {artPath} from '../logic/clean.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {artHtml} from '../ui/art.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
@@ -65,7 +68,9 @@ function lastfmHtml() {
  const control = v.confirm
   ? btnHtml('cancelUninstallAddon', 'Keep', 'x', {data}) + btnHtml('confirmUninstallAddon', 'Remove', 'trash-2', {data})
   : '<button type="button" class="ksw" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm" aria-describedby="dsc-lastfm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '><i></i></button>';
- return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}], lineHtml: status + credit, tile: true,
+ // On a Mac there are no add-ons yet, so nothing here can send it.
+ const why = isMacPlatform() && !hasOp('installAddon') ? [{kind: 'info', text: MAC_UNAVAILABLE_NOTE}] : [];
+ return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}, ...why], lineHtml: status + credit, tile: true,
   attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.ask || '') + link + working + (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
 }
 
@@ -180,8 +185,9 @@ export function integrationsHtml() {
  return card('Discord', [discord, body]) + card('Other services', [lastfmHtml(), appleArtHtml()]);
 }
 
-/* Apple Music artist art: a host this build can't ask Apple with leaves the setting out, and then there is no row. The
-   listener's answer to the question on the first Spotify or SoundCloud artist page shows here too. */
+/* Apple Music artist art: a host this build can't ask Apple with leaves the setting out, and then there is no row. A Mac
+   has none until it has the artist pages. The listener's answer to the question on the first Spotify or SoundCloud artist
+   page shows here too. */
 export const APPLE_ART = {
  title: 'Apple Music artist art',
  line: 'Asks Apple about the Spotify and SoundCloud artists you open.',
@@ -190,6 +196,6 @@ export const APPLE_ART = {
  no: 'No'
 };
 function appleArtHtml() {
- if (!H.settings || !('appleArtistLook' in H.settings)) return '';
+ if (!H.settings || !('appleArtistLook' in H.settings) || !hasOp('artistLook')) return '';
  return row({k: 'appleArtistLook', leadHtml: tile('applemusic', APPLE_LOGO), name: APPLE_ART.title, marks: [{kind: 'send', text: APPLE_ART.line}], control: toggle('appleArtistLook', 'Show artist art from Apple Music', true)});
 }

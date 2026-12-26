@@ -4,7 +4,7 @@ import {appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, MAC_UNAVAILABLE_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
@@ -32,6 +32,9 @@ let openedOnce = false;
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
 export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
+const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
+// What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
+const MAC_OFF = ['watchFolders', 'exclusive', 'mediaKeys', 'keepInTray', 'discord'];
 // A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
 const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -82,13 +85,14 @@ function qualityLock(k, q) {
  const apple = appleLocks(k);
  if (apple) return {value: q[k], note: apple};
  if (streamingNow() === 'soundCloud') return {value: q[k], note: SOUNDCLOUD_LOCK_NOTE};
- if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
+ if (k === 'bitDepth' && (!q.exclusive || isMacPlatform())) return {value: q[k], note: SHARED_DEPTH_NOTE};
  return null;
 }
 /* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (MAC_OFF.includes(k) && isMacPlatform()) return unavailable();
  if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
@@ -101,10 +105,10 @@ export const lockOf = k => {
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rates coming later.'};
  if (k === 'preferEmbedded') return artworkLock();
- if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : unavailable();
  if (k === 'discord') {
   if (Array.isArray(H.settings?.locked) && H.settings.locked.includes('discord')) return {value: false, note: 'Not available in this build.'};
-  return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+  return typeof H.settings?.discord === 'boolean' ? null : unavailable();
  }
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
@@ -113,7 +117,7 @@ export const lockOf = k => {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
   const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
-  return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
+  return cannot ? unavailable() : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};
 };
@@ -218,7 +222,8 @@ export function formatLine() {
   parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect.');
  } else {
   parts.push('Shared mode: ' + (isMacPlatform() ? 'macOS' : 'Windows') + ' mixes this stream with other apps and may convert it.');
-  if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
+  // A Mac shows the switch off whatever is saved, so there is no exclusive mode to explain there.
+  if (p.exclusiveRefused && !isMacPlatform()) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
  }
  if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
  else if (p.usedSystemFallback === true) parts.push('Using the system default because the selected device is unavailable.');
