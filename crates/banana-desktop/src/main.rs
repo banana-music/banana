@@ -366,6 +366,8 @@ mod desktop {
         themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         frame: Frame,
+        /// The library is the demo, whose albums the media controls do not name.
+        demo: bool,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
     }
@@ -562,6 +564,44 @@ mod desktop {
             }
         }
 
+        /// Makes the system's media controls and the tray icon. That takes up to 30 ms, so it waits until the window
+        /// shows. A failure only costs the media keys or the icon.
+        fn add_system_controls(&mut self, start: &StartLog, media_keys: bool) {
+            start.step("media controls");
+            let proxy = self.proxy.clone();
+            let attached =
+                SystemMediaControls::new(self.window.hwnd() as *mut c_void).and_then(|controls| {
+                    MediaPipeline::attach(
+                        controls,
+                        self.demo,
+                        Box::new(move |key| {
+                            let _ = proxy.send_event(UserEvent::MediaKey(key));
+                        }),
+                    )
+                });
+            match attached {
+                Ok(mut media) => {
+                    media.set_keys_enabled(media_keys);
+                    self.media = Some(media);
+                }
+                Err(_) => log("media unavailable"),
+            }
+
+            start.step("tray");
+            // Built once, on this thread: the tray handler slot accepts one registration.
+            let proxy = self.proxy.clone();
+            let tray = Tray::new(
+                move |action| {
+                    let _ = proxy.send_event(UserEvent::Tray(action));
+                },
+                self.frame == Frame::Christmas,
+            );
+            match tray {
+                Ok(tray) => self.tray = Some(tray),
+                Err(_) => log("tray unavailable"),
+            }
+        }
+
         fn active_window(&self) -> &Window {
             self.modes.active_window(&self.window)
         }
@@ -656,8 +696,9 @@ mod desktop {
                 match message {
                     // The host sends its settings on every mode switch.
                     Outbound::Settings(settings) => {
+                        self.demo = settings.mode == LibMode::Demo;
                         if let Some(media) = self.media.as_mut() {
-                            media.set_demo_mode(settings.mode == LibMode::Demo);
+                            media.set_demo_mode(self.demo);
                         }
                     }
                     Outbound::Snapshot(snapshot) => {
@@ -962,7 +1003,7 @@ mod desktop {
             engine: Box::new(|indexes| native_engine(indexes)),
         };
         let mut keep_in_tray = prefs.close_to_tray;
-        let start_media_keys = prefs.media_keys;
+        let mut media_keys = prefs.media_keys;
         let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
         banana_desktop::soundcloud::windows::clear_device_profiles(&app_dir);
 
@@ -1139,49 +1180,6 @@ mod desktop {
             }
         }
 
-        start.step("media controls");
-        // Media controls attach once, before the first snapshot. A failure only
-        // disables media keys.
-        let media_proxy = proxy.clone();
-        let media = match SystemMediaControls::new(window.hwnd() as *mut c_void) {
-            Ok(controls) => match MediaPipeline::attach(
-                controls,
-                matches!(MODE, HostMode::Demo),
-                Box::new(move |key| {
-                    let _ = media_proxy.send_event(UserEvent::MediaKey(key));
-                }),
-            ) {
-                Ok(mut pipeline) => {
-                    pipeline.set_keys_enabled(start_media_keys);
-                    Some(pipeline)
-                }
-                Err(_) => {
-                    log("media unavailable");
-                    None
-                }
-            },
-            Err(_) => {
-                log("media unavailable");
-                None
-            }
-        };
-
-        start.step("tray");
-        // Built once, on this thread: the tray handler slot accepts one registration.
-        let tray_proxy = proxy.clone();
-        let tray = match Tray::new(
-            move |action| {
-                let _ = tray_proxy.send_event(UserEvent::Tray(action));
-            },
-            start_frame == Frame::Christmas,
-        ) {
-            Ok(tray) => Some(tray),
-            Err(_) => {
-                log("tray unavailable");
-                None
-            }
-        };
-
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
         let art =
@@ -1191,8 +1189,8 @@ mod desktop {
             })?;
 
         let mut view = DesktopView {
-            media,
-            tray,
+            media: None,
+            tray: None,
             taskbar,
             taskbar_controls: TaskbarControls::default(),
             mini_taskbar: None,
@@ -1209,6 +1207,7 @@ mod desktop {
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
             frame: start_frame,
+            demo: matches!(MODE, HostMode::Demo),
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1504,8 +1503,11 @@ mod desktop {
                             view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
+                        // Only at the first load.
                         if let Some(supervisor) = addons.take() {
                             let _ = view.core.send(CoreMsg::Addons(supervisor));
+                            // In time for the snapshot asked for above, which is an event of its own.
+                            view.add_system_controls(&start, media_keys);
                         }
                     }
                 }
@@ -1520,11 +1522,12 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::Settings {
                     keep_in_tray: keep,
-                    media_keys,
+                    media_keys: keys,
                 }) => {
                     keep_in_tray = keep;
+                    media_keys = keys;
                     if let Some(media) = view.media.as_mut() {
-                        media.set_keys_enabled(media_keys);
+                        media.set_keys_enabled(keys);
                     }
                 }
                 Event::UserEvent(UserEvent::WindowTheme(frame)) => {
