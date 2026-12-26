@@ -25,13 +25,12 @@ function pinnedRows(table) {
 }
 /* The space of the rows that are not drawn, above each block and below the last one. */
 function layGaps(table, list) {
- let end = 0;
- for (const body of table.tBodies) {
-  const b = +body.dataset.block;
-  body.style.setProperty('--gap', list.top(b) - end + 'px');
-  end = list.top(b + 1);
- }
- table.style.setProperty('--rest', list.top(list.blocks) - end + 'px');
+ const bodies = [...table.tBodies], block = body => +body.dataset.block;
+ bodies.forEach((body, k) => {
+  const above = list.top(block(body)) - (k ? list.top(block(bodies[k - 1]) + 1) : 0);
+  const below = k === bodies.length - 1 ? list.top(list.blocks) - list.top(block(body) + 1) : 0;
+  for (const [name, px] of [['--gap', above], ['--rest', below]]) if (body.style.getPropertyValue(name) !== px + 'px') body.style.setProperty(name, px + 'px');
+ });
 }
 /* Has exactly these blocks in the page. Blocks that stay keep their elements. */
 function draw(table, list, want) {

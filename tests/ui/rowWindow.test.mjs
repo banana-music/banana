@@ -34,10 +34,10 @@ globalThis.ResizeObserver = class { observe() {} };
 globalThis.innerHeight = 900;
 const kebab = {playlistIndex: 'data-playlist-index', unavailable: 'data-unavailable', song: 'data-song', i: 'data-i'};
 function show(html, long = listOf({dataset: {long: '', ctx: html.match(/data-ctx="([^"]+)"/)[1]}})) {
- const list = {dataset: {long: '', ctx: long.ctx}, style: {setProperty: (k, v) => { list[k] = parseFloat(v); }}, tBodies: []};
+ const list = {dataset: {long: '', ctx: long.ctx}, tBodies: []};
  const body = html => {
   const part = html.slice(html.indexOf('<tbody'));
-  const b = {dataset: {block: part.match(/data-block="(\d+)"/)[1]}, style: {setProperty: (k, v) => { b[k] = parseFloat(v); }}, remove() { list.tBodies.splice(list.tBodies.indexOf(b), 1); }};
+  const b = {dataset: {block: part.match(/data-block="(\d+)"/)[1]}, style: {getPropertyValue: () => '', setProperty: (k, v) => { b[k] = parseFloat(v); }}, remove() { list.tBodies.splice(list.tBodies.indexOf(b), 1); }};
   b.rows = [...part.matchAll(/<tr[^>]*>/g)].map(([tag]) => {
    const marks = new Set(), dataset = {};
    for (const [k, a] of Object.entries(kebab)) { const m = tag.match(new RegExp(' ' + a + '="([^"]*)"')); if (m) dataset[k] = m[1]; }
@@ -61,7 +61,7 @@ function show(html, long = listOf({dataset: {long: '', ctx: html.match(/data-ctx
  // The place of a row from the gaps and rows before it, as the page lays it out.
  const place = row => {
   let y = 200 - main.scrollTop;
-  for (const b of list.tBodies) { y += b['--gap'] || 0; for (const r of b.rows) { if (r === row) return y; y += ROW; } }
+  for (const b of list.tBodies) { y += b['--gap'] || 0; for (const r of b.rows) { if (r === row) return y; y += ROW; } y += b['--rest'] || 0; }
   throw new Error('the row left the page');
  };
  list.tHead = {getBoundingClientRect: () => ({bottom: 200 - main.scrollTop}), insertAdjacentHTML: (_, h) => add(0, h), get nextElementSibling() { return list.tBodies[0]; }};
@@ -76,7 +76,7 @@ function show(html, long = listOf({dataset: {long: '', ctx: html.match(/data-ctx
  const scroll = y => { main.scrollTop = Math.max(0, y); for (const f of main.handlers) f(); };
  main.scrollTop = 0; settleRows(true);
  const rows = () => drawn().map(r => +r.dataset.i);
- const height = () => list.tBodies.reduce((h, b) => h + b['--gap'] + b.rows.length * ROW, 0) + list['--rest'];
+ const height = () => list.tBodies.reduce((h, b) => h + b['--gap'] + b.rows.length * ROW + b['--rest'], 0);
  return {list, long, drawn, rows, scroll, height, place, row: i => list.querySelector('data-i="' + i + '"')};
 }
 initListRows();
