@@ -719,6 +719,7 @@ fn covers_nobody_uses_rest_and_the_ones_in_use_do_not() {
         rests(&idle),
         Some(Rested {
             address: cover("idle"),
+            apple: false,
             large: false
         })
     );
@@ -748,9 +749,16 @@ fn a_sign_out_forgets_the_rested_covers_of_the_account() {
     let memory = MemoryArt::default();
     let source = "https://is1-ssl.mzstatic.com/a.jpg";
     let path = memory.insert_thumb(source, ArtKind::Jpeg, vec![1]);
-    memory.rest(Instant::now() + ART_REST_AFTER * 2);
     let (key, kind) = parse_path(&path).unwrap();
-    assert!(memory.rested(&key, kind).is_some());
+    memory.rest(Instant::now() + ART_REST_AFTER * 2);
+    assert_eq!(
+        memory.rested(&key, kind),
+        None,
+        "nothing could get it again"
+    );
+    memory.get_apple_with(from_the_web);
+    memory.rest(Instant::now() + ART_REST_AFTER * 4);
+    assert!(memory.rested(&key, kind).unwrap().apple);
     memory.clear_thumbs();
     assert!(memory.rested(&key, kind).is_none());
     // A download that was running comes too late.
@@ -813,6 +821,7 @@ fn a_rested_cover_is_only_asked_for_on_the_picture_servers() {
     ] {
         let rested = Rested {
             address: address.to_owned(),
+            apple: false,
             large: false,
         };
         assert_eq!(from_the_web()(&rested), None);

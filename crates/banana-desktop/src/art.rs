@@ -28,7 +28,7 @@ use std::{
     panic::catch_unwind,
     path::PathBuf,
     sync::{
-        Arc, RwLock,
+        Arc, OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -176,6 +176,11 @@ pub trait ArtSource: Send + Sync {
         None
     }
 
+    /// What downloads a rested image of Apple's.
+    fn apple(&self) -> Option<Connect> {
+        None
+    }
+
     /// The bytes of a rested image are here again.
     fn wake(&self, _key: &ArtKey, _kind: ArtKind, _bytes: &[u8]) {}
 
@@ -219,10 +224,15 @@ const MAIN_KEPT: usize = 8;
 /// The shortest wait between two looks for images nobody uses, so many covers that end one by one cause one look.
 const REST_PAUSE: Duration = Duration::from_secs(30);
 
-/// Where the image of a rested cover comes from, and whether it may be as large as a high-resolution one.
+/// Ends the name of every picture server of Apple's.
+const APPLE_PICTURES: &str = ".mzstatic.com";
+
+/// Where the image of a rested cover comes from, whether that is one of Apple's servers, and whether it may be as large as a
+/// high-resolution one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rested {
     pub address: String,
+    pub apple: bool,
     pub large: bool,
 }
 
@@ -241,6 +251,8 @@ pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
     /// The entries count their time from here.
     started: Instant,
+    /// Downloads Apple's covers again. Only the Apple module can, so it gives this.
+    apple: OnceLock<Connect>,
     state: RwLock<MemoryArtState>,
 }
 
@@ -379,11 +391,19 @@ impl MemoryArtEntry {
     }
 }
 
+/// Whether `address` is on one of Apple's picture servers. This only says who downloads it: that one checks it itself.
+fn on_apple(address: &str) -> bool {
+    let rest = address.strip_prefix("https://").unwrap_or_default();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.ends_with(APPLE_PICTURES)
+}
+
 impl Default for MemoryArt {
     fn default() -> Self {
         Self {
             seed: std::collections::hash_map::RandomState::new(),
             started: Instant::now(),
+            apple: OnceLock::new(),
             state: RwLock::default(),
         }
     }
@@ -630,7 +650,10 @@ impl MemoryArt {
         let main = main.map(|(at, entry)| (at >= older, entry));
         let others = state.thumbs.iter_mut().chain(state.hires.iter_mut());
         for (new, entry) in main.chain(others.map(|entry| (false, entry))) {
-            if entry.bytes.is_none() || entry.address().is_none() {
+            let again = entry
+                .address()
+                .is_some_and(|address| !on_apple(address) || self.apple.get().is_some());
+            if entry.bytes.is_none() || !again {
                 continue;
             }
             if new || MemoryArtState::leased(&state.leases, entry) {
@@ -654,8 +677,10 @@ impl MemoryArt {
             .all()
             .find(|entry| entry.key == *key && entry.kind == kind && entry.bytes.is_none())
             .and_then(|entry| {
+                let address = entry.address()?;
                 Some(Rested {
-                    address: entry.address()?.to_owned(),
+                    address: address.to_owned(),
+                    apple: on_apple(address),
                     large: large(entry),
                 })
             })
@@ -665,6 +690,11 @@ impl MemoryArt {
         let now = self.at(Instant::now());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         state.wake(key, kind, bytes.into(), now);
+    }
+
+    /// Apple's covers rest only once there is something to get them again with.
+    pub(crate) fn get_apple_with(&self, connect: Connect) {
+        self.apple.get_or_init(|| connect);
     }
 
     /// `now` as the entries count it.
@@ -950,6 +980,10 @@ impl ArtSource for ArtSources {
 
     fn rested(&self, key: &ArtKey, kind: ArtKind) -> Option<Rested> {
         self.memory.rested(key, kind)
+    }
+
+    fn apple(&self) -> Option<Connect> {
+        self.memory.apple.get().copied()
     }
 
     fn wake(&self, key: &ArtKey, kind: ArtKind, bytes: &[u8]) {
