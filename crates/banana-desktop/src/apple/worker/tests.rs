@@ -53,6 +53,7 @@ mod playback;
 mod playlist_counts;
 mod queue_covers;
 mod refresh;
+mod requests;
 mod scheduling;
 mod shared_art;
 mod song_lyrics;
@@ -173,6 +174,8 @@ struct Answers {
     /// Browse reads sent, as (kind, limit, offset), and the scripted answer for each.
     browse_sent: Vec<(String, u8, u32)>,
     browse_replies: VecDeque<BrowseReply>,
+    /// Answers a browse read instead of the fixtures when it gives something.
+    browse_script: Option<fn(&BrowseRequest) -> Option<Value>>,
     /// While held, browse answers wait in `browse_held` until the test releases them.
     browse_hold: bool,
     browse_held: VecDeque<Notice>,

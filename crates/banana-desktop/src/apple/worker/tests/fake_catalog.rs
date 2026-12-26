@@ -435,12 +435,15 @@ impl HelperLink for Link {
                 let reply = a.browse_replies.pop_front().unwrap_or(BrowseReply::Ok);
                 let notice = match reply {
                     BrowseReply::Ok => {
-                        let mut data = browse_data(
-                            request,
-                            a.browse_art,
-                            a.browse_artist_art,
-                            a.browse_shelves,
-                        );
+                        let scripted = a.browse_script.and_then(|script| script(request));
+                        let mut data = scripted.unwrap_or_else(|| {
+                            browse_data(
+                                request,
+                                a.browse_art,
+                                a.browse_artist_art,
+                                a.browse_shelves,
+                            )
+                        });
                         if let Some(groups) = &a.groups
                             && matches!(request, BrowseRequest::Recommendations(page) if page.offset == 0)
                         {
