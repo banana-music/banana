@@ -443,6 +443,25 @@ test('a Mac has no mini player yet: its two buttons are locked and say so, and n
  assert.match(read('ui/styles/nowplaying-views.css'), /\.iconbtn\[data-act="openMini"\]:disabled\{opacity:\.4;background:none\}/);
 });
 
+// The column scrolls in a short window, and WebKit pulls it up when its parts are replaced (ui/holdHeight.js).
+test('the player column keeps its height on a Mac while the next song is put in it', () => {
+ const steps = () => {
+  playing(0);
+  fs.openFullscreen({ from: fsBtn });
+  const log = [], head = fsEl.querySelector('[data-fs="head"]'), slots = fsEl.querySelector('[data-fs="slots"]');
+  for (const [name, el] of [['head', head], ['slots', slots]]) Object.defineProperty(el, 'innerHTML', { get: () => '', set: () => { log.push(name); } });
+  fsEl.querySelector('[data-fs="main"]').firstElementChild = { get offsetHeight() { log.push('laid out'); return 0; }, style: { set minHeight(v) { log.push(v || 'free'); } } };
+  try { fs.renderFullscreen(); assert.deepEqual(log, [], 'nothing changed'); playing(1); fs.renderFullscreen(); } finally { fs.closeFullscreen(); }
+  return log;
+ };
+ const real = globalThis.getComputedStyle;
+ globalThis.getComputedStyle = () => ({ height: '612.5px' });
+ try {
+  assert.deepEqual(onMac(steps), ['612.5px', 'laid out', 'head', 'slots', 'laid out', 'free']);
+  assert.deepEqual(steps(), ['head', 'slots']);
+ } finally { globalThis.getComputedStyle = real; }
+});
+
 /* ---------- Wiring ---------- */
 test('the views are wired into the page: elements, styles, preloads, actions, keys, the bar and panel buttons, and the shared motion', () => {
  const html = read('ui/index.html');

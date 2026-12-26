@@ -321,6 +321,27 @@ test('a page of Apple songs joins a long list: the window, the selection and the
  } finally { view.querySelector = real; selection.clearSel(); document.activeElement = null; dropApple(); }
 });
 
+// Load more goes and comes back, and WebKit lays the page out in between.
+test('a page of Apple songs that joins a short list leaves the page its height on a Mac while Load more is replaced', async () => {
+ const keep = {querySelector: view.querySelector, style: view.style}, style = globalThis.getComputedStyle, log = [];
+ const steps = () => {
+  const entry = appleEntry(20), rows = Array(20).fill({}), count = {};
+  view.querySelector = sel => sel === '.atable tbody' ? {rows, insertAdjacentHTML() { log.push('rows'); }} : sel === '.listcount' ? count
+   : sel === '.amore' ? {contains: () => false, set outerHTML(h) { log.push('Load more'); }} : null;
+  log.length = 0; Object.assign(entry, appleItems(30));
+  assert.equal(appendAppleRows(entry, 20, 'Songs'), true);
+ };
+ view.style = {set minHeight(v) { log.push(v || 'free'); }};
+ Object.defineProperty(view, 'offsetHeight', {configurable: true, get: () => { log.push('laid out'); return 0; }});
+ globalThis.getComputedStyle = () => ({height: '4131px'});
+ try {
+  onMac(steps); await null;
+  assert.deepEqual(log, ['rows', '4131px', 'laid out', 'Load more', 'laid out', 'free'], 'with the new rows in it, and let go once');
+  steps(); await null;
+  assert.deepEqual(log, ['rows', 'Load more'], 'Windows needs none of it');
+ } finally { globalThis.getComputedStyle = style; delete view.offsetHeight; Object.assign(view, keep); dropApple(); }
+});
+
 test('songs that left a long Apple list keep playing from the rows on screen until those are drawn again', () => {
  const real = document.querySelectorAll, entry = appleEntry(LONG + 25);
  try {

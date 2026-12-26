@@ -12,6 +12,7 @@ import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
 import {focusKey, restoreFocus, textSelection} from '../ui/focus.js';
+import {holdHeight} from '../ui/holdHeight.js';
 import {afterPlaylistGenreRender, beginPlaylistGenreRender} from '../ui/playlistGenre.js';
 import {viewAlbum} from './album.js';
 import {tintAppleArtist, viewAppleArtist} from './appleArtist.js';
@@ -135,6 +136,8 @@ function paint(v, opts, page) {
  const name = opts.keepFocus ? typedName(v) : null;
  keepingName = !!name;
  const header = opts.keepFocus ? shownHeader(v) : null, row = opts.keepFocus ? rowInFocus() : null;
+ // A page that is drawn again where it stands stays there.
+ const release = opts.keepFocus ? holdHeight(v) : null;
  if (typeof page === 'string') v.innerHTML = page; else v.replaceChildren(...page);
  settleRows(!!opts.keepFocus, row);
  keepingName = false;
@@ -147,6 +150,7 @@ function paint(v, opts, page) {
  afterGenreRender(v);
  afterPlaylistGenreRender(v);
  restoreShelves(v);
+ release?.();
  syncArtistMotion(v);
  fadeHeader(v, header);
  if (!opts.keepFocus) { v.style.animation = 'none'; void v.offsetWidth; v.style.animation = ''; }

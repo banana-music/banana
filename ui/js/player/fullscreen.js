@@ -12,6 +12,7 @@ import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
+import {holdHeight} from '../ui/holdHeight.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
 import {syncMarks} from '../ui/playingMark.js';
@@ -184,6 +185,8 @@ function drawFullscreen(r) {
   if (art && !patchCover(art.querySelector('.fsart:not(.song-ghost)'), artHtml(s))) art.innerHTML = artHtml(s);
  }
  cache.cover = cover;
+ // In a short window the column may be scrolled, and it stays there.
+ const release = cache.song !== key || cache.slots === undefined ? holdHeight(part('main')?.firstElementChild) : null;
  if (cache.song !== key) {
   cache.song = key;
   const art = part('art'), head = part('head');
@@ -194,6 +197,7 @@ function drawFullscreen(r) {
  }
  syncMotion(s);
  if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
+ release?.();
  if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }
  const from = fromHtml();
  if (cache.from !== from) { cache.from = from; const el = part('from'); if (el) el.innerHTML = from; }
