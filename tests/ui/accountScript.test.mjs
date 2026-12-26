@@ -15,18 +15,19 @@ const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/
 const LOAD = 'import("/js/state.js"), import("/js/actions.js"),';
 assert.ok(source.includes(LOAD), 'the script loads the page modules this way');
 
-function page() {
+function page(appleLikesMax = 3) {
  const sent = [];
  const intervals = [];
+ const timers = [];
  const store = { likes: new Set(), appleLikes: {}, scLikes: {} };
  const Lib = { data: {}, songs: new Map() };
  const state = {
-  store, Lib, APPLE_LIKES_MAX: 3, beforeWrite: new Set(),
+  store, Lib, APPLE_LIKES_MAX: appleLikesMax, beforeWrite: new Set(),
   artistName: s => s.artistName || '', albumTitle: s => s.albumName || '',
   nextAppleLikeAt: list => Math.max(0, ...Object.values(list).map(r => r.likedAt)) + 1,
   trimAppleLikes(list = store.appleLikes) {
    const keys = Object.keys(list).sort((a, b) => list[a].likedAt - list[b].likedAt);
-   for (const k of keys.slice(0, Math.max(0, keys.length - 3))) delete list[k];
+   for (const k of keys.slice(0, Math.max(0, keys.length - appleLikesMax))) delete list[k];
   },
   ensureAppleLikeSongs() {}, ensureScLikeSongs() {}, save() {}
  };
@@ -51,7 +52,7 @@ function page() {
   queueMicrotask, __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
-  setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
+  setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
   Date, Math, Number, String, JSON, Object, Array, Map, Set, Promise, Infinity, RegExp
  };
@@ -71,6 +72,9 @@ function page() {
   async pressInSettings(what) { assert.match(this.settingsHtml(), new RegExp('data-acct="' + what + '"')); const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
+  /* The pauses between parts of a long list; other timers stay where they are. */
+  async pause() { const due = timers.filter(t => t.ms === 500); for (const t of due) timers.splice(timers.indexOf(t), 1); for (const t of due) t.f(); await tick(); return due.length; },
+  clickInSettings(what) { const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; listeners[0]({ target, stopPropagation() {} }); return tick(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
   tick
  };
@@ -497,6 +501,90 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
 });
+
+test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
+ const p = page();
+ // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
+ const long = 'ü'.repeat(200);
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 12600 }, (_, i) => {
+  const [key, rec] = apple(i + 1, i + 1);
+  return [key, i < 100 ? { ...rec, title: long, artist: long, album: long } : rec];
+ }));
+ p.status({ askOld: true });
+ await p.watch();
+ const messages = () => p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'then it waits');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'another press changes nothing');
+ assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
+ for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
+ assert.ok(messages().every(m => m.changes.length <= 50 && Buffer.byteLength(JSON.stringify(m)) < 65000));
+ assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
+ assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
+ assert.equal(messages().at(-1).on, true);
+});
+
+test('"Not now" while the old likes go stops them, and the answer is no', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
+ p.status({ askOld: true });
+ await p.clickInSettings('addOld');
+ await p.clickInSettings('notOld');
+ assert.ok(await p.pause());
+ const messages = p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+ assert.deepEqual(messages.slice(50), [{ do: 'old', on: false }]);
+});
+
+for (const [name, stop] of [
+ ['sign-out and a different sign-in', p => { p.status({ state: 'signedOut' }); p.status({ handle: 'other', askOld: true }); }],
+ ['turning Sync off and back on during a single pause', p => { p.status({ sync: false }); p.status({ askOld: true }); }],
+]) {
+ test('"Add them" stops after ' + name + ' and can start again', async () => {
+  const p = page();
+  p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
+  p.status({ askOld: true });
+  await p.clickInSettings('addOld');
+  const parts = () => p.sent.filter(m => m.do === 'oldPart');
+  const answers = () => p.sent.filter(m => m.do === 'old');
+  assert.equal(parts().length, 50);
+
+  stop(p);
+  assert.ok(await p.pause());
+  assert.equal(parts().length, 50);
+  assert.deepEqual(answers(), []);
+  assert.match(p.settingsHtml(), /data-acct="addOld"/);
+
+  await p.clickInSettings('addOld');
+  assert.ok(await p.pause());
+  assert.equal(parts().slice(50).flatMap(m => m.changes).length + answers()[0].changes.length, 2600);
+  assert.deepEqual(answers().map(m => m.on), [true]);
+ });
+}
+
+for (const unliked of [true, false]) {
+ test('"Add them" handles a like that ' + (unliked ? 'was unliked' : 'dropped out of a full list') + ' during the send', async () => {
+  const cap = 2600, p = page(cap);
+  p.store.appleLikes = Object.fromEntries(Array.from({ length: cap }, (_, i) => apple(i + 1, i + 1)));
+  p.status({ askOld: true });
+  await p.watch();
+  await p.clickInSettings('addOld');
+
+  if (unliked) {
+   delete p.store.appleLikes['1300'];
+   p.beforeWrite();
+  } else {
+   delete p.store.appleLikes['1'];
+   Object.assign(p.store.appleLikes, Object.fromEntries([apple(2601, 2601)]));
+  }
+  assert.ok(await p.pause());
+  const answer = p.sent.findIndex(m => m.do === 'old' && m.on);
+  assert.ok(answer >= 0);
+  const after = p.sent.slice(answer + 1).filter(m => m.do === 'likes').flatMap(m => m.changes);
+  assert.deepEqual(after.filter(c => !c.liked).map(c => c.ref), unliked ? ['1300'] : []);
+  assert.deepEqual(p.likes().filter(c => !c.liked).map(c => c.ref), unliked ? ['1300', '1300'] : []);
+ });
+}
 
 test('the account tile uses the same faces as friends and falls back to a capital', async () => {
  const p = page();
