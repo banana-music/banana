@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 
 /// The UI folder, relative to this crate.
 const UI_DIR: &str = "../../ui";
+/// Set by `tools/windows/package.ps1` to the page with its code files joined (`join-ui.mjs`), for the installer. Every other
+/// build serves the files in `ui/`.
+const JOINED_UI_ENV: &str = "BANANA_JOINED_UI";
 /// Every served URL starts with this. The document root is exactly `{URL_ORIGIN}/`.
 const URL_ORIGIN: &str = "banana://localhost";
 /// The only file served at `/`. It is never served under its own name.
@@ -136,13 +139,20 @@ fn mime_for(rel: &str) -> &'static str {
 
 fn ui_assets() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={UI_DIR}");
+    println!("cargo:rerun-if-env-changed={JOINED_UI_ENV}");
+    let joined = std::env::var(JOINED_UI_ENV).ok();
+    let ui_dir = joined.as_deref().unwrap_or(UI_DIR);
+    assert!(
+        joined.is_none() || Path::new(ui_dir).is_absolute(),
+        "banana-desktop: {JOINED_UI_ENV} must be a full path"
+    );
+    println!("cargo:rerun-if-changed={ui_dir}");
 
-    let ui = Path::new(UI_DIR);
+    let ui = Path::new(ui_dir);
     let mut files = Vec::new();
     walk(ui, "", &mut files);
     for rel in &files {
-        println!("cargo:rerun-if-changed={UI_DIR}/{rel}");
+        println!("cargo:rerun-if-changed={ui_dir}/{rel}");
     }
     assert!(
         files.iter().any(|f| f == ROOT_FILE),
@@ -177,7 +187,7 @@ fn ui_assets() {
     }
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
-    let root = fs::read_to_string(Path::new(UI_DIR).join(ROOT_FILE)).expect("read UI index");
+    let root = fs::read_to_string(ui.join(ROOT_FILE)).expect("read UI index");
     let marker = "data-app-version=\"\"";
     assert_eq!(
         root.matches(marker).count(),
@@ -202,11 +212,12 @@ fn ui_assets() {
             .expect("writing to a String cannot fail");
             continue;
         }
-        writeln!(
-            code,
-            "    (\"{url}\", \"{mime}\", include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{UI_DIR}/{rel}\"))),"
-        )
-        .expect("writing to a String cannot fail");
+        let file = match &joined {
+            Some(folder) => format!("{:?}", format!("{folder}/{rel}")),
+            None => format!("concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{UI_DIR}/{rel}\")"),
+        };
+        writeln!(code, "    (\"{url}\", \"{mime}\", include_bytes!({file})),")
+            .expect("writing to a String cannot fail");
     }
     code.push_str("];\n");
 
