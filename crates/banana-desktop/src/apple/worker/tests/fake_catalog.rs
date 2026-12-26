@@ -856,10 +856,15 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
+            a.refs_sent.push(ids.clone());
             let items: Vec<Value> = ids
                 .split(',')
+                .filter(|id| a.playable.is_empty() || a.playable.contains(id))
                 .map(|id| {
                     let mut item = song(id);
+                    if let Some(url) = template(id, a.lookup_art) {
+                        item["attributes"]["artwork"] = json!({"url": url});
+                    }
                     item["relationships"] = if a.duo_artists {
                         duo_of(id)
                     } else {
@@ -868,7 +873,11 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
-            answer(id, a.refs_status, json!({"data": items}))
+            answer(
+                id,
+                a.refs_status.or(a.lookup_status),
+                json!({"data": items}),
+            )
         } else if let Some(ParamValue::Text(code)) = params.get("filter[isrc]") {
             a.isrc_sent.push(code.clone());
             answer(id, None, json!({"data": a.isrc_songs}))

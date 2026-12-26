@@ -124,6 +124,8 @@ struct Answers {
     search_artists: bool,
     /// The status a lookup that asks for artists answers with, when it is not a success.
     refs_status: Option<u16>,
+    /// The songs of every lookup that asks for artists.
+    refs_sent: Vec<String>,
     /// A lookup that asks for artists credits each song to two named artists.
     duo_artists: bool,
     /// The artist page: its status when not a success, and the songs and albums it lists.
