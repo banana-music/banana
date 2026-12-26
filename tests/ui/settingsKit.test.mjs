@@ -187,3 +187,26 @@ test('the Last.fm and Live lyrics switches point to their help text', () => {
   assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
   assert.match(src, /'<span class="sr" id="dsc-' \+ esc\(k\) \+ '">' \+ esc\(info\)/);
 });
+
+test('long labels wrap even on ordinary Settings buttons', () => {
+ const rule = read('ui/styles/settings.css').match(/\.ktip\{([^}]+)}/)[1];
+ assert.match(rule, /white-space:normal/);
+ assert.match(rule, /overflow-wrap:anywhere/);
+});
+
+test('Blackout has a black dot with a rim in both the button and menu', async () => {
+ const { appearanceHtml } = await import('../../ui/js/views/settingsPages.js');
+ const { store } = await import('../../ui/js/state.js');
+ const old = store.settings.themePack;
+ try {
+  store.settings.themePack = 'banana:blackout';
+  const html = appearanceHtml();
+  const choices = kit.dropChoices('themePack');
+  const icon = choices.find(c => c.v === 'banana:blackout').icon;
+  assert.match(icon, /fill="#000" stroke="#909090"/);
+  assert.ok(html.includes(icon));
+  assert.notEqual(choices[0].icon, icon);
+ } finally {
+  store.settings.themePack = old;
+ }
+});

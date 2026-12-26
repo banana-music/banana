@@ -1637,6 +1637,41 @@ fn banana_ends_at_once_unless_the_site_has_something_to_hear() {
 }
 
 #[test]
+fn settings_shows_only_the_current_accounts_picture() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    let (want, wanted) = mpsc::channel();
+    let art = Arc::new(MemoryArt::default());
+    account.pictures = Some(pictures::Pictures::new(Arc::clone(&art), want));
+    let status = |a: &mut Account| -> serde_json::Value {
+        serde_json::from_str(&a.take_status().unwrap()).unwrap()
+    };
+    account.picture = Some("face:2".into());
+    assert_eq!(status(&mut account)["pic"], "face:2");
+    assert!(wanted.try_recv().is_err());
+    answer(
+        &mut account,
+        &mut router,
+        Kind::State,
+        200,
+        r#"{"picture":null}"#,
+    );
+    assert!(status(&mut account).get("pic").is_none());
+    account.picture = Some(NAME.into());
+    assert!(account.take_status().is_none(), "still showing the initial");
+    assert_eq!(wanted.try_recv().as_deref(), Ok(NAME));
+    account.handle(AccountMsg::Picture(NAME.into(), Some(jpeg(1))), &mut router);
+    let shown = status(&mut account);
+    assert!(art.holds(shown["pic"].as_str().unwrap()));
+    account.sign_out(&mut router, false);
+    assert!(account.picture.is_none());
+    assert!(status(&mut account).get("pic").is_none());
+    account.phase = Phase::SignedIn;
+    account.token = Some(Zeroizing::new("other".to_owned()));
+    assert!(status(&mut account).get("pic").is_none());
+}
+
+#[test]
 fn a_picture_reaches_the_page_as_a_local_path_and_a_failed_one_is_not_asked_for_at_once() {
     let (mut account, _jobs) = signed_in();
     let mut router = router();

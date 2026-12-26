@@ -475,6 +475,8 @@ struct Status<'a> {
     handle: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pic: Option<String>,
     sync: bool,
     history_paused: bool,
     waiting_plays: usize,
@@ -1996,7 +1998,14 @@ impl Account {
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
         self.fill_pictures();
+        let pic = match (&self.picture, &mut self.pictures) {
+            (Some(path), Some(pictures)) if self.phase == Phase::SignedIn => {
+                pictures.for_page(path, Instant::now())
+            }
+            _ => None,
+        };
         let status = Status {
+            pic,
             available: self.available(),
             state: match self.phase {
                 Phase::SignedOut => "signedOut",

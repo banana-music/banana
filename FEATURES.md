@@ -112,6 +112,7 @@
 - Add the songs you already like in Banana to your account when you sign in. Banana asks first.
 - Keep your likes the same in Banana and on the Banana website.
 - See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
+- See your picture from the Banana website in Settings under Accounts.
 - Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
 - Turn Sync off in Settings under Accounts to stop sending plays and likes.
 

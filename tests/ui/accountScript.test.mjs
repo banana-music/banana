@@ -48,7 +48,7 @@ function page() {
  /* Settings, open on Accounts. */
  const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
-  __modules: [state, actions],
+  queueMicrotask, __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
@@ -59,7 +59,7 @@ function page() {
  vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib,
+  sent, store, Lib, elements: settings,
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
@@ -358,4 +358,18 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(html, /data-ask="acct-signOut\|/);
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
+});
+
+test('the account tile uses the same faces as friends and falls back to a capital', async () => {
+ const p = page();
+ const tile = { classList: { add() {}, remove() {} } };
+ p.elements['#settings .acct-banana .ktile.who'] = tile;
+ p.status({ name: 'ana', pic: 'face:2' });
+ assert.match(p.settingsHtml(), />A<\/span>/);
+ await p.tick();
+ assert.match(tile.innerHTML, /<svg/);
+ p.status({ state: 'signedOut' });
+ assert.doesNotMatch(p.settingsHtml(), />A<\/span>/);
+ p.status({ name: 'ben' });
+ assert.match(p.settingsHtml(), />B<\/span>/);
 });
