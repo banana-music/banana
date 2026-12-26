@@ -133,17 +133,22 @@
         return index;
     }
 
-    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link.
+    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link. A like from the website never
+    // pushes out one that is already there: a full list leaves it out. False when it did.
     function putInList(state, list, key, like, s) {
         const has = !!list[key];
         if (like.liked && !has) {
-            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt: state.nextAppleLikeAt(list) };
+            if (Object.keys(list).length >= (Number(state.APPLE_LIKES_MAX) || 500)) return false;
+            // The day it was liked, not the day it arrived: a like made here later then drops the oldest one, not an own
+            // like that is newer than this one.
+            const likedAt = like.at > 0 ? Math.min(like.at, Date.now()) : state.nextAppleLikeAt(list);
+            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt };
             list[key] = list === state.store.appleLikes ? { catalog: key, album: text(s.album), ...rec } : rec;
-            state.trimAppleLikes(list);
         } else if (!like.liked && has) delete list[key];
-        else return;
+        else return true;
         if (list === state.store.appleLikes) state.ensureAppleLikeSongs(); else state.ensureScLikeSongs();
         state.save();
+        return true;
     }
 
     // A like from the website goes in Banana's own lists, and nowhere else. Every like handed over is answered: put in
@@ -161,14 +166,13 @@
             const s = like.song || {};
             const own = typeof like.key === "string" ? like.key : "";
             let key = null;
+            // A like left out of a full list gets no key: the next look must not take it for one the listener removed.
             if (own.startsWith("soundcloud:")) {
                 const link = own.slice("soundcloud:".length);
-                putInList(state, state.store.scLikes, link, like, s);
-                key = "s:" + link;
+                if (putInList(state, state.store.scLikes, link, like, s)) key = "s:" + link;
             } else if (s.source === "apple" && s.ref) {
-                putInList(state, state.store.appleLikes, s.ref, like, s);
+                if (putInList(state, state.store.appleLikes, s.ref, like, s)) key = "a:" + s.ref;
                 actions.drawHearts(s.ref);
-                key = "a:" + s.ref;
             } else if (own.startsWith("spotify:")) {
                 const id = own.slice("spotify:".length);
                 const found = [...state.store.likes].map((x) => state.Lib.songs.get(x)).find((x) => x && x.identity && x.identity.addon

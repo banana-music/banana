@@ -424,6 +424,46 @@ fn site_likes_wait_for_the_page_and_none_is_dropped() {
 }
 
 #[test]
+fn likes_from_the_site_reach_the_page_newest_first_after_the_unlikes() {
+    let (mut account, _jobs) = signed_in();
+    account.saved.merged = true;
+    let at = |n: usize, day: u32, liked: bool| {
+        let mut value = change(n);
+        value["at"] = serde_json::json!(format!("2026-12-{day:02}T10:00:00.000Z"));
+        value["liked"] = serde_json::json!(liked);
+        value
+    };
+    let mut handed = |changes: Vec<serde_json::Value>| {
+        account.likes_down(
+            &serde_json::json!({"changes": changes, "cursor": "c", "more": false}),
+            Instant::now(),
+        );
+        let status: serde_json::Value =
+            serde_json::from_str(&account.take_status().unwrap()).unwrap();
+        status["likesIn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|like| {
+                (
+                    like["songId"].as_str().unwrap().to_owned(),
+                    like["at"].as_u64(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    handed(vec![at(1, 2, true), at(2, 20, true)]);
+    // A later page can hold older and newer ones, and an unlike that makes room.
+    let got = handed(vec![at(3, 9, true), at(4, 1, false)]);
+    let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["s000000004", "s000000002", "s000000003", "s000000001"]
+    );
+    assert_eq!(got[1].1, parse_iso_ms("2026-12-20T10:00:00.000Z"));
+}
+
+#[test]
 fn an_unlike_on_the_site_of_a_song_banana_sent_carries_banana_s_key() {
     let (mut account, _jobs) = signed_in();
     account.saved.merged = true;

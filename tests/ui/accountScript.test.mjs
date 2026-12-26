@@ -147,6 +147,51 @@ test('likes made signed out or with Sync off are not sent later', async () => {
  }
 });
 
+const siteLike = (songId, ref, at, liked = true) => ({ songId, liked, at, song: { title: 'Song ' + ref, artist: 'Band', source: 'apple', ref: String(ref) } });
+const answered = p => p.sent.filter(m => m.do === 'applied').flatMap(m => m.ids);
+
+test('a like from the website never pushes out one that is already in Banana', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 4, 400)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '2', '3']);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa'], 'left out, and done with');
+ await p.watch();
+ assert.deepEqual(p.likes(), [], 'and not taken for one that was removed here');
+ delete p.store.appleLikes['1'];
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['1', false]], 'nor once the list has room');
+});
+
+test('an unlike from the website still works on a full list', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 2, 400, false)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '3']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
+test('when only some likes from the website fit, the first handed over go in, with the day they were liked there', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 100)]);
+ p.status({});
+ await p.watch();
+ // The app hands them over newest first.
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 5, 500), siteLike('bbbbbbbbbb', 4, 50), siteLike('cccccccccc', 3, 30)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.values(p.store.appleLikes).map(r => [r.catalog, r.likedAt]).sort(), [['1', 100], ['4', 50], ['5', 500]]);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
 test('every site like handed over is answered, also one with no place on this PC', async () => {
  const p = page();
  p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', durationMs: 100000, identity: { local: 'l.1' } });
