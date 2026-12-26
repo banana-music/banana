@@ -80,6 +80,8 @@ export function artHtml(src, cls = '', opts = {}) {
  const token = src && typeof src.token === 'string' && ART_TOKEN.test(src.token) ? ' data-art="' + src.token + '"' : '';
  return '<span class="art ' + cls + '"' + big + token + '>' + img + hi + '</span>';
 }
+/* A playlist's small cover outside the sidebar, drawn from the same things as its sidebar row. */
+export const playlistArt = p => artHtml({cover: p.cover, art: p.art, token: p.artToken, quad: p.quad}, '', {tint: false});
 /* The high-resolution layer of a large cover: no tint sampling (the cover beneath keeps the tint), hidden from assistive
    technology, and drawn already shown when the page has loaded it before, so a redraw does not fade it again. */
 export function hiImgHtml(hi, shown) {

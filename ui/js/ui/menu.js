@@ -17,6 +17,8 @@ function finishClose() {
  if (m.classList) m.classList.remove('closing');
  m.hidden = true;
 }
+/* Told after a list is drawn and placed (ui/artRegistry.js asks for the covers in it). */
+export const menuDrawn = new Set();
 export let menuOpener = null;
 export let menuReturn = null;
 /* A modal dialog sits in the top layer above everything else on the page and makes the rest inert, so a menu opened over one
@@ -46,7 +48,7 @@ function menuHtml(items, title, back) {
   const checked = it.checked !== undefined;
   const role = it.checkbox ? 'menuitemcheckbox' : checked ? 'menuitemradio' : 'menuitem';
   const mark = it.icon !== undefined || it.blankIcon ? '<span class="mi-ic">' + (it.icon || '') + '</span>' : '';
-  parts.push('<button role="' + role + '"' + (checked ? ' aria-checked="' + it.checked + '"' : '') + (it.disabled ? ' aria-disabled="true"' : '') + (it.sub ? ' aria-haspopup="menu"' : '') + ' tabindex="-1" data-mi="' + esc(it.id) + '">' + mark + '<span class="mi-t">' + esc(it.label) + '</span>' + (it.sub ? '<span class="mi-more">' + icon('right', 2) + '</span>' : '') + (checked ? icon('check', 2.2).replace('<svg', '<svg class="tick"') : '') + '</button>');
+  parts.push('<button role="' + role + '"' + (checked ? ' aria-checked="' + it.checked + '"' : '') + (it.disabled ? ' aria-disabled="true"' : '') + (it.sub ? ' aria-haspopup="menu"' : '') + ' tabindex="-1" data-mi="' + esc(it.id) + '">' + mark + '<span class="mi-t">' + esc(it.label) + '</span>' + (it.holds ? '<span class="sr">, already added</span>' : '') + (it.sub ? '<span class="mi-more">' + icon('right', 2) + '</span>' : '') + (checked || it.holds ? icon('check', 2.2).replace('<svg', '<svg class="' + (it.holds ? 'tick held' : 'tick') + '"') : '') + '</button>');
  }
  if (openGroup) parts.push('</div>');
  return parts.join('');
@@ -60,6 +62,7 @@ function drawMenu(m, sub = null) {
  m._items = list; m._sub = sub;
  if (m.classList) m.classList.toggle('second', !!sub);
  placeMenu(m, btn, rect, opts);
+ for (const hook of menuDrawn) hook();
 }
 /* An item with `sub` ({title, items}) opens its own list in the same menu, with a line on top that goes back. The picks of both
    lists reach the same `onPick`. */

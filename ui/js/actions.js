@@ -11,6 +11,7 @@ import {appleCredits, spotifyCredits} from './ui/links.js';
 import {sameRef} from './logic/appleWire.js';
 import {shownWhere} from './menuRule.js';
 import {removePlaylistTrack} from './playlistEditing.js';
+import {playlistArt} from './ui/art.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -34,13 +35,15 @@ const likeItem = id => isHearted(id)
  ? {id: 'like', label: isFavoriteOnly(id) ? 'Remove from Apple Music favorites' : 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
  : {id: 'like', label: 'Like song', icon: icon('heart')};
 /* The second list of "Add to playlist": a new playlist, then the listener's own. A Banana playlist holds local songs and an Apple
-   Music playlist holds Apple songs, so several songs of both kinds get both lists, each under its name. */
+   Music playlist holds Apple songs, so several songs of both kinds get both lists, each under its name. `local` and `apple` are
+   the ids of the songs each list would take; a playlist that already holds all of its ids gets a check. */
 const songWords = n => n + (n === 1 ? ' song' : ' songs');
 export function playlistChoices(local, apple, list) {
- const items = [], both = local > 0 && apple > 0;
+ const items = [], both = local.length > 0 && apple.length > 0;
  const add = (name, group, n, own) => { if (both) items.push({heading: name + ', ' + songWords(n), group}, ...own.map(it => ({...it, group}))); else items.push(...own); };
- if (local) add('Banana', 'banana', local, [{id: 'plNew', label: 'New playlist', icon: icon('plus')}, ...localPlaylists().map(p => ({id: 'pl:' + p.id, label: p.title, icon: icon('playlist')}))]);
- if (apple) add('Apple Music', 'apple', apple, [...list.items, {id: 'appleSave', label: 'Apple Music library', icon: icon('library')}]);
+ const own = p => { const have = new Set(p.songIds); return {id: 'pl:' + p.id, label: p.title, icon: playlistArt(p), holds: local.every(id => have.has(id))}; };
+ if (local.length) add('Banana', 'banana', local.length, [{id: 'plNew', label: 'New playlist', icon: icon('plus')}, ...localPlaylists().map(own)]);
+ if (apple.length) add('Apple Music', 'apple', apple.length, [...list.items.map(it => ({...it, holds: list.holds(it.id, apple)})), {id: 'appleSave', label: 'Apple Music library', icon: icon('library')}]);
  return {title: 'Add to playlist', items};
 }
 export const addToPlaylistItem = (local, apple, list) => ({id: 'addTo', label: 'Add to playlist', icon: icon('playlist'), sub: playlistChoices(local, apple, list)});
@@ -71,7 +74,7 @@ export function songMenuItems(id, opts = {}) {
  }
  // The Apple half changes the listener's Apple Music account, so it shows only while that is connected.
  const local = keepableSong(id), apple = appleWritable(id);
- if (local || apple) items.push(addToPlaylistItem(+local, +apple, apple ? opts.apple || applePlaylistItems() : null));
+ if (local || apple) items.push(addToPlaylistItem(local ? [id] : [], apple ? [id] : [], apple ? opts.apple || applePlaylistItems() : null));
  const around = [];
  // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
  // Similar artists mix. SoundCloud and add-on songs have nothing to draw a mix from.
