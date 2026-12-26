@@ -457,7 +457,11 @@ test('Up next keeps entry keys separate from songs and the page, even across red
   assert.equal(key(0, ' ', {ctrlKey: true}), true);
   assert.deepEqual(picks(viewRows), []);
   assert.deepEqual(picks(list), [a]);
-  assert.match(list[0].querySelector()['aria-description'], /Selected/);
+  assert.equal(list[0].querySelector()['aria-description'], 'Selected. Ctrl+Space toggles selection.');
+  onMac(() => {
+   selection.paintQueue();
+   assert.equal(list[0].querySelector()['aria-description'], 'Selected. Shift+Space toggles selection.');
+  });
   assert.equal(key(0, 'ArrowDown', {shiftKey: true}), true);
   assert.equal(list[1].querySelector().focused, true);
   assert.deepEqual(selection.selectedEntries().map(e => e.key), [21, 22]);
@@ -579,9 +583,12 @@ test('on a Mac Space plays and pauses after a click on a button of a song, and s
     click(play); focus(row); focus(inDialog); answer(); focus(row);
     assert.equal(space(row), 'plays');
    }
-   batch.batchKeys({key: 'Tab', target: more});
-   focus(more);
-   assert.equal(space(more), 'left to the button', 'who came with Tab');
+   for (const button of [play, more]) {
+    click(play); focus(row);
+    batch.batchKeys({key: 'Tab', target: row});
+    focus(button);
+    assert.equal(space(button), 'left to the button', 'who came with Tab, also back to the button that was clicked');
+   }
    for (const [target, mods] of [[row], [elsewhere], [play, {button: 2}], [play, {ctrlKey: true}], [play, {metaKey: true}], [play, {shiftKey: true}]]) {
     click(play); click(target, mods); focus(row);
     assert.equal(space(row), 'selects', 'no click on a button');
