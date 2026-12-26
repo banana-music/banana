@@ -2,6 +2,7 @@ import {BLOCK, keepLists, listOf, setRowDrawer} from './logic/rowWindow.js';
 import {markPlaying} from './player/nowplaying.js';
 import {paintRows} from './selection.js';
 import {zoomFactor} from './shellZoom.js';
+import {isMacPlatform} from './shortcuts.js';
 import {store} from './state.js';
 import {scheduleDemand} from './ui/artRegistry.js';
 import {$, $$} from './ui/dom.js';
@@ -23,16 +24,18 @@ function pinnedRows(table) {
  if (a && table.contains(a)) els.push(a);
  return els.map(el => el.closest('tbody tr')).filter(Boolean).map(tr => +tr.dataset.i);
 }
-/* The space of the rows that are not drawn, above each block and below the last one. */
-function layGaps(table, list) {
- const bodies = [...table.tBodies], block = body => +body.dataset.block;
+/* The space of the rows that are not drawn, above each block and below the last one. `gone` are the blocks about to go. */
+function layGaps(table, list, gone = []) {
+ const bodies = [...table.tBodies].filter(body => !gone.includes(body)), block = body => +body.dataset.block;
  bodies.forEach((body, k) => {
   const above = list.top(block(body)) - (k ? list.top(block(bodies[k - 1]) + 1) : 0);
   const below = k === bodies.length - 1 ? list.top(list.blocks) - list.top(block(body) + 1) : 0;
   for (const [name, px] of [['--gap', above], ['--rest', below]]) if (body.style.getPropertyValue(name) !== px + 'px') body.style.setProperty(name, px + 'px');
  });
 }
-/* Has exactly these blocks in the page. Blocks that stay keep their elements. */
+/* Has exactly these blocks in the page. Blocks that stay keep their elements. The old ones go last: when something leaves #main,
+   WebKit lays the page out once without it and before it sees new sizes. A page that is shorter then is pulled up. So on a Mac
+   the new gaps are laid out first. */
 function draw(table, list, want) {
  const have = new Map([...table.tBodies].map(body => [+body.dataset.block, body])), fresh = [];
  let before = table.tHead;
@@ -42,9 +45,11 @@ function draw(table, list, want) {
   have.delete(b);
   before = body;
  }
- for (const body of have.values()) body.remove();
+ const gone = [...have.values()];
  list.setDrawn(want);
- layGaps(table, list);
+ layGaps(table, list, gone);
+ if (gone.length && isMacPlatform()) void table.offsetHeight;
+ for (const body of gone) body.remove();
  if (fresh.length) dress(table, list, fresh);
 }
 /* What new rows need besides their HTML. */

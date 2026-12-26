@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv, localId, localLibrary} from './env.mjs';
+import {readFileSync} from 'node:fs';
+import {installEnv, localId, localLibrary, onMac} from './env.mjs';
 
 const env = installEnv();
 const {BLOCK, LONG, forgetRows, listOf, rowDepths, rowElement, rowEntry, tableRows, useRowDepths} = await import('../../ui/js/logic/rowWindow.js');
@@ -343,4 +344,41 @@ test('a row loads its cover only near the window, and the large cover of a page 
  const row = '<img alt="" src="' + art + '" data-tint-src loading="lazy" srcset="' + art.replace('.jpg', '.small.jpg') + '">';
  assert.deepEqual(covers(trackTable([1, 2, 3].map(localId), {key: 'covers', ids: [], src: null})), [row, row, row]);
  assert.deepEqual(covers(viewAlbum('al.covers')), ['<img alt="" src="' + art + '" data-tint-src>']);
+});
+
+// WebKit doesn't restyle a ::before or ::after for a size of its own that does not inherit, so on a Mac the list had no room for
+// the rows that are not drawn and ended after its first ones.
+test('the space of the rows that are not drawn inherits in the web view of a Mac, and nowhere else', () => {
+ const css = readFileSync(new URL('../../ui/styles/tracks.css', import.meta.url), 'utf8');
+ const size = (name, inherits) => '@property ' + name + '{syntax:"<length>";inherits:' + inherits + ';initial-value:0px}';
+ const mac = css.match(/@supports \(font:-apple-system-body\)\{([^]*?)\n\}/);
+ assert.ok(mac, 'the rules for WebKit are there');
+ const before = css.slice(0, mac.index), after = css.slice(mac.index + mac[0].length);
+ for (const name of ['--gap', '--rest']) {
+  assert.ok(before.includes(size(name, false)), name + ' elsewhere');
+  assert.ok(mac[1].includes(size(name, true)), name + ' on a Mac');
+  // The last rule of a name counts.
+  assert.ok(!after.includes('@property ' + name), name + ' again');
+ }
+});
+
+// When a block leaves the page, WebKit lays it out before it sees the new gaps. Too short a page is pulled up under the listener.
+test('the rows that go leave a page that already has its whole height, which a Mac lays out first', () => {
+ loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
+ const steps = mac => {
+  const p = show(table()), log = [], full = p.height();
+  // What stays, without the blocks that are about to go.
+  const stays = () => { const gone = new Set(old); return p.list.tBodies.filter(b => !gone.has(b)).reduce((h, b) => h + (b['--gap'] || 0) + b.rows.length * ROW + (b['--rest'] || 0), 0); };
+  Object.defineProperty(p.list, 'offsetHeight', {get() { log.push(['laid out', p.list.tBodies.length, stays()]); return 0; }});
+  const old = [...p.list.tBodies];
+  for (const b of old) { const remove = b.remove; b.remove = () => { log.push(['gone', stays()]); remove(); }; }
+  const run = () => p.scroll(TOTAL * ROW / 2);
+  if (mac) onMac(run); else run();
+  assert.equal(p.height(), full);
+  assert.ok(p.rows()[0] > BLOCK * old.length, 'none of the old rows is left');
+  return {log, full, old: old.length, now: p.list.tBodies.length};
+ };
+ const mac = steps(true), gone = Array(mac.old).fill(['gone', mac.full]);
+ assert.deepEqual(mac.log, [['laid out', mac.old + mac.now, mac.full], ...gone]);
+ assert.deepEqual(steps(false).log, gone, 'Windows needs no layout for it');
 });

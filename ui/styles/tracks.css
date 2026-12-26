@@ -12,6 +12,12 @@
    otherwise style every row again. */
 @property --gap{syntax:"<length>";inherits:false;initial-value:0px}
 @property --rest{syntax:"<length>";inherits:false;initial-value:0px}
+/* WebKit, the web view of a Mac, sees no new size on a ::before or ::after that way: the list would end after its first rows.
+   There they inherit. Only WebKit knows this font. */
+@supports (font:-apple-system-body){
+ @property --gap{syntax:"<length>";inherits:true;initial-value:0px}
+ @property --rest{syntax:"<length>";inherits:true;initial-value:0px}
+}
 .tt[data-long] tbody::before{content:"";display:table-row;--gap:inherit;height:var(--gap)}
 .tt[data-long] tbody::after{content:"";display:table-row;--rest:inherit;height:var(--rest)}
 .tt tbody tr:first-child td{padding-top:0}
