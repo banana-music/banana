@@ -248,6 +248,19 @@ test('context menu opens at the pointer with roles and viewport clamping; text f
  }
 });
 
+test('on a Mac a press with Control leaves a native slider and a list alone; on Windows it still acts', () => {
+ const stopped = (type, how) => fire('mousedown', { target: { type, closest: () => null }, ...how }).prevented;
+ onMac(() => {
+  for (const type of ['range', 'select-one']) {
+   assert.equal(stopped(type, { ctrlKey: true }), true, type);
+   assert.equal(stopped(type, {}), false, type + ' without the key');
+  }
+  assert.equal(stopped('text', { ctrlKey: true }), false, 'a text field keeps its press');
+ });
+ for (const type of ['range', 'select-one']) assert.equal(stopped(type, { ctrlKey: true }), false, type);
+ fire('mousedown', { target: { closest: () => null } });
+});
+
 test('on a Mac a click with Control is the right button and only the menu acts; on Windows it stays a click', () => {
  resetDemo();
  menu.offsetWidth = 208; menu.offsetHeight = 180;

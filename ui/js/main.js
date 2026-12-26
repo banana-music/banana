@@ -121,6 +121,8 @@ const macRightButton = e => e.ctrlKey && isMacPlatform();
 let pressedRight = false; // The key may be let go before the button, so the press counts too.
 // WebKit sends no pointerdown until the last release reaches the page. A mousedown always comes.
 for (const type of ['pointerdown', 'mousedown']) addEventListener(type, e => { pressedRight = macRightButton(e); }, true);
+// A native slider moves and a list opens on that press, before any click.
+addEventListener('mousedown', e => { if (macRightButton(e) && TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault(); }, true);
 addEventListener('click', e => {
  if (!(pressedRight || macRightButton(e)) || !e.detail) return;
  // The second of two quick clicks lands on the menu that the first one opened: that is no choice.
