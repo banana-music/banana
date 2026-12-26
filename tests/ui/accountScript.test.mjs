@@ -516,7 +516,6 @@ test('"Add them" sends every like, in parts the app takes, and the answer goes l
  await p.clickInSettings('addOld');
  assert.equal(messages().length, 50, 'then it waits');
  await p.clickInSettings('addOld');
- await p.clickInSettings('notOld');
  assert.equal(messages().length, 50, 'another press changes nothing');
  assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
  for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
@@ -524,6 +523,17 @@ test('"Add them" sends every like, in parts the app takes, and the answer goes l
  assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
  assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
  assert.equal(messages().at(-1).on, true);
+});
+
+test('"Not now" while the old likes go stops them, and the answer is no', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
+ p.status({ askOld: true });
+ await p.clickInSettings('addOld');
+ await p.clickInSettings('notOld');
+ assert.ok(await p.pause());
+ const messages = p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+ assert.deepEqual(messages.slice(50), [{ do: 'old', on: false }]);
 });
 
 for (const [name, stop] of [

@@ -360,7 +360,8 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
             if (!on) stops += 1;
             send({ do: "sync", on });
         }
-        else if (what === "notOld" && !adding) send({ do: "old", on: false });
+        // Also while they go: the app drops the parts it holds, and the rest is not sent.
+        else if (what === "notOld") { stops += 1; send({ do: "old", on: false }); }
         else if (what === "addOld" && !adding) {
             adding = true;
             const run = stops;
