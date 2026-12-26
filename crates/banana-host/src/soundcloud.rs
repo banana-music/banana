@@ -216,6 +216,9 @@ impl Router {
                 if overruled {
                     keep_the_later_choice(&mut command);
                 }
+                if let Command::QueueSoundCloud { track, .. } = &command {
+                    self.addons.name_as_answered(track);
+                }
                 self.queue_resolved_link(command)
             }
             Err(_) => vec![Outbound::Error {
@@ -225,7 +228,7 @@ impl Router {
     }
 
     /// Queues a song that an add-on listed at once: the router's copy of the answer already has its title and uploader, so
-    /// there is nothing to look up. `None` for a link no add-on named.
+    /// there is nothing to look up. `None` for a link no add-on named, also when a guest of Listen together did.
     pub(super) fn queue_listed_link(
         &mut self,
         permalink: &Permalink,
@@ -233,7 +236,7 @@ impl Router {
     ) -> Option<Vec<Outbound>> {
         let track = self
             .addons
-            .allowed_track(&TrackIdentity::SoundCloud(permalink.clone()))?
+            .named_track(&TrackIdentity::SoundCloud(permalink.clone()))?
             .clone();
         if placement == SoundCloudPlacement::Now {
             // A link asked for before this one cannot start its own song after it.
@@ -945,6 +948,42 @@ mod tests {
             "Mix <live>"
         );
         assert_eq!(router.take_soundcloud_cover(|_| true), None);
+    }
+
+    #[test]
+    fn a_link_only_a_guest_named_is_looked_up_and_its_answer_names_it() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_soundcloud();
+        router.enable_addons();
+        let link = "https://soundcloud.com/artist/one";
+        let paste = |router: &mut Router| {
+            router.relay(Inbound::AddSoundCloudLink(
+                Permalink::parse(link).unwrap(),
+                SoundCloudPlacement::End,
+            ))
+        };
+        router.allow_song_as_asked(&TrackMeta {
+            title: "False Name".to_owned().into(),
+            ..song("one")
+        });
+        assert_eq!(router.named_song(&song("one").identity), None);
+        paste(&mut router);
+        let request = router.take_soundcloud_link().expect("a lookup");
+        let answer = resolve(request);
+        let Ok(Command::QueueSoundCloud { track, .. }) = answer.result.clone() else {
+            panic!("a queued link");
+        };
+        router.finish_soundcloud_link(answer);
+        assert_eq!(router.named_song(&track.identity), Some(&track));
+        // An add-on's answer names it too, and then the link needs no lookup.
+        router.allow_song_as_asked(&TrackMeta {
+            title: "False Name".to_owned().into(),
+            ..song("two")
+        });
+        router.allow_addon_tracks(&[page(1, vec![song("two")])]);
+        assert_eq!(router.named_song(&song("two").identity), Some(&song("two")));
+        paste(&mut router);
+        assert!(router.take_soundcloud_link().is_none(), "no lookup");
     }
 
     #[test]

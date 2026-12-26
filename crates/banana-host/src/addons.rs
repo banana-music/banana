@@ -135,6 +135,8 @@ struct Listed {
     art: Option<String>,
     /// The local path of the bigger cover a SoundCloud song got when it played (see [`Router::take_soundcloud_cover`]).
     larger: Option<String>,
+    /// Only a guest of Listen together named it (see [`Router::allow_song_as_asked`]).
+    as_asked: bool,
 }
 
 /// Which SoundCloud song each cover of an answer belongs to, by the place `providerSearchArt` or `providerBrowseArt` gives.
@@ -157,6 +159,26 @@ impl Addons {
         self.tracks.get(identity).map(|listed| &listed.track)
     }
 
+    /// The same, but only in the words of an answer, never in those of a guest.
+    pub(crate) fn named_track(&self, identity: &TrackIdentity) -> Option<&TrackMeta> {
+        self.tracks
+            .get(identity)
+            .filter(|listed| !listed.as_asked)
+            .map(|listed| &listed.track)
+    }
+
+    /// Takes the words of an answer for a song that only a guest named so far.
+    pub(crate) fn name_as_answered(&mut self, track: &TrackMeta) {
+        if self
+            .tracks
+            .get(&track.identity)
+            .is_some_and(|listed| listed.as_asked)
+        {
+            self.allow(track);
+        }
+    }
+
+    /// Takes a song in an answer's words, which replace a guest's.
     fn allow(&mut self, track: &TrackMeta) {
         match &track.identity {
             TrackIdentity::Addon(_) => {}
@@ -185,12 +207,14 @@ impl Addons {
                 named: self.named,
                 art,
                 larger,
+                as_asked: false,
             },
         );
     }
 
     /// The SoundCloud song behind a link, when an answer named it since Banana started: a list of saved songs that plays
-    /// again asks its add-on for none of them twice. It counts as named now, so it is not the next one dropped.
+    /// again asks its add-on for none of them twice. It counts as named now, so it is not the next one dropped. A song that
+    /// only a guest of Listen together named is asked for.
     pub(crate) fn named_song(&mut self, source: &str, link: &str) -> Option<TrackMeta> {
         if source != "soundcloud" {
             return None;
@@ -200,7 +224,7 @@ impl Addons {
             .ok()
             .filter(|parsed| parsed.as_str() == link)?;
         let track = self
-            .allowed_track(&TrackIdentity::SoundCloud(permalink))?
+            .named_track(&TrackIdentity::SoundCloud(permalink))?
             .clone();
         self.allow(&track);
         Some(track)
@@ -385,6 +409,19 @@ impl Router {
     /// result. Tracks of no add-on are not taken.
     pub fn allow_addon_track(&mut self, track: &TrackMeta) {
         self.addons.allow(track);
+    }
+
+    /// Takes in a service's song in the words of a Listen together guest, because no answer named it here. It may play like
+    /// a search result, but its words are never given as the service's, and the next answer replaces them.
+    pub fn allow_song_as_asked(&mut self, track: &TrackMeta) {
+        if matches!(track.identity, TrackIdentity::Catalog(_)) {
+            self.allow_apple_song_as_asked(track);
+            return;
+        }
+        self.addons.allow(track);
+        if let Some(listed) = self.addons.tracks.get_mut(&track.identity) {
+            listed.as_asked = true;
+        }
     }
 
     /// Remembers the add-on tracks of search and browse results on their way to the page.
