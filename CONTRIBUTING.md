@@ -1,16 +1,24 @@
 # Contributing to Banana
 
-Banana is a Windows music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
+Banana is a music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. The released version is for Windows. Built from source, Banana also runs on macOS with [fewer features](FEATURES.md#on-a-mac). This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
 
 ## Setup
 
-Banana runs on Windows only. The code also builds on macOS, where the desktop binary exits with a message. CI runs on `windows-latest` and `macos-15`.
+Banana builds and runs on Windows and macOS. On other systems the desktop binary exits with a message. CI runs on `windows-latest` and `macos-15`.
 
-You need:
+On Windows you need:
 
 - **Rust** through [rustup](https://rustup.rs/) with the MSVC toolchain. `rust-toolchain.toml` pins Rust 1.97.1 with `clippy` and `rustfmt`, and rustup installs it on first use. The MSVC toolchain needs the Visual Studio C++ build tools and a Windows SDK, which also provides the resource compiler that embeds the app icons. Banana builds libopus with CMake. The C++ workload in the Visual Studio installer includes it. The build finds that copy by itself when the full Visual Studio is installed. With only the Build Tools, put `cmake.exe` on your `PATH`.
 - **Node.js 22.** CI uses 22.23.4. The root `package.json` has no dependencies, so `npm test` works without an install.
 - **The Microsoft Edge WebView2 runtime**, which the window uses to show the interface.
+
+On a Mac you need:
+
+- **Rust** through rustup, in the same pinned version, and **Node.js 22**.
+- **Apple's Command Line Tools** (`xcode-select --install`). They are enough without Xcode.
+- **CMake** on your `PATH`, for libopus.
+
+There the window shows the interface in WebKit, which is part of macOS. [docs/macos-app.md](docs/macos-app.md) says how to make `Banana.app`.
 
 Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to Banana's program. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
 
@@ -18,12 +26,12 @@ Apple Music uses the packaged helper when the [Windows installer](docs/windows-i
 
 ```
 cargo run -p banana-desktop                      # debug build, starts Banana
-cargo build -p banana-desktop --release          # target/release/banana.exe
+cargo build -p banana-desktop --release          # target/release/banana.exe, or banana on a Mac
 ```
 
 The binary is called `banana`. A second binary, `banana-musickit-token`, stores an Apple Music developer token from stdin in Windows Credential Manager (`cargo run -p banana-desktop --bin banana-musickit-token`).
 
-Banana keeps its settings and library files in `%LOCALAPPDATA%\Banana`. Without music folders it starts in Demo mode with built-in sample songs and a silent fake player. Add a folder in Settings to switch to your own files.
+Banana keeps its settings and library files in `%LOCALAPPDATA%\Banana`, on a Mac in `~/Library/Application Support/Banana`. Without music folders it starts in Demo mode with built-in sample songs and a silent fake player. Add a folder in Settings to switch to your own files.
 
 The interface in `ui/` has no build step. `crates/banana-desktop/build.rs` embeds every file under `ui/` into the binary, so a change to the interface needs a rebuild of the app to show up.
 
@@ -31,7 +39,7 @@ Banana refuses to start while any environment variable starting with `WEBVIEW2_`
 
 Two Cargo features exist for debug builds only, and a release build with either one fails to compile:
 
-- `cdp-test` is for scripted runs of the real window. It allows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (for example a remote debugging port), `BANANA_DATA_DIR` for a separate data folder and `BANANA_TEST_PICK_FOLDER` to answer the folder picker. CI does not use it.
+- `cdp-test` is for scripted runs of the real window. It allows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (for example a remote debugging port), `BANANA_DATA_DIR` for a separate data folder and `BANANA_TEST_PICK_FOLDER` to answer the folder picker. On macOS its window also opens without taking the focus. `BANANA_TEST_SCRIPT`, on macOS only, names a JavaScript file to run in the page once it has loaded: Banana prints the text that the file leaves in `window.__bananaTestResult` and closes with exit code 0 if it starts with `ok`, 20 if it does not, or 21 if there is none after 60 seconds. CI does not use it.
 - `apple-dev` lets a debug build find a development copy of the Apple helper.
 
 Three more are in every public build: the installer builds with `--features accounts,listen-together,listen-apple` (`tools/windows/package.ps1`). `accounts` is the Banana account with Friends, `listen-together` is Listen together, and `listen-apple` adds Apple Music songs to it. A plain `cargo build` leaves them out; add the same `--features` to try them.

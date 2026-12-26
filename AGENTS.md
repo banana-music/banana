@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Banana is a Windows music player. A Rust desktop shell (tao and wry on WebView2) serves a build-free ES module UI from memory and plays local files natively. SoundCloud links play in an isolated widget window. Apple Music is on in every build and starts its helper when the helper is installed (see Traps).
+Banana is a music player for Windows. Built from source it also runs on macOS, with [fewer features](FEATURES.md#on-a-mac). A Rust desktop shell (tao and wry, on WebView2 or on a Mac's WKWebView) serves a build-free ES module UI from memory and plays local files natively. On Windows, SoundCloud links play in an isolated widget window, and Apple Music is on in every build and starts its helper when the helper is installed (see Traps).
 
 Read this file first. Use the map to go straight to the file you need instead of searching the tree.
 
@@ -17,7 +17,7 @@ git diff --check
 ```
 
 - Focused Rust tests: `cargo test --locked -p <crate>`, or a module, for example `cargo test --locked -p banana-desktop --lib apple::worker::tests`.
-- Run the app: `cargo run -p banana-desktop` (Windows only). `--bin banana-musickit-token` stores an Apple developer token from stdin.
+- Run the app: `cargo run -p banana-desktop` (Windows and macOS; a Mac needs Apple's Command Line Tools and CMake). `--bin banana-musickit-token` stores an Apple developer token from stdin, on Windows only.
 - Helper tests on their own: `cd apps/apple-player && npm test`. The root `npm test` already includes them.
 - One helper test, the Electron build check, is skipped when the castLabs Electron build is not downloaded. It shows as 1 skipped in both runs. On macOS it is 2, because a test about starting an `.exe` is skipped there too. That is expected.
 - Toolchain: Rust 1.97.1 from `rust-toolchain.toml`, edition 2024.
@@ -42,7 +42,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 
 | Crate | What lives there |
 |---|---|
-| `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `start_watch.rs` the start steps in that log and the question when no window comes, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `themes.rs` reads the listener's color themes, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
+| `banana-desktop` | The app binary. `main.rs` window and event loop (`mac.rs` on macOS, with what the window decides in `mac_window.rs`), `responses.rs` the answers to the page's file requests, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `start_watch.rs` the start steps in that log and the question when no window comes, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `themes.rs` reads the listener's color themes, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
 | `banana-listen` | Listen together on one network, behind `banana-desktop`'s `listen-together` feature (in the installer's build since 0.2.0): the one-time code, SPAKE2 pairing and sealed frames (`crypt.rs`), the messages (`wire.rs`), discovery and the link threads (`net.rs`), clock offset and the guest's corrections (`clock.rs`), song matching. The desktop side is `banana-desktop/src/listen.rs` |
 | `banana-addon` | Optional add-ons (docs/addons.md): `manifest.rs` checks, `discover.rs` finding them, `store.rs` which are on and their pinned hashes, `protocol.rs` the stdio frames, `track.rs` checking their tracks, `catalog.rs` the official add-ons and their signed release lists. No I/O beyond reading add-on folders |
 | `banana-account` | A Banana account in the app, without I/O: when a play counts, what a song may tell the website, the outbox of plays and like changes, merging likes from both sides, and the `banana-music://song/{id}` link parser. Wired to nothing yet |

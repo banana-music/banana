@@ -85,7 +85,7 @@ When `prefs.json` is there but can't be read or parsed, the host starts with the
 
 ## Output device
 
-`setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the Windows default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
+`setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the system default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
 
 Those two players are web pages and cannot take a Windows device id, so the router names the device (`WebOutput` in `banana-playback`): its Windows name and its place among devices with the same name. Before that it opens a shared stream on the device, and a device that refuses (one another program holds for itself) is not handed on, because Chromium would report success and stay on the default. The Apple helper takes it as its `output` command and SoundCloud's player page passes it into the song frame. Both run `apps/apple-player/web/output.js` and answer whether they use the device.
 
@@ -149,7 +149,7 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 - `refused` holds the folders Banana can't use: `{folder, problem, detail?}`. `problem` is `badId`, `noFile`, `tooLarge`, `badFile`, `wrongId`, `badText`, `unknownVariable`, `badColor` or `lowContrast`, and `detail` names the variable or field.
 - `more` is true when the folder holds more than the 24 that are read.
 
-`openThemesFolder` takes no payload and has no answer. The desktop opens its own `themes` folder in Explorer and makes it first when it isn't there; the page never sends or receives a path.
+`openThemesFolder` takes no payload and has no answer. The desktop opens its own `themes` folder in Explorer, or in the Finder on a Mac, and makes it first when it isn't there; the page never sends or receives a path.
 
 The page asks for the themes when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
 
