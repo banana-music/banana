@@ -112,13 +112,14 @@ test('the letters get a turn for every step of the wave: 60 a second for a quick
       Object.assign(S, { playing: true, posMs: 0, at: performance.now() });
       motion.prepare(rows, [{ atMs: 0, text, words }, { atMs: ms, text: 'boats' }]);
       motion.change(0, 0, false, null);
-      const pen = canvasOf(rows[0]).pen;
+      // A line that is kept whole has no letters to draw: its turns are the frames it asks for.
+      const canvas = canvasOf(rows[0]), drawn = () => canvas ? canvas.pen.cleared : screen.turns;
       screen.run(ms / 4, 180);
-      const from = pen.cleared;
+      const from = drawn();
       screen.run(ms / 2, 180);
       motion.stop();
       assert.equal(screen.waiting, 0);
-      return (pen.cleared - from) / ms * 2000;
+      return (drawn() - from) / ms * 2000;
     };
     const near = (is, what) => assert.ok(Math.abs(is - what) <= 4, is + ' turns a second, not ' + what);
     near(turns('paper boats go down the river tonight', 1600), 60);
@@ -126,6 +127,8 @@ test('the letters get a turn for every step of the wave: 60 a second for a quick
     near(turns('oh paper', 6000), 30);
     // A held word is as slow as a slow line.
     near(turns('paper boats', 4000, [{ from: 0, atMs: 0, endMs: 100 }, { from: 6, atMs: 3800, endMs: 4000 }]), 30);
+    // A line that is kept whole has a sharp edge going over it.
+    near(turns('قوارب من ورق', 6000), 60);
   } finally { screen.remove(); }
 });
 
