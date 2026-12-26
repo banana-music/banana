@@ -24,6 +24,9 @@ const QUIET_TICKS: u8 = 10;
 /// A player that answers but plays nothing for this many ticks, five minutes, counts as lost as well: its song may never
 /// go on by itself.
 const SILENT_TICKS: u8 = 150;
+/// A player with nothing to do closes after this long, since it is a whole browser of its own. The next song or playlist
+/// opens a new one.
+const REST_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// How long before the end of a song the player of the next one is loaded, until the host asks for more time. SoundCloud's
 /// player takes one to three seconds.
@@ -94,6 +97,8 @@ pub struct WidgetTransport<V = WidgetView> {
     quiet_ticks: u8,
     /// Ticks since its last word other than that it is there.
     silent_ticks: u8,
+    /// The first tick that found the player with nothing to do, when all since then did too.
+    idle_since: Option<Instant>,
     bridge_ready: bool,
     bridge_deadline: Option<Instant>,
     last_id: u32,
@@ -123,6 +128,7 @@ impl<V: Player> WidgetTransport<V> {
             view_id: 0,
             quiet_ticks: 0,
             silent_ticks: 0,
+            idle_since: None,
             bridge_ready: false,
             bridge_deadline: None,
             last_id: 0,
@@ -530,6 +536,11 @@ impl<V: Player> WidgetTransport<V> {
         if self.bridge_deadline.is_some_and(|deadline| now >= deadline) {
             return self.fail();
         }
+        if self.view.is_none() || self.has_work() {
+            self.idle_since = None;
+        } else if now.saturating_duration_since(*self.idle_since.get_or_insert(now)) >= REST_TIME {
+            self.drop_view();
+        }
         if self
             .current
             .as_ref()
@@ -546,6 +557,14 @@ impl<V: Player> WidgetTransport<V> {
             }
         }
         None
+    }
+
+    /// Whether the player has a song, also a paused one, the end of one, one to load ahead or a playlist to read.
+    fn has_work(&self) -> bool {
+        self.current.is_some()
+            || self.tail.is_some()
+            || self.wanted.is_some()
+            || self.listing.is_some()
     }
 
     /// The player is gone. The song goes on in a new one from where it was, once: a song whose player is lost again ends
@@ -967,6 +986,55 @@ mod tests {
         start(&mut t, &views, 1);
         assert_eq!(ticks(&mut t, QUIET_TICKS), failed(1));
         assert_eq!(views.count(), 2);
+    }
+
+    #[test]
+    fn a_player_with_nothing_to_do_closes_after_ten_minutes_and_the_next_song_opens_one() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        let tick = |t: &mut Transport, minute: u64| {
+            let report = t.tick(now + Duration::from_secs(60 * minute), |id| views.open(id));
+            assert_eq!(report, None);
+            t.view.is_some()
+        };
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        assert!(tick(&mut t, 0) && tick(&mut t, 60), "a paused song stays");
+        // The song leaves and still fades out behind one of another player.
+        t.fade(SoundCloudFade::Tail, |id| views.open(id));
+        assert!(tick(&mut t, 120), "until its end is over");
+        t.fade(SoundCloudFade::TailEnd, |id| views.open(id));
+        assert!(tick(&mut t, 121) && tick(&mut t, 130), "nine minutes");
+        assert!(!tick(&mut t, 131), "ten");
+        // Its going is no loss, and nothing opens until there is a song again.
+        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        assert!(!tick(&mut t, 200));
+        assert_eq!(views.count(), 1);
+        assert_eq!(t.command(window(2, true), |id| views.open(id)), None);
+        start(&mut t, &views, 2);
+        assert_eq!(views.count(), 2);
+    }
+
+    #[test]
+    fn a_playlist_that_is_read_in_between_gives_an_idle_player_ten_more_minutes() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        let second = |seconds| now + Duration::from_secs(seconds);
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        t.tick(second(0), |id| views.open(id));
+        let request = ListRequest {
+            id: 7,
+            permalink: Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap(),
+        };
+        t.list(request, |id| views.open(id));
+        t.listing.as_mut().unwrap().deadline = second(610);
+        t.tick(second(600), |id| views.open(id));
+        assert!(t.view.is_some(), "it reads");
+        t.event(1, WidgetEvent::ListFailed { list_id: 7 });
+        t.tick(second(602), |id| views.open(id));
+        t.tick(second(1_200), |id| views.open(id));
+        assert!(t.view.is_some());
+        t.tick(second(1_202), |id| views.open(id));
+        assert!(t.view.is_none());
     }
 
     #[test]
