@@ -78,6 +78,8 @@ function settingsOpenerSel(b) {
  const d = b.dataset;
  return d.drop ? '#settings [data-drop="' + CSS.escape(d.drop) + '"]' : d.act ? '#settings [data-act="' + CSS.escape(d.act) + '"]' + (d.addon ? '[data-addon="' + CSS.escape(d.addon) + '"]' : '') : null;
 }
+// A choice that opened a question (Disconnect) has put focus on its word, and it stays there.
+const pickMovedFocus = () => !!document.activeElement?.closest('#settings .sbody *');
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -115,7 +117,7 @@ document.addEventListener('click', e => {
  // A greyed-out item stays in the menu and does nothing.
  if (mi && ($('#menu')._items || []).some(it => it && it.id === mi.dataset.mi && it.disabled)) return;
  if (mi && menuStep(mi.dataset.mi)) return;
- if (mi) { const m = $('#menu'), pick = m._onPick; let backTo = menuReturn; const backSel = settingsOpenerSel(backTo); closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && !document.body.contains(backTo) && backSel) backTo = $(backSel); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
+ if (mi) { const m = $('#menu'), pick = m._onPick; let backTo = menuReturn; const backSel = settingsOpenerSel(backTo); closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backSel && pickMovedFocus()) return; if (backTo && !document.body.contains(backTo) && backSel) backTo = $(backSel); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }

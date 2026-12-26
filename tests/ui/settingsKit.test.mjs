@@ -138,6 +138,12 @@ test('focus comes back to the new control after a menu choice or a Playing/Pause
   assert.match(src, /a\.classList\?\.contains\('kmark'\) \? '\.kmark\[aria-label="'/, 'a mark keeps the focus too');
 });
 
+test('Disconnect from a menu keeps the focus on its question', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /const pickMovedFocus = \(\) => !!document\.activeElement\?\.closest\('#settings \.sbody \*'\);/);
+  assert.match(main, /pick\(mi\.dataset\.mi, e\.isTrusted\); if \(backSel && pickMovedFocus\(\)\) return; if \(backTo/, 'asked before focus goes back to the menu button');
+});
+
 test('the Last.fm and Live lyrics switches point to their help text', () => {
   const src = read('ui/js/views/integrations.js');
   assert.match(src, /aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm"/);
