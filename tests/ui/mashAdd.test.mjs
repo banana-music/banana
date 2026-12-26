@@ -47,9 +47,13 @@ test('a song with long names goes out with its id untouched, inside one message'
   assert.ok(Buffer.byteLength(frame) <= 4096, 'MAX_FRAME in wire.rs: ' + Buffer.byteLength(frame));
 });
 
-test('a song no host can take is not sent', () => {
+test('a song from this PC says to its own Banana which one it is, and one that nobody can share has neither id', () => {
+  const local = 'l.' + 'a'.repeat(32);
+  assert.equal(mashSong(put('pc', { title: 'Tone', identity: { local } })).local, local);
+  assert.equal('local' in mashSong(put('up', { title: 'Upload', identity: { library: 'i.abc' } })), false);
   assert.equal(mashSong(put('none', { title: '\u0000 ' })), null);
-  assert.equal(mashSong(put('odd', { title: 'Odd', identity: { spotify: 'spotify:local:Band::Odd:200' } })), null);
+  const odd = mashSong(put('odd', { title: 'Odd', identity: { spotify: 'spotify:local:Band::Odd:200' } }));
+  assert.equal('service' in odd || 'local' in odd, false, 'a file in a Spotify playlist');
   assert.equal(mashSong(put('day', { title: 'Day', durationMs: 25 * 3600 * 1000 })).durationMs, undefined, 'a length past a day is left out');
 });
 
@@ -65,6 +69,12 @@ test('the message says how many songs went in', () => {
   assert.equal(say(4, 0, 'tooMany'), 'You added a lot of songs. Try again in a minute');
   assert.equal(say(1, 0, 'notFound'), "The host can't play this song");
   assert.equal(say(4, 0, 'notFound'), "The host can't play these songs");
+  assert.equal(say(1, 0, 'untitled'), "This song has no title of its own, so it isn't shared");
+  assert.equal(say(3, 0, 'untitled'), "These songs have no title of their own, so they aren't shared");
+  assert.equal(say(3, 2, 'untitled'), 'Added 2 of 3 songs. The rest have no title of their own');
+  assert.equal(say(1, 0, 'unshared'), "This song can't be shared");
+  assert.equal(say(2, 0, 'unshared'), "These songs can't be shared");
+  assert.equal(say(2, 1, 'unshared'), "Added 1 of 2 songs. The rest can't be shared");
   assert.equal(say(4, 0, 'hostOnly'), 'Only the host adds songs now');
   assert.equal(say(4, 0), "The host didn't take these songs");
   // The pop-up's answer reaches it; anything else is let go.

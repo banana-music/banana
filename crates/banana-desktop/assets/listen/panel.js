@@ -772,7 +772,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     const ADD_MOST = 10;
     function addSongs(songs) {
         const now = songs.slice(0, ADD_MOST), left = songs.length - now.length;
-        now.forEach((song, i) => send({ do: "add", song, ...(i < now.length - 1 ? { follows: true } : left ? { left } : {}) }));
+        now.forEach(({ local, ...song }, i) => send({ do: "add", song, ...(local ? { local } : {}), ...(i < now.length - 1 ? { follows: true } : left ? { left } : {}) }));
     }
 
     // The page's Add to queue asks this whether it is a guest in a Mash and may add, and hands it the songs.

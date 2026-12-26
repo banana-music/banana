@@ -143,6 +143,8 @@ test('one press sends at most ten songs, as many as a host takes in a minute, an
   assert.ok(many.slice(0, 9).every(x => x.follows === true && !('left' in x)));
   assert.deepEqual(many[9], { do: 'add', song: { title: 'T9' }, left: 4 });
   assert.deepEqual(add(0), []);
+  const one = []; run(x => one.push(x))([{ title: 'T', local: 'l.1' }]);
+  assert.deepEqual(one, [{ do: 'add', song: { title: 'T' }, local: 'l.1' }], 'the id of this PC stays beside the song, which crosses');
   const core = readFileSync(new URL('../../crates/banana-desktop/src/listen.rs', import.meta.url), 'utf8');
   assert.equal(/const ADD_MOST = (\d+);/.exec(panel)[1], /const ADDS_PER_GUEST: usize = (\d+);/.exec(core)[1], 'the page and the host agree');
 });
