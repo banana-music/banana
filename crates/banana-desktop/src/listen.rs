@@ -373,6 +373,54 @@ struct PagePerson {
     me: bool,
 }
 
+impl Leading {
+    /// Who the guests hear may invite. Once guests used up their rooms it is the host alone, and no guest is offered a
+    /// code it can't get.
+    fn who_invites(&self) -> Who {
+        if self.party.guests_may_ask() {
+            self.invite
+        } else {
+            Who::Host
+        }
+    }
+
+    /// Everybody in the Mash, for the guest of room `id`.
+    fn send_people(&mut self, host: &Person, id: u8) {
+        let people = self
+            .party
+            .people(host, Some(id))
+            .into_iter()
+            .map(|(person, you)| Person { you, ..person })
+            .collect();
+        self.party.send_to(id, &ToGuest::People { people });
+    }
+
+    /// The code `code` for a guest who asked. The people go first: a guest takes somebody new in the list for the one who
+    /// used its code, so a list that is still held back would clear this new one from its screen.
+    fn send_code(&mut self, host: &Person, id: u8, code: String) {
+        self.send_people(host, id);
+        self.party.send_to(id, &ToGuest::Code { code });
+    }
+
+    /// The code guest `id` shows lets nobody in any more. There is no message for that, and Banana 0.2.2 refuses an empty
+    /// code, but every guest forgets its code when only the host may invite. The rule as it is follows at once.
+    fn take_code_back(&mut self, id: u8) {
+        let Some(ToGuest::Rules { repeat, .. }) = self.share.rules else {
+            return;
+        };
+        let (add, now) = (self.add, self.who_invites());
+        let back_on = (now == Who::All).then_some(Who::All);
+        for invite in [Who::Host].into_iter().chain(back_on) {
+            let rules = ToGuest::Rules {
+                add,
+                invite,
+                repeat,
+            };
+            self.party.send_to(id, &rules);
+        }
+    }
+}
+
 /// The host as the guests see it: its own name, or "Host".
 fn host_person(me: &Option<(String, Option<String>, Option<String>)>) -> Person {
     let (name, handle, pic) = me
@@ -815,8 +863,8 @@ struct Following {
     /// The host lets everybody ask for a code for one more person, and everybody add songs.
     invite_all: bool,
     add_all: bool,
-    /// The code this guest asked for.
-    more: Option<String>,
+    /// The code this guest asked for, and when it came.
+    more: Option<(String, Instant)>,
     /// The entry this side played when last looked at. A new one that `follow` did not load is the listener's choice.
     seen: Option<Option<EntryId>>,
     /// Title and artist of the song the listener plays instead of the host's. Only Sync goes back.
@@ -1638,6 +1686,9 @@ impl Listen {
                     }
                     // The guests hear it with the next look at the queue.
                     leading.share.looked = None;
+                    if leading.invite == Who::Host {
+                        self.withdraw_codes();
+                    }
                 }
             }
             PageRequest::Add(song) => {
@@ -1744,9 +1795,21 @@ impl Listen {
     /// One more room, for the host's own screen or for guest `asker`, who then gets its code.
     fn more_for(&mut self, asker: Option<u8>) {
         let session = self.session;
-        let Role::Leading(leading) = &self.role else {
+        let Role::Leading(leading) = &mut self.role else {
             return;
         };
+        if let Some(asker) = asker {
+            // A room waits already: its code is as good for this guest.
+            if let Some(code) = leading.party.ask(asker) {
+                if !code.is_empty() {
+                    leading.send_code(&host_person(&self.me), asker, code);
+                }
+                return;
+            }
+            if !leading.party.guests_may_ask() {
+                return;
+            }
+        }
         if !leading.over_internet || !leading.party.room_for_more() {
             return;
         }
@@ -1757,19 +1820,52 @@ impl Listen {
         }
     }
 
+    /// Guests may no longer invite: a code one of them got lets nobody in any more. It is the host's too, if the host
+    /// showed the same one, and the host can get a new one.
+    fn withdraw_codes(&mut self) {
+        let Role::Leading(leading) = &mut self.role else {
+            return;
+        };
+        let Some(askers) = leading.party.withdraw() else {
+            return;
+        };
+        leading.wrong_left = None;
+        for asker in askers {
+            leading.take_code_back(asker);
+        }
+        // Said again to everybody, also when the switch is back on before the next look.
+        leading.share.rules = None;
+        // Every guest had left, and this room was all there was: the host waits on with a code of its own.
+        if leading.party.is_empty() {
+            self.more();
+            if matches!(&self.role, Role::Leading(leading) if leading.party.is_empty()) {
+                self.role = Role::Ended("host", End::Failed);
+            }
+        }
+    }
+
     fn host_event(&mut self, room: u8, event: Event<ToHost>, router: &mut Router) -> Vec<Outbound> {
         let mut out = Vec::new();
         let Role::Leading(leading) = &mut self.role else {
             return out;
         };
+        // A room that was closed meanwhile.
+        if !leading.party.knows(room) {
+            return out;
+        }
         if matches!(event, Event::Message(_)) {
             leading.party.heard_from(room, Instant::now());
         }
         match event {
             Event::Joined => {
                 let others = leading.party.any_joined();
+                let askers = leading.party.askers(room);
                 leading.party.joined(room);
                 leading.wrong_left = None;
+                // Who asked for the code sees at once that it is used, and can ask for the next one.
+                for asker in askers {
+                    leading.send_people(&host_person(&self.me), asker);
+                }
                 // The new guest hears the queue and the rules; the others hear the rules again, which changes nothing there.
                 leading.share.welcome(room, others);
                 if leading.joined && leading.announced {
@@ -1790,11 +1886,9 @@ impl Listen {
                 self.lead(router, Instant::now());
             }
             Event::Code(code) => {
-                // A guest asked for this room: the code goes to that guest over its sealed link.
-                if let Some(asker) = leading.party.asker(room) {
-                    leading
-                        .party
-                        .send_to(asker, &ToGuest::Code { code: code.clone() });
+                // Guests asked for this room: the code goes to each over its sealed link.
+                for asker in leading.party.askers(room) {
+                    leading.send_code(&host_person(&self.me), asker, code.clone());
                 }
                 leading.party.set_code(room, code);
             }
@@ -1847,7 +1941,12 @@ impl Listen {
             Event::Ended(end) => {
                 // Each guest's end in the log, so that more than the last one is known later. No codes, no names.
                 let silent = leading.party.silent_for(room, Instant::now());
+                let askers = leading.party.askers(room);
                 let gone = leading.party.ended(room);
+                // The room ran out or was lost before anybody came.
+                for asker in askers {
+                    leading.take_code_back(asker);
+                }
                 if let (Some(log), Some(silent)) = (&self.log, silent) {
                     log.write(
                         SystemTime::now(),
@@ -1898,7 +1997,7 @@ impl Listen {
                 return Vec::new();
             }
             Event::Message(ToGuest::Code { code }) => {
-                following.more = Some(code);
+                following.more = Some((code, Instant::now()));
                 return Vec::new();
             }
             Event::Code(_)
@@ -2108,7 +2207,7 @@ impl Listen {
                 leading.share.queue(queue, now);
                 let rules = ToGuest::Rules {
                     add: leading.add,
-                    invite: leading.invite,
+                    invite: leading.who_invites(),
                     repeat,
                 };
                 if leading.share.rules.as_ref() != Some(&rules) {
@@ -2138,13 +2237,7 @@ impl Listen {
             {
                 leading.people_at = Some(now);
                 for id in leading.party.guest_ids() {
-                    let people = leading
-                        .party
-                        .people(&host, Some(id))
-                        .into_iter()
-                        .map(|(person, you)| Person { you, ..person })
-                        .collect();
-                    leading.party.send_to(id, &ToGuest::People { people });
+                    leading.send_people(&host, id);
                 }
                 leading.people_sent = Some(now_people);
             }
@@ -2414,8 +2507,18 @@ impl Listen {
         self.follow(router, now)
     }
 
+    /// A guest's code that nobody used runs out with its room. A host with Banana 0.2.2 doesn't say so.
+    fn drop_old_code(&mut self, now: Instant) {
+        if let Role::Following(following) = &mut self.role {
+            following
+                .more
+                .take_if(|(_, since)| now.saturating_duration_since(*since) >= net::CODE_LIFETIME);
+        }
+    }
+
     /// The page's status as JSON, when it changed since the page last heard it.
     pub fn take_status(&mut self) -> Option<String> {
+        self.drop_old_code(Instant::now());
         let status = self.status();
         if self.shown.as_ref() == Some(&status) {
             return None;
@@ -2543,9 +2646,11 @@ impl Listen {
                     unshared: following.song.is_none() && following.state.is_some(),
                     queue: following.heard.rev.map(|_| following.heard.items()),
                     host_repeat: following.heard.repeat.map(repeat_name),
-                    more: following.more.clone(),
+                    more: following.more.as_ref().map(|(code, _)| code.clone()),
                     can: Some(Can {
-                        invite: following.over_internet && following.invite_all,
+                        invite: following.over_internet
+                            && following.invite_all
+                            && following.people.len() < party::MAX_PEOPLE,
                         add: following.add_all,
                     }),
                     rules: following.heard.repeat.map(|_| Rules {
@@ -3656,10 +3761,213 @@ mod tests {
         party(&mut listen).add_for(party::tests::room(), Some(0));
         party(&mut listen).heard.clear();
         listen.host_event(before, Event::Code("K7MQ4-XP2RT9".into()), &mut router);
-        assert_eq!(party(&mut listen).heard, [(0, "code")]);
-        assert_eq!(party(&mut listen).asker(before), Some(0));
+        assert_eq!(party(&mut listen).heard, [(0, "people"), (0, "code")]);
+        assert_eq!(party(&mut listen).askers(before), [0]);
         party(&mut listen).ended(0);
-        assert_eq!(party(&mut listen).asker(before), None);
+        assert!(party(&mut listen).askers(before).is_empty());
+    }
+
+    const CODE: &str = "K7MQ4-XP2RT9";
+
+    /// A host over the internet, through a server on this PC that isn't there, with one guest who may invite.
+    fn inviting(router: &mut Router) -> (Listen, mpsc::Receiver<CoreMsg>) {
+        let (tx, rx) = mpsc::channel();
+        let mut listen = Listen::new(tx, None);
+        listen.place = Some(internet::Place::ThisPc(1));
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, router);
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::All),
+        });
+        listen.lead(router, Instant::now());
+        party(&mut listen).heard.clear();
+        (listen, rx)
+    }
+
+    /// Guest `guest` asks for a code, and the server gives the room `code`. Returns the room.
+    fn asks(listen: &mut Listen, guest: u8, code: &str, router: &mut Router) -> u8 {
+        let room = party(listen).next_id();
+        listen.host_event(guest, Event::Message(ToHost::More), router);
+        listen.host_event(room, Event::Code(code.into()), router);
+        room
+    }
+
+    /// Joins a further guest through a room of the host's own.
+    fn one_more(listen: &mut Listen, router: &mut Router) -> u8 {
+        let room = party(listen).next_id();
+        party(listen).add(party::tests::room());
+        listen.host_event(room, Event::Joined, router);
+        room
+    }
+
+    fn heard_by(listen: &mut Listen, guest: u8) -> Vec<&'static str> {
+        let heard = party(listen).heard.iter();
+        heard
+            .filter(|(room, _)| *room == guest)
+            .map(|(_, kind)| *kind)
+            .collect()
+    }
+
+    #[test]
+    fn a_code_a_guest_got_ends_when_the_host_stops_guests_from_inviting() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        assert_eq!(
+            listen.status().more.as_deref(),
+            Some(CODE),
+            "the host sees it too"
+        );
+        party(&mut listen).heard.clear();
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert!(!party(&mut listen).knows(room), "its room is closed");
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["only the host invites"],
+            "never an empty code"
+        );
+        assert_eq!(listen.status().more, None);
+        // Somebody who got in at that very moment, and the end of the closed room, change nothing.
+        listen.host_event(room, Event::Joined, &mut router);
+        listen.host_event(room, Event::Ended(End::Closed), &mut router);
+        assert_eq!(listen.status().connected, Some(1));
+        // On again before the next look: every guest hears the rule again.
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::All),
+        });
+        party(&mut listen).heard.clear();
+        listen.lead(&router, Instant::now());
+        assert!(heard_by(&mut listen, 0).contains(&"all invite"));
+        assert_eq!(
+            asks(&mut listen, 0, CODE, &mut router),
+            room + 1,
+            "a new room"
+        );
+    }
+
+    #[test]
+    fn the_host_keeps_its_own_code_when_no_guest_has_it() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        party(&mut listen).add(party::tests::room());
+        let code = listen.status().more;
+        assert!(code.is_some());
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert_eq!(listen.status().more, code);
+    }
+
+    #[test]
+    fn a_host_whose_guests_all_left_waits_on_with_a_new_code() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        listen.host_event(0, Event::Ended(End::Left), &mut router);
+        assert_eq!(listen.status().code.as_deref(), Some(CODE));
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert!(!party(&mut listen).knows(room));
+        assert_eq!(listen.status().state, "waiting");
+        listen.host_event(room + 1, Event::Code("AAAAA-BBBBBB".into()), &mut router);
+        assert_eq!(listen.status().code.as_deref(), Some("AAAAA-BBBBBB"));
+    }
+
+    #[test]
+    fn a_second_guest_who_asks_gets_the_code_that_waits() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let second = one_more(&mut listen, &mut router);
+        let third = one_more(&mut listen, &mut router);
+        // The second one asks before the server gave the code, the first one again after it.
+        let room = party(&mut listen).next_id();
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(second, Event::Message(ToHost::More), &mut router);
+        assert!(party(&mut listen).heard.is_empty(), "no code yet");
+        listen.host_event(room, Event::Code(CODE.into()), &mut router);
+        for guest in [0, second] {
+            assert_eq!(heard_by(&mut listen, guest), ["people", "code"]);
+        }
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["people", "code", "people", "code"]
+        );
+        assert!(heard_by(&mut listen, third).is_empty(), "only who asked");
+        assert_eq!(party(&mut listen).next_id(), room + 1, "one room for both");
+        // Somebody comes with it: both hear the new list at once, which clears their code.
+        party(&mut listen).heard.clear();
+        listen.host_event(room, Event::Joined, &mut router);
+        for guest in [0, second] {
+            assert_eq!(heard_by(&mut listen, guest)[0], "people");
+        }
+    }
+
+    #[test]
+    fn a_code_that_ran_out_leaves_the_guest_who_asked_and_a_new_one_can_be_had() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(room, Event::Ended(End::Expired), &mut router);
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["only the host invites", "all invite"]
+        );
+        party(&mut listen).heard.clear();
+        let next = asks(&mut listen, 0, CODE, &mut router);
+        assert_eq!(next, room + 1);
+        assert_eq!(heard_by(&mut listen, 0), ["people", "code"]);
+        // The invited person came and left again: that is no news about a code.
+        listen.host_event(next, Event::Joined, &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(next, Event::Ended(End::Left), &mut router);
+        assert!(!heard_by(&mut listen, 0).contains(&"only the host invites"));
+    }
+
+    #[test]
+    fn guests_open_at_most_sixteen_rooms_and_the_host_can_still_invite() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        for n in 1..=party::MAX_ASKED {
+            let room = asks(&mut listen, 0, CODE, &mut router);
+            assert_eq!(room, n);
+            listen.lead(&router, Instant::now() + QUEUE_EVERY);
+            assert_eq!(party(&mut listen).askers(room), [0], "room {n} is there");
+            listen.host_event(room, Event::Joined, &mut router);
+            listen.host_event(room, Event::Ended(End::Left), &mut router);
+        }
+        let next = party(&mut listen).next_id();
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        assert_eq!(party(&mut listen).next_id(), next, "no seventeenth");
+        // The guests hear that only the host invites now; the host's own switch stays as it was.
+        listen.lead(&router, Instant::now() + 2 * QUEUE_EVERY);
+        let heard = heard_by(&mut listen, 0);
+        let last = heard
+            .iter()
+            .rfind(|kind| kind.ends_with("invite") || kind.ends_with("invites"));
+        assert_eq!(last, Some(&"only the host invites"));
+        assert_eq!(listen.status().rules.unwrap().invite, "all");
+        assert_eq!(
+            listen.status().can,
+            Some(Can {
+                invite: true,
+                add: true
+            })
+        );
+        listen.page(PageRequest::More);
+        assert_eq!(party(&mut listen).next_id(), next + 1);
+        // While the host's own code waits, a guest who asks can have it.
+        assert_eq!(party(&mut listen).ask(0).as_deref(), Some(""));
     }
 
     fn party(listen: &mut Listen) -> &mut Party {
@@ -4831,6 +5139,77 @@ mod tests {
         };
         listen.handle(ListenMsg::Guest(now, Event::Message(changed)), &mut router);
         assert_eq!(listen.status().more, None);
+    }
+
+    /// A guest over the internet that has joined and hears `messages`.
+    fn guest_that_hears(messages: Vec<ToGuest>) -> (Listen, Router) {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join(CODE.into()));
+        let now = listen.session;
+        listen.handle(ListenMsg::Guest(now, Event::Joined), &mut router);
+        for message in messages {
+            listen.handle(ListenMsg::Guest(now, Event::Message(message)), &mut router);
+        }
+        (listen, router)
+    }
+
+    fn rules(invite: Who) -> ToGuest {
+        ToGuest::Rules {
+            add: Who::All,
+            invite,
+            repeat: wire::Repeat::Off,
+        }
+    }
+
+    fn people_list(n: u16) -> ToGuest {
+        let person = |place| Person::bounded(place, "Ana", None, None, place == 0).unwrap();
+        ToGuest::People {
+            people: (0..n).map(person).collect(),
+        }
+    }
+
+    #[test]
+    fn a_guest_forgets_a_code_nobody_used_after_ten_minutes_whatever_the_host_says() {
+        let code = ToGuest::Code { code: CODE.into() };
+        let (mut listen, _router) = guest_that_hears(vec![rules(Who::All), people_list(2), code]);
+        let came = Instant::now();
+        listen.drop_old_code(came + net::CODE_LIFETIME - Duration::from_secs(5));
+        assert_eq!(listen.status().more.as_deref(), Some(CODE));
+        listen.drop_old_code(came + net::CODE_LIFETIME);
+        let status = listen.status();
+        assert_eq!(status.more, None);
+        assert_eq!(
+            status.can.map(|can| can.invite),
+            Some(true),
+            "and can ask again"
+        );
+    }
+
+    #[test]
+    fn the_rule_off_and_on_clears_a_code_and_a_list_before_a_code_does_not() {
+        let code = || ToGuest::Code { code: CODE.into() };
+        let start = || vec![rules(Who::All), people_list(2), code()];
+        // What the host sends when a code ran out.
+        let mut messages = start();
+        messages.extend([rules(Who::Host), rules(Who::All)]);
+        let (listen, _router) = guest_that_hears(messages);
+        assert_eq!(listen.status().more, None);
+        assert_eq!(listen.status().can.map(|can| can.invite), Some(true));
+        // What it sends with the next code: the new person first, and the held back list again later.
+        let mut messages = start();
+        messages.extend([people_list(3), code(), people_list(3)]);
+        let (listen, _router) = guest_that_hears(messages);
+        assert_eq!(listen.status().more.as_deref(), Some(CODE));
+    }
+
+    #[test]
+    fn a_guest_is_offered_no_code_while_the_mash_is_full() {
+        for (people, invite) in [(7, true), (8, false)] {
+            let (listen, _router) = guest_that_hears(vec![rules(Who::All), people_list(people)]);
+            assert_eq!(listen.status().can.map(|can| can.invite), Some(invite));
+        }
     }
 
     #[test]
