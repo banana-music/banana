@@ -1,8 +1,8 @@
 # Banana Terms of Service
 
-Last updated: December 24, 2026
+Last updated: December 25, 2026
 
-Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.1.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.2.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
@@ -16,6 +16,8 @@ Some features connect to music services or other tools. You need your own accoun
 
 Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. If Apple's own token for Apple Music can't be used, Banana can ask a small server run by the Banana maintainer for another one. The server is there for Banana only. It may have no token to give, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
 
+A Banana account is optional. It's an account on the Banana website, which insxnsive also runs, and the website's [terms](https://bananatunes.com/terms) and [privacy policy](https://bananatunes.com/privacy) apply to it.
+
 ## Your files and content
 
 You are responsible for the music files and other content you use with Banana, and for having the right to use them. Banana only reads your music files. It does not give you any rights to music, cover art or other content you did not already have.
@@ -24,7 +26,7 @@ You agree not to use Banana to break the law or to interfere with a service or a
 
 ## Add-ons
 
-Add-ons are optional. Banana lists two add-ons, SoundCloud and Spotify, and the app marks them as unofficial. Banana can install both from Settings. Their listings say that both are used at your own risk and that Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
+Add-ons are optional. Banana lists three add-ons: SoundCloud and Spotify, which the app marks as unofficial, and Last.fm, which sends your Apple Music and Spotify plays to your Last.fm account under Last.fm's own terms. Banana can install them from Settings. Their listings say that SoundCloud and Spotify are used at your own risk and that Spotify needs Premium. Each add-on shows its own disclaimer, and you install, turn on and use add-ons at your own risk. Installing one of these listed add-ons also turns it on after its checks pass, and enabled add-ons start when Banana launches. An add-on is a separate program, not part of Banana's code. It can access the internet, play music through another service and store its own data as described in the [Privacy Policy](PRIVACY.md).
 
 For Spotify accounts whose songs do not play through the add-on, Banana can use Spotify Soloist, Spotify's own player. You download it from Spotify and make your own key, and your use of both is under Spotify's terms. Do not share your key or pass Soloist on. Banana does not ship it, and Spotify may change or end it.
 
@@ -36,7 +38,7 @@ Banana does not update itself. It can tell you that a newer version is out and o
 
 ## No affiliation
 
-Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud or Discord. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
+Banana is not affiliated with, sponsored by or endorsed by Apple, Spotify, SoundCloud, Discord or Last.fm. Their names and logos belong to them and are used only to identify their services. All other trademarks belong to their respective owners.
 
 ## No warranty
 
@@ -54,7 +56,11 @@ These terms are governed by the laws of Brazil. If you live elsewhere, you also 
 
 ## Changes to Banana and these terms
 
-Banana is early software, so the app and these terms may change. Material changes to the terms for what Banana already does will be posted in this repository at least 30 days before they take effect. Terms for a new optional feature that does nothing until you set it up are added to this file on the day it comes out, with a new date at the top and a note in the release notes. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+Banana is early software, so the app and these terms may change. Material changes to the terms for what Banana already does will be posted in this repository at least 30 days before they take effect. From January 25, 2027, terms for a new optional feature that does nothing until you set it up are added to this file on the day it comes out, with a new date at the top and a note in the release notes. Each notice will appear in this file with a new date at the top and its own effective date, and in the README or release notes. Changes are also visible in the repository's public commit history. Where applicable law permits, and subject to any consent that law requires, the updated terms apply from that effective date if you keep using Banana. If you do not agree to a change, stop using Banana before its effective date.
+
+### Coming changes
+
+The rule above for new optional features applies from January 25, 2027. Until then, the [rule in version 0.1.1](https://github.com/banana-music/banana/blob/v0.1.1/TERMS.md#changes-to-banana-and-these-terms) applies.
 
 ## Contact
 

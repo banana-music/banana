@@ -21,7 +21,10 @@ use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+
+/// The shortest wait before more pages of a big library go out, so that clicks and other messages pass between them.
+const LIBRARY_PAGE_PACE: Duration = Duration::from_millis(15);
 
 /// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
 const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
@@ -30,6 +33,7 @@ mod addons;
 mod apple;
 mod artist_look;
 mod demo_library;
+mod isrc;
 mod listen;
 mod listener;
 mod local;
@@ -54,6 +58,7 @@ pub use apple::{
     APPLE_ALLOWLIST_CAP, APPLE_LISTEN_REQUESTS, AppleAccount, AppleEvent, AppleListenFound,
     AppleRequest,
 };
+pub use isrc::{MAX_ISRCS, is_isrc};
 pub use listen::{ListenEvent, ListenId, ListenSong, Sources};
 pub use listener::ListenerText;
 pub use local::ShellRequest;
@@ -141,10 +146,10 @@ pub struct Router {
     levels_seen: Option<AudioLevels>,
     /// The full screen player is open, so the page wants the audio levels.
     watching_levels: bool,
-    /// When the sleep timer pauses, in milliseconds since 1970.
-    sleep_at: Option<u64>,
     /// The page asked for the color themes; the shell reads the folder.
     themes_asked: bool,
+    /// The listener asked for the themes folder; the shell opens it.
+    themes_folder_asked: bool,
     /// What the page asked of the theme gallery, in order, for the shell.
     gallery_asked: Vec<GalleryAsk>,
     last_audio_output: Option<banana_ipc::settings::AudioOutputSnapshot>,
@@ -171,6 +176,8 @@ pub struct Router {
     updates: update::Updates,
     /// Song trackers callers asked for ([`Router::listen_to_songs`]). Empty unless one did.
     listens: Vec<Option<listen::Listen>>,
+    /// The ISRCs of songs a service named, for Listen together.
+    isrcs: isrc::Isrcs,
 }
 
 impl std::fmt::Debug for Router {
@@ -280,8 +287,8 @@ impl Router {
             sound_seen: (None, Loudness::default()),
             levels_seen: None,
             watching_levels: false,
-            sleep_at: None,
             themes_asked: false,
+            themes_folder_asked: false,
             gallery_asked: Vec::new(),
             last_audio_output: None,
             soundcloud: soundcloud::SoundCloud::default(),
@@ -299,6 +306,7 @@ impl Router {
             lookups: lyrics::Lookups::default(),
             updates: update::Updates::default(),
             listens: Vec::new(),
+            isrcs: isrc::Isrcs::default(),
         };
         router.apply_saved_volume();
         if mode != HostMode::Live {
@@ -667,6 +675,11 @@ impl Router {
         std::mem::take(&mut self.themes_asked)
     }
 
+    /// Whether the listener asked for the themes folder since the last call.
+    pub fn take_themes_folder(&mut self) -> bool {
+        std::mem::take(&mut self.themes_folder_asked)
+    }
+
     /// What the page asked of the theme gallery since the last call.
     pub fn take_gallery_asks(&mut self) -> Vec<GalleryAsk> {
         std::mem::take(&mut self.gallery_asked)
@@ -1023,6 +1036,19 @@ impl Router {
         outbound
     }
 
+    /// When to call [`Router::library_pages`], while pages of the library the page asked for still wait. Every answer and
+    /// tick takes some along too, but a big library would need seconds that way.
+    pub fn library_wake(&self, now: Instant) -> Option<Instant> {
+        self.local.has_pages().then(|| now + LIBRARY_PAGE_PACE)
+    }
+
+    /// The next pages of the library, in order.
+    pub fn library_pages(&mut self) -> Vec<Outbound> {
+        let mut outbound = Vec::new();
+        self.local.drain_pages(&mut outbound);
+        outbound
+    }
+
     fn route(&mut self, id: u32, message: Inbound) -> Vec<Outbound> {
         if matches!(
             &message,
@@ -1043,10 +1069,18 @@ impl Router {
         }
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         let (input, needs_snapshot) = match message {
-            Inbound::Command(command) => match self.prepare(command) {
-                Ok(command) => (Input::Command(command), true),
-                Err(code) => return vec![Outbound::Error { code }],
-            },
+            Inbound::Command(command) => {
+                // A drag of the volume or the seek bar sends up to 25 of these a second. None of them changes the queue,
+                // and a step of the seek bar has its own `Position`.
+                let dragged = matches!(
+                    command,
+                    Command::SetVolume { .. } | Command::SeekPreview { .. }
+                );
+                match self.prepare(command) {
+                    Ok(command) => (Input::Command(command), !dragged),
+                    Err(code) => return vec![Outbound::Error { code }],
+                }
+            }
             Inbound::PlayerReport(report)
                 if self.mode != HostMode::Local
                     && self.soundcloud.active.is_none()
@@ -1313,8 +1347,10 @@ impl Router {
                 }
                 return Vec::new();
             }
-            Inbound::OpenAddonSignIn { id } if self.addons.enabled => {
-                self.addons.requests.push(AddonRequest::OpenSignIn { id });
+            Inbound::OpenAddonSignIn { id, auto } if self.addons.enabled => {
+                self.addons
+                    .requests
+                    .push(AddonRequest::OpenSignIn { id, auto });
                 return Vec::new();
             }
             Inbound::CheckAddonUpdates if self.addons.enabled => {
@@ -1328,6 +1364,7 @@ impl Router {
             Inbound::CheckForUpdate => return self.check_for_update(),
             Inbound::DismissUpdate => return self.dismiss_update(),
             Inbound::OpenReleasePage => return self.open_release_page(),
+            Inbound::InstallUpdate => return self.install_update(),
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
@@ -1342,13 +1379,13 @@ impl Router {
                 self.themes_asked = true;
                 return Vec::new();
             }
+            Inbound::OpenThemesFolder => {
+                self.themes_folder_asked = true;
+                return Vec::new();
+            }
             Inbound::RequestThemeGallery => return self.ask_gallery(GalleryAsk::Open),
             Inbound::InstallTheme { id } => return self.ask_gallery(GalleryAsk::Install(id)),
             Inbound::RemoveTheme { id } => return self.ask_gallery(GalleryAsk::Remove(id)),
-            Inbound::SleepAt { at } => {
-                self.sleep_at = at;
-                return Vec::new();
-            }
             Inbound::AddFolder if embedded => return self.queue_shell(ShellRequest::PickFolder),
             Inbound::RemoveFolder { index } if embedded => {
                 if usize::from(index) >= self.roots.len() {
@@ -1490,7 +1527,6 @@ impl Router {
             self.last_audio_output = audio_output;
             outbound.push(Outbound::Settings(self.settings_snapshot()));
         }
-        self.pause_for_sleep(&mut outbound);
         self.local.drain_pages(&mut outbound);
         // The page shows where the loudness of the song playing comes from, and whether a
         // streaming source has locked the sound choices. Tell it when either changes.
@@ -1513,6 +1549,12 @@ impl Router {
             outbound.push(Outbound::AudioLevels(levels));
         }
         outbound
+    }
+
+    /// While `on`, two songs of different services never blend: during Listen together each listener hears one service at a
+    /// time. Songs of one service keep their crossfade.
+    pub fn one_service_at_a_time(&mut self, on: bool) {
+        self.stream_fade.set_one_service(on);
     }
 
     /// Moves the fades between songs on to `now_ms`, and starts a blend into the next song when its time has come. The shell
@@ -1656,21 +1698,6 @@ impl Router {
     /// True while a streaming song fades, so [`Router::advance_stream_fade`] is due every [`FADE_STEP_MS`].
     pub fn stream_fading(&self) -> bool {
         self.stream_fade.moving()
-    }
-
-    /// Pauses once when the sleep timer's time has come. Music that is already paused stays paused.
-    fn pause_for_sleep(&mut self, outbound: &mut Vec<Outbound>) {
-        let Some(at) = self.sleep_at else { return };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis());
-        if now < u128::from(at) {
-            return;
-        }
-        self.sleep_at = None;
-        if self.session.wants_to_play() {
-            outbound.extend(self.relay(Inbound::Command(Command::TogglePlay)));
-        }
     }
 
     /// Wipe completions since the last call, for the app to coordinate.

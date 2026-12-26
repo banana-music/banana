@@ -1,5 +1,5 @@
-// Song info, credits, copy and share, plus the sleep timer: pure metadata rules, dialog markup, menu wiring, clipboard and
-// system share fallbacks, minute/end-of-track expiry, active persistence, and Now Playing controls. All host data is synthetic.
+// Song info, credits, copy and share: pure metadata rules, dialog markup, menu wiring, clipboard and system share fallbacks,
+// and Now Playing controls. All host data is synthetic.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installEnv, localId, localLibrary } from './env.mjs';
@@ -25,7 +25,6 @@ const { openContextMenuFor } = await import('../../ui/js/rowMenus.js');
 const { resetProviderState } = await import('../../ui/js/providers.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
-const sleep = await import('../../ui/js/sleepTimer.js');
 const info = await import('../../ui/js/songInfo.js');
 
 const menu = env.el('#menu'), toastEl = env.el('#toast'), dialog = env.el('#songInfo');
@@ -43,7 +42,7 @@ const button = (dataset, attrs = {}) => {
  return b;
 };
 const reset = () => {
- quiet(0, 'added', ''); sleep.cancelSleep(); resetProviderState(); setRoute({ name: 'home' }); loadLibrary(DEMO);
+ quiet(0, 'added', ''); resetProviderState(); setRoute({ name: 'home' }); loadLibrary(DEMO);
  S.up = []; S.cur = null; S.playing = false; S.locked = false; menu.hidden = true; toastEl.hidden = true;
  const status = env.el('#songInfoStatus'); status.innerHTML = ''; status.hidden = true; env.take();
 };
@@ -103,9 +102,10 @@ test('Apple song info lists credited artists, marks missing credits Not provided
  assert.equal(info.providerLink({ ...s, apple: true, identity: { catalog: '7011' }, appleStorefront: 'usa' }), null, 'a malformed storefront is refused');
  assert.deepEqual(info.providerLink({ ...s, apple: true, identity: { catalog: '7011' }, appleStorefront: 'US' }), { service: 'Apple Music', url: 'https://music.apple.com/us/song/7011' });
  const labels = songMenuItems(id).map(x => x && x.label || '');
- for (const wanted of ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share']) assert.ok(labels.includes(wanted), wanted);
- assert.equal(labels.some(l => l.startsWith('Copy ') && l.endsWith(' link')), false, 'no Apple link item without a storefront');
+ for (const wanted of ['Song info', 'Share']) assert.ok(labels.includes(wanted), wanted);
+ assert.equal(labels.some(l => l.startsWith('Copy ') || l.startsWith('Open on')), false, 'the copy buttons and the link are in Song info');
  assert.equal(info.openSongInfo(id), true);
+ for (const wanted of ['Copy song info', 'Copy title', 'Copy artist and title', 'Share']) assert.ok(dialog.innerHTML.includes('>' + wanted + '</button>'), wanted);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Artists<\/dt><dd><button class="textlink" data-act="go" data-route="appleArtist" data-id="a1">Singer<\/button>, <button class="textlink" data-act="go" data-route="appleArtist" data-id="a2">Guest<\/button><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Year<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<h3>Credits<\/h3><dl class="infoRows" aria-label="Credits"><div class="infoRow"><dt>Label<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
@@ -122,7 +122,7 @@ test('SoundCloud items expose their real canonical link in menus, the dialog and
  const m = info.songInfo(item.id, item);
  assert.equal(m.source, 'SoundCloud'); assert.equal(m.artists, 'Uploader'); assert.equal(m.year, ''); assert.equal(m.duration, ''); assert.equal(m.link.url, link);
  assert.match(m.copy.info, /Source: SoundCloud\nLink: https:\/\/soundcloud\.com\/artist\/cloud-song$/);
- assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
+ assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play next', 'Add to queue', 'Like song', 'Don\'t recommend', 'Song info', 'Share']);
  const row = { dataset: { song: item.id }, classList: { contains: () => false }, closest: sel => sel === '[data-song]' ? row : null };
  assert.equal(openContextMenuFor(row, { x: 20, y: 20 }), true, 'SoundCloud rows can open the info/copy/share menu');
  assert.doesNotMatch(menu.innerHTML, /data-mi="copyLink"/, 'Share is the one way to copy a song link');
@@ -189,64 +189,23 @@ test('Copy actions report success and failure through the clipboard, and Share c
  });
 });
 
-test('Now Playing shows the lyrics toggle where song info was, beside the sleep timer', () => {
+test('Now Playing shows the lyrics toggle where song info was, beside the hide button', () => {
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
  const np = env.el('#np').innerHTML;
  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
  assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
- assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn sleepbtn"/);
- assert.match(np, /<button class="iconbtn sleepbtn" data-act="sleepMenu" aria-label="Sleep timer" aria-haspopup="menu" aria-expanded="false" title="Sleep timer">/);
+ assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn" data-act="hideNP"/);
  assert.doesNotMatch(np, /data-act="songInfo"/, 'song info stays in the song menu and full screen');
 });
 
-test('the sleep menu starts 15, 30 and 60 minute timers, shows the countdown, extends and cancels', () => {
- reset();
- let now = 1_000_000;
- const realNow = Date.now;
- Date.now = () => now;
- try {
-  fire('click', { target: button({ act: 'sleepMenu' }) });
-  assert.equal(menu.hidden, false);
-  for (const label of ['15 minutes', '30 minutes', '60 minutes', 'End of track']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
-  assert.doesNotMatch(menu.innerHTML, /Extend by 15 minutes|Cancel sleep timer/);
-  menu._onPick('sleep:15');
-  let st = sleep.sleepStatus(now);
-  assert.equal(st.active, true); assert.equal(st.mode, 'minutes'); assert.equal(st.remainingMs, 15 * 60000); assert.equal(st.buttonText, '15:00');
-  const saved = JSON.parse(localStorage.getItem(sleep.SLEEP_KEY));
-  assert.deepEqual(saved, { mode: 'minutes', endsAt: now + 15 * 60000 }, 'only the active deadline is persisted');
-  assert.equal(sleep.sleepButtonLabel(st), 'Sleep timer: 15:00 remaining. Open sleep timer options.');
-  renderNP();
-  assert.match(env.el('#np').innerHTML, /<button class="iconbtn sleepbtn sleepon" data-act="sleepMenu" aria-label="Sleep timer: 15:00 remaining\. Open sleep timer options\." aria-haspopup="menu" aria-expanded="false" title="Sleep timer: 15:00 remaining\. Open sleep timer options\."><span class="sleepleft">15:00<\/span><\/button>/);
-  assert.deepEqual(sleep.sleepMenuItems(st).map(x => x.label ?? x), ['15 minutes', '30 minutes', '60 minutes', 'End of track', '-', 'Extend by 15 minutes', 'Cancel sleep timer']);
-  now += 5000;
-  sleep.tickSleep(now);
-  assert.equal(sleep.sleepStatus(now).buttonText, '14:55');
-  assert.equal(sleep.pickSleepOption('sleep:extend', now), true);
-  // Old end was 1,000,000 + 900,000 = 1,900,000, now is 1,005,000; extend adds 900,000 to that end, leaving 1,795,000 ms.
-  assert.equal(sleep.SLEEP.endsAt, 2_800_000);
-  assert.equal(sleep.sleepStatus(now).remainingMs, 1_795_000, 'extend adds 15 minutes to the active deadline');
-  assert.equal(JSON.parse(localStorage.getItem(sleep.SLEEP_KEY)).endsAt, sleep.SLEEP.endsAt);
-  assert.equal(sleep.pickSleepOption('sleep:cancel', now), true);
-  assert.equal(sleep.sleepStatus(now).active, false);
-  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null, 'cancel removes the persisted timer');
-  for (const minutes of [30, 60]) {
-   assert.equal(sleep.pickSleepOption('sleep:' + minutes, now), true);
-   assert.equal(sleep.sleepStatus(now).remainingMs, minutes * 60000);
-   assert.equal(JSON.parse(localStorage.getItem(sleep.SLEEP_KEY)).mode, 'minutes');
-  }
-  sleep.cancelSleep();
- } finally { Date.now = realNow; }
-});
-
-test('the full-screen view carries Song info and the sleep timer through its hooks: real credits, an info button, and the clock with the same menu', async () => {
+test('the full-screen view carries Song info through its hooks: real credits and an info button', async () => {
  reset();
  const fsMod = await import('../../ui/js/player/fullscreen.js');
  const extras = await import('../../ui/js/player/nowPlayingExtras.js');
- // Nothing plays: the info button is greyed, the clock is there with its plain label.
+ // Nothing plays: the info button is greyed.
  let tools = fsMod.toolsHtml();
  assert.match(tools, /<button class="iconbtn" data-act="fsAction" data-id="songInfo" aria-label="Song info and credits" title="Song info and credits" disabled>/);
- assert.match(tools, /<button class="iconbtn" data-act="fsAction" data-id="sleep" aria-label="Sleep timer" title="Sleep timer" aria-haspopup="menu" aria-expanded="false">/);
  const id = localSong(); snapshot(true, 600);
  tools = fsMod.toolsHtml();
  assert.doesNotMatch(tools, /data-id="songInfo"[^>]* disabled/);
@@ -263,23 +222,6 @@ test('the full-screen view carries Song info and the sleep timer through its hoo
  assert.equal(fsMod.runNowPlayingAction('songInfo', button({ act: 'fsAction', id: 'songInfo' })), true);
  assert.equal(dialog.open, true); assert.ok(dialog.innerHTML.includes('Song 1'));
  fire('click', { target: button({ act: 'closeInfo' }) });
- // The clock opens the sleep menu under its own button and a second press closes it; the panel's menu is the same function.
- const clock = button({ act: 'fsAction', id: 'sleep' });
- fire('click', { target: clock });
- assert.equal(menu.hidden, false, 'the fsAction click opens the sleep menu');
- for (const label of ['15 minutes', '30 minutes', '60 minutes', 'End of track']) assert.ok(menu.innerHTML.includes('>' + label + '<'), label);
- menu._onPick('sleep:30');
- assert.equal(sleep.sleepStatus().active, true);
- // While a timer runs the button shows the countdown in place of the icon.
- tools = fsMod.toolsHtml();
- assert.match(tools, /class="iconbtn fs-tool-on" data-act="fsAction" data-id="sleep" aria-label="Sleep timer: 30:00 remaining\. Open sleep timer options\."[^>]*><span class="fs-badge">30:00<\/span>/);
- sleep.cancelSleep();
- // End of track needs a song: with nothing playing the menu says so and starts nothing.
- S.cur = null;
- fire('click', { target: button({ act: 'fsAction', id: 'sleep' }) });
- menu._onPick('sleep:track');
- assert.equal(sleep.sleepStatus().active, false);
- assert.ok(toastEl.innerHTML.includes('Start a song before choosing End of track.'));
  // A hook that is not registered is a no-op, and one that throws never reaches the player.
  assert.equal(fsMod.runNowPlayingAction('nope'), false);
  fsMod.registerNowPlayingAction({ id: 'boom', run() { throw new Error('x'); } });
@@ -322,200 +264,6 @@ test('a modal dialog owns Esc over the full-screen view, and the keys that act o
   r = fire('keydown', { key: '/', target: plain });
   assert.equal(r.prevented, true);
  } finally { document.querySelector = realQuery; if (fsMod.fsOpen()) fsMod.closeFullscreen(); }
-});
-
-test('a minute timer is handed to the host, which pauses; the page sends no pause of its own', () => {
- reset();
- localSong(); snapshot(true, 700);
- env.take();
- assert.equal(sleep.setSleepMinutes(15, 5_000), true);
- assert.deepEqual(env.take(), [['sleepAt', { at: 905_000 }]]);
- assert.equal(sleep.tickSleep(905_000), true);
- assert.deepEqual(env.take(), [], 'expiry neither pauses from the page nor cancels the host timer');
- sleep.setSleepMinutes(30, 5_000); env.take();
- sleep.cancelSleep();
- assert.deepEqual(env.take(), [['sleepAt', { at: null }]]);
-});
-
-test('end of track is judged when the snapshot arrives, without waiting for a page timer', () => {
- reset();
- localSong(); snapshot(true, 700);
- assert.equal(sleep.setSleepEndOfTrack(), true);
- env.take();
- snapshot(true, 701);
- assert.equal(sleep.sleepStatus().active, false);
- assert.deepEqual(env.take().filter(([op]) => op === 'togglePlay' || op === 'sleepAt'), [['sleepAt', { at: 0 }]], 'the host is asked to pause now');
-});
-
-test('end of track stops the music whichever player the two songs use', () => {
- const tracks = {
-  local: [{ local: localId(1) }, 'pick'],
-  apple: [{ catalog: '7011' }, 'pick'],
-  soundcloud: [{ soundCloud: 'https://soundcloud.com/a/b' }, { soundCloud: {} }],
- };
- const at = (id, kind, playing, positionMs) => onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing, playPending: !playing && kind === 'apple' && !positionMs, positionMs, shuffle: false, repeat: 'off', canNext: true, hasHistory: false,
-  current: { entry: { id, track: { identity: tracks[kind][0], title: 'Song', artist: 'Artist', durationMs: 180000 }, origin: tracks[kind][1] }, availability: { state: 'confirmed' } }, picks: [], lane: [] } });
- for (const from of Object.keys(tracks)) for (const to of Object.keys(tracks)) {
-  reset();
-  at(700, from, true, 170000);
-  assert.equal(sleep.setSleepEndOfTrack(), true);
-  env.take();
-  // A streamed song that ended rests at its end, stopped, until the next one takes over.
-  at(700, from, from === 'local', 180000);
-  assert.equal(sleep.sleepStatus().active, true, from + ' into ' + to + ': still waiting for the next song');
-  assert.deepEqual(env.take().filter(([op]) => op === 'sleepAt'), []);
-  // The next one is not playing yet while it starts.
-  at(701, to, to === 'local', 0);
-  assert.deepEqual(env.take().filter(([op]) => op === 'togglePlay' || op === 'sleepAt'), [['sleepAt', { at: 0 }]], from + ' into ' + to);
-  assert.equal(sleep.sleepStatus().active, false);
- }
-});
-
-test('without a host to hold it, an expired minute timer clears first and pauses only if music is playing', () => {
- reset();
- sleep.initSleepTimer({ pause: () => { if (S.cur && S.playing) A.toggle(); } });
- localSong(); snapshot(true, 700);
- let now = 5_000;
- assert.equal(sleep.setSleepMinutes(15, now), true);
- let end = sleep.SLEEP.endsAt;
- env.take();
- assert.equal(sleep.tickSleep(end - 1), false, 'not expired one millisecond before the deadline');
- assert.deepEqual(env.take(), []);
- assert.equal(sleep.tickSleep(end), true);
- assert.deepEqual(env.take(), [['togglePlay', undefined]], 'expiry asks the host to pause the playing song');
- assert.equal(sleep.sleepStatus(end).active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null, 'an expired timer is no longer persisted');
- // Already paused: expiry clears quietly and never toggles playback on.
- reset();
- S.cur = { key: 1, song: 'x' }; S.playing = false;
- sleep.setSleepMinutes(15, now);
- end = sleep.SLEEP.endsAt;
- env.take();
- assert.equal(sleep.tickSleep(end), true);
- assert.deepEqual(env.take(), [], 'expiry on paused or stopped playback sends no toggle');
- assert.equal(sleep.sleepStatus(end).active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
-});
-
-test('end of track clears and pauses the next song at the track boundary, and stays armed while the same entry is paused', () => {
- reset();
- const id = localSong();
- S.cur = { key: 501, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
- assert.equal(sleep.setSleepEndOfTrack(), true);
- assert.deepEqual(JSON.parse(localStorage.getItem(sleep.SLEEP_KEY)), { mode: 'track', trackKey: 501, trackId: id });
- assert.equal(sleep.sleepStatus().buttonText, 'End of track');
- assert.equal(sleep.sleepButtonLabel(), 'Sleep timer: pause at end of track. Open sleep timer options.');
- assert.equal(sleep.tickSleep(), false, 'same entry still playing stays armed');
- env.take();
- // Pausing the same entry does not cancel the timer; resuming keeps it armed for the next entry.
- S.playing = false; S.posMs = 500; S.at = performance.now();
- assert.equal(sleep.tickSleep(), false, 'pausing the same entry leaves End of track armed');
- assert.equal(sleep.sleepStatus().active, true);
- assert.ok(localStorage.getItem(sleep.SLEEP_KEY), 'the armed timer stays persisted while paused');
- S.playing = true; S.at = performance.now();
- assert.equal(sleep.tickSleep(), false, 'resuming the same entry stays armed');
- S.cur = { key: 502, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
- assert.equal(sleep.tickSleep(), true, 'next entry started at the track boundary');
- assert.deepEqual(env.take(), [['togglePlay', undefined]], 'the newly started next track is paused at once');
- assert.equal(sleep.sleepStatus().active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
- // End of track cannot be armed with no current song.
- reset();
- assert.equal(sleep.setSleepEndOfTrack(), false);
- assert.equal(sleep.sleepStatus().active, false);
-});
-
-test('end of track pauses a Repeat one restart of the same entry, but ignores a manual seek back to the start', () => {
- reset();
- const id = localSong();
- S.cur = { key: 601, song: id }; S.playing = true; S.repeat = 'one'; S.posMs = 170000; S.at = performance.now();
- assert.equal(sleep.setSleepEndOfTrack(), true);
- assert.equal(sleep.tickSleep(), false);
- // A manual seek back to the start is a user jump, not the end of the track.
- A.seek(0);
- env.take();
- assert.equal(sleep.tickSleep(), false, 'a manual seek to the start does not count as track end');
- assert.equal(sleep.sleepStatus().active, true, 'Repeat one stays armed after a manual seek back');
- assert.deepEqual(env.take(), [], 'no pause is sent for a manual seek');
- // Playing on to the end and the host restarting the same entry at 0 is the track boundary.
- S.posMs = 179600; S.at = performance.now();
- assert.equal(sleep.tickSleep(), false);
- S.posMs = 0; S.at = performance.now();
- assert.equal(sleep.tickSleep(), true, 'Repeat one restarted the same entry at 0');
- assert.deepEqual(env.take(), [['togglePlay', undefined]], 'the restarted song is paused once');
- assert.equal(sleep.sleepStatus().active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
- // A SoundCloud item has no known duration; its restart at 0 still counts as the track end under Repeat one.
- reset();
- const sc = {id: 'sc.radio', title: 'Cloud Song', sc: {link: 'https://soundcloud.com/a/b'}, durationMs: 0, identity: {soundcloud: 'https://soundcloud.com/a/b'}};
- Lib.songs.set(sc.id, sc);
- S.cur = {key: 602, song: sc.id}; S.playing = true; S.repeat = 'one'; S.posMs = 0; S.at = performance.now();
- assert.equal(sleep.setSleepEndOfTrack(), true);
- assert.equal(sleep.tickSleep(), false);
- S.posMs = 5000; S.at = performance.now();
- assert.equal(sleep.tickSleep(), false);
- S.posMs = 0; S.at = performance.now();
- env.take();
- assert.equal(sleep.tickSleep(), true, 'a SoundCloud restart without a duration ends the track timer');
- assert.deepEqual(env.take(), [['togglePlay', undefined]]);
- assert.equal(sleep.sleepStatus().active, false);
- Lib.songs.delete(sc.id);
-});
-
-test('end of track clears quietly when playback finishes on the same entry', () => {
- reset();
- const id = localSong();
- S.cur = { key: 603, song: id }; S.playing = true; S.posMs = 0; S.at = performance.now();
- assert.equal(sleep.setSleepEndOfTrack(), true);
- assert.equal(sleep.tickSleep(), false);
- env.take();
- S.playing = false; S.posMs = 180000; S.at = performance.now();
- assert.equal(sleep.tickSleep(), true, 'an entry resting at its ended position ends the timer');
- assert.deepEqual(env.take(), [], 'already stopped: no toggle is sent');
- assert.equal(sleep.sleepStatus().active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
- // A host that resets an ended track to 0 while stopped also clears quietly rather than toggling playback on.
- reset();
- const other = localSong();
- S.cur = { key: 604, song: other }; S.playing = true; S.posMs = 179600; S.at = performance.now();
- sleep.setSleepEndOfTrack();
- assert.equal(sleep.tickSleep(), false);
- S.playing = false; S.posMs = 0; S.at = performance.now();
- env.take();
- assert.equal(sleep.tickSleep(), true);
- assert.deepEqual(env.take(), []);
- assert.equal(sleep.sleepStatus().active, false);
- assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
-});
-
-test('sleep timer persistence restores only a valid active timer and clears expired or stale ones', () => {
- reset();
- const now = 9_000_000;
- const realNow = Date.now;
- Date.now = () => now;
- try {
-  localStorage.setItem(sleep.SLEEP_KEY, JSON.stringify({ mode: 'minutes', endsAt: now + 120_000 }));
-  let st = sleep.restoreSleepTimer(now);
-  assert.equal(st.active, true); assert.equal(st.remainingText, '2:00');
-  assert.ok(localStorage.getItem(sleep.SLEEP_KEY), 'a live timer survives restore');
-  localStorage.setItem(sleep.SLEEP_KEY, JSON.stringify({ mode: 'minutes', endsAt: now - 1 }));
-  st = sleep.restoreSleepTimer(now);
-  assert.equal(st.active, false);
-  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null, 'an expired stored timer is dropped');
-  localStorage.setItem(sleep.SLEEP_KEY, '{broken');
-  st = sleep.restoreSleepTimer(now);
-  assert.equal(st.active, false);
-  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null, 'malformed stored timer data is dropped');
-  S.cur = { key: 88, song: 'track-88' }; S.playing = true;
-  localStorage.setItem(sleep.SLEEP_KEY, JSON.stringify({ mode: 'track', trackKey: 88, trackId: 'track-88' }));
-  st = sleep.restoreSleepTimer(now);
-  assert.equal(st.mode, 'track');
-  assert.equal(sleep.tickSleep(now), false, 'a restored track timer stays armed while its entry is playing');
-  S.cur = { key: 99, song: 'other' }; S.playing = true; env.take();
-  assert.equal(sleep.tickSleep(now), true, 'a different current entry counts as the track boundary');
-  assert.deepEqual(env.take(), [['togglePlay', undefined]]);
-  assert.equal(localStorage.getItem(sleep.SLEEP_KEY), null);
- } finally { Date.now = realNow; }
 });
 
 test('an Apple song takes the account\'s store country for its link', () => {

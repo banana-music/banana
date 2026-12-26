@@ -6,8 +6,28 @@
 .menu [role="menuitemradio"][aria-checked="true"]{color:var(--text)}
 .menu [role^="menuitem"]{display:flex;align-items:center;gap:10px;width:100%;height:38px;padding:0 8px;border-radius:8px;font-size:14px}
 .menu [role^="menuitem"]:hover,.menu [role^="menuitem"]:focus-visible{background:var(--hover2);outline:none}
+.menu [role^="menuitem"][aria-disabled="true"]{color:var(--text2);opacity:.6;cursor:default}
+.menu [role^="menuitem"][aria-disabled="true"]:hover,.menu [role^="menuitem"][aria-disabled="true"].hv{background:none}
 .menu [role^="menuitem"] .tick{margin-left:auto;width:16px;height:16px;color:var(--accent-text);visibility:hidden}
 .menu [aria-checked="true"] .tick{visibility:visible}
+/* "Add to playlist": a check on a playlist that already holds the song, and each playlist's own cover. The icons around the
+   covers take the same width, so the names line up. */
+.menu [role^="menuitem"] .tick.held{flex:none;visibility:visible}
+.menu:has(.mi-ic>.art) .mi-ic{width:24px;height:24px}
+.menu .mi-ic>.art{width:24px;height:24px;border-radius:4px}
+.menu .mi-ic>.art>svg{width:100%;height:100%}
+.menu:not([data-kind]){max-width:min(340px,calc(100vw - 16px))}
+.menu .mi-more{display:grid;place-items:center;flex:none;margin-left:auto;color:var(--text2)}
+.menu .mi-more svg{width:14px;height:14px}
+/* The way back from a second list stays on top while a long one scrolls. */
+.menu.second{max-height:min(440px,calc(100vh - 16px))}
+.menu::-webkit-scrollbar{width:4px}
+.menu::-webkit-scrollbar-track{margin:12px 0;background:transparent}
+.menu::-webkit-scrollbar-button{display:none}
+.menu::-webkit-scrollbar-thumb{background:var(--b3);border-radius:4px}
+.menu .mback{position:sticky;top:0;z-index:1;margin-bottom:4px;background-color:inherit;font-weight:600}
+.menu .mback::before{content:"";position:absolute;inset:-8px 0 100%;background-color:inherit}
+.menu .mback:hover,.menu .mback.hv,.menu .mback:focus-visible{background:linear-gradient(var(--hover2),var(--hover2));background-color:inherit}
 .menu .sep{height:1px;background:var(--b2);margin:6px 4px}
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(-4px)}to{opacity:1;transform:none}}
 

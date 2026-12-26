@@ -39,7 +39,8 @@ export function trackTable(ids, ctx, opts = {}) {
  const key = opts.listKey || ctx.key;
  const fieldsOf = id => { const s = song(id); return {title: s ? s.title : '', artist: artistName(s), album: albumTitle(s), time: s && s.durationMs ? s.durationMs : 0}; };
  const textOf = id => { const s = song(id); return [s ? s.title : '', artistName(s), albumTitle(s)].join(' '); };
- const info = arrangeListFor(key, ids, {textOf, fieldsOf});
+ // A saved list can hold ids the library no longer has. They get no row, number or place in the count; `ids` keeps them for the slots below.
+ const info = arrangeListFor(key, ids.filter(id => song(id)), {textOf, fieldsOf});
  const visibleIds = info.items;
  // Map each visible row back to its slot in the playlist record so remove and reorder target the right track even
  // when this local playlist is sorted or filtered.
@@ -66,7 +67,7 @@ export function trackTable(ids, ctx, opts = {}) {
   const off = disconnected || !!note;
   return '<tr tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id), '', {lazy: true}) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
    '<td class="tm">' + (s.durationMs ? fmt(s.durationMs) : '') + '</td><td class="lk">' + acts + '</td></tr>';
  };

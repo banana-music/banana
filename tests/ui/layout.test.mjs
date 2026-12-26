@@ -157,7 +157,7 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   // bar tier (720-860, 961-1100 and 1181-1268px windows all land under 300px).
   assert.match(find('.now.un', 'container'), /^barnow\s*\/\s*inline-size$/);
   assert.equal(find('.nowfix', 'display'), 'contents', 'one row with the buttons while it fits, as shipped');
-  const stack = 'barnow:299', bare = 'barnow:169';
+  const stack = 'barnow:299', bare = 'barnow:229';
   assert.equal(find('.nowin', 'display', stack), 'grid');
   assert.equal(find('.nowin', 'grid-template-areas', stack), '"art tx" "art fix"');
   assert.equal(find('.nowin', 'grid-template-columns', stack), '56px minmax(0,1fr)');
@@ -174,7 +174,7 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   // With the big cover in the sidebar the small cover leaves the bar, so the text takes the full row.
   assert.equal(find('.nowin.no-cover', 'grid-template-areas', stack), '"tx" "fix"');
   assert.equal(find('.nowin.no-cover', 'grid-template-columns', stack), 'minmax(0,1fr)');
-  // Under 170px the cover leaves so Skip and Retry (about 98px together) never overrun the centre.
+  // Under 230px the cover leaves: Skip and Retry are 98px together and lay on the heart while it stayed.
   assert.equal(find('.nowin>.barcover', 'display', bare), 'none');
   assert.equal(find('.nowin', 'grid-template-areas', bare), '"tx" "fix"');
   // The small-window tier reaches the unavailable cover too.
@@ -182,6 +182,25 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   for (const s of ['.nowin>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // Nothing in these tiers touches the available bar or the centre and right controls.
   for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(?:[.> ]|$)/, s + ' in ' + m);
+});
+
+test('zoom counts: the bars follow the width of the page, not of the window', () => {
+  // @media sees the unzoomed window, so at 720px and 120% zoom the 600px page got the wide rules and buttons lay
+  // on each other, the cover and the title.
+  assert.match(find('.bar', 'container'), /^playbar\s*\/\s*inline-size$/);
+  assert.equal(find('.bar', 'grid-template-columns'), 'minmax(0,1fr) min(640px,calc(100% - 492px)) minmax(0,1fr)');
+  assert.equal(find('.bar', 'grid-template-columns', 1180), 'minmax(0,1fr) min(480px,calc(100% - 420px)) minmax(0,1fr)');
+  assert.equal(find('.now', 'min-width', 'playbar:712'), '176px', 'the song keeps room');
+  assert.equal(find('.center', 'min-width', 'playbar:712'), '0');
+  assert.equal(find('.right .vol', 'display', 'playbar:612'), 'none');
+  assert.equal(find('.topbar .help', 'display', 'main:480'), 'none');
+  assert.equal(find('.topbar #qk', 'display', 'main:580'), 'none');
+  // Play, the neighbours and mute never hide.
+  for (const [m, sels, b] of all) if (typeof m === 'string' && m.startsWith('playbar:') && decl(b, 'display') === 'none') assert.deepEqual(sels, ['.right .vol']);
+  // A wide sidebar or panel is drawn narrower while the page is tight, down to their own minimums. The saved widths stay.
+  assert.equal(find('#app', '--sidebar'), 'var(--side)');
+  assert.match(find('body', '--side'), /^min\(var\(--sidebar\),max\(200px,/);
+  assert.match(find('body', '--panel'), /^min\(var\(--np\),max\(300px,/);
 });
 
 test('the Now playing header buttons sit in one row, so the mini player button is never pushed off the top', () => {
@@ -310,16 +329,12 @@ test('reduced motion stops hover lifts, fades, pop-ins and the moving bars, and 
 test('the playing indicator is the supplied now-playing mark, bounces only while playing and holds still when paused or reduced', () => {
   const mark = css['now-playing-mark.css'];
   assert.ok(mark, 'now-playing-mark.css is linked and shipped');
-  const rawMark = readFileSync(join(ROOT, 'ui/styles/now-playing-mark.css'), 'utf8');
-  assert.match(rawMark, /\/\* Banana now playing mark: Equalizer\. Generated from the design board's own numbers\. Do not hand edit\. \*\//);
-  assert.match(mark, /\.bn-np\.is-playing > svg \{ visibility: hidden; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s > \.bn-eq \.b0 \{ animation: bn-eq-s0a 1\.6s linear infinite; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m > \.bn-eq \.b6 > b \{ animation: bn-eq-m6b 1\.6s linear infinite; \}/);
-  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing > \.bn-eq \{ display: none; \}\n  \.bn-np\.is-playing > svg \{ visibility: visible; \}\n\}/);
-  // The graphics card can move the bars by itself only while the keyframes touch nothing but transform.
-  const steps = rawMark.match(/^ +[\d.]+% \{.*\}$/gm);
-  assert.equal(steps.length, 12 * 2 * 25);
-  for (const step of steps) assert.match(step, /\{ transform: translateY\(-?[\d.]+%\); \}$/);
+  // The canvas lies exactly over the still mark, which hides only while the canvas is there (playingMark.test.mjs has the rest).
+  assert.match(mark, /\.bn-np > canvas \{ position: absolute; left: 0; top: 0; width: 100%; height: 100%; \}/);
+  assert.match(mark, /\.bn-np\.is-moving > svg \{ visibility: hidden; \}/);
+  // An endless animation in the stylesheet would have the screen show every frame it can, up to 180 a second.
+  assert.doesNotMatch(mark, /animation|@keyframes/);
+  assert.doesNotMatch(readFileSync(join(ROOT, 'ui/js/ui/playingMark.js'), 'utf8'), /\.animate\(/);
   // The bars are spans too: a row rule that hides the number must not reach inside the mark.
   assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
@@ -559,8 +574,8 @@ test('Settings is darker neutral near-black with yellow kept for switches and fo
   assert.equal(find('.switch[aria-checked="true"]', 'background'), 'var(--accent)');
   assert.equal(find('.setwin :focus-visible', 'outline-color'), 'var(--accent-text)');
   assert.equal(find('.setwin input[type=range]', '--fill'), 'var(--text2)');
-  assert.equal(find('.stepbtn', 'width'), '28px');
-  assert.equal(find('.srow .zoomctl', 'width'), '300px');
+  assert.equal(find('.kib', 'width'), '36px');
+  assert.equal(find('.ksld.w160 input[type=range]', 'width'), '160px');
   // Both themes get every colour from tokens (no raw settings-only hex values).
   assert.doesNotMatch(css['settings.css'], /#[0-9A-Fa-f]{3,8}\b/, 'Settings colours come from the theme tokens');
 });
@@ -576,4 +591,11 @@ test('selected nav icons are filled and the Library bookshelf animates only when
   assert.match(css['motion.css'], /@media \(prefers-reduced-motion:reduce\)\{[^@]*\*,\*::before,\*::after\{animation:none!important;transition:none!important\}/);
   // The brand SVG is the supplied medium 7-bar cut, replacing the old two static marks.
   assert.doesNotMatch(readFileSync(join(ROOT, 'ui/index.html'), 'utf8'), /mark-yellow|mark-dark/);
+});
+
+test('no :has() rule restyles the whole page after a change', () => {
+  // `~*` beside :has() restyled every element after any change: with a long list drawn, each tick of the play time took a second.
+  for (const [file, src] of Object.entries(css)) assert.doesNotMatch(src, /:has\([^{}]*~\s*\*/, file);
+  // Rules that look for one part of the page look only where it is, not through every row of a list.
+  for (const file of ['artist.css', 'selection.css', 'search.css']) assert.doesNotMatch(css[file], /\.app:has\((?!>)(?!\.find\b)/, file);
 });

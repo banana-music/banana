@@ -1,4 +1,4 @@
-// Apple Music in the page: the Settings card for each host status, the search section for each state, the queue reasons,
+// Apple Music in the page: the Settings row for each host status, the search section for each state, the queue reasons,
 // art and locked controls for Apple items, and nothing at all until the host sends appleStatus. The host data here is
 // synthetic. The file runs in one process, so the first test is the one that must see a page that never got a status.
 import { test } from 'node:test';
@@ -18,8 +18,10 @@ const wire = await import('../../ui/js/logic/appleWire.js');
 const words = await import('../../ui/js/logic/appleText.js');
 const { REASONS: QUEUE_REASON_TEXT, reasonShort, reasonText } = await import('../../ui/js/logic/availability.js');
 const { ENGINE_LOCKS, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
+const { RECENT_SONGS } = await import('../../ui/js/logic/recentSongs.js');
 const { SOUND_NOTES, NEXT_SONG_NOTE } = await import('../../ui/js/logic/sound.js');
 const { sectionHtml, SECTIONS, lockOf } = await import('../../ui/js/views/settings.js');
+const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { viewSearch, onSearchInput } = await import('../../ui/js/views/search.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { barCache, nowHtml } = await import('../../ui/js/player/bar.js');
@@ -34,10 +36,16 @@ const ART = '/art/0123456789abcdef0123456789abcdef.jpg';
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 
 const status = (state, extra = {}) => onBridge({ op: 'appleStatus', payload: { state, ...extra } });
-const card = () => (/<section class="sgroup" aria-label="Apple Music">[^]*?<\/section>/.exec(sectionHtml('library')) || [''])[0];
-const acts = html => [...html.matchAll(/data-act="(\w+)"( disabled)?/g)].map(m => m[1] + (m[2] ? ':off' : ''));
+// Apple Music's row in Settings > Accounts. What its buttons do: a question by the action it asks about, 'waiting' for one that turns.
+const card = () => sectionHtml('accounts').split('<div class="krow').find(row => row.includes('>Apple Music<')) || '';
+const acts = html => [...html.matchAll(/<button type="button" class="kib[^>]*>/g)].map(([b]) => {
+  const act = /data-act="(\w+)"/.exec(b)?.[1] || /data-ask="(\w+)\|/.exec(b)?.[1];
+  return act ? act + (/ disabled/.test(b) ? ':off' : '') : 'waiting';
+});
 const section = html => (/<section class="sec" aria-label="Apple Music">[^]*?<\/section>/.exec(html) || [''])[0];
-const lines = html => [...html.matchAll(/<div class="(?:lt|ld)">([^<]*)<\/div>/g)].map(m => m[1]);
+// The lines under the name. Signed in or out has none of its own: the tile says it.
+const lines = html => [...(/<span class="ksm" role="status">((?:<span>[^<]*<\/span>)+)<\/span>/.exec(html)?.[1] || '').matchAll(/<span>([^<]*)<\/span>/g)].map(m => m[1]);
+const tile = html => /class="ktile[^>]*aria-label="([^"]*)"/.exec(html)?.[1];
 const track = (id, title = 'Song ' + id, extra = {}) => ({ identity: { catalog: id }, libraryId: null, title, artist: 'Artist', album: 'Album', durationMs: 180000, ...extra });
 const entry = (id, catalog, extra = {}, more = {}) => ({
   entry: { id, track: { identity: { catalog }, title: 'Apple Song', artist: 'Apple Artist', album: 'Apple Album', durationMs: 200000, ...extra } },
@@ -58,8 +66,12 @@ const results = (queryId, tracks) => onBridge({ op: 'appleSearchResults', payloa
 
 test('nothing about Apple Music shows until the host sends appleStatus', () => {
   assert.equal(apple.appleOn(), false);
+  // Recently played's switch (on since 0.2.0) names the three services together, whether they are on or not.
+  const recentRow = /<div class="krow[^"]*">(?:(?!<\/div>)[\s\S])*?id="lbl-keepRecent"(?:(?!<\/div>)[\s\S])*<\/div>/;
   const everySection = SECTIONS.map(([id]) => sectionHtml(id)).join('');
-  assert.doesNotMatch(everySection, /Apple|data-act="apple/);
+  assert.equal(recentRow.test(everySection), RECENT_SONGS.on);
+  assert.equal(/aria-label="Remember songs from Apple Music, SoundCloud and Spotify"/.test(everySection), RECENT_SONGS.on);
+  assert.doesNotMatch(everySection.replace(recentRow, ''), /Apple|data-act="apple/);
   assert.doesNotMatch(viewSearch('anything'), /Apple|data-act="apple/);
   // An answer or an error for a feature that is off changes nothing.
   results(1, [track('1')]);
@@ -88,43 +100,41 @@ test('nothing about Apple Music shows until the host sends appleStatus', () => {
   assert.doesNotMatch(card() + viewSearch('anything'), /Apple/);
 });
 
-// ---------- the Settings card, one test row per status ----------
+// ---------- the Settings row, one test row per status ----------
 
 const ROWS = [
   ['notSetUp', {}, 'Apple Music isn\'t set up on this PC', [], words.SETUP_NOTE],
-  ['notInstalled', {}, 'The Apple Music player isn\'t installed', []],
-  ['starting', {}, 'Starting Apple Music…', []],
-  ['recovering', {}, 'Starting Apple Music…', []],
+  ['notInstalled', {}, 'The Apple Music player isn\'t installed. Install Banana again.', []],
+  ['starting', {}, 'Starting Apple Music…', ['waiting']],
+  ['recovering', {}, 'Starting Apple Music…', ['waiting']],
   ['cdmUnavailable', {}, 'Apple Music\'s protected playback isn\'t ready', ['appleRetry']],
   ['unavailable', {}, 'Apple Music isn\'t available right now', ['appleRetry']],
-  ['signedOut', { click: 7 }, 'Sign in to play Apple Music', ['appleSignIn']],
-  ['connected', {}, 'Connected', ['appleSignOut']]
+  ['signedOut', { click: 7 }, '', ['accountConnect']],
+  ['connected', {}, '', ['accountDisconnect']]
 ];
 
-test('the Apple Music card shows the plan\'s line and at most the plan\'s buttons for each status', () => {
+test('the Apple Music row shows the plan\'s line and at most the plan\'s buttons for each status', () => {
   for (const [state, extra, line, buttons, note] of ROWS) {
     status(state, extra);
     const html = card();
-    assert.ok(html.includes('aria-label="Apple Music"'), state);
-    const shown = lines(html);
-    assert.equal(shown[0], esc(line), state);
-    assert.equal(shown.length, note ? 2 : 1, state + ': one line, and a note only where the plan has one');
-    if (note) assert.equal(shown[1], esc(note), state);
+    assert.equal(tile(html), 'Apple Music, ' + (state === 'connected' ? 'connected' : 'not connected'), state);
+    assert.deepEqual(lines(html), [line, note].filter(Boolean).map(esc), state + ': one line at most, and a note only where the plan has one');
     assert.deepEqual(acts(html).map(a => a.replace(':off', '')), buttons, state);
     assert.ok(acts(html).length <= 2, state);
-    assert.match(html, /<div class="l" role="status">/, state + ': the line is announced politely');
+    if (line) assert.match(html, /<span class="ksm" role="status">/, state + ': the line is announced politely');
     assert.doesNotMatch(html, /style=|\bon[a-z]+=/, state);
   }
-  // Sign in is the one primary button; Retry and Sign out are the quiet ones.
+  // Each button has its name, and Disconnect asks first.
   status('signedOut', { click: 1 });
   assert.match(sectionHtml('playback'), /Apple is asked about its songs that LRCLIB has no lyrics for/, 'the lyrics switch names Apple too');
-  assert.match(card(), /<button class="btn primary" data-act="appleSignIn">Sign in<\/button>/);
+  assert.match(card(), /data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
   status('cdmUnavailable');
-  assert.match(card(), /<button class="btn ghost" data-act="appleRetry">Retry<\/button>/);
+  assert.match(card(), /data-act="appleRetry" aria-label="Retry"/);
   status('connected');
-  assert.match(card(), /<button class="btn ghost" data-act="appleSignOut">Sign out<\/button>/);
+  assert.match(card(), /aria-label="Disconnect Apple Music" data-tip data-ask="accountDisconnect/);
+  assert.doesNotMatch(sectionHtml('library'), /Apple Music/, 'Library has nothing of it any more');
   // With the route on, Resume says Apple Music songs do not come back after a restart.
-  assert.match(sectionHtml('playback'), /id="dsc-resume">Remembers only songs from your folders\./);
+  assert.match(sectionHtml('playback'), /id="dsc-resume">Only for songs from your folders\./);
 });
 
 test('every reason has a plain line: as the whole line when unavailable, as a calm note under other statuses', () => {
@@ -137,8 +147,8 @@ test('every reason has a plain line: as the whole line when unavailable, as a ca
     assert.deepEqual(lines(card()), [esc(plain), ...restart], reason + ' replaces the line');
     assert.deepEqual(acts(card()), ['appleRetry'], reason + ' keeps Retry');
     status('signedOut', { reason, click: 3 });
-    assert.deepEqual(lines(card()), [esc('Sign in to play Apple Music'), esc(plain + '.')], reason + ' rides on signedOut as a note');
-    assert.deepEqual(acts(card()), ['appleSignIn'], reason);
+    assert.deepEqual(lines(card()), [esc(plain + '.')], reason + ' rides on signedOut as a note');
+    assert.deepEqual(acts(card()), ['accountConnect'], reason);
     status('cdmUnavailable', { reason });
     assert.deepEqual(lines(card()), [esc('Apple Music\'s protected playback isn\'t ready'), esc(plain + '.')], reason);
   }
@@ -183,43 +193,43 @@ test('an expired developer token tells the user to save a new one and restart, a
   assert.deepEqual(lines(card()), [esc('Apple Music isn\'t set up on this PC'), esc(words.SETUP_NOTE)]);
   // An expiring token on a working account is not a restart request.
   status('connected', { reason: 'tokenExpiring' });
-  assert.deepEqual(lines(card()), ['Connected', 'The Apple Music setup expires soon and needs a new developer token.']);
-  assert.deepEqual(acts(card()), ['appleSignOut']);
+  assert.deepEqual(lines(card()), ['The Apple Music setup expires soon and needs a new developer token.']);
+  assert.deepEqual(acts(card()), ['accountDisconnect']);
 });
 
 test('a developer token that expires soon is a calm note under Connected and under Sign in, and changes no button', () => {
   const warning = 'The Apple Music setup expires soon and needs a new developer token.';
   assert.equal(words.reasonLine('tokenExpiring') + '.', warning);
   status('connected', { reason: 'tokenExpiring' });
-  assert.deepEqual(lines(card()), ['Connected', warning]);
-  assert.deepEqual(acts(card()), ['appleSignOut']);
+  assert.deepEqual(lines(card()), [warning]);
+  assert.deepEqual(acts(card()), ['accountDisconnect']);
   status('signedOut', { reason: 'tokenExpiring', click: 21 });
-  assert.deepEqual(lines(card()), ['Sign in to play Apple Music', warning]);
-  assert.deepEqual(acts(card()), ['appleSignIn'], 'the warning does not stop a sign in');
+  assert.deepEqual(lines(card()), [warning]);
+  assert.deepEqual(acts(card()), ['accountConnect'], 'the warning does not stop a sign in');
   assert.equal(apple.appleSignIn(true), true);
   assert.deepEqual(env.take().at(-1), ['appleSignIn', { click: 21 }]);
   // Without the reason the note is gone.
   status('connected');
-  assert.deepEqual(lines(card()), ['Connected']);
+  assert.deepEqual(lines(card()), []);
   // Searching is not affected by the warning.
   status('connected', { reason: 'tokenExpiring' });
   assert.equal(apple.appleConnected(), true);
 });
 
-test('on the backup token the card says why Sign in is offered, and Sign in works as usual', () => {
+test('on the backup token the row says why Connect is offered, and Connect works as usual', () => {
   status('signedOut', { reason: 'backupSignIn', click: 22 });
-  assert.deepEqual(lines(card()), ['Sign in to play Apple Music',
+  assert.deepEqual(lines(card()), [
     esc('Banana is using its backup connection to Apple Music, so you need to sign in once more. Your earlier sign-in is kept.')]);
-  assert.deepEqual(acts(card()), ['appleSignIn']);
+  assert.deepEqual(acts(card()), ['accountConnect']);
 });
 
-test('with no token from anywhere the card asks nothing of the listener and says that Banana keeps trying', () => {
+test('with no token from anywhere the row asks nothing of the listener and says that Banana keeps trying', () => {
   status('unavailable', { reason: 'tokenInvalid' });
   assert.deepEqual(lines(card()), [esc('Banana can\'t connect to Apple Music right now'), 'Banana keeps trying by itself. Your other music still plays.']);
   assert.deepEqual(acts(card()), ['appleRetry']);
 });
 
-test('helper strings never reach the card: the host sends closed values and anything else is ignored', () => {
+test('helper strings never reach the row: the host sends closed values and anything else is ignored', () => {
   status('connected');
   const before = card();
   for (const payload of [{ state: BAD }, { state: 'Connected' }, { state: 'connected ' }, { state: ['connected'] }]) {
@@ -237,7 +247,7 @@ test('helper strings never reach the card: the host sends closed values and anyt
 test('Sign in is sent once, only for a real click, with the latest token the host gave', () => {
   setRoute({ name: 'home' });
   status('signedOut', { click: 5 });
-  assert.deepEqual(acts(card()), ['appleSignIn']);
+  assert.deepEqual(acts(card()), ['accountConnect']);
   env.take();
   for (const untrusted of [false, undefined, null, 1, 'true']) assert.equal(apple.appleSignIn(untrusted), false, String(untrusted));
   assert.deepEqual(env.take(), [], 'a script made click is not a sign in');
@@ -245,30 +255,30 @@ test('Sign in is sent once, only for a real click, with the latest token the hos
   assert.deepEqual(env.take(), [['appleSignIn', { click: 5 }]]);
   assert.equal(apple.appleSignIn(true), false, 'one token, one sign in');
   assert.deepEqual(env.take(), []);
-  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the button waits for the next status');
+  assert.deepEqual(acts(card()), ['waiting'], 'the button waits for the next status');
   assert.ok(lines(card()).includes(esc(words.SIGNING_IN_NOTE)));
   // The same token again (a replayed status) stays used; a fresh one turns the button back on.
   status('signedOut', { click: 5 });
-  assert.deepEqual(acts(card()), ['appleSignIn:off']);
+  assert.deepEqual(acts(card()), ['waiting']);
   assert.equal(apple.appleSignIn(true), false);
   status('signedOut', { click: 6, reason: 'signInCancelled' });
-  assert.deepEqual(acts(card()), ['appleSignIn']);
+  assert.deepEqual(acts(card()), ['accountConnect']);
   // Two statuses before the click: the click carries the latest, never the older one.
   status('signedOut', { click: 7 });
   assert.equal(apple.appleSignIn(true), true);
   assert.deepEqual(env.take(), [['appleSignIn', { click: 7 }]]);
   // 0 is a valid token; anything that is not an unsigned 32 bit integer is no token.
   status('signedOut', { click: 0 });
-  assert.deepEqual(acts(card()), ['appleSignIn']);
+  assert.deepEqual(acts(card()), ['accountConnect']);
   assert.equal(apple.appleSignIn(true), true);
   assert.deepEqual(env.take(), [['appleSignIn', { click: 0 }]]);
   for (const click of [-1, 1.5, '5', 2 ** 32, null, NaN, Infinity, {}, [5]]) {
     status('signedOut', { click });
-    assert.deepEqual(acts(card()), ['appleSignIn:off'], String(click));
+    assert.deepEqual(acts(card()), ['waiting'], String(click));
     assert.equal(apple.appleSignIn(true), false, String(click));
   }
   status('signedOut');
-  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'no token, no sign in');
+  assert.deepEqual(acts(card()), ['waiting'], 'no token, no sign in');
   assert.ok(lines(card()).includes(esc(words.SIGNING_IN_NOTE)), 'the host started the player for this sign in');
   // The token belongs to signedOut only.
   status('connected', { click: 9 });
@@ -278,7 +288,8 @@ test('Sign in is sent once, only for a real click, with the latest token the hos
 
 test('the sign in button of the page passes the click\'s own trust flag', () => {
   const main = read('ui/js/main.js');
-  assert.match(main, /case 'appleSignIn': appleSignIn\(e\.isTrusted\); break;/);
+  assert.match(main, /case 'accountConnect': providerAccountAction\(service, 'connect', e\.isTrusted\); break;/);
+  assert.match(main, /if \(action === 'signIn' \|\| action === 'connect'\) \{ appleSignIn\(trusted\); return; \}/);
   assert.doesNotMatch(main.replace(/\/\/.*$/gm, ''), /appleSignIn\(true\)/);
 });
 
@@ -309,7 +320,7 @@ test('Retry and Sign out go out once, only in the statuses that have them, and w
   assert.equal(apple.appleSignOut(), true);
   assert.deepEqual(env.take(), [['appleSignOut', undefined]]);
   assert.equal(apple.appleSignOut(), false);
-  assert.deepEqual(acts(card()), ['appleSignOut:off']);
+  assert.deepEqual(acts(card()), ['accountDisconnect:off']);
   // A host that never answers does not leave the button off for ever.
   withTimers(timers => {
     status('unavailable');
@@ -321,6 +332,27 @@ test('Retry and Sign out go out once, only in the statuses that have them, and w
     assert.deepEqual(acts(card()), ['appleRetry']);
   });
   env.take();
+});
+
+test('a player whose files are gone has the warning triangle, and no other status does', () => {
+  for (const [state, extra] of ROWS) {
+    status(state, extra);
+    assert.equal(/class="kmark w"/.test(card()), state === 'notInstalled', state);
+  }
+  status('notInstalled');
+  assert.match(card(), /class="kmark w" aria-label="The Apple Music player isn&#39;t installed\. Install Banana again\."/);
+});
+
+test('Play songs from leaves Apple Music out while its player is missing, and keeps the saved choice', () => {
+  const playFrom = () => sectionHtml('accounts').split('<div class="krow').find(row => row.includes('id="lbl-playFrom"')) || '';
+  const saved = store.settings.playFrom;
+  store.settings.playFrom = 'apple';
+  status('notInstalled');
+  assert.doesNotMatch(playFrom(), /Apple Music/);
+  assert.equal(store.settings.playFrom, 'apple');
+  status('signedOut', { click: 1 });
+  assert.match(playFrom(), /Apple Music/, 'installed but signed out keeps the choice');
+  store.settings.playFrom = saved;
 });
 
 // ---------- the search section ----------
@@ -995,9 +1027,9 @@ test('Apple transport refusals are a calm toast; the shared codes are the normal
   assert.match(toast(), /Banana could not do that/);
   onBridge({ op: 'error', payload: { code: 'bounds' } });
   assert.match(toast(), /Banana could not do that/);
-  assert.deepEqual(acts(card()), ['appleSignIn:off'], 'the token is spent, so the button waits for the fresh status the host sends');
+  assert.deepEqual(acts(card()), ['waiting'], 'the token is spent, so the button waits for the fresh status the host sends');
   status('signedOut', { click: 12, reason: 'signInFailed' });
-  assert.deepEqual(acts(card()), ['appleSignIn'], 'the next status brings the button back');
+  assert.deepEqual(acts(card()), ['accountConnect'], 'the next status brings the button back');
   env.take();
 });
 
@@ -1083,7 +1115,8 @@ test('an Apple item uses the existing rows: its art only from the local art rout
   assert.doesNotMatch(np, /data-route="(?:artist|album)"/, 'no artist or album page for a catalog item');
   assert.ok(nowHtml(cur).includes(ESCAPED) && !nowHtml(cur).includes('<img src=x'));
   assert.match(nowHtml(cur), /src="\/art\/0123456789abcdef0123456789abcdef\.jpg"/);
-  assert.ok(!store.recent.includes(S.cur.song));
+  // Recently played (on since 0.2.0) lists it for Jump back in; it is still not counted as a play.
+  assert.equal(store.recent.includes(S.cur.song), RECENT_SONGS.on);
   assert.equal(store.songPlays[S.cur.song], undefined);
   // Anything else as artUrl is not an image: the page draws its own cover.
   for (const bad of ['https://is1-ssl.mzstatic.com/x/300x300.jpg', 'http://localhost/art/0123456789abcdef0123456789abcdef.jpg', '/art/0123456789ABCDEF0123456789abcdef.jpg', '/art/0123456789abcdef0123456789abcdef.gif', '/art/0123456789abcdef.jpg', '/art/../x.jpg', '/art/0123456789abcdef0123456789abcdef.jpg?x=1', 'javascript:alert(1)', 'data:image/png;base64,AAAA', BAD, 7, null, ['/art/x'], ART + ' ']) {
@@ -1186,18 +1219,20 @@ test('local-only controls are locked while an Apple item plays, with the existin
   status('connected');
   snapshot(entry(80, '860'));
   assert.equal(song(S.cur.song).apple, true);
+  // The format choices are in a list that opens; with it open, every one is faded and says why.
+  setListOpen('fmt', true);
   const audio = sectionHtml('audio') + sectionHtml('playback');
+  setListOpen('fmt', false);
   for (const key of words.LOCAL_ONLY_KEYS) {
     const lock = lockOf(key);
     assert.deepEqual(lock && lock.note, words.APPLE_LOCK_NOTE, key);
     assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
   }
   assert.ok(audio.includes(esc(words.APPLE_LOCK_NOTE)));
-  // The equalizer is locked too, with its own sentence about Apple Music.
-  for (const key of ['eq', 'eqPreset', 'eqBands']) {
-    assert.ok(lockOf(key), key + ' is locked');
-    assert.match(audio, new RegExp('data-set="' + key + '"[^>]*(?: disabled data-locked="true")'), key + ' is disabled and marked locked');
-  }
+  // The equalizer is locked too, with its own sentence about Apple Music. Its preset and bands hide while it is off.
+  for (const key of ['eq', 'eqPreset', 'eqBands']) assert.ok(lockOf(key), key + ' is locked');
+  assert.match(audio, /data-set="eq"[^>]*(?: disabled data-locked="true")/, 'eq is disabled and marked locked');
+  assert.doesNotMatch(audio, /data-drop="eqPreset"|data-set="eqBands"/);
   assert.equal(lockOf('eq').note, SOUND_NOTES.apple);
   assert.ok(audio.includes(esc(SOUND_NOTES.apple)));
   assert.equal(lockOf('eq').value, false, 'the value shown is the real one');
@@ -1223,9 +1258,10 @@ test('an open Settings window follows the song: it locks when an Apple item star
   dialog.open = true;
   dialog.innerHTML = 'stale';
   snapshot(entry(92, '871'));
-  assert.ok(dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'the open window was redrawn for the Apple song');
+  const gapless = () => new RegExp('id="dsc-gapless">' + esc(NEXT_SONG_NOTE).replace(/[.]/g, '\\.')).test(dialog.innerHTML);
+  assert.ok(gapless(), 'the open window was redrawn for the Apple song');
   snapshot({ entry: { id: 93, track: { identity: { local: 'l.' + '2'.repeat(32) }, title: 'Local', artist: 'x', album: null, durationMs: 1000 } }, availability: { state: 'confirmed' } });
-  assert.ok(!dialog.innerHTML.includes(esc(NEXT_SONG_NOTE)), 'and back to normal');
+  assert.ok(!gapless(), 'and back to normal');
   dialog.open = false;
 });
 
@@ -1299,25 +1335,25 @@ test('leaving the page ends the waiting timers, so a test run does not hang on t
 
 // ---------- the Accounts row before the player has answered ----------
 
-const appleRow = () => sectionHtml('accounts').split('<div class="srow').find(row => row.includes('>Apple Music<')) || '';
-
 test('the Accounts row offers Connect only once the player says nobody is signed in', () => {
   for (const state of ['starting', 'recovering']) {
     status(state);
-    assert.match(appleRow(), /Starting Apple Music/);
-    assert.doesNotMatch(appleRow(), /Not connected|accountConnect/);
+    assert.match(card(), /Starting Apple Music/);
+    assert.doesNotMatch(card(), /accountConnect/);
+    assert.match(card(), /class="kib working"/);
   }
-  // A player that does not start says so on the row, and its card keeps Retry.
+  // A player that does not start says so on the row, which has Retry.
   status('unavailable', { reason: 'helperFailing' });
-  assert.match(appleRow(), /available right now/);
-  assert.doesNotMatch(appleRow(), /Starting|accountConnect/);
-  assert.match(card(), /data-act="appleRetry"/);
+  assert.match(card(), /The Apple Music player keeps stopping/);
+  assert.doesNotMatch(card(), /Starting|accountConnect/);
+  assert.match(card(), /data-act="appleRetry" aria-label="Retry"/);
   status('signedOut', { click: 7 });
-  assert.match(appleRow(), /Not connected[^]*data-act="accountConnect" data-service="apple">Connect/);
-  // The card with the reason is further down, so the row beside Connect gives it too.
+  assert.match(card(), /aria-label="Apple Music, not connected"[^]*data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
+  assert.doesNotMatch(card(), /class="ksm"/, 'the tile says it, with no second line');
+  // The row gives the reason beside Connect.
   status('signedOut', { reason: 'backupSignIn', click: 8 });
-  assert.match(appleRow(), /using its backup connection[^]*sign in once more[^]*data-act="accountConnect" data-service="apple">Connect/);
-  assert.doesNotMatch(appleRow(), /Not connected/);
+  assert.match(card(), /using its backup connection[^]*sign in once more[^]*data-act="accountConnect" data-service="apple" aria-label="Connect Apple Music"/);
   status('connected');
-  assert.match(appleRow(), /Connected[^]*data-act="accountDisconnect"/);
+  assert.match(card(), /aria-label="Apple Music, connected"[^]*aria-label="Disconnect Apple Music"[^>]*data-ask="accountDisconnect/);
+  assert.doesNotMatch(card(), /data-act="accountDisconnect"/, 'it asks first');
 });

@@ -1,5 +1,5 @@
 import {LIMITS, cleanLibrary} from './logic/clean.js';
-import {onUpdateStatus, renderUpdateNotice} from './updates.js';
+import {UPDATE, onUpdateStatus, renderUpdateNotice} from './updates.js';
 import {cleanSettings} from './logic/settingsModel.js';
 import {field, plural} from './logic/util.js';
 import {renderVolume} from './player/bar.js';
@@ -17,6 +17,7 @@ import {toast} from './ui/toast.js';
 import {lookForThemes, onThemes} from './themes.js';
 import {onThemeGallery} from './themeGallery.js';
 import {renderView} from './views/index.js';
+import {playlistHasMissingSongs} from './views/playlist.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {askAppleEqualizer} from './appleEqualizer.js';
 import {onDiscordPreview} from './views/integrations.js';
@@ -30,6 +31,7 @@ import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
+import {onRecentCoverArt} from './recentCovers.js';
 import {onProviderLookup} from './keptSongs.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -65,12 +67,6 @@ const SONG_STARTS = new Set(['playNow', 'startCollection', 'startList', 'jump', 
 // `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
 const NEW_CHOICES = new Set(['playNow', 'startCollection', 'startList']);
 export const songStarts = {n: 0, chosen: 0};
-/* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
-export function holdSleepPause(at) {
- if (!hasOp('sleepAt')) return false;
- send('sleepAt', {at});
- return true;
-}
 export function send(op, payload) {
  const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
  if (SONG_STARTS.has(op) || instead) songStarts.n++;
@@ -121,10 +117,10 @@ export function applyLibrary(data) {
  renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
  if ($('#settings').open) refreshSettings();
 }
-/* The desktop drops host replies until the page has finished loading, so a request sent during script
-   start can be lost. The library and the settings are each asked for again once host messages arrive,
-   and on two timers, but at most PULL_TRIES times until an answer comes. An applied library refills the
-   tries, so a later re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
+/* The desktop keeps its answers until the page has finished loading and then sends them all. The library and
+   the settings are each asked for again when host messages arrive without them, and on two timers after the
+   load, but at most PULL_TRIES times until an answer comes. An applied library refills the tries, so a later
+   re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
 export const PULL_TRIES = 4, PULL_GAP_MS = 250;
 export const pullState = op => ({op, got: false, left: PULL_TRIES, at: -Infinity});
 export const LIB = pullState('requestLibrary'), SET = pullState('requestSettings');
@@ -141,8 +137,9 @@ export const requestLibrary = () => pull(LIB);
 export const requestSettings = () => pull(SET);
 export function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
 export function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
-/* The host also sends settings on its own, for example during a scan. Those carry no Apple status, and a status that was sent
-   while the page still loaded is lost. So when the first settings came without one, they are asked for once more. */
+/* The host also sends settings on its own, for example during a scan. Those carry no Apple status and nothing about a newer
+   Banana, and what was sent before the page's first request is lost. So when either is missing after the first settings,
+   they are asked for once more. */
 /* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
 export const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
 
@@ -193,7 +190,10 @@ export function onSettings(p) {
  renderUpdateNotice();
  // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
  // that sends no libraryRev is asked after every scan.
- if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ const scanEnded = !!prev && prev.scan?.state === 'scanning' && s.scan?.state !== 'scanning';
+ if (prev && (prev.mode !== s.mode || (scanEnded && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ // A playlist says which songs are missing only once a scan has ended, also one that changed nothing.
+ else if (scanEnded && route.name === 'playlist' && playlistHasMissingSongs(route.id)) renderView({keepFocus: true});
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
  askAppleEqualizer();
@@ -247,7 +247,7 @@ export function onBridge(m) {
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); scHomeMoved(); break;
-   case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
+   case 'providerBrowseArt': if (!onRecentCoverArt(m.payload)) onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
    case 'providerRelated': onProviderRelated(m.payload); break;
@@ -318,7 +318,7 @@ export function onBridge(m) {
  // Any host message means delivery works now: ask again for what has not come yet.
  if (!['library', 'libraryBegin', 'libraryPage'].includes(m.op) && !LIB.got) requestLibrary();
  if (m.op !== 'settings' && !SET.got) requestSettings();
- if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn()) send('requestSettings'); }, PULL_GAP_MS); }
+ if (m.op === 'settings' && !SET.checked) { SET.checked = true; setTimeout(() => { if (!appleOn() || UPDATE.state === 'idle') send('requestSettings'); }, PULL_GAP_MS); }
 }
 
 export const hasOp = op => live && typeof window.banana[op] === 'function';

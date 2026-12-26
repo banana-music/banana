@@ -146,7 +146,7 @@ test('Start radio is on local song menus and hidden for SoundCloud; Apple offers
  assert.equal(cleanMix({ request: 4, tracks: 'x' }), null);
  assert.equal(DEFAULT_SETTINGS.autoplay, false);
  const html = settings.sectionHtml('playback');
- assert.match(html, /id="lbl-autoplay">Autoplay<\/div>/);
+ assert.match(html, /id="lbl-autoplay">Autoplay<\/span>/);
  assert.match(html, /data-set="autoplay" aria-checked="false"/);
 });
 
@@ -677,7 +677,7 @@ test('local radio and local autoplay leave blocked songs and artists out, and th
  const after = eachSong(env.take()).map(([, p]) => p.track.identity.catalog);
  assert.equal(after[0], 'd101');
  assert.equal(after.includes(other), false);
- assert.ok(songMenuItems(other).some(x => x.label === 'Recommend this song again'));
+ assert.ok(songMenuItems(other).find(x => x.id === 'block').sub.items.some(x => x.label === 'Recommend this song again'));
 
  runSongPick('d101', 'blockArtist');
  env.take();
@@ -728,7 +728,8 @@ test('the Apple mix leaves a blocked artist out, and Settings lists the choice w
 
  const html = settings.sectionHtml('playback');
  assert.match(html, /data-set="blockFor"/);
- assert.match(html, /Nope<\/div><div class="ld">Artist .* until you undo it/);
+ assert.match(html, /Nope<\/span><\/span><span class="ksm">Artist .* until you undo it/);
+ assert.match(html, /data-act="unblock" data-index="0"[^>]* aria-label="Recommend again"/);
  assert.equal(blockList().length, 1);
  assert.equal(unblock(blockList()[0].id), true);
  assert.equal(blockList().length, 0);
@@ -747,7 +748,7 @@ test('blocking a waiting Autoplay pick from Up next takes it out and leaves the 
  // What a right-click on the row hands to the menu, which names the song differently from the queue's own entry.
  const el = { dataset: { key: '2', song: row.song }, closest: sel => sel === '.uprow' ? el : null, querySelector: () => el };
  const target = queueMenuTarget(el);
- assert.ok(queueMenuItems(target).some(x => x.id === 'blockArtist'));
+ assert.ok(queueMenuItems(target).find(x => x.id === 'block').sub.items.some(x => x.id === 'blockArtist'));
  assert.equal(runQueuePick(target, 'blockArtist'), true);
  const sent = env.take().filter(([op]) => op === 'remove' || op === 'removeMany');
  assert.deepEqual(sent, [['remove', { entry: 2 }]]);

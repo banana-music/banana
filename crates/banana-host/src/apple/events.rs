@@ -274,23 +274,14 @@ impl Router {
                     return Vec::new();
                 };
                 // Songs already current or upcoming are dropped so a mix adds something new; the seed song stays first.
-                let queued: HashSet<TrackIdentity> = match self.session.snapshot() {
-                    QueueSnapshot::Open {
-                        current,
-                        picks,
-                        lane,
-                        tail,
-                        ..
-                    } => current
-                        .into_iter()
-                        .chain(picks)
-                        .chain(lane)
-                        .chain(tail)
-                        .map(|view| view.entry.track.identity)
-                        .filter(|identity| matches!(identity, TrackIdentity::Catalog(_)))
-                        .collect(),
-                    QueueSnapshot::Locked { .. } => HashSet::new(),
-                };
+                let (current, upcoming) = self.session.queue_entries();
+                let queued: HashSet<TrackIdentity> = current
+                    .into_iter()
+                    .chain(upcoming)
+                    .map(|entry| &entry.track.identity)
+                    .filter(|identity| matches!(identity, TrackIdentity::Catalog(_)))
+                    .cloned()
+                    .collect();
                 let mut seen = HashSet::new();
                 let mut mix = Vec::new();
                 if let Some(track) = self
@@ -496,6 +487,14 @@ impl Router {
             }
             AppleEvent::Tracks(tracks) => {
                 self.allow_apple_tracks(tracks);
+                Vec::new()
+            }
+            AppleEvent::Isrcs(codes) => {
+                self.note_isrcs(
+                    codes
+                        .into_iter()
+                        .map(|(id, code)| (TrackIdentity::Catalog(id), code)),
+                );
                 Vec::new()
             }
             AppleEvent::SongMoved { from, track } => {

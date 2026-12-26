@@ -1,6 +1,6 @@
 //! Friends in the app: which friends listen to what right now, the requests that wait, and what the listener does with
 //! them. Everything from the site is checked here before the page sees it, and the page draws it as text only. No
-//! picture address from the site goes to the page: it draws initials.
+//! picture address from the site goes to the page: it gets a face to draw or a local path ([`super::pictures`]).
 
 use serde::Serialize;
 use std::collections::{BTreeSet, VecDeque};
@@ -16,14 +16,38 @@ pub const MAX_OPS: usize = 10;
 pub const LIST_EVERY: Duration = Duration::from_secs(30);
 /// A list read longer ago than this isn't shown: the site itself forgets a song 3 minutes after its last renewal.
 pub const LIST_KEPT: Duration = Duration::from_secs(180);
-/// Requests and the list of friends while the view shows.
+/// Requests and the list of friends while the view shows and the site says when they change ([`Friends::changed`]).
 pub const OPEN_EVERY: Duration = Duration::from_secs(300);
+/// The same with a site that doesn't say it, or while it refuses to.
+pub const ASK_EVERY: Duration = Duration::from_secs(60);
+/// The view opened, the window came to the front, or a read failed: they are read again after this long at the earliest.
+pub const AGAIN_AFTER: Duration = Duration::from_secs(10);
+
+/// Somebody's picture: as the site names it, and what the page gets of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Picture {
+    #[serde(skip)]
+    pub site: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pic: Option<String>,
+}
+
+impl Picture {
+    pub fn of(person: Option<&serde_json::Value>) -> Self {
+        Self {
+            site: super::pictures::of(person),
+            pic: None,
+        }
+    }
+}
 
 /// A friend who plays something now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Friend {
     pub handle: String,
     pub name: String,
+    #[serde(flatten)]
+    pub picture: Picture,
     pub song: FriendSong,
 }
 
@@ -36,12 +60,23 @@ pub struct FriendSong {
     pub artist: String,
 }
 
+/// One of all the friends, listening or not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Buddy {
+    pub handle: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub picture: Picture,
+}
+
 /// Someone who asked to be friends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Request {
     pub id: String,
     pub handle: String,
     pub name: String,
+    #[serde(flatten)]
+    pub picture: Picture,
 }
 
 /// What the listener asked for, sent one at a time.
@@ -49,6 +84,11 @@ pub struct Request {
 pub enum Op {
     Add(String),
     Remove(String),
+    /// The first half of a block: the friends are read again. The site says ok to any username, so without this a friend
+    /// who was renamed since the last read would be called blocked and wouldn't be.
+    CheckBlock(String),
+    /// Also ends the friendship. Undone only on the site.
+    Block(String),
 }
 
 /// What the page tells the listener after a change, as a toast.
@@ -59,6 +99,9 @@ pub enum Note {
     /// Not a username at all. Anyone who is one gets [`Note::Sent`], blocked or not.
     NoOne,
     NewFriend,
+    Blocked,
+    /// The friends changed since the page drew them: nothing was sent.
+    NotBlocked,
     SlowDown,
     NewAccount,
     TooManyFriends,
@@ -70,6 +113,8 @@ pub struct Friends {
     /// The view shows and the window is visible: only then is the list read.
     pub open: bool,
     pub list: Vec<Friend>,
+    /// Every friend, as last read.
+    pub all: Vec<Buddy>,
     /// The list was read at least once, so an empty one means nobody listens.
     pub loaded: bool,
     pub etag: Option<String>,
@@ -77,7 +122,7 @@ pub struct Friends {
     pub list_at: Option<Instant>,
     pub offline: bool,
     pub incoming: Vec<Request>,
-    /// How many friends there are, so the view can tell "No friends yet" from "No one is listening".
+    /// How many friends there are, so the view can say "No friends yet".
     pub count: Option<usize>,
     /// The friends known so far, to say once that someone new is one.
     pub known: Option<BTreeSet<String>>,
@@ -85,6 +130,8 @@ pub struct Friends {
     pub last_list: Option<Instant>,
     pub next_requests: Option<Instant>,
     pub last_requests: Option<Instant>,
+    /// The site's word for the list of friends and the requests as they are now. It changes when they do.
+    pub rev: Option<String>,
     pub next_all: Option<Instant>,
     pub last_all: Option<Instant>,
     pub ops: VecDeque<Op>,
@@ -102,6 +149,7 @@ pub struct Status<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     offline: bool,
     list: &'a [Friend],
+    all: &'a [Buddy],
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<usize>,
     incoming: Vec<&'a Request>,
@@ -162,34 +210,85 @@ impl Friends {
         self.note = Some((self.notes, note, name));
     }
 
-    /// The view opened or closed. Opening reads the list at once, unless it was read under 30 seconds ago.
+    /// The view opened or closed, or the window came to the front while it shows. All of it is read at once, but what
+    /// plays now not more often than the site lets it, and the rest not within [`AGAIN_AFTER`].
     pub fn set_open(&mut self, on: bool, now: Instant) {
-        if on && !self.open {
-            self.next_list = Some(after(self.last_list, LIST_EVERY, now));
-            let soon = after(self.last_requests, LIST_EVERY, now);
-            self.next_requests = Some(self.next_requests.map_or(soon, |at| at.min(soon)));
-            self.next_all = Some(after(self.last_all, OPEN_EVERY, now));
-        } else if !on {
+        if on {
+            let sooner = |next: Option<Instant>, at: Instant| Some(next.map_or(at, |n| n.min(at)));
+            self.next_list = sooner(self.next_list, after(self.last_list, LIST_EVERY, now));
+            self.next_requests = sooner(
+                self.next_requests,
+                after(self.last_requests, AGAIN_AFTER, now),
+            );
+            self.next_all = sooner(self.next_all, after(self.last_all, AGAIN_AFTER, now));
+        } else {
             self.next_list = None;
             self.next_all = None;
         }
         self.open = on;
     }
 
+    /// The site says with each "open" signal how the list of friends and the requests are now. Different from before, they
+    /// are read: the requests also while the view is closed, for the mark on its button.
+    pub fn changed(&mut self, body: &serde_json::Value, now: Instant) {
+        let rev = body
+            .get("friends")
+            .and_then(serde_json::Value::as_str)
+            .filter(|r| (1..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_graphic()));
+        if rev.is_some() && rev != self.rev.as_deref() {
+            self.next_requests = Some(now);
+            self.next_all = self.open.then_some(now);
+        }
+        self.rev = rev.map(str::to_owned);
+    }
+
+    /// How long until a list is read again after an answer to it.
+    pub fn next_read(&self, status: u16) -> Duration {
+        match (status, &self.rev) {
+            (200, Some(_)) => OPEN_EVERY,
+            (200, None) => ASK_EVERY,
+            // The change it was read for would be missed.
+            _ => 3 * AGAIN_AFTER,
+        }
+    }
+
     /// The list of friends (`GET /me/friends`): only how many there are and who, to tell of a new one.
     pub fn take_all(&mut self, value: &serde_json::Value) {
         let all = parse_all(value);
-        let handles: BTreeSet<String> = all.iter().map(|(h, _)| h.clone()).collect();
+        let handles: BTreeSet<String> = all.iter().map(|f| f.handle.clone()).collect();
         let new = self.known.as_ref().and_then(|known| {
             all.iter()
-                .find(|(handle, _)| !known.contains(handle))
-                .map(|(_, name)| name.clone())
+                .find(|f| !known.contains(&f.handle))
+                .map(|f| f.name.clone())
         });
         if let Some(name) = new {
             self.tell(Note::NewFriend, Some(name));
         }
         self.count = Some(all.len());
         self.known = Some(handles);
+        self.all = all;
+    }
+
+    /// Somebody who is no friend any more, until the site's own list is read again.
+    pub fn gone(&mut self, handle: &str, now: Instant) {
+        self.list.retain(|f| f.handle != handle);
+        self.all.retain(|f| f.handle != handle);
+        if let Some(known) = &mut self.known {
+            known.remove(handle);
+        }
+        self.count = self.count.map(|n| n.saturating_sub(1));
+        self.etag = None;
+        self.next_all = self.open.then_some(now);
+    }
+
+    /// The name of a friend, or the handle when the lists don't have them.
+    pub fn name_of(&self, handle: &str) -> String {
+        self.all
+            .iter()
+            .map(|f| (&f.handle, &f.name))
+            .chain(self.list.iter().map(|f| (&f.handle, &f.name)))
+            .find(|(h, _)| *h == handle)
+            .map_or_else(|| handle.to_owned(), |(_, name)| name.clone())
     }
 
     pub fn status<'a>(&'a self, hidden: &[String]) -> Status<'a> {
@@ -197,6 +296,7 @@ impl Friends {
             loaded: self.loaded,
             offline: self.offline,
             list: &self.list,
+            all: &self.all,
             count: self.count,
             incoming: self
                 .incoming
@@ -236,7 +336,7 @@ pub fn request_id(text: &str) -> bool {
 }
 
 /// Text from the site for the page: control characters go, and it's cut to `max` characters.
-fn text(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
+pub fn text_of(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
     let text: String = value?
         .as_str()?
         .chars()
@@ -266,16 +366,17 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
             let handle = checked_handle(f)?;
             let song = f.get("song")?;
             Some(Friend {
-                name: text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
+                picture: Picture::of(Some(f)),
                 song: FriendSong {
                     id: song
                         .get("id")
                         .and_then(serde_json::Value::as_str)
                         .filter(|id| super::site_id(id))
                         .map(str::to_owned),
-                    title: text(song.get("title"), 200)?,
-                    artist: text(song.get("artist"), 200)?,
+                    title: text_of(song.get("title"), 200)?,
+                    artist: text_of(song.get("artist"), 200)?,
                 },
             })
         })
@@ -283,8 +384,8 @@ pub fn parse_now(value: &serde_json::Value) -> Vec<Friend> {
         .collect()
 }
 
-/// `GET /me/friends`: each friend's handle and name, checked.
-pub fn parse_all(value: &serde_json::Value) -> Vec<(String, String)> {
+/// `GET /me/friends`: each friend's handle, name and picture, checked.
+pub fn parse_all(value: &serde_json::Value) -> Vec<Buddy> {
     value
         .get("friends")
         .and_then(serde_json::Value::as_array)
@@ -292,12 +393,12 @@ pub fn parse_all(value: &serde_json::Value) -> Vec<(String, String)> {
         .flatten()
         .filter_map(|f| {
             let handle = checked_handle(f)?;
-            Some((
-                text(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
+            Some(Buddy {
+                name: text_of(f.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
-            ))
+                picture: Picture::of(Some(f)),
+            })
         })
-        .map(|(name, handle)| (handle, name))
         .take(MAX_FRIENDS)
         .collect()
 }
@@ -318,8 +419,9 @@ pub fn parse_requests(value: &serde_json::Value) -> Vec<Request> {
             let handle = checked_handle(r)?;
             Some(Request {
                 id,
-                name: text(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
+                name: text_of(r.get("name"), 80).unwrap_or_else(|| handle.clone()),
                 handle,
+                picture: Picture::of(Some(r)),
             })
         })
         .take(MAX_REQUESTS)

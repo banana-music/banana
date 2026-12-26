@@ -1,11 +1,12 @@
 import {ensureAppleSearch} from '../apple.js';
 import {clearReg, ensureHome, restoreShelves, saveShelves, viewOn} from '../appleBrowse.js';
 import {ensureAppleArtist} from '../appleArtist.js';
+import {homeEditHolds, homeEditing, leaveHomeEdit} from '../homeEdit.js';
 import {syncArtistMotion} from '../appleArtistMotion.js';
 import {markPlaying} from '../player/nowplaying.js';
 import {afterRender as selectionAfterRender} from '../selection.js';
 import {backStack, fwdStack, route} from '../router.js';
-import {paleCovers, sampleImage} from '../ui/art.js';
+import {coverTint, paleCovers, sampleImage} from '../ui/art.js';
 import {onArtError, scheduleDemand, syncDemand} from '../ui/artRegistry.js';
 import {Lib} from '../state.js';
 import {$, $$} from '../ui/dom.js';
@@ -26,7 +27,7 @@ import {viewScShelf} from './scHome.js';
 import {tintSpotify, viewSpotifyAlbum, viewSpotifyArtist, viewSpotifyPlaylist} from './spotify.js';
 import {dropHold, holdResults, holding, pageRefs} from './resultHold.js';
 import {allowsApple, applySearchTopGlow, evictLeftSongs, searchCols, syncPillRow, syncSuggest, viewSearch} from './search.js';
-import {circleCols, ctxs, measureCols, shelfCols} from './shared.js';
+import {circleCols, ctxs, measureCols, setTint, shelfCols} from './shared.js';
 import {cancelWithin} from './sidebarMotion.js';
 import {renderNav, renderPlaylists} from './sidebar.js';
 
@@ -79,6 +80,8 @@ export function renderView(opts = {}) {
   deferredView = opts;
   return;
  }
+ if (homeEditing() && route.name !== 'home') leaveHomeEdit();
+ if (opts.keepFocus && homeEditHolds()) return;
  if (composing !== active || !opts.keepFocus) composing = null;
  deferredView = null;
  const before = route.name === 'search' && !opts.now ? pageRefs() : null;
@@ -163,24 +166,24 @@ export function drawMoreSongs(entry, from) {
  return true;
 }
 
-/* A picture is read when it has loaded, which is after the page was drawn: the Apple artist page takes its glow from it then,
-   and an Apple album or playlist page its tint from the header cover that replaced the placeholder. One that failed before
+/* What a picture changes on the page when it has loaded, which is after the page was drawn: a Top pick has its words shaded for
+   it, and a page takes its glow or its tint from the picture in its head. Only those are sampled. One that failed before
    anything listened is reported like any other (ui/artRegistry.js). */
-function sampled(img) {
- sampleImage(img);
+function coverLoaded(img) {
  const cover = img.closest?.('.pickart > .art');
- if (cover) cover.closest('.card').classList.toggle('pale', paleCovers.has(img.getAttribute('src')));
+ if (cover) { sampleImage(img); cover.closest('.card').classList.toggle('pale', paleCovers.has(img.getAttribute('src'))); }
  if (route.name === 'appleArtist') tintAppleArtist(route.id);
  else if (route.name === 'appleList') tintAppleList(route);
  else if (route.name === 'scArtist') tintScArtist(route.id);
  else if (route.name === 'scCollection') tintScCollection(route.id);
  else if (route.name === 'spotifyArtist' || route.name === 'spotifyAlbum' || route.name === 'spotifyPlaylist') tintSpotify(route);
  else if (route.name === 'search') applySearchTopGlow($('#view'));
+ else if (img.closest?.('.colhead > .cover, .arthead > .avatar')) setTint(coverTint({art: img.getAttribute('src')}), route.name === 'artist' ? 'glow' : '');
 }
 export function watchCover(img) {
  if (!img) return;
- if (img.complete) { if (img.naturalWidth === 0) onArtError({target: img}); else sampled(img); return; }
- img.addEventListener('load', () => { sampled(img); }, {once: true});
+ if (img.complete) { if (img.naturalWidth === 0) onArtError({target: img}); else coverLoaded(img); return; }
+ img.addEventListener('load', () => { coverLoaded(img); }, {once: true});
 }
 
 /* Pictures that fail together are redrawn once. Results nobody sees yet are drawn again without that pause. */

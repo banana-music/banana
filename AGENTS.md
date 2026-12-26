@@ -42,7 +42,7 @@ docs/          Developer guides (architecture, ui, ipc, local-playback, apple-mu
 | Crate | What lives there |
 |---|---|
 | `banana-desktop` | The app binary. `main.rs` window and event loop, `bridge.rs` page messages in and the page liveness check, `diag_log.rs` the web view log file, `start_watch.rs` the start steps in that log and the question when no window comes, `core_thread.rs` the thread that owns the router, `config.rs` served files and CSP, `art.rs` the `/art/` route, `library_worker.rs` scanning and the local playback runtime, `soundcloud.rs` the widget window, `media.rs` Windows media controls, `tray.rs`, `taskbar.rs`, `themes.rs` reads the listener's color themes, `addons.rs` + `addons/` the add-on supervisor, its sandboxed launcher and the official add-on installer, `apple/` the Apple side |
-| `banana-listen` | Listen together on one network, behind `banana-desktop`'s `listen-together` feature (off in normal builds): the one-time code, SPAKE2 pairing and sealed frames (`crypt.rs`), the messages (`wire.rs`), discovery and the link threads (`net.rs`), clock offset and the guest's corrections (`clock.rs`), song matching. The desktop side is `banana-desktop/src/listen.rs` |
+| `banana-listen` | Listen together on one network, behind `banana-desktop`'s `listen-together` feature (in the installer's build since 0.2.0): the one-time code, SPAKE2 pairing and sealed frames (`crypt.rs`), the messages (`wire.rs`), discovery and the link threads (`net.rs`), clock offset and the guest's corrections (`clock.rs`), song matching. The desktop side is `banana-desktop/src/listen.rs` |
 | `banana-addon` | Optional add-ons (docs/addons.md): `manifest.rs` checks, `discover.rs` finding them, `store.rs` which are on and their pinned hashes, `protocol.rs` the stdio frames, `track.rs` checking their tracks, `catalog.rs` the official add-ons and their signed release lists. No I/O beyond reading add-on folders |
 | `banana-account` | A Banana account in the app, without I/O: when a play counts, what a song may tell the website, the outbox of plays and like changes, merging likes from both sides, and the `banana-music://song/{id}` link parser. Wired to nothing yet |
 | `banana-host` | `Router`: decodes page messages, owns the session, returns outbound messages. No I/O. `local.rs` library queries, `apple.rs` + `apple/` the Apple route, `queue_art.rs` queue covers, `stream_fade.rs` the fade between Apple Music and SoundCloud songs |
@@ -87,6 +87,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
+- Before you add or change anything in Settings, read [docs/settings-rules.md](docs/settings-rules.md) and follow it. Its checklist goes in the pull request.
 - If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.

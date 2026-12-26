@@ -21,14 +21,15 @@ pub const MAX_STORE_ENTRIES: usize = 32;
 pub const MAX_STORE_BYTES: usize = 16 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The largest high-resolution cover accepted. Apple's `10000x10000-999.jpg` rendition of a 3000 px original is about
-/// 9.5 MB; 32 MiB leaves room for a 4000 px or larger upload without letting one image take unbounded memory.
+/// The largest high-resolution cover accepted. [`HIRES_RENDITION`] of a detailed cover is about 6 MB; 32 MiB leaves room
+/// without letting one image take unbounded memory.
 pub const MAX_HIRES_ART_BYTES: u64 = 32 * 1024 * 1024;
 /// A large cover takes longer than a thumbnail on a slow link.
 const HIRES_TIMEOUT: Duration = Duration::from_secs(60);
-/// The rendition asked for a large cover: Apple caps it at the uploaded original (never upscaled) and `-999` is its highest
-/// JPEG quality. Sizes above 10000 are refused by the CDN.
-pub const HIRES_RENDITION: &str = "10000x10000-999.jpg";
+/// The rendition asked for a large cover. The largest place that shows one is about 1,600 pixels wide, in full screen on a 4K
+/// screen, so 2000 are enough. Most recent uploads have 3000 or more, and those took twice the memory and up to three times
+/// the download. Apple caps it at the uploaded original (never upscaled) and `-999` is its highest JPEG quality.
+pub const HIRES_RENDITION: &str = "2000x2000-999.jpg";
 /// The edge of a large editorial cover. An editorial descriptor such as `SC.DN01` is Apple's own rendering of an official
 /// playlist cover: the CDN composes the square cover with its title and the Apple Music logo. It renders that composition
 /// at 3000 px; at 10000 px it does not, and answers with a framed preview instead. Without the descriptor the same source
@@ -635,7 +636,7 @@ mod tests {
             "1x1bb.jpg",
         ] {
             let hi = hires_url(&art(&format!("{base}{tail}"))).unwrap_or_else(|| panic!("{tail}"));
-            assert_eq!(hi.as_str(), format!("{base}10000x10000-999.jpg"), "{tail}");
+            assert_eq!(hi.as_str(), format!("{base}2000x2000-999.jpg"), "{tail}");
         }
         // Only the last segment changes: a size-like directory name stays as it is.
         let tricky = art(
@@ -643,7 +644,7 @@ mod tests {
         );
         assert_eq!(
             hires_url(&tricky).expect("derives").as_str(),
-            "https://is3-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg/v4/600x600/a.jpg/10000x10000-999.jpg"
+            "https://is3-ssl.mzstatic.com/image/thumb/Music/300x300bb.jpg/v4/600x600/a.jpg/2000x2000-999.jpg"
         );
     }
 
@@ -663,8 +664,8 @@ mod tests {
             ("300x300SC.DN02.jpg?l=en-US", "3000x3000SC.DN02.jpg?l=en-US"),
             ("300x300SC.DN01.jpg?l=pt-BR", "3000x3000SC.DN01.jpg?l=pt-BR"),
             // A plain crop is not editorial: the ordinary largest rendition.
-            ("4320x1080cc.jpg", "10000x10000-999.jpg"),
-            ("300x300bb.jpg?l=en-GB", "10000x10000-999.jpg?l=en-GB"),
+            ("4320x1080cc.jpg", "2000x2000-999.jpg"),
+            ("300x300bb.jpg?l=en-GB", "2000x2000-999.jpg?l=en-GB"),
         ] {
             let hi = hires_url(&art(&format!("{base}{tail}"))).unwrap_or_else(|| panic!("{tail}"));
             assert_eq!(hi.as_str(), format!("{base}{want}"), "{tail}");

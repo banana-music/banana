@@ -116,10 +116,20 @@ impl Sources {
     fn hears(self, identity: &TrackIdentity) -> bool {
         match (self, identity) {
             (_, TrackIdentity::Catalog(id)) => is_apple_song(id.as_str()),
-            (_, TrackIdentity::LibraryUpload(_)) => true,
             (Self::AddOns, TrackIdentity::Addon(track)) => track.source() == "spotify",
-            (Self::AddOns, TrackIdentity::Local(_) | TrackIdentity::SoundCloud(_)) => false,
-            (Self::AllButDemo, TrackIdentity::Addon(_) | TrackIdentity::SoundCloud(_)) => true,
+            // Songs the listener uploaded to their Apple library are their own files, so they stay on this PC.
+            (
+                Self::AddOns,
+                TrackIdentity::LibraryUpload(_)
+                | TrackIdentity::Local(_)
+                | TrackIdentity::SoundCloud(_),
+            ) => false,
+            (
+                Self::AllButDemo,
+                TrackIdentity::LibraryUpload(_)
+                | TrackIdentity::Addon(_)
+                | TrackIdentity::SoundCloud(_),
+            ) => true,
             // Local songs of the demo library are made up; the demo never reaches a real Router's library.
             (Self::AllButDemo, TrackIdentity::Local(_)) => true,
         }

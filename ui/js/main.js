@@ -6,7 +6,7 @@ import {isSpotifyId} from './logic/spotify.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
 import {bindSoloistDialogs, soloistAction} from './soloist.js';
-import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
+import {addonSignIn, addonSignOut, cancelUninstallAddon, checkAddonUpdates, confirmUninstallAddon, installAddon, lastfmSwitch, openAddonMore, openAddonSignIn, requestProviderArtist, requestProviderArtistTracks, requestProviderCollection, toggleAddon} from './addons.js';
 import {batchKeys, initBatch} from './batch.js';
 import {initDragDrop, transferRow} from './dragdrop.js';
 import {initReorder} from './reorder.js';
@@ -19,17 +19,19 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
-import {lookForThemes} from './themes.js';
-import {installTheme, openGallery, removeTheme} from './themeGallery.js';
+import {lookForThemes, openThemesFolder} from './themes.js';
+import {clearArtCache} from './artCache.js';
+import {installTheme, openGallery, removeTheme, toggleGallery} from './themeGallery.js';
 import {DEMO} from './demo.js';
-import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, holdSleepPause, send, servesLibrary} from './host.js';
+import {A, L, Sim, connectHost, hasOp, live, persistResume, requestLibrary, requestSettings, send, servesLibrary} from './host.js';
+import {homeEditAction, homeEditKeys, initHomeEdit} from './homeEdit.js';
 import {initHover} from './hover.js';
 import {cleanLibSource, likedRoute, libRoute} from './logic/appleLibrary.js';
 import {sortStateOf} from './logic/listTools.js';
 import {serviceName} from './logic/playlists.js';
 import {initMotion} from './motion.js';
 import {tickProgress} from './player/bar.js';
-import {autoPlaylistCoverInEditor, cancelPlaylistEditor, deletePlaylistRecord, duplicatePlaylist, movePlaylistTrack, openPlaylistEditor, removePlaylistTrack, savePlaylistEditor, selectPlaylistCoverKind, togglePlaylistFolder, updatePlaylistCoverPreview} from './playlistEditing.js';
+import {autoPlaylistCoverInEditor, cancelPlaylistEditor, confirmDeletePlaylist, movePlaylistTrack, openPlaylistEditor, removePlaylistTrack, savePlaylistEditor, selectPlaylistCoverKind, togglePlaylistFolder, updatePlaylistCoverPreview} from './playlistEditing.js';
 import {initSliders} from './player/sliders.js';
 import {initShellResize} from './shellResizeApp.js';
 import {keyboardFocus} from './player/cover.js';
@@ -40,13 +42,12 @@ import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAc
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, toggleSleepMenu, unmountGtaBrand, unmountSonicBrand, updateSleepButton} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
-import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
+import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openLocalPlaylistContextMenu, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
 import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
-import {initSleepTimer, tickSleep} from './sleepTimer.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
@@ -55,10 +56,10 @@ import {retrySpotifyHome} from './views/spotifyHome.js';
 import {addLink, looksLikeSoundCloud, scUserLink} from './soundcloud.js';
 import {closeSongInfo, copySongField, openSongInfo, shareSong} from './songInfo.js';
 import {openList} from './browse/collections.js';
-import {Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
+import {H, Lib, S, album, albumTitle, clearRecent, flushSave, isLocal, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
-import {closeMenu, menuReturn, openMenu} from './ui/menu.js';
+import {backInMenu, closeMenu, menuReturn, menuStep, openMenu, openSubMenu} from './ui/menu.js';
 import {toast, watchDialogs} from './ui/toast.js';
 import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
@@ -71,6 +72,14 @@ import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
 import {ctxFromEl} from './views/shared.js';
 import {PLS, applyPlaylistMenuChoice, initPlaylistMotion, playlistMenuItems, renderDemoNote, renderPlSearch, renderPlaylists, watchListEdges} from './views/sidebar.js';
 import {answerAppleEqualizer} from './appleEqualizer.js';
+// A Settings control that opened a menu is drawn anew when its choice redraws Settings: find the new one by what it is.
+function settingsOpenerSel(b) {
+ if (!b || !b.closest || !b.closest('#settings')) return null;
+ const d = b.dataset;
+ return d.drop ? '#settings [data-drop="' + CSS.escape(d.drop) + '"]' : d.act ? '#settings [data-act="' + CSS.escape(d.act) + '"]' + (d.addon ? '[data-addon="' + CSS.escape(d.addon) + '"]' : '') : null;
+}
+// A choice that opened a question (Disconnect) has put focus on its word, and it stays there.
+const pickMovedFocus = () => !!document.activeElement?.closest('#settings .sbody *');
 
 // Banana page entry: wires events and starts the page. Every other module only declares.
 AB.onSidebar = renderPlaylists;  // the Apple Music browse layer keeps the sidebar's Apple Music playlist rows current
@@ -105,7 +114,10 @@ document.addEventListener('focusin', e => {
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
- if (mi) { const m = $('#menu'), pick = m._onPick; const backTo = menuReturn; closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
+ // A greyed-out item stays in the menu and does nothing.
+ if (mi && ($('#menu')._items || []).some(it => it && it.id === mi.dataset.mi && it.disabled)) return;
+ if (mi && menuStep(mi.dataset.mi)) return;
+ if (mi) { const m = $('#menu'), pick = m._onPick; let backTo = menuReturn; const backSel = settingsOpenerSel(backTo); closeMenu(); if (pick) pick(mi.dataset.mi, e.isTrusted); if (backSel && pickMovedFocus()) return; if (backTo && !document.body.contains(backTo) && backSel) backTo = $(backSel); if (backTo && document.body.contains(backTo) && typeof backTo.focus === 'function' && !$('#plEdit').open && !$('#applePl').open && $('#menu').hidden) backTo.focus(); return; }
  if (!e.target.closest('#menu') && !$('#menu').hidden && !e.target.closest('[aria-expanded="true"]')) closeMenu();
  const keepBtn = e.target.closest('[data-keep]');
  if (keepBtn) { const pid = L.prompt; L.prompt = null; $('#keep').close(); if (pid != null) send('resolveKeepQueue', {prompt: pid, choice: keepBtn.dataset.keep}); return; }
@@ -120,6 +132,7 @@ document.addEventListener('click', e => {
  if (updateAction(act)) return;
  if (listToolsAction(act, b)) return;
  if (genreAction(act, b)) return;
+ if (homeEditAction(act, b)) return;
  switch (act) {
   case 'go': { const r = {name: b.dataset.route}; if (id) r.id = id; leaveOverlay(b); go(r); break; }
   case 'appleAlbum': { const s = song(id); if (s && s.appleAlbum) { leaveOverlay(b); openList('albumTracks', s.appleAlbum, albumTitle(s)); } break; }
@@ -181,19 +194,7 @@ document.addEventListener('click', e => {
    if (b.getAttribute('aria-expanded') === 'true') { closeMenu(); break; }
    const kind = b.dataset.kind;
    if (kind === 'album') { const a = album(id); openMenu(b, [{id: 'next', label: 'Play next', icon: icon('next')}, {id: 'artist', label: 'Go to artist', icon: icon('artist')}], {align: 'right', onPick: mi => { if (mi === 'next') A.queueNext(a.songIds); else go({name: 'artist', id: a.artistId}); }}); }
-   else {
-    const p = Lib.playlists.get(id);
-    const items = [{id: 'next', label: 'Play next', icon: icon('next')}];
-    if (p && p.local) items.push({id: 'edit', label: 'Edit details', icon: icon('edit')}, {id: 'rename', label: 'Rename', icon: icon('edit')}, {id: 'duplicate', label: 'Duplicate', icon: icon('plus')}, {id: 'delete', label: 'Delete playlist', icon: icon('trash')});
-    openMenu(b, items, {align: 'right', onPick: mi => {
-     if (!p) return;
-     if (mi === 'next') A.queueNext(p.songIds, p);
-     else if (mi === 'edit') openPlaylistEditor(id);
-     else if (mi === 'duplicate') duplicatePlaylist(id);
-     else if (mi === 'rename') { const t = $('#plTitle'); if (t) { t.focus(); getSelection().selectAllChildren(t); } }
-     else if (mi === 'delete') deletePlaylistRecord(id);
-    }});
-   }
+   else openLocalPlaylistContextMenu(id, null, {btn: b, page: true});
    break;
   }
   case 'removeFromPlaylist': {
@@ -206,6 +207,7 @@ document.addEventListener('click', e => {
   case 'plEditOpen': if (id) openPlaylistEditor(id); break;
   case 'plEditSave': savePlaylistEditor(); break;
   case 'plEditCancel': cancelPlaylistEditor(); break;
+  case 'plDeleteOk': confirmDeletePlaylist(id); break;
   case 'applePlCreate': createApplePlaylist(); break;
   case 'applePlOk': confirmApplePrompt(); break;
   case 'applePlCancel': closeNewApplePlaylist(); break;
@@ -233,6 +235,7 @@ document.addEventListener('click', e => {
   case 'addonSignIn': if (b?.dataset?.addon) addonSignIn(b.dataset.addon, e.isTrusted); break;
   case 'addonSignOut': if (b?.dataset?.addon) addonSignOut(b.dataset.addon); break;
   case 'addonOpenSignIn': if (b?.dataset?.addon) openAddonSignIn(b.dataset.addon, e.isTrusted); break;
+  case 'lastfmSwitch': lastfmSwitch(e.isTrusted); break;
   case 'toggle': A.toggle(); break;
   case 'next': A.next(); break;
   case 'prev': A.prev(); break;
@@ -253,7 +256,6 @@ document.addEventListener('click', e => {
   case 'closeInfo': closeSongInfo(); break;
   case 'copyInfo': case 'copyTitle': case 'copyArtistTitle': case 'copyPath': copySongField(id || (S.cur && S.cur.song), act); break;
   case 'share': shareSong(id || (S.cur && S.cur.song)); break;
-  case 'sleepMenu': toggleSleepMenu(b); break;
   case 'lyrics': toggleNPLyrics(); break;
   // A clicked line moves the song to where it starts, as moved by the song's lyrics timing.
   case 'lyricSeek': if (S.cur) { A.seek(lyricSeekMs(+b.dataset.ms)); followLyrics(); } break;
@@ -264,16 +266,17 @@ document.addEventListener('click', e => {
   case 'retryU': A.retry(+b.dataset.key); break;
   case 'skipCur': if (S.cur && S.cur.unavailable && S.canNext) A.next(); break;
   case 'addFolder': if (hasOp('addFolder')) send('addFolder'); break;
-  case 'themeGallery': openGallery(); break;
+  case 'openThemesFolder': openThemesFolder(); break;
+  case 'themeGallery': toggleGallery(); break;
+  case 'retryThemeGallery': openGallery(); break;
   case 'installTheme': installTheme(b.dataset.gid); break;
   case 'removeTheme': removeTheme(b.dataset.gid); break;
-  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16) send('removeFolder', {index: i}); break; }
+  // The question names the folder by its path too: when the list changed while it was open, nothing is removed.
+  case 'removeFolder': { const i = +b.dataset.index; if (hasOp('removeFolder') && Number.isInteger(i) && i >= 0 && i < 16 && H.settings?.folders?.[i] === b.dataset.path) send('removeFolder', {index: i}); break; }
   case 'rescan': if (hasOp('rescan')) send('rescan'); break;
-  case 'clearArtCache': if (hasOp('clearArtCache')) send('clearArtCache'); break;
+  case 'clearArtCache': clearArtCache(); break;
   case 'scAdd': addLink($('#q').value); break;
   // Sign in is sent only for a click the user made: e.isTrusted is false for any script-made event.
-  case 'appleSignIn': appleSignIn(e.isTrusted); break;
-  case 'appleSignOut': appleSignOut(); break;
   case 'appleRetry': appleRetry(); break;
   case 'appleArtistRetry': retryAppleArtist(id); if (route.name === 'appleArtist') renderView({keepFocus: true}); break;
   case 'scArtistRetry': if (id) { requestProviderArtist('soundcloud', id, true); if (route.name === 'scArtist') renderView({keepFocus: true}); } break;
@@ -435,7 +438,7 @@ document.addEventListener('keydown', e => {
  if (listFilterKey(e, t)) return;
  if (e.key === 'Escape') {
   if (shortcutsOpen) { e.preventDefault(); closeShortcutSheet(); return; }
-  if (!$('#menu').hidden) { e.preventDefault(); closeMenu(true); return; }
+  if (!$('#menu').hidden) { e.preventDefault(); if (!backInMenu()) closeMenu(true); return; }
   // A modal dialog (Song info, Settings, a prompt) owns Esc: it closes itself, the view behind it stays.
   if (!document.querySelector('dialog[open]') && (batchKeys(e) || fullscreenKeys(e) || miniKeys(e))) return;
   if (t.id === 'q' && t.value) { e.preventDefault(); t.value = ''; onSearchInput(''); return; }
@@ -450,11 +453,17 @@ document.addEventListener('keydown', e => {
    t.blur();
    return;
   }
+  if (!document.querySelector('dialog[open]') && homeEditKeys(e)) return;
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);
   if (e.key === 'Tab') { closeMenu(true); return; }
   e.preventDefault(); const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items[n].focus(); return;
+ }
+ if (!$('#menu').hidden && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+  const on = document.activeElement;
+  if (e.key === 'ArrowLeft' ? backInMenu() : on && on.dataset && openSubMenu(on.dataset.mi)) e.preventDefault();
+  return;
  }
  if (!$('#menu').hidden && (e.key === 'Enter' || e.key === ' ')) {
   const cur = document.activeElement;
@@ -528,6 +537,8 @@ $('#keep').addEventListener('close', () => { if (L.prompt != null) { const pid =
 watchListEdges();
 // Drag to reorder and Alt+Arrow on the playlist rows (Custom order). The Home page's feature playlist follows the order.
 initPlaylistMotion(() => { if (route.name === 'home') renderView({keepFocus: true}); });
+// The same for the places and rows in Edit mode on Home (homeEdit.js).
+initHomeEdit();
 // Multi-select and its count bar (batch.js), drag to reorder Up next and a local playlist's tracks (reorder.js), and dragging
 // songs onto playlists and the queue (dragdrop.js).
 // initReorder first: its click guard (no click after a real drag) must run before the selection's click handler.
@@ -588,18 +599,19 @@ mountSonicBrand();
 mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
-initSleepTimer({pause: () => { if (S.cur && S.playing) A.toggle(); }, hold: holdSleepPause, change: updateSleepButton, tick: updateSleepButton});
+// A sleep timer that an earlier version left running is forgotten.
+try { localStorage.removeItem('banana.sleepTimer.v1'); } catch { /* storage blocked */ }
 onPlayerChange();
 if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
- [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The desktop answers once the page has loaded, so the page waits for that before it asks again.
+ window.addEventListener?.('load', () => [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms)));
  // The first list is from Banana's own start. A page that is built again later may have missed a change.
  setTimeout(lookForThemes, 1500);
 }
 setInterval(() => { if (S.playing) tickProgress(); }, 250);
-setInterval(() => tickSleep(), 250);
 setInterval(() => { if (!live && S.playing) persistResume(); }, 5000);
 } finally {
  // The shell stays hidden until now (layout.css), so the first painted frame is the built page.

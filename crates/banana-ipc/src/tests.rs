@@ -105,7 +105,7 @@ fn all_operations_have_exactly_one_channel() {
     for (sender, names) in [
         (
             Sender::Ui,
-            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels sleepAt requestLyrics addFolder removeFolder rescan clearArtCache requestThemes requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
+            "search addSoundCloudLink playNext playNextRun addToEnd insertBefore appendArtistTrack appendAutoplay playNow startCollection startList extendList resolveKeepQueue move moveTo remove removeMany clearQueue jump next previous togglePlay seekPreview seekCommit seekCancel setShuffle setRepeat undo retryEntry skipUnavailable setVolume signOut requestDiagnostics requestLibrary requestSettings requestPlaylistGenre setPlaylistGenre requestLyricsOffset setLyricsOffset setSetting setSound watchLevels requestLyrics addFolder removeFolder rescan clearArtCache requestThemes openThemesFolder requestThemeGallery installTheme removeTheme appleSignIn appleSignOut appleRetry appleSearch appleArtist appleMix appleStation appleBrowse",
         ),
         (Sender::Player, "playerReport authorized authFailed"),
         (Sender::Shell, "activate windowClosed quit trayAction"),
@@ -694,6 +694,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         ("rescan", json!({})),
         ("clearArtCache", json!({})),
         ("requestThemes", json!({})),
+        ("openThemesFolder", json!({})),
     ] {
         let bytes = input(&envelope("ui", op, payload.clone()));
         let (7, request) = decode(&bytes, Sender::Ui).unwrap() else {
@@ -706,6 +707,7 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
                 | ("rescan", Inbound::Rescan)
                 | ("clearArtCache", Inbound::ClearArtCache)
                 | ("requestThemes", Inbound::RequestThemes)
+                | ("openThemesFolder", Inbound::OpenThemesFolder)
         ));
         for (channel, name) in [(Sender::Player, "player"), (Sender::Shell, "shell")] {
             let bytes = input(&envelope(name, op, payload.clone()));
@@ -729,7 +731,13 @@ fn folder_operations_decode_only_on_ui_and_require_the_exact_payload() {
         .split_once("]);")
         .unwrap()
         .0;
-    for name in ["addFolder", "rescan", "clearArtCache", "requestThemes"] {
+    for name in [
+        "addFolder",
+        "rescan",
+        "clearArtCache",
+        "requestThemes",
+        "openThemesFolder",
+    ] {
         assert!(empty.contains(&format!("{name:?}")));
     }
     assert!(!empty.contains("\"removeFolder\""));
@@ -826,13 +834,13 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::WindowTheme,
         OpName::WindowMode,
         OpName::WatchLevels,
-        OpName::SleepAt,
         OpName::RequestLyrics,
         OpName::AddFolder,
         OpName::RemoveFolder,
         OpName::Rescan,
         OpName::ClearArtCache,
         OpName::RequestThemes,
+        OpName::OpenThemesFolder,
         OpName::RequestThemeGallery,
         OpName::InstallTheme,
         OpName::RemoveTheme,
@@ -871,6 +879,7 @@ fn bridge_js_ops_exactly_match_the_ui_allowlist() {
         OpName::CheckForUpdate,
         OpName::DismissUpdate,
         OpName::OpenReleasePage,
+        OpName::InstallUpdate,
         OpName::SoloistState,
         OpName::SoloistPick,
         OpName::SoloistKey,
@@ -4326,8 +4335,17 @@ fn provider_search_and_addon_switch_decode_from_ui_only_with_bounded_fields() {
     let (_, message) = run("openAddonSignIn", json!({"id": "spotify-librespot"})).unwrap();
     assert!(matches!(
         message,
-        Inbound::OpenAddonSignIn { ref id } if id == "spotify-librespot"
+        Inbound::OpenAddonSignIn { ref id, auto: false } if id == "spotify-librespot"
     ));
+    let (_, message) = run("openAddonSignIn", json!({"id": "lastfm", "auto": true})).unwrap();
+    assert!(matches!(
+        message,
+        Inbound::OpenAddonSignIn { ref id, auto: true } if id == "lastfm"
+    ));
+    assert_eq!(
+        run("openAddonSignIn", json!({"id": "lastfm", "auto": "yes"})).unwrap_err(),
+        IpcError::Schema
+    );
     // The page names the add-on only; the address comes from the add-on.
     assert_eq!(
         run(
@@ -4691,36 +4709,6 @@ fn a_position_message_is_small_and_names_its_song() {
         serde_json::to_value(&aged).unwrap(),
         json!({"op": "position", "payload": {"entry": 7, "position_ms": 61_250, "age_ms": 140}})
     );
-}
-
-#[test]
-fn sleep_at_takes_a_time_or_null_and_nothing_else() {
-    let decoded = |payload| decode(&input(&envelope("ui", "sleepAt", payload)), Sender::Ui);
-    for (payload, wanted) in [
-        (
-            json!({"at": 1_800_000_000_000_u64}),
-            Some(1_800_000_000_000),
-        ),
-        (json!({"at": null}), None),
-    ] {
-        assert!(matches!(
-            decoded(payload),
-            Ok((7, Inbound::SleepAt { at })) if at == wanted
-        ));
-    }
-    for payload in [
-        json!({}),
-        json!({"at": -1}),
-        json!({"at": 1.5}),
-        json!({"at": "soon"}),
-        json!({"at": 1, "extra": 1}),
-    ] {
-        assert_eq!(
-            decoded(payload.clone()).unwrap_err(),
-            IpcError::Schema,
-            "{payload}"
-        );
-    }
 }
 
 #[test]

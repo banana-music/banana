@@ -29,7 +29,7 @@ test('Apple Music alone: each library playlist is a real sidebar row in Apple or
  assert.equal(/apple:library|Alternate Electronic|kpop/.test(saved), false, 'nothing about Apple rows reaches saved state');
 });
 
-test('Apple playlist context menus share Play, Shuffle, Add to queue, Open and catalog Save/Remove', () => {
+test('Apple playlist context menus share Play, Add to queue and catalog Save/Remove, without what a click or the page does', () => {
  const before = store.appleSaved;
  store.appleSaved = [];
  try {
@@ -54,13 +54,14 @@ test('Apple playlist context menus share Play, Shuffle, Add to queue, Open and c
   env.el('#menu').offsetWidth = 208; env.el('#menu').offsetHeight = 220;
   assert.equal(browse.openApplePlaylistContextMenu(target, { x: 120, y: 160 }), true);
   let menu = env.el('#menu').innerHTML;
-  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open', 'Save playlist']) assert.ok(menu.includes('>' + label + '<'), label);
+  for (const label of ['Play', 'Add to queue', 'Save playlist']) assert.ok(menu.includes('>' + label + '<'), label);
+  assert.doesNotMatch(menu, />Shuffle<|>Open</);
   assert.doesNotMatch(menu, /Remove from sidebar/);
   env.el('#menu')._onPick('save');
   assert.equal(store.appleSaved.length, 1);
   assert.equal(store.appleSaved[0].catalogId, 'pl.rock');
   assert.equal('ref' in store.appleSaved[0], false, 'the menu saves metadata only');
-  // The detail header menu shares the same actions and omits Open because that playlist is already on screen.
+  // The detail header menu shares the same actions.
   const moreBtn = { dataset: { ai: browse.reg({ collection: ref('playlist', 'p1'), title: 'Rock: hits de 2025', sub: 'Apple Music: rock', genre: 'Rock', trackCount: null }) } };
   const headEl = {
    closest(sel) { return sel === '.colhead' ? headEl : null; },
@@ -70,9 +71,9 @@ test('Apple playlist context menus share Play, Shuffle, Add to queue, Open and c
   assert.equal(headTarget.from, 'collection');
   assert.equal(browse.openApplePlaylistContextMenu(headTarget, { x: 120, y: 160 }), true);
   const headMenu = env.el('#menu').innerHTML;
-  for (const label of ['Play', 'Shuffle', 'Add to queue', 'Remove from sidebar']) assert.ok(headMenu.includes('>' + label + '<'), label);
-  assert.doesNotMatch(headMenu, /data-mi="open"|>Open</);
-  // The saved sidebar row offers playback, Open and Remove from sidebar.
+  for (const label of ['Play', 'Add to queue', 'Remove from sidebar']) assert.ok(headMenu.includes('>' + label + '<'), label);
+  assert.doesNotMatch(headMenu, />Shuffle<|>Open</);
+  // The saved sidebar row offers playback and Remove from sidebar.
   const savedRow = {
    dataset: { id: 'appleSaved:1' }, classList: { contains: () => false },
    closest(sel) { return sel === '.plrow[data-act="appleSidebarOpen"]' ? savedRow : null; }
@@ -82,9 +83,8 @@ test('Apple playlist context menus share Play, Shuffle, Add to queue, Open and c
   assert.equal(browse.openApplePlaylistContextMenu(savedTarget, { x: 120, y: 160 }), true);
   menu = env.el('#menu').innerHTML;
   assert.match(menu, /data-mi="play"/);
-  assert.match(menu, /data-mi="shuffle"/);
   assert.match(menu, /data-mi="queue"/);
-  assert.match(menu, /data-mi="open"/);
+  assert.doesNotMatch(menu, /data-mi="shuffle"|data-mi="open"/);
   assert.match(menu, /data-mi="unsave"[^>]*>.*Remove from sidebar/);
   // Saving again on the card shows Remove; picking it clears the saved row.
   browse.openApplePlaylistContextMenu(target, { x: 120, y: 160 });
@@ -119,7 +119,7 @@ test('Apple library playlist context menus never offer Save or Remove, and Apple
  assert.equal(target.kind, 'playlist');
  assert.equal(browse.openApplePlaylistContextMenu(target, { x: 80, y: 120 }), true);
  const menu = env.el('#menu').innerHTML;
- for (const label of ['Play', 'Shuffle', 'Add to queue', 'Open']) assert.ok(menu.includes('>' + label + '<'), label);
+ for (const label of ['Play', 'Add to queue']) assert.ok(menu.includes('>' + label + '<'), label);
  assert.doesNotMatch(menu, /Save playlist|Remove from sidebar|data-mi="save"|data-mi="unsave"/);
  // An Apple library song row opens the shared song menu; Like is Banana-owned on this PC.
  openLibrary('songs', 'apple');
@@ -134,7 +134,7 @@ test('Apple library playlist context menus never offer Save or Remove, and Apple
   env.take();
   assert.equal(rowMenus.openContextMenuFor(row, { x: 100, y: 140 }), true);
   const items = env.el('#menu').innerHTML;
-  for (const label of ['Play now', 'Play next', 'Add to queue', 'Like song']) assert.ok(items.includes('>' + label + '<'), label);
+  for (const label of ['Play next', 'Add to queue', 'Like song']) assert.ok(items.includes('>' + label + '<'), label);
   assert.doesNotMatch(items, /Go to album|Go to artist|Add to library/);
   env.el('#menu')._onPick('like');
   assert.equal(store.appleLikes['c7'].title, 'Apple row song');

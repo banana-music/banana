@@ -1,7 +1,8 @@
 //! Reads the color themes in the `themes` folder of the data folder (docs/themes.md).
 //!
 //! A theme file is untrusted. It can only give plain hex colors to the variables in [`VARIABLES`], and a theme that would
-//! make text hard to read is refused, so nobody can lock themselves out of Settings with one. Nothing here writes a file.
+//! make text hard to read is refused, so nobody can lock themselves out of Settings with one. Nothing here writes a file;
+//! [`folder`] only makes the empty folder.
 
 use crate::config::{self, UiHeaders};
 use banana_ipc::{GalleryPreview, RefusedTheme, Theme, ThemeBase, ThemeList, ThemeProblem};
@@ -11,8 +12,8 @@ use std::{
     borrow::Cow,
     collections::BTreeMap,
     fs::{self, File},
-    io::Read,
-    path::Path,
+    io::{self, Read},
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -69,7 +70,7 @@ const VARIABLES: &[Variable] = &[
     Variable("--hover", Any, "rgba(245,241,230,.05)", Some("rgba(26,24,19,.05)")),
     Variable("--hover2", Any, "rgba(245,241,230,.09)", Some("rgba(26,24,19,.08)")),
     Variable("--scrim", Any, "rgba(14,13,11,.86)", Some("rgba(247,243,234,.9)")),
-    Variable("--track-off", Any, "#2C2820", Some("#D8D0BF")),
+    Variable("--track-off", Any, "#2C2820", Some("#C9BFAA")),
     Variable("--knob-off", Any, "#D8D2C4", Some("#FFFFFF")),
     Variable("--knob-on", Any, "#1A1813", None),
     Variable("--side-bg", Solid, "var(--bg)", Some("var(--s1)")),
@@ -160,6 +161,13 @@ struct ThemeFile {
 enum FileBase {
     Dark,
     Light,
+}
+
+/// The themes folder, made first when it isn't there yet.
+pub fn folder(data_dir: &Path) -> io::Result<PathBuf> {
+    let dir = data_dir.join(THEMES_DIR);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 /// The themes in `<data_dir>/themes`, by folder name. A folder that is a link is passed over.

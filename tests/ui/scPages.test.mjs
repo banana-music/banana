@@ -132,18 +132,17 @@ test('SoundCloud artist and collection pages render standard layout with attribu
    assert.doesNotMatch(artistHtml, /Open on SoundCloud/i);
    assert.doesNotMatch(artistHtml, /href=/i);
 
-   // Song context menu offers "Go to artist" and "Open on SoundCloud".
+   // The song's menu offers "Go to artist" away from that artist's page.
    const songId = 'sc.browse.https://soundcloud.com/uploader/night-drive';
    assert.ok(Lib.songs.has(songId));
-   const songItems = songMenuItems(songId);
-   assert.ok(songItems.some(i => i.id === 'artist' && i.label === 'Go to artist'));
-   assert.ok(songItems.some(i => i.id === 'open' && i.label === 'Open on SoundCloud'));
-
-   // Artist context menu offers "Open on SoundCloud" (and "Go to artist" when not already on that artist page).
+   const toArtist = opts => songMenuItems(songId, opts).some(i => i.id === 'artist' && i.label === 'Go to artist');
+   assert.equal(toArtist(), false, 'this is the artist page');
    setRoute({name: 'search', q: 'night'});
-   const menuOffPage = artistMenuItems({kind: 'artist', source: 'soundcloud', name: 'Uploader', ref: 'https://soundcloud.com/uploader'});
-   assert.ok(menuOffPage.some(i => i.id === 'open' && i.label === 'Go to artist'));
-   assert.ok(menuOffPage.some(i => i.id === 'openExternal' && i.label === 'Open on SoundCloud'));
+   assert.equal(toArtist(), true);
+   assert.equal(toArtist({shown: {artist: true}}), false, 'a row that links the name');
+
+   const ofArtist = artistMenuItems({kind: 'artist', source: 'soundcloud', name: 'Uploader', ref: 'https://soundcloud.com/uploader'});
+   assert.deepEqual(ofArtist.map(i => i.label), ['Share', 'Copy artist name', 'Open on SoundCloud']);
 
    // Collection page renders album header, artist link, tracks, and obeys attribution rules.
    setRoute({name: 'scCollection', id: 'https://soundcloud.com/uploader/sets/night-ep'});

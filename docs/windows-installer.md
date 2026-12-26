@@ -44,7 +44,7 @@ For a release to be noticed, two things must agree. `version` in `[workspace.pac
 
 ## The program's name
 
-Cargo builds `target\release\banana.exe`, and the installer puts it in as `BananaMusic.exe`. Discord's public list of the games it detects has a game called Banana as `banana/banana.exe`, a folder and a file name, and Discord compares that with the end of a program's path. Installed as `Banana\banana.exe`, as 0.1.0 was, Banana showed up as that game whenever its own status was empty. A development build in `target\release` doesn't match, but `banana.exe` copied into a folder named Banana does.
+Cargo builds `target\release\banana.exe` with the features `accounts` and `listen-together`, and `package.ps1` refuses a program that lacks either one. The installer puts it in as `BananaMusic.exe`. Discord's public list of the games it detects has a game called Banana as `banana/banana.exe`, a folder and a file name, and Discord compares that with the end of a program's path. Installed as `Banana\banana.exe`, as 0.1.0 was, Banana showed up as that game whenever its own status was empty. A development build in `target\release` doesn't match, but `banana.exe` copied into a folder named Banana does.
 
 Setup over 0.1.0 closes the running copy, removes `banana.exe` and makes its shortcuts again. Whatever else opened `banana.exe` in the same folder now opens the new file: the **Open Banana when Windows starts** entry, a taskbar or Start pin, and shortcuts on the desktop or in the Start menu. The Windows Volume mixer saves volume and output device per program path, so Banana's go back to the defaults there once.
 
@@ -58,11 +58,17 @@ The packaged copy of `electron.exe` is then renamed to `BananaMusicPlayer.exe` a
 
 Volume and mute from the Windows Volume mixer are saved per program path, so they start at 100 % once after an update from a version that still had `electron.exe`.
 
-Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before each start of the helper (`crates/banana-apple/src/integrity.rs`). If a file is missing, changed or added, the helper doesn't start and the Apple Music card says that it couldn't finish starting up. Installing Banana again repairs it.
+Before it compiles Banana, `package.ps1` writes the SHA-256 of every helper file to a list that becomes part of `BananaMusic.exe`. Banana compares the folder with that list before the helper starts (`crates/banana-apple/src/integrity.rs`) and keeps the files open until it quits, so nothing can change them. When the helper starts again, Banana only looks for added files. If a file is missing, changed or added, the helper doesn't start and the Apple Music row in Settings > Accounts says that it couldn't finish starting up. Installing Banana again repairs it.
 
 A release build made without `package.ps1` has no list and refuses a helper placed next to it. Debug builds with `apple-dev` use the development copy and skip this check.
 
 The check finds a damaged install, a half-finished update or a swapped helper. It can't stop malware that already runs as the same user, because that can replace `BananaMusic.exe` too.
+
+## The update file
+
+Banana's **Update** button installs a release only with its signed update file. After the draft release has `Banana-Setup-<version>.exe` and its tag is pushed, run `gh workflow run sign-update.yml --ref v<version>` and approve it. The workflow takes the installer from the draft, writes `banana-update.json` (version, file name, size and SHA-256) from that file, signs it with the update key in the `release-sign` environment, and adds `banana-update.json` and `banana-update.json.sig` to the draft. The key never leaves that environment. `sign-update.mjs` stops when `BANANA_UPDATE_PUBLIC_KEY` isn't the key in `self_update.rs` at the tag, because a release signed with another key could never update. Download both from the draft and compare the size and SHA-256 with the tested installer before publishing. A release without them still installs by hand: the button then offers the release page.
+
+The update key is not the add-on key. Its public half is `UPDATE_PUBLIC_KEY` in `crates/banana-desktop/src/self_update.rs`, and changing it means a Banana that everyone installs by hand. The `update-test` feature swaps in a test key and a stand-in release folder for test copies; `package.ps1` refuses to build with it.
 
 ## Signing
 
@@ -86,7 +92,7 @@ The script signs in a fixed order. The helper gets its name and icon first, then
 The README tells people to compare the download with `SHA256SUMS.txt`, and `package.ps1` doesn't make that file. Write it from the installer you are about to publish, then add both to the release:
 
 ```
-$setup = Get-Item target\installer\Banana-Setup-0.1.0.exe
+$setup = Get-Item target\installer\Banana-Setup-0.2.0.exe
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
 Set-Content "$($setup.DirectoryName)\SHA256SUMS.txt" "$hash  $($setup.Name)`n" -Encoding ascii -NoNewline
 ```

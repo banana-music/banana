@@ -59,6 +59,38 @@ test('time events are throttled', async () => {
   assert.equal(t.sent.filter((e) => e.op === 'time').length, 2);
 });
 
+test("time events carry the playing element's time to the millisecond while it agrees with MusicKit's second", async () => {
+  const media = { currentTime: 0 };
+  const t = setup({}, { findTimeMedia: () => media });
+  await configure(t.ctl);
+  const times = () => t.sent.filter((e) => e.op === 'time').map((e) => e.payload.s);
+  t.sent.length = 0;
+  t.tick(1000);
+  t.music.currentPlaybackTime = 41;
+  media.currentTime = 41.637;
+  t.fire('playbackTimeDidChange');
+  // An element that still has another song's time, or none, leaves MusicKit's second.
+  t.tick(1000);
+  t.music.currentPlaybackTime = 42;
+  media.currentTime = 3.2;
+  t.fire('playbackTimeDidChange');
+  t.tick(1000);
+  t.music.currentPlaybackTime = 43;
+  media.currentTime = NaN;
+  t.fire('playbackTimeDidChange');
+  assert.deepEqual(times(), [41.637, 42, 43]);
+});
+
+test('without an element the time is MusicKit\'s', async () => {
+  const t = setup({}, { findTimeMedia: () => null });
+  await configure(t.ctl);
+  t.sent.length = 0;
+  t.tick(1000);
+  t.music.currentPlaybackTime = 7;
+  t.fire('playbackTimeDidChange');
+  assert.deepEqual(t.sent.filter((e) => e.op === 'time').map((e) => e.payload.s), [7]);
+});
+
 test('apiRequest returns data or a bounded failure, always tied to the command id', async () => {
   const t = setup();
   await configure(t.ctl);

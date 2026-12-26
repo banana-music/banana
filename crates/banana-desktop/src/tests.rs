@@ -1,5 +1,20 @@
 use crate::config::*;
 
+/// The status the account's and Listen together's scripts get when the core starts, in a build with those features. A
+/// test that counts the core's events leaves it out, so it sees the same events in every build.
+pub(crate) fn feature_status(event: &crate::core_thread::CoreEvent) -> bool {
+    #[cfg(all(feature = "accounts", windows))]
+    if matches!(event, crate::core_thread::CoreEvent::Account(_)) {
+        return true;
+    }
+    #[cfg(feature = "listen-together")]
+    if matches!(event, crate::core_thread::CoreEvent::Listen(_)) {
+        return true;
+    }
+    let _ = event;
+    false
+}
+
 const HTTPS_ROOT: &str = "https://banana.localhost/";
 const CUSTOM_ROOT: &str = "banana://localhost/";
 /// The page's address as this system's web view reports it, then the other system's, which is a stranger here.
@@ -610,6 +625,47 @@ fn bridge_probe_time_the_pc_stood_still_does_not_count() {
 }
 
 #[test]
+fn bridge_answers_wait_for_the_page_that_asked_until_it_has_loaded() {
+    use crate::bridge::EarlyAnswers;
+    use banana_core::ids::EntryId;
+    use banana_ipc::Outbound;
+
+    let mut early = EarlyAnswers::default();
+    // Nobody listens before the page's first message.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.page_spoke(0);
+    assert!(early.take(0).is_empty());
+
+    // The answers go out once, in the order they came, and without places in the song, which are old by then.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.page_spoke(0);
+    early.keep(
+        0,
+        vec![
+            Outbound::Position {
+                entry: EntryId::from_raw(1),
+                position_ms: 1000,
+                age_ms: 0,
+            },
+            Outbound::SettingsSaveFailed,
+        ],
+    );
+    assert!(matches!(
+        early.take(0)[..],
+        [Outbound::SettingsReset, Outbound::SettingsSaveFailed]
+    ));
+    assert!(early.take(0).is_empty());
+
+    // A rebuilt web view has a new page. It gets nothing that was said to the old one, and nothing before it listens.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.keep(1, vec![Outbound::SettingsReset]);
+    assert!(early.take(1).is_empty());
+    early.page_spoke(1);
+    early.keep(1, vec![Outbound::SettingsSaveFailed]);
+    assert!(matches!(early.take(1)[..], [Outbound::SettingsSaveFailed]));
+}
+
+#[test]
 fn bridge_rebuild_reasons_read_plainly_in_the_log() {
     use crate::bridge::RebuildReason;
 
@@ -677,7 +733,7 @@ fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     let (ticks_tx, ticks_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         banana_host::HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         move |now_ms| {
             let _ = ticks_tx.send(now_ms);
         },
@@ -735,7 +791,7 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Live,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
@@ -759,7 +815,7 @@ fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
@@ -900,7 +956,7 @@ mod settings_wiring {
             HostMode::Demo,
             prefs,
             store,
-            move |event| tx.send(event).is_ok(),
+            move |event| super::feature_status(&event) || tx.send(event).is_ok(),
             |_| {},
         )
         .unwrap();

@@ -142,13 +142,14 @@ test('with the service songs off, they show for this run only and local songs go
  store.settings.keepRecent = true;
  assert.equal(saved().recentSongs[1].spotify, spotifyId(4), 'a later Yes saves what played in this run');
  const settings = sectionHtml('playback');
- assert.match(settings, /<h3>Recently played<\/h3>/);
+ assert.match(settings, /id="lbl-keepRecent">Remember recently played<\/span>/);
  assert.match(settings, /data-set="keepRecent" aria-checked="true"/);
- assert.match(settings, /data-act="clearRecent" aria-labelledby="lbl-clearRecent">Clear<\/button>/);
+ // Clear asks once before it clears.
+ assert.match(settings, /aria-label="Clear recently played" data-tip data-ask="clearRecent\|\{\}">/);
  const undo = clearRecent();
  assert.deepEqual([store.recent, saved().recentSongs, saved().recent], [[], [], []]);
  assert.doesNotMatch(viewHome(), /Jump back in/);
- assert.match(sectionHtml('playback'), /data-act="clearRecent" aria-labelledby="lbl-clearRecent" disabled>/, 'nothing left to clear');
+ assert.match(sectionHtml('playback'), /aria-label="Clear recently played" data-tip disabled data-ask="clearRecent\|\{\}">/, 'nothing left to clear');
  played(localId(3));
  undo();
  assert.deepEqual(store.recent, [localId(3), localId(2), sp, localId(1)]);
@@ -269,7 +270,7 @@ test('the question on Home: only while unanswered and the row holds a service so
  const sc = scSong('q12');
  played(sc);
  const home = viewHome();
- assert.match(home, /<h2>Jump back in<\/h2>(?:<button class="linkbtn"[^<]*<\/button>)?<\/div><div class="amsg recentask" role="group" aria-labelledby="recentAsk"><p id="recentAsk">Remember songs from Apple Music, SoundCloud and Spotify here too\? The list stays on this PC\.<\/p><span class="askbtns"><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes<\/button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks<\/button><\/span><\/div><div class="shelf"/);
+ assert.match(home, /<h2>Jump back in<\/h2>(?:<button class="linkbtn"[^<]*<\/button>)?<\/div><div class="amsg recentask" role="group" aria-labelledby="recentAsk"><p id="recentAsk">Remember songs from Apple Music, SoundCloud and Spotify here too\?<\/p><span class="askbtns"><button class="btn ghost" data-act="recentAsk" data-val="yes">Yes<\/button><button class="btn ghost" data-act="recentAsk" data-val="no">No thanks<\/button><\/span><\/div><div class="shelf"/);
  assert.deepEqual(saved().recentSongs, [localId(1)], 'unanswered: the SoundCloud song is not saved');
  assert.match(sectionHtml('playback'), /data-set="keepRecent" aria-checked="false"/, 'Settings shows the same choice, not yet on');
  store.settings.keepRecent = false;

@@ -2,7 +2,6 @@ import {field} from '../logic/util.js';
 import {tickProgress} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {syncBlend} from '../player/crossfadeBlend.js';
-import {tickSleep} from '../sleepTimer.js';
 import {hintSongDirection} from '../player/songTransition.js';
 import {S, curSong, knownSongOf, noteDuration, position, seekDrag, songFromMeta} from '../state.js';
 import {$} from '../ui/dom.js';
@@ -72,10 +71,21 @@ export function applyPosition(p) {
  const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), 1000);
  setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now() - age);
  tickProgress();
- // With Repeat one, End of track knows the end only by the place just before it. A minimised page's own timer is too slow for that.
- tickSleep();
  // A cover that fades with the sound follows the same clock.
  syncBlend();
+}
+/* A play counts once, when the song starts. Two songs that are new to this page started before it: the one that is on when the
+   page loads, as after a reload, and the one Banana puts back paused after a restart. The paused one waits for Play. Then it
+   counts only from its beginning, as when the song that was on is gone and the next one takes its place. */
+let loaded = false, waiting = null;
+function countPlay(prevKey) {
+ const on = S.playing || S.playPending;
+ if (S.cur.key !== prevKey) {
+  if (prevKey == null && !on) { waiting = S.cur.key; return; }
+  played(S.cur.song, !loaded);
+ } else if (on && S.cur.key === waiting) played(S.cur.song, S.posMs >= 1000);
+ else return;
+ waiting = null;
 }
 export function applySnapshot(p) {
  const open = !!p && p.state === 'open';
@@ -126,7 +136,8 @@ export function applySnapshot(p) {
  S.canNext = open && !!field(p, 'canNext', 'can_next'); S.hasHistory = open && !!field(p, 'hasHistory', 'has_history');
  S.undo = open ? p.undo || null : null;
  const src = open ? field(p, 'laneSource', 'lane_source') : null; S.source = src || null;
- if (S.cur && S.cur.key !== prevKey) played(S.cur.song);
+ if (S.cur) countPlay(prevKey);
+ if (open) loaded = true;
  if (!open && $('#keep').open) { L.prompt = null; $('#keep').close(); }
  if (!open) { const clearQDialog = $('#clearQ'); if (clearQDialog && clearQDialog.open) clearQDialog.close(); }
  runPump();
@@ -134,8 +145,6 @@ export function applySnapshot(p) {
  onQueueSnapshot({upKeys: prevUpKeys});
  onPlayerChange();
  trimScQueueSongs();
- // End of track is judged as soon as the host says the track changed: a minimised page's own timer can be a minute late.
- tickSleep();
  if (artChanged) refreshSearchArt();
  askAppleEqualizer();
 }

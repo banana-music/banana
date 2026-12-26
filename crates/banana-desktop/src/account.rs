@@ -1,16 +1,23 @@
 //! A Banana account in the app: sign-in through the listener's own browser, the songs they play and like going to the
-//! Banana website, and likes from the website coming back. Only in builds with the `accounts` feature, off in public
-//! builds, and only for a listener who signed in and left Sync on. Without that nothing here sends anything.
+//! Banana website, and likes from the website coming back. Only in builds with the `accounts` feature (every public
+//! build since 0.2.0), and only for a listener who signed in and left Sync on. Without that nothing here sends anything.
 //!
 //! The core thread owns [`Account`]. Network calls run one at a time on a worker thread ([`net`]) and come back as
 //! [`AccountMsg::Net`]. The device key lives only in Windows Credential Manager and in the request header to the site:
 //! never in the page, a log, a file or an add-on's environment.
 
 mod friends;
+#[cfg(feature = "listen-together")]
+mod mash;
+#[cfg(not(feature = "listen-together"))]
+#[path = "account/mash_off.rs"]
+mod mash;
 mod net;
+mod pictures;
 #[cfg(test)]
 mod tests;
 
+use crate::art::MemoryArt;
 use crate::core_thread::CoreMsg;
 use crate::library_worker::Indexes;
 use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
@@ -21,6 +28,7 @@ use friends::{Friends, Note, Op};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +89,10 @@ pub struct Site {
 
 impl Site {
     pub fn from_build() -> Option<Self> {
+        // Unit tests start the whole core thread. Without a site it reads no key and calls nobody.
+        if cfg!(test) {
+            return None;
+        }
         if cfg!(feature = "cdp-test") {
             return std::env::var("BANANA_ACCOUNT_SITE")
                 .ok()
@@ -114,13 +126,27 @@ impl Site {
     }
 }
 
-/// Test builds with their own data folder keep their own key, so two test copies never share one or touch Banana's.
+/// What this program adds to the two names in Credential Manager. Empty only in a normal build: those names must never
+/// change, or an update signs everybody out.
 fn credential_suffix() -> String {
-    if !cfg!(feature = "cdp-test") {
+    suffix_for(
+        cfg!(test),
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_DATA_DIR").as_deref(),
+    )
+}
+
+/// Unit tests and `cdp-test` builds never use Banana's own names. Two test copies with their own data folders each keep
+/// their own key.
+fn suffix_for(unit_test: bool, cdp_test: bool, data_dir: Option<&OsStr>) -> String {
+    if unit_test {
+        return ".Test.unit".to_owned();
+    }
+    if !cdp_test {
         return String::new();
     }
-    let Some(dir) = std::env::var_os("BANANA_DATA_DIR") else {
-        return String::new();
+    let Some(dir) = data_dir else {
+        return ".Test".to_owned();
     };
     // FNV-1a: a short, stable name for the folder, not a secret.
     let mut hash: u32 = 0x811c_9dc5;
@@ -134,6 +160,8 @@ fn credential_suffix() -> String {
 pub enum AccountMsg {
     Page(PageRequest),
     Net(Done),
+    /// A picture that was asked for, by its path on the site, or none when it didn't come.
+    Picture(String, Option<Vec<u8>>),
 }
 
 /// What the page may ask. Everything in it is checked again here.
@@ -158,10 +186,19 @@ pub enum PageRequest {
     /// A friend request to what the listener typed. The host checks it.
     FriendAdd(String),
     FriendRemove(String),
+    /// The page asked "sure?" first.
+    FriendBlock(String),
     /// "Not now" on a request: hidden in the app, still on the site.
     FriendHide(String),
     /// The site in the browser: a person's page, or the friends page without one.
     Open(Option<String>),
+    /// The Mash pop-up shows, or not: while it does, the list of friends is read.
+    MashPopup(bool),
+    /// "Start a Mash" or `+` for a friend.
+    MashInvite(String),
+    /// Join or Not now on an invite card, by the invite's id.
+    MashJoin(String),
+    MashNotNow(String),
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -250,11 +287,24 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
     if changes.is_none() && ids.is_none() && minutes.is_none() {
         let request = match (what.as_str(), on, handle, id) {
             ("friends", Some(on), None, None) => Some(PageRequest::Friends(on)),
+            ("mashPopup", Some(on), None, None) => Some(PageRequest::MashPopup(on)),
+            ("mashInvite", None, Some(handle), None) if friends::exact_handle(&handle) => {
+                Some(PageRequest::MashInvite(handle))
+            }
+            ("mashJoin", None, None, Some(id)) if friends::request_id(&id) => {
+                Some(PageRequest::MashJoin(id))
+            }
+            ("mashNotNow", None, None, Some(id)) if friends::request_id(&id) => {
+                Some(PageRequest::MashNotNow(id))
+            }
             ("friendAdd", None, Some(text), None) if text.len() <= 64 => {
                 Some(PageRequest::FriendAdd(text))
             }
             ("friendRemove", None, Some(handle), None) if friends::exact_handle(&handle) => {
                 Some(PageRequest::FriendRemove(handle))
+            }
+            ("friendBlock", None, Some(handle), None) if friends::exact_handle(&handle) => {
+                Some(PageRequest::FriendBlock(handle))
             }
             ("friendHide", None, None, Some(id)) if friends::request_id(&id) => {
                 Some(PageRequest::FriendHide(id))
@@ -365,6 +415,16 @@ pub enum Kind {
     FriendRequests,
     FriendAdd,
     FriendRemove,
+    /// `PUT /me/blocks/{handle}`.
+    FriendBlock,
+    /// `PUT /me/open`: this Banana is open, with its invite key; the answer brings invites.
+    MashOpen,
+    /// `DELETE /me/open`.
+    MashClose,
+    /// `POST /me/invites`.
+    MashInvite,
+    /// `DELETE /me/invites/{handle}`.
+    MashTakeBack,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -417,6 +477,9 @@ struct Status<'a> {
     /// Only while signed in with Sync on.
     #[serde(skip_serializing_if = "Option::is_none")]
     friends: Option<friends::Status<'a>>,
+    /// Only while signed in with Sync on, in builds that have Mash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mash: Option<mash::Status<'a>>,
     /// Test builds only: the play followed now and how much of it was heard, for the running-copy checks.
     #[serde(skip_serializing_if = "Option::is_none")]
     test_heard: Option<(bool, bool, u64)>,
@@ -476,6 +539,9 @@ pub struct Account {
     last_save: Option<Instant>,
     shown: Option<String>,
     friends: Friends,
+    pictures: Option<pictures::Pictures>,
+    /// This person's own picture, as the site names it.
+    picture: Option<String>,
     /// The site's "Show what you are listening to now" isn't "No one". Unknown until the state says so.
     share_now: bool,
     /// The play whose song the site has as playing now.
@@ -485,6 +551,15 @@ pub struct Account {
     now_refused: bool,
     /// Test builds against a server on this PC open no browser: the address the page asked for.
     opened: Option<String>,
+    /// The Friends view shows; the list is read while it or the Mash pop-up does.
+    view_open: bool,
+    mash: mash::Mash,
+    /// Banana's server takes a Mash from this build (Listen together over the internet).
+    mash_able: bool,
+    /// A Mash runs here now, as host with a guest or as a guest.
+    mash_busy: bool,
+    /// A friend was invited while no Mash waited: one has to start.
+    host_wish: bool,
 }
 
 impl std::fmt::Debug for Account {
@@ -563,7 +638,7 @@ impl Account {
         account.token = read_text(&account.key_target);
         if account.token.is_some() && account.revoke.as_deref() == account.token.as_deref() {
             // A sign-out whose key couldn't be deleted: it stays signed out.
-            let _ = banana_win32::delete_generic_credential(&account.key_target);
+            let _ = delete_key(&account.key_target);
             account.token = None;
         }
         if let Some(token) = &account.token {
@@ -626,11 +701,18 @@ impl Account {
             last_save: None,
             shown: None,
             friends: Friends::default(),
+            pictures: None,
+            picture: None,
             share_now: false,
             now_shared: None,
             next_now: None,
             now_refused: false,
             opened: None,
+            view_open: false,
+            mash: mash::Mash::default(),
+            mash_able: false,
+            mash_busy: false,
+            host_wish: false,
         }
     }
 
@@ -707,6 +789,11 @@ impl Account {
         match message {
             AccountMsg::Page(request) => self.page(request, router),
             AccountMsg::Net(done) => self.done(done, router),
+            AccountMsg::Picture(path, bytes) => {
+                if let Some(pictures) = &mut self.pictures {
+                    pictures.arrived(&path, bytes, Instant::now());
+                }
+            }
         }
         self.shown = None;
     }
@@ -772,24 +859,41 @@ impl Account {
                 self.saved.incoming.retain(|i| !ids.contains(&i.song_id));
                 self.dirty = true;
             }
-            PageRequest::Friends(on) => self.friends.set_open(on, now),
+            PageRequest::Friends(on) => {
+                self.view_open = on;
+                self.friends
+                    .set_open(self.view_open || self.mash.popup, now);
+            }
+            PageRequest::MashPopup(on) => {
+                self.mash.popup = on && self.mash_able;
+                self.friends
+                    .set_open(self.view_open || self.mash.popup, now);
+            }
+            PageRequest::MashInvite(handle)
+                if self.signed_in() && self.saved.sync && self.mash_able && !self.mash_busy =>
+            {
+                if self.mash.want(handle, now) {
+                    self.host_wish = true;
+                }
+            }
+            PageRequest::MashInvite(_) => {}
+            PageRequest::MashJoin(id) => self.mash.join(&id, now),
+            PageRequest::MashNotNow(id) => self.mash.not_now(&id, now),
             PageRequest::FriendAdd(text) if self.signed_in() && self.saved.sync => {
                 match friends::handle(&text) {
                     None => self.friends.tell(Note::NoOne, None),
-                    Some(_) if self.friends.ops.len() >= friends::MAX_OPS => {
-                        self.friends.tell(Note::SlowDown, None);
-                    }
-                    Some(handle) => self.friends.ops.push_back(Op::Add(handle)),
+                    Some(handle) => self.friend_op(Op::Add(handle)),
                 }
             }
             PageRequest::FriendRemove(handle) if self.signed_in() && self.saved.sync => {
-                if self.friends.ops.len() < friends::MAX_OPS {
-                    self.friends.ops.push_back(Op::Remove(handle));
-                } else {
-                    self.friends.tell(Note::SlowDown, None);
-                }
+                self.friend_op(Op::Remove(handle));
             }
-            PageRequest::FriendAdd(_) | PageRequest::FriendRemove(_) => {}
+            PageRequest::FriendBlock(handle) if self.signed_in() && self.saved.sync => {
+                self.friend_op(Op::CheckBlock(handle));
+            }
+            PageRequest::FriendAdd(_)
+            | PageRequest::FriendRemove(_)
+            | PageRequest::FriendBlock(_) => {}
             PageRequest::FriendHide(id) if self.signed_in() => {
                 let hidden = &mut self.saved.hidden_requests;
                 if !hidden.contains(&id) {
@@ -816,6 +920,14 @@ impl Account {
                 }
             }
             PageRequest::Open(_) => {}
+        }
+    }
+
+    fn friend_op(&mut self, op: Op) {
+        if self.friends.ops.len() < friends::MAX_OPS {
+            self.friends.ops.push_back(op);
+        } else {
+            self.friends.tell(Note::SlowDown, None);
         }
     }
 
@@ -870,7 +982,7 @@ impl Account {
         }
         self.following = None;
         if let Some(token) = self.token.take() {
-            let _ = banana_win32::delete_generic_credential(&self.key_target);
+            let _ = delete_key(&self.key_target);
             if ask_site {
                 self.cancel_on_site(token);
             }
@@ -881,8 +993,11 @@ impl Account {
         self.next_likes_up = None;
         self.next_likes_down = None;
         self.next_state = None;
-        // Revoking the key clears the song playing now on the site.
+        // Revoking the key clears the song playing now on the site, and that this Banana is open.
         self.friends = Friends::default();
+        self.picture = None;
+        self.mash.reset();
+        self.host_wish = false;
         self.share_now = false;
         self.now_shared = None;
         self.next_now = None;
@@ -922,7 +1037,7 @@ impl Account {
     /// Manager, so a quit doesn't lose it; any further one waits in memory.
     fn cancel_on_site(&mut self, token: Zeroizing<String>) {
         if self.revoke.is_none() {
-            let _ = banana_win32::write_generic_credential(
+            let _ = write_key(
                 &self.revoke_target,
                 "Banana account sign-out",
                 token.as_bytes(),
@@ -954,13 +1069,7 @@ impl Account {
                 }
                 self.sign_in = None;
                 self.connect_url = None;
-                if banana_win32::write_generic_credential(
-                    &self.key_target,
-                    "Banana account",
-                    token.as_bytes(),
-                )
-                .is_err()
-                {
+                if write_key(&self.key_target, "Banana account", token.as_bytes()).is_err() {
                     self.phase = Phase::SignedOut;
                     self.problem = Some(Problem::SignInFailed);
                     self.cancel_on_site(token);
@@ -1022,7 +1131,7 @@ impl Account {
         if kind == Kind::Revoke {
             // Done, or the site no longer knows the key: either way it's over.
             if matches!(status, 200..=299 | 401) {
-                let _ = banana_win32::delete_generic_credential(&self.revoke_target);
+                let _ = delete_key(&self.revoke_target);
                 self.revoke = None;
             } else {
                 self.failed(now);
@@ -1041,6 +1150,12 @@ impl Account {
         if !self.signed_in() {
             return;
         }
+        if kind == Kind::FriendBlock && status == 401 {
+            // A site from before the app could block says this to any key. The state call tells whether this one still
+            // counts, so nobody is signed out by asking to block.
+            self.next_state = Some(now);
+            return self.friend_answer(kind, status, body, etag, now);
+        }
         if !matches!(status, 401 | 426)
             && matches!(
                 kind,
@@ -1051,6 +1166,11 @@ impl Account {
                     | Kind::FriendRequests
                     | Kind::FriendAdd
                     | Kind::FriendRemove
+                    | Kind::FriendBlock
+                    | Kind::MashOpen
+                    | Kind::MashClose
+                    | Kind::MashInvite
+                    | Kind::MashTakeBack
             )
         {
             // These never wait for a retry: a song or a list shown late would be wrong, and a friend change is the
@@ -1132,7 +1252,12 @@ impl Account {
             | Kind::FriendsAll
             | Kind::FriendRequests
             | Kind::FriendAdd
-            | Kind::FriendRemove => {}
+            | Kind::FriendRemove
+            | Kind::FriendBlock
+            | Kind::MashOpen
+            | Kind::MashClose
+            | Kind::MashInvite
+            | Kind::MashTakeBack => {}
             Kind::Keep => {
                 self.saved.keep = false;
                 self.saved.deletes_at = None;
@@ -1162,6 +1287,9 @@ impl Account {
                 self.now_refused = false;
                 if let Some(handle) = value.get("handle").and_then(serde_json::Value::as_str) {
                     self.saved.handle = handle.chars().take(40).collect();
+                }
+                if value.get("picture").is_some() {
+                    self.picture = pictures::of(Some(&value));
                 }
                 if let Some(name) = value.get("name").and_then(serde_json::Value::as_str) {
                     self.saved.name = name.chars().take(80).collect();
@@ -1252,8 +1380,23 @@ impl Account {
                 self.now_shared = None;
                 self.next_now = None;
             }
+            Kind::MashInvite if !ok => self.mash.invite_failed(),
+            Kind::MashOpen => {
+                let me = self.saved.handle.clone();
+                self.mash.opened(status, body, &me, self.mash_busy, now);
+                // Also in the no to someone who hides being online, but not in a missing or busy site's answer.
+                if ok || matches!(status, 404 | 409) {
+                    friends.changed(&value(), now);
+                }
+            }
             Kind::FriendsNow => {
+                if status == 200 {
+                    self.mash.take_online(&value());
+                }
                 friends.take_now(status, value, etag, now);
+                if friends.list.is_empty() && friends.etag.is_none() && friends.offline {
+                    self.mash.forget_online();
+                }
                 let wait = if status == 429 {
                     2 * friends::LIST_EVERY
                 } else {
@@ -1262,10 +1405,24 @@ impl Account {
                 friends.next_list = friends.open.then_some(now + wait);
             }
             Kind::FriendsAll => {
+                let block = match friends.ops.front() {
+                    Some(Op::CheckBlock(handle)) => Some((handle.clone(), friends.name_of(handle))),
+                    _ => None,
+                };
                 if status == 200 {
                     friends.take_all(&value());
                 }
-                friends.next_all = friends.open.then_some(now + friends::OPEN_EVERY);
+                if let Some((handle, name)) = block {
+                    friends.ops.pop_front();
+                    if status != 200 {
+                        friends.tell(friends::note_for(status, body), None);
+                    } else if friends.all.iter().any(|f| f.handle == handle) {
+                        friends.ops.push_front(Op::Block(handle));
+                    } else {
+                        friends.tell(Note::NotBlocked, Some(name));
+                    }
+                }
+                friends.next_all = friends.open.then_some(now + friends.next_read(status));
             }
             Kind::FriendRequests => {
                 if status == 200 {
@@ -1281,24 +1438,21 @@ impl Account {
                 }
                 friends.next_requests = Some(
                     now + if friends.open {
-                        friends::OPEN_EVERY
+                        friends.next_read(status)
                     } else {
                         STATE_EVERY
                     },
                 );
             }
-            Kind::FriendAdd | Kind::FriendRemove => {
+            Kind::FriendAdd | Kind::FriendRemove | Kind::FriendBlock => {
                 let op = friends.ops.pop_front();
                 match (op, ok) {
                     (Some(Op::Add(_)), true) => friends.tell(Note::Sent, None),
-                    (Some(Op::Remove(handle)), true) => {
-                        friends.list.retain(|f| f.handle != handle);
-                        if let Some(known) = &mut friends.known {
-                            known.remove(&handle);
-                        }
-                        friends.count = friends.count.map(|n| n.saturating_sub(1));
-                        friends.etag = None;
-                        friends.next_all = friends.open.then_some(now);
+                    (Some(Op::Remove(handle)), true) => friends.gone(&handle, now),
+                    (Some(Op::Block(handle)), true) => {
+                        let name = friends.name_of(&handle);
+                        friends.gone(&handle, now);
+                        friends.tell(Note::Blocked, Some(name));
                     }
                     (_, true) => {}
                     (_, false) => friends.tell(friends::note_for(status, body), None),
@@ -1433,6 +1587,9 @@ impl Account {
                 due.push(self.friends.next_list);
                 due.push(self.friends.next_all);
             }
+            if self.mash_able {
+                due.push(self.mash.due(now));
+            }
             due.push(self.friends.next_requests);
             due.push(self.next_state);
             due.push(
@@ -1562,6 +1719,45 @@ impl Account {
                     Kind::FriendRemove,
                     "DELETE",
                     &format!("/api/v1/me/friends/{handle}"),
+                    None,
+                    token,
+                ),
+                Op::CheckBlock(_) => {
+                    self.friends.last_all = Some(now);
+                    net::Job::call(Kind::FriendsAll, "GET", "/api/v1/me/friends", None, token)
+                }
+                Op::Block(handle) => net::Job::call(
+                    Kind::FriendBlock,
+                    "PUT",
+                    &format!("/api/v1/me/blocks/{handle}"),
+                    None,
+                    token,
+                ),
+            };
+            return self.send(job);
+        }
+        if self.mash_able
+            && let Some(call) = self.mash.next_call(&self.saved.handle, now)
+        {
+            let job = match call {
+                mash::Call::Open(body) => {
+                    net::Job::call(Kind::MashOpen, "PUT", "/api/v1/me/open", Some(body), token)
+                }
+                mash::Call::Close => {
+                    net::Job::call(Kind::MashClose, "DELETE", "/api/v1/me/open", None, token)
+                }
+                mash::Call::Invite(body) => net::Job::call(
+                    Kind::MashInvite,
+                    "POST",
+                    "/api/v1/me/invites",
+                    Some(body),
+                    token,
+                ),
+                // A handle is only `a-z 0-9 _ -`, so it goes in the path as it is.
+                mash::Call::TakeBack(handle) => net::Job::call(
+                    Kind::MashTakeBack,
+                    "DELETE",
+                    &format!("/api/v1/me/invites/{handle}"),
                     None,
                     token,
                 ),
@@ -1741,8 +1937,53 @@ impl Account {
         }
     }
 
+    /// Pictures from the site, kept in `art` for the page.
+    pub fn show_pictures(&mut self, art: Arc<MemoryArt>, back: &mpsc::Sender<CoreMsg>) {
+        self.pictures = self
+            .site
+            .clone()
+            .filter(|_| self.jobs.is_some())
+            .and_then(|site| pictures::Pictures::start(site, art, back));
+    }
+
+    /// This person's name and handle while signed in: what a Mash shows of them.
+    #[cfg(feature = "listen-together")]
+    pub fn own_name(&self) -> Option<(&str, &str)> {
+        (self.signed_in() && !self.saved.name.is_empty())
+            .then_some((self.saved.name.as_str(), self.saved.handle.as_str()))
+    }
+
+    /// This person's own picture, as the site names it: the form that may cross to another Banana.
+    #[cfg(feature = "listen-together")]
+    pub fn own_picture(&self) -> Option<&str> {
+        self.picture.as_deref()
+    }
+
+    /// What the page draws for a picture in the site's form, also one that another Banana sent: a face, or a local path
+    /// once it was fetched.
+    pub fn picture_for_page(&mut self, picture: &str) -> Option<String> {
+        self.pictures.as_mut()?.for_page(picture, Instant::now())
+    }
+
+    /// The page's form of each picture it shows.
+    fn fill_pictures(&mut self) {
+        let Some(pictures) = self.pictures.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let friends = &mut self.friends;
+        let shown = (friends.list.iter_mut().map(|f| &mut f.picture))
+            .chain(friends.all.iter_mut().map(|f| &mut f.picture))
+            .chain(friends.incoming.iter_mut().map(|r| &mut r.picture))
+            .chain(self.mash.pictures());
+        for one in shown {
+            one.pic = one.site.as_deref().and_then(|p| pictures.for_page(p, now));
+        }
+    }
+
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
+        self.fill_pictures();
         let status = Status {
             available: self.available(),
             state: match self.phase {
@@ -1785,6 +2026,13 @@ impl Account {
             },
             friends: (self.signed_in() && self.saved.sync)
                 .then(|| self.friends.status(&self.saved.hidden_requests)),
+            mash: (self.signed_in() && self.saved.sync && self.mash_able).then(|| {
+                let fresh = self
+                    .friends
+                    .list_at
+                    .is_some_and(|at| at.elapsed() < friends::LIST_KEPT);
+                self.mash.status(fresh, Instant::now())
+            }),
             test_heard: cfg!(feature = "cdp-test").then(|| {
                 (
                     self.tracker.is_some(),
@@ -1817,6 +2065,15 @@ impl Account {
         if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
             net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
         }
+        if let (Some(token), Some(_)) = (self.token.clone(), self.mash.close_call()) {
+            net::send_now(
+                self.site.as_ref(),
+                "DELETE",
+                "/api/v1/me/open",
+                None,
+                &token,
+            );
+        }
         if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
             let plays: Vec<serde_json::Value> = self
                 .saved
@@ -1838,6 +2095,54 @@ impl Account {
     }
 }
 
+/// Mash, between the account and Listen together. The core thread passes each side's news to the other.
+#[cfg(feature = "listen-together")]
+impl Account {
+    /// Whether Banana's server takes a Mash from this build.
+    pub fn set_mash_able(&mut self, on: bool) {
+        self.mash_able = on;
+    }
+
+    /// A friend was invited and no Mash waits for a guest: Listen together starts one.
+    pub fn take_host_wish(&mut self) -> bool {
+        std::mem::take(&mut self.host_wish)
+    }
+
+    /// Where Listen together is, so invites go out with the code, are taken back when the Mash ends, and cards go
+    /// while one runs.
+    pub fn mash_phase(&mut self, phase: crate::listen::MashPhase<'_>) {
+        use crate::listen::MashPhase;
+        match phase {
+            MashPhase::Starting => {}
+            MashPhase::Waiting(code) => {
+                if !self.mash.wanted.is_empty() {
+                    let me = self.saved.handle.clone();
+                    self.mash.code_ready(&me, code, Instant::now());
+                }
+                self.mash_busy = false;
+            }
+            MashPhase::Together => {
+                if self.mash.waiting() {
+                    self.mash.mash_over();
+                }
+                self.mash.busy();
+                self.mash_busy = true;
+            }
+            MashPhase::Off => {
+                if self.mash.waiting() {
+                    self.mash.mash_over();
+                }
+                self.mash_busy = false;
+            }
+        }
+    }
+
+    /// The code of an invite the listener joined, for Listen together.
+    pub fn take_mash_join(&mut self) -> Option<Zeroizing<String>> {
+        self.mash.take_join()
+    }
+}
+
 /// Whether `title` is a song's own and not the name of its file (or the library's "Unknown Title").
 fn has_own_title(path: &Path, title: &str) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -1851,6 +2156,22 @@ fn key_check(token: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Saves a key in Credential Manager. Unit tests don't reach it, so they leave nothing behind.
+fn write_key(target: &str, comment: &str, key: &[u8]) -> std::io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    banana_win32::write_generic_credential(target, comment, key)
+}
+
+/// Deletes a key from Credential Manager, except in unit tests (see [`write_key`]).
+fn delete_key(target: &str) -> std::io::Result<bool> {
+    if cfg!(test) {
+        return Ok(false);
+    }
+    banana_win32::delete_generic_credential(target)
 }
 
 fn read_text(target: &str) -> Option<Zeroizing<String>> {

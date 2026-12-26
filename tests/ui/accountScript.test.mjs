@@ -4,6 +4,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { installEnv } from './env.mjs';
+
+installEnv();
+const kit = await import('../../ui/js/views/settingsKit.js');
+const { esc } = await import('../../ui/js/ui/dom.js');
+const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
 const LOAD = 'import("/js/state.js"), import("/js/actions.js"),';
@@ -40,8 +46,7 @@ function page() {
  };
  const listeners = [];
  /* Settings, open on Accounts. */
- let group = null;
- const settings = { '#tab-accounts': { getAttribute: () => 'true' }, '#settings #setPanel': { querySelector: () => null, prepend: x => { group = x; } } };
+ const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
   __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
@@ -58,9 +63,10 @@ function page() {
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
-  settings: () => group.text(),
+  settingsHtml: () => context.window.__bananaTopCard(PARTS),
+  settings: () => context.window.__bananaTopCard(PARTS).replace(/<[^>]*>/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim(),
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
-  async pressInSettings(what) { await listeners[0]({ target: group.find(what), stopPropagation() {} }); await tick(); },
+  async pressInSettings(what) { assert.match(this.settingsHtml(), new RegExp('data-acct="' + what + '"')); const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
@@ -210,4 +216,128 @@ test('Friends ended by the window puts back what it opened, as its button does',
   const watch = code.slice(code.indexOf('async function watchFriends()'), code.indexOf('async function seatFullscreenAction'));
   assert.match(watch, /if \(gone\) closeFriends\(true\);/);
   assert.doesNotMatch(watch, /closeFriends\(false\)/);
+});
+
+test('Friends says why there is no list: signed out, waiting for the browser, or Sync off', () => {
+  const problems = /const PROBLEMS = .*;/.exec(source)[0];
+  const ask = source.slice(source.indexOf('const friendsAsk ='), source.indexOf('const visibleRequests ='));
+  const asks = status => vm.runInNewContext(`${problems} const friendsData = () => (status.state === 'signedIn' && status.sync ? {} : null); ${ask} friendsAsk()`, { status });
+  const plain = status => { const a = asks(status); return a && [...a]; };
+  assert.deepEqual(plain({ state: 'signedOut' }), ["You're not signed in to a Banana account", '', 'signIn', 'Sign in']);
+  assert.equal(plain({ state: 'signedOut', problem: 'signInFailed' })[1], "Couldn't sign in. Try again.");
+  assert.deepEqual(plain({ state: 'waiting' }), ['Finish in your browser', '', 'cancel', 'Cancel']);
+  assert.deepEqual(plain({ state: 'signedIn', sync: false }), ['Friends needs Sync', '', 'syncOn', 'Turn on Sync']);
+  assert.equal(plain({ state: 'signedIn', sync: true }), null, 'only while something is missing');
+});
+
+test('Block asks once before it is sent', () => {
+  const menu = source.slice(source.indexOf('async function onViewMenu'), source.indexOf('// Switching the panel or the drawer'));
+  assert.doesNotMatch(menu, /Open profile/, 'a click on the name opens the profile');
+  assert.match(source, /name\.type = "button"; name\.dataset\.fr = "profile";/);
+  assert.match(menu, /\[\s+\{ id: "remove", label: "Remove friend", icon: icon\("minus"\) \},\s+\{ id: "block", label: "Block", icon: icon\("noPick"\) \}/);
+  assert.match(menu, /else if \(id === "block"\) \{\s+setTimeout\(\(\) => m\.menu\.openMenu/, 'the first press opens a question');
+  assert.equal(menu.match(/friendBlock/g).length, 1);
+  assert.match(menu, /if \(pick === "block"\) send\(\{ do: "friendBlock", handle: f\.handle \}\)/);
+});
+
+test('a person reads "Mash", never the older name or "session"', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const code = panel.split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n');
+  const said = [...code.matchAll(/"([^"\n]*)"|`([^`]*)`/g)].map(m => m[1] ?? m[2]);
+  assert.ok(said.includes('Start a Mash') && said.includes('Listen to the same songs with a friend'));
+  for (const text of said) assert.doesNotMatch(text, /listen together|\bsession\b/i, text);
+});
+
+test('the Friends button is at the top of the panel, and in the player bar where that panel is not there', () => {
+  const list = () => { const l = { kids: [], get firstChild() { return l.kids[0] ?? null; }, prepend: x => put(l, x, 0) }; return l; };
+  const put = (l, x, i) => { x.remove(); l.kids.splice(i, 0, x); x.parentNode = l; };
+  const node = id => {
+    const n = { id, className: '', parentNode: null, attrs: {}, classList: { toggle() {} }, addEventListener() {},
+      get isConnected() { return !!n.parentNode; }, get nextSibling() { const k = n.parentNode.kids; return k[k.indexOf(n) + 1] ?? null; },
+      after: x => { x.remove(); put(n.parentNode, x, n.parentNode.kids.indexOf(n) + 1); },
+      remove: () => { if (n.parentNode) { n.parentNode.kids.splice(n.parentNode.kids.indexOf(n), 1); n.parentNode = null; } },
+      setAttribute: (k, v) => { n.attrs[k] = v; }, getAttribute: k => n.attrs[k] ?? null, focus() {} };
+    return n;
+  };
+  const head = list(), right = list();
+  right.insertBefore = (x, before) => { x.remove(); put(right, x, right.kids.indexOf(before)); };
+  right.querySelector = sel => right.kids.find(k => '#' + k.id === sel) ?? null;
+  for (const id of ['fsBtn', 'ltBtn', 'muteBtn']) put(right, node(id), right.kids.length);
+  put(head, node('miniBtn'), 0);
+  const world = { narrow: false, hidden: false };
+  const code = source.slice(source.indexOf('function seatButton()'), source.indexOf('// Where the view sits now'));
+  const context = { world, status: { available: true }, fr: { on: false, button: null }, FRIEND_ICON: '', visibleRequests: () => [], toggleFriends() {}, narrow: () => world.narrow, el: () => node(''),
+    document: { activeElement: null, querySelector: sel => ({ '#np .nphead .nphbtns': head, '#bar .right': right, '.app.no-np': world.hidden ? {} : null })[sel] ?? null } };
+  const seat = () => { vm.runInNewContext(code + '; seatButton()', context); return [head.kids.map(k => k.id).join(' '), right.kids.map(k => k.id).join(' '), context.fr.button?.className]; };
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn']);
+  world.narrow = true;
+  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'a small window has no right panel');
+  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'and it stays where it is');
+  world.narrow = false; world.hidden = true;
+  assert.equal(seat()[1], 'fsBtn ltBtn frBtn muteBtn', 'nor has a window whose panel the listener hid');
+  world.hidden = false;
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn'], 'back at the top of the panel, and only there');
+  right.querySelector('#ltBtn').remove(); world.narrow = true;
+  assert.equal(seat()[1], 'fsBtn frBtn muteBtn', 'without Mash it is before the volume');
+  context.status.available = false;
+  assert.equal(seat()[1], 'fsBtn muteBtn');
+});
+
+test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
+  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
+  const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));
+  assert.doesNotMatch(key, /mash\.(online|invited|loaded)/, 'the whole panel is not drawn again for friends');
+  const onMash = panel.slice(panel.indexOf('addEventListener("banana-mash"'), panel.indexOf('addEventListener("banana-mash-show"'));
+  assert.match(onMash, /drawFriends\(\)/);
+  const redraw = panel.slice(panel.indexOf('function drawFriends'), panel.indexOf('function friendsBox'));
+  assert.match(redraw, /\.lt-fslot/);
+  assert.match(redraw, /scrollTop = top/);
+  assert.doesNotMatch(redraw, /replaceChildren\(\.\.\.content/);
+});
+
+test('a friend has the face or the picture from the website, and their initial without one or when it does not load', () => {
+ const part = source.slice(source.indexOf('const initial ='), source.indexOf('function sendOpen'));
+ const box = () => {
+  const classes = new Set(), b = { innerHTML: '', kids: [], classList: { add: c => classes.add(c), remove: c => classes.delete(c), has: c => classes.has(c) }, replaceChildren(...k) { b.kids = k; b.innerHTML = ''; } };
+  Object.defineProperty(b, 'textContent', { get: () => b.letter, set(v) { b.letter = v; b.kids = []; b.innerHTML = ''; } });
+  return b;
+ };
+ const document = { createElement: () => ({ on: {}, addEventListener(type, f) { this.on[type] = f; } }) };
+ const put = person => { const b = box(); vm.runInNewContext(`const text = v => typeof v === 'string' ? v : ''; ${part} putPic(b, person);`, { b, person, document }); return b; };
+ const face = put({ name: 'Ana', pic: 'face:3' });
+ assert.match(face.innerHTML, /^<svg .*#58B59F/);
+ assert.ok(face.classList.has('has-pic'));
+ const path = `/art/${'0123456789abcdef'.repeat(2)}.jpg`;
+ const photo = put({ name: 'Bo', pic: path });
+ assert.equal(photo.kids[0].src, path);
+ photo.kids[0].on.error();
+ assert.deepEqual([photo.letter, photo.kids.length, photo.classList.has('has-pic')], ['B', 0, false]);
+ for (const pic of [undefined, null, 'face:7', '/media/p/abcdefghijklmnopqrstuv.jpg', 'https://evil.example/a.jpg', path + '?x']) {
+  const none = put({ name: 'cy', pic });
+  assert.deepEqual([none.letter, none.kids.length, none.innerHTML], ['C', 0, ''], String(pic));
+ }
+});
+
+test('the account card in Settings: who is signed in, Sync, the question about old likes, and what can be pressed', () => {
+ const p = page(), label = html => [...html.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map(m => m[1]);
+ p.status({ available: false });
+ assert.equal(p.settingsHtml(), '', 'a build without accounts shows no card');
+ p.status({ state: 'signedOut' });
+ assert.equal(p.settings(), 'Banana account See your plays and likes on the Banana website. Banana sends the songs you play and like.', 'the words only a screen reader hears');
+ assert.match(p.settingsHtml(), /class="kib yes" data-act="acct-signIn" data-acct="signIn" aria-label="Sign in"/);
+ p.status({ state: 'waiting', connectUrl: 'http://127.0.0.1:1/x' });
+ assert.match(p.settings(), /Finish in your browser\./);
+ assert.match(p.settingsHtml(), /data-connect-url="http:\/\/127\.0\.0\.1:1\/x"/);
+ assert.match(p.settingsHtml(), /data-acct="cancel" aria-label="Cancel"/);
+ p.status({ name: 'Zoë <b>', handle: 'zoe', askOld: true });
+ const html = p.settingsHtml();
+ assert.match(html, /Zoë &lt;b&gt;/);
+ assert.match(p.settings(), /^Z Zoë <b> @zoe|^Z Zoë &lt;b&gt; @zoe/);
+ assert.deepEqual(label(html), ['Sign out of Banana', 'Banana sends the songs you play and like.', 'Not now', 'Add them']);
+ assert.match(html, /role="switch" data-act="acct-sync" data-acct="sync" aria-checked="true"/);
+ // Sign out asks: at rest nothing on the page would sign out.
+ assert.doesNotMatch(html, /data-acct="signOut"/);
+ assert.match(html, /data-ask="acct-signOut\|/);
+ p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
+ assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
 });

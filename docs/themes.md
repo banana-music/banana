@@ -6,15 +6,15 @@ Two color themes come with Banana. Blackout is true black. It also turns off the
 
 ## Get themes from the gallery
 
-Open Settings > Appearance and press **Browse** under **Theme gallery**. **Install** a theme, then choose it under **Color theme**. When the gallery has a newer version of it, **Update** appears; nothing changes until you press it. **Remove** deletes it. Banana updates and removes only a theme it installed that you have not edited.
+Open Settings > Appearance and press the shop button beside **Color theme**. **Install** a theme, then choose it under **Color theme**. When the gallery has a newer version of it, **Update** appears; nothing changes until you press it. **Remove** deletes it. Banana updates and removes only a theme it installed that you have not edited.
 
 The gallery's themes are in [banana-themes](https://github.com/banana-music/banana-themes). To add yours, follow the steps there.
 
 ## Try the sample
 
-1. Press Win+R, enter `%LOCALAPPDATA%\Banana` and make a folder there called `themes`.
+1. In Banana, open Settings > Appearance and press the folder button beside **Color theme**. Your `themes` folder opens.
 2. Copy [`docs/themes/harbor`](themes/harbor) into it. You now have `themes\harbor\theme.json`.
-3. Go back to Banana, open Settings > Appearance and choose Harbor under **Color theme**.
+3. Go back to Banana and choose Harbor under **Color theme**.
 
 Banana looks in the folder when it starts and each time you come back to its window. Save a change to the file, switch to Banana and you see it.
 

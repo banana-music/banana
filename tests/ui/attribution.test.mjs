@@ -7,6 +7,7 @@ import { installEnv } from './env.mjs';
 const env = installEnv();
 const { onBridge } = await import('../../ui/js/host.js');
 const { S, Lib, metaOf, song, store } = await import('../../ui/js/state.js');
+const { RECENT_SONGS } = await import('../../ui/js/logic/recentSongs.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { nowHtml } = await import('../../ui/js/player/bar.js');
 const { setRoute } = await import('../../ui/js/router.js');
@@ -222,7 +223,8 @@ test('remote artwork and malformed links from a snapshot never reach markup', ()
 test('SoundCloud items cannot be sent back to the host by id or counted as plays', () => {
   snapshot(entry(10, TRACK));
   assert.equal(metaOf('sc.10'), null, 'no playNow or playNext can carry a SoundCloud identity');
-  assert.ok(!store.recent.includes('sc.10'));
+  // Recently played (on since 0.2.0) lists it for Jump back in; it is still not counted as a play.
+  assert.equal(store.recent.includes('sc.10'), RECENT_SONGS.on);
   assert.equal(store.songPlays['sc.10'], undefined);
   assert.ok([...Lib.songs.values()].filter(s => s.sc).every(s => s.transient), 'search does not list them');
 });

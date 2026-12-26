@@ -55,6 +55,7 @@ pub mod install;
 pub mod launch;
 mod library;
 mod listed;
+mod listen;
 mod playback;
 pub use playback::PLAY_TIMEOUT;
 
@@ -100,6 +101,8 @@ const SOURCE_TAKEN: &str = "sourceTaken";
 const SIGN_IN_FAILED: &str = "signInFailed";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
+/// An add-on that listens said its service no longer takes the sign-in.
+const RECONNECT: &str = "reconnect";
 /// The row `problem` of an Uninstall that stopped because the kept SoundCloud session could not be deleted.
 const SESSION_NOT_REMOVED: &str = "sessionNotRemoved";
 /// The row `problem` of an Uninstall that could not move the add-on's folder, because something still uses it.
@@ -152,6 +155,18 @@ pub enum SignInWindowCommand {
 
 /// The official Spotify add-on whose device-code sign-in opens in Banana's Spotify sign-in window.
 pub const SPOTIFY_ADDON: &str = "spotify-librespot";
+/// The official Last.fm add-on, whose sign-in page the Last.fm row may open without a click on Open link.
+const LASTFM_ADDON: &str = "lastfm";
+
+/// Last.fm's own sign-in page: `https://www.last.fm/api/auth`, with any query, and no user name or port.
+fn is_lastfm_sign_in(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    authority.eq_ignore_ascii_case("www.last.fm") && path == "/api/auth"
+}
 
 /// What the Spotify add-on said about the signed-in account, taken with [`Addons::take_spotify_news`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,6 +288,8 @@ pub struct Addons {
     up_to_date: BTreeSet<String>,
     /// The answers to [Addons::look_up] since the last [Addons::take_looked].
     looked: Vec<(u32, Looked)>,
+    /// The ISRCs of tracks the add-ons named since the router last took them, for Listen together.
+    isrcs: Vec<(TrackIdentity, String)>,
     /// Add-ons whose queued install is to leave them on once it has passed every check: a new install, and an update of
     /// one that was on. Decided at the click, for that click only.
     start_on: BTreeSet<String>,
@@ -300,6 +317,8 @@ pub struct Addons {
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
     check_problems: BTreeMap<String, &'static str>,
+    /// Test builds only: a hand-copied folder under an official id may listen ([`Addons::trusting_test_copies`]).
+    trust_test_copies: bool,
     /// The running check was asked for with the debug button, so its answers are shown, errors included.
     manual_check: bool,
     /// A sign-in link the user asked to open, for the shell to take.
@@ -401,6 +420,8 @@ struct Running {
     plays: BTreeSet<u32>,
     /// Playback events counted in the second that started at the instant.
     events: (Instant, u32),
+    /// The play whose start this listening add-on was told.
+    hearing: Option<u32>,
     /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
     /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
     limited_until: Option<Instant>,
@@ -435,6 +456,9 @@ enum Request {
     /// A song looked up for Listen together, with its own number. The answer goes to [Addons::take_looked], never to
     /// the page.
     Lookup(u32),
+    /// A song another listener plays from another service, searched for by its artist and title for Listen together, with
+    /// its own number. The answer goes to [Addons::take_looked] as the songs found, never to the page.
+    Find(u32),
     /// A song kept from an earlier run that the listener pressed, looked up as a Listen together song is, with the page's
     /// query id. The answer is a `providerLookup`.
     Kept(u32),
@@ -621,9 +645,12 @@ impl Running {
 
     /// Whether a lookup is out, for Listen together or for a kept song: only one goes at a time.
     fn looking_up(&self) -> bool {
-        self.pending
-            .values()
-            .any(|pending| matches!(pending.request, Request::Lookup(_) | Request::Kept(_)))
+        self.pending.values().any(|pending| {
+            matches!(
+                pending.request,
+                Request::Lookup(_) | Request::Find(_) | Request::Kept(_)
+            )
+        })
     }
 
     /// The service asked to slow down at `now`. A later time is kept, never an earlier one.
@@ -752,6 +779,7 @@ impl Running {
             | Request::ArtistTracks(_)
             | Request::Related(_)
             | Request::Lookup(_)
+            | Request::Find(_)
             | Request::Kept(_)
             | Request::Library { .. }
             | Request::Home { .. } => false,
@@ -1002,6 +1030,7 @@ impl Addons {
             install_problems: BTreeMap::new(),
             up_to_date: BTreeSet::new(),
             looked: Vec::new(),
+            isrcs: Vec::new(),
             start_on: BTreeSet::new(),
             new_soundcloud: false,
             soundcloud_change: None,
@@ -1014,6 +1043,7 @@ impl Addons {
             auto_checks: true,
             check_failed: false,
             check_problems: BTreeMap::new(),
+            trust_test_copies: false,
             manual_check: false,
             open_link: None,
             window_shown: None,
@@ -1040,8 +1070,10 @@ impl Addons {
             Ok(Some(bytes)) => Enabled::parse(&bytes),
             _ => Enabled::default(),
         };
-        let mut out = self.refresh();
+        let mut out = self.read_folders();
         self.start_ready(now);
+        // After the start: a running add-on's files were read for it just now, so only the others are read here.
+        self.find_unsigned();
         // On a thread of its own: nothing here waits for the network. `tick` asks again later.
         if self.auto_checks {
             self.check_updates(false, now);
@@ -1254,16 +1286,20 @@ impl Addons {
                 out
             }
             AddonRequest::Account { id, sign_in } => self.account(&id, sign_in, now),
-            AddonRequest::OpenSignIn { id } => {
-                let account = self
-                    .slots
-                    .get(&id)
-                    .and_then(|slot| slot.running.as_ref())
-                    .and_then(|running| running.account.as_ref());
+            AddonRequest::OpenSignIn { id, auto } => {
+                let running = self.slots.get(&id).and_then(|slot| slot.running.as_ref());
+                let account = running.and_then(|running| running.account.as_ref());
+                let url = account.and_then(|account| account.view.url.clone());
                 if account.is_some_and(Account::wants_window) {
-                    self.window_raise = true;
-                } else {
-                    self.open_link = account.and_then(|account| account.view.url.clone());
+                    self.window_raise |= !auto;
+                } else if !auto {
+                    self.open_link = url;
+                } else if id == LASTFM_ADDON
+                    && running.is_some_and(|running| running.verified)
+                    && url.as_deref().is_some_and(is_lastfm_sign_in)
+                {
+                    // Without a click only for the signed release, and only Last.fm's own page (docs/addons.md).
+                    self.open_link = url;
                 }
                 Vec::new()
             }
@@ -1309,6 +1345,33 @@ impl Addons {
         }
     }
 
+    /// Searches `source` for a song another listener plays from another service, for Listen together: `term` is its
+    /// "artist title". Only an add-on of that source that searches is asked, as a lookup is, one at a time and never while
+    /// the service's slow-down lasts. The answer comes from [Addons::take_looked] under `lookup` as the songs found, for
+    /// Listen to pick the same recording from.
+    pub fn find(&mut self, lookup: u32, source: &str, term: String, now: Instant) {
+        let running = self.slots.values_mut().find_map(|slot| {
+            slot.running.as_mut().filter(|running| {
+                running.source == source
+                    && running.ready()
+                    && running.capabilities.contains(&Capability::Search)
+            })
+        });
+        let Some(running) = running else {
+            self.looked.push((lookup, Looked::NoService));
+            return;
+        };
+        if running.is_limited(now) {
+            self.looked.push((lookup, Looked::Limited));
+            return;
+        }
+        let busy = running.looking_up();
+        let message = |id| HostMessage::Search { id, query: term };
+        if busy || !running.send(Request::Find(lookup), message, now) {
+            self.looked.push((lookup, Looked::Failed));
+        }
+    }
+
     /// Looks up one song of `source` for the page: a song recently played on an earlier day that the listener pressed,
     /// which no add-on named since Banana started. It goes as a Listen together lookup does, to an add-on that resolves
     /// links, never while the service's slow-down lasts, and only when no other lookup is out. The answer is a
@@ -1348,6 +1411,11 @@ impl Addons {
     /// The songs [Addons::look_up] found, or why not, in the order they came.
     pub fn take_looked(&mut self) -> Vec<(u32, Looked)> {
         std::mem::take(&mut self.looked)
+    }
+
+    /// The ISRCs of the tracks add-ons named since the last call, each by the song Banana knows it as.
+    pub fn take_isrcs(&mut self) -> Vec<(TrackIdentity, String)> {
+        std::mem::take(&mut self.isrcs)
     }
 
     /// The sign-in link to open in the user's browser, once, after they asked for it.
@@ -1657,6 +1725,22 @@ impl Addons {
                 self.views()
             }
             _ if !running.ready() => self.stop_failed(&id, DID_NOT_START, now),
+            AddonMessage::SignedOut {} => {
+                let listens = running.capabilities.contains(&Capability::Listen);
+                match running.account.as_mut().filter(|_| listens) {
+                    Some(account) => {
+                        let before = (account.view.state, account.view.problem);
+                        account.signed_out(Some(RECONNECT));
+                        // Said again while already signed out: the page's list stays as it is.
+                        if before == (account.view.state, account.view.problem) {
+                            Vec::new()
+                        } else {
+                            self.views()
+                        }
+                    }
+                    None => self.stop_failed(&id, STOPPED, now),
+                }
+            }
             AddonMessage::Results {
                 id: request,
                 tracks,
@@ -1844,7 +1928,9 @@ impl Addons {
                     Request::Related(query_id) => {
                         out.push(failed_related(&running.source, query_id));
                     }
-                    Request::Lookup(lookup) => self.looked.push((lookup, Looked::Failed)),
+                    Request::Lookup(lookup) | Request::Find(lookup) => {
+                        self.looked.push((lookup, Looked::Failed));
+                    }
                     Request::Kept(query_id) => {
                         out.push(failed_lookup(
                             &running.source,
@@ -1973,6 +2059,13 @@ impl Addons {
     /// Reads the add-on folders again. An add-on whose folder is gone is stopped and forgotten, and its sandbox with the
     /// data in it is removed. Returns a save failure, if any.
     fn refresh(&mut self) -> Vec<Outbound> {
+        let out = self.read_folders();
+        self.find_unsigned();
+        out
+    }
+
+    /// [`Addons::refresh`] without [`Addons::find_unsigned`].
+    fn read_folders(&mut self) -> Vec<Outbound> {
         let found = discover(&self.dir);
         let gone: Vec<String> = self
             .slots
@@ -2030,7 +2123,15 @@ impl Addons {
                 Ok(_) => {}
             }
         }
-        self.unsigned = found
+        self.found = found;
+        out
+    }
+
+    /// Finds the add-ons with an official id whose files are not the signed release. Reads every file of the ones that
+    /// don't run.
+    fn find_unsigned(&mut self) {
+        self.unsigned = self
+            .found
             .iter()
             .filter(|one| official(&one.id).is_some())
             .filter(|one| {
@@ -2045,8 +2146,6 @@ impl Addons {
             })
             .map(|one| one.id.clone())
             .collect();
-        self.found = found;
-        out
     }
 
     fn save(&mut self) -> Vec<Outbound> {
@@ -2509,18 +2608,22 @@ impl Addons {
         }
     }
 
-    /// Starts add-on `id` if it may start. `verified` is its executable when the caller just hashed it and pinned that
+    /// Starts add-on `id` if it may start. `hashed` is its executable when the caller just hashed it and pinned that
     /// hash, so it is not hashed a second time.
-    fn try_start(&mut self, id: &str, verified: Option<PathBuf>, now: Instant) {
+    fn try_start(&mut self, id: &str, hashed: Option<PathBuf>, now: Instant) {
         if self.stopping.contains_key(id) {
             return;
         }
         let Some(found) = self.found.iter().find(|one| one.id == id) else {
             return;
         };
-        let check = match verified {
-            Some(exe) => Check::Ready(exe),
-            None => self.enabled.check(found),
+        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
+        let (check, verified) = match hashed {
+            Some(exe) => (
+                Check::Ready(exe),
+                self.enabled.is_verified(id, &found.folder),
+            ),
+            None => self.enabled.check_start(found),
         };
         let state = match check {
             Check::Invalid(problem) => SlotState {
@@ -2543,7 +2646,7 @@ impl Addons {
                 if taken {
                     SlotState::failed(SOURCE_TAKEN)
                 } else {
-                    match self.launch(found.clone(), &exe, source, now) {
+                    match self.launch(found.clone(), &exe, source, verified, now) {
                         Some(running) => {
                             let slot = self.slots.entry(id.to_owned()).or_default();
                             slot.running = Some(running);
@@ -2563,10 +2666,9 @@ impl Addons {
         found: Discovered,
         exe: &Path,
         source: String,
+        verified: bool,
         now: Instant,
     ) -> Option<Running> {
-        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
-        let verified = self.enabled.is_verified(&found.id, &found.folder);
         let allowed = found
             .manifest
             .as_ref()
@@ -2633,6 +2735,7 @@ impl Addons {
             sign_in_window,
             plays: BTreeSet::new(),
             events: (now, 0),
+            hearing: None,
             limited_until: None,
         })
     }
@@ -3138,6 +3241,25 @@ impl Addons {
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
+        // The codes of the tracks in the answer, for Listen together: a host's song goes to the guest with its code.
+        let named = match &reply {
+            Reply::Tracks(tracks)
+            | Reply::Artist { tracks, .. }
+            | Reply::Collection { tracks, .. }
+            | Reply::ArtistTracks { tracks, .. }
+            | Reply::Library { tracks, .. }
+            | Reply::Home { tracks, .. } => tracks,
+            _ => &[][..],
+        };
+        self.isrcs.extend(named.iter().filter_map(|track| {
+            let code = track.checked_isrc()?.to_owned();
+            let meta = banana_addon::to_track_meta(&source, track, plays)?;
+            Some((meta.identity, code))
+        }));
+        if self.isrcs.len() > banana_host::MAX_ISRCS {
+            let over = self.isrcs.len() - banana_host::MAX_ISRCS;
+            self.isrcs.drain(..over);
+        }
         let mut out = Vec::new();
         let mut session = None;
         match (asked, reply) {
@@ -3305,16 +3427,57 @@ impl Addons {
                 self.looked
                     .push((lookup, found.map_or(Looked::NotHere, Looked::Found)));
             }
+            (Request::Find(lookup), Reply::Tracks(tracks)) => {
+                // Each song with its ISRC, by the add-on's id; the songs themselves pass the same checks as search results.
+                let codes: BTreeMap<&str, &str> = tracks
+                    .iter()
+                    .filter_map(|track| Some((track.id.as_str(), track.checked_isrc()?)))
+                    .collect();
+                let listed = listed::from_addon(&source, tracks, plays);
+                let songs: Vec<_> = listed::for_page(&listed)
+                    .tracks
+                    .into_iter()
+                    .map(|track| {
+                        let code = match &track.identity {
+                            TrackIdentity::Addon(found) => {
+                                codes.get(found.id()).map(|code| (*code).to_owned())
+                            }
+                            _ => None,
+                        };
+                        (track, code)
+                    })
+                    .collect();
+                self.looked.push((lookup, Looked::Candidates(songs)));
+            }
             (Request::Kept(query_id), Reply::Tracks(tracks)) => {
                 let listed = listed::from_addon(&source, tracks, plays);
                 let track = listed::for_page(&listed).tracks.into_iter().next();
                 let problem = track.is_none().then_some(BrowseProblem::NotFound);
+                // Its cover follows, numbered like a page's first song.
+                let wanted: Vec<_> = listed
+                    .into_iter()
+                    .take(usize::from(track.is_some()))
+                    .filter_map(|one| {
+                        Some(Wanted {
+                            index: 1,
+                            address: one.picture?,
+                            size: covers::Size::Row,
+                        })
+                    })
+                    .collect();
                 out.push(Outbound::ProviderLookup {
                     source: source.clone(),
                     query_id,
                     track,
                     problem,
                 });
+                out.extend(browse_covers(
+                    self.covers.as_ref(),
+                    &source,
+                    query_id,
+                    &wanted,
+                    &self.sink,
+                ));
             }
             (Request::Kept(query_id), Reply::Error(code)) => {
                 let problem = match running.browse_problem(code) {
@@ -3324,7 +3487,7 @@ impl Addons {
                 };
                 out.push(failed_lookup(&source, query_id, problem));
             }
-            (Request::Lookup(lookup), Reply::Error(code)) => {
+            (Request::Lookup(lookup) | Request::Find(lookup), Reply::Error(code)) => {
                 let looked = match running.browse_problem(code) {
                     Some(BrowseProblem::SignedOut) => Looked::SignedOut,
                     Some(BrowseProblem::RateLimited) => Looked::Limited,
@@ -3617,6 +3780,9 @@ pub enum Looked {
     Limited,
     /// Busy, offline, slow or out of time: worth another try.
     Failed,
+    /// What a search on another service found, each song with its ISRC when the service gave one. They have passed the
+    /// same checks as search results; Listen picks the recording among them, and only that one may play.
+    Candidates(Vec<(TrackMeta, Option<String>)>),
 }
 
 /// What an add-on sent back for a request.
@@ -3920,7 +4086,7 @@ fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outb
                 Some(BrowseProblem::Off),
             )),
             Request::Related(query_id) => Some(failed_related(&source, query_id)),
-            Request::Lookup(lookup) => {
+            Request::Lookup(lookup) | Request::Find(lookup) => {
                 looked.push((lookup, Looked::NoService));
                 None
             }

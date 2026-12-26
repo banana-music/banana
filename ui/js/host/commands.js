@@ -1,11 +1,12 @@
 import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from '../logic/libraryOrder.js';
 import {reasonShort} from '../logic/availability.js';
+import {LOCAL_ID} from '../logic/clean.js';
 import {clamp, field} from '../logic/util.js';
 import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
 import {noteSongDirection} from '../player/songTransition.js';
 import {route} from '../router.js';
-import {Lib, S, album, artist, isLocal, metaOf, position, save, scTrackLink, seekMarker, song, store} from '../state.js';
+import {Lib, S, album, artist, artistName, isLocal, metaOf, position, save, scTrackLink, song, store} from '../state.js';
 import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../soundcloud.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
@@ -17,7 +18,71 @@ import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
 import {WIRE, cleanMix} from '../logic/appleWire.js';
 import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
-import {lookUpFirst} from '../keptSongs.js';
+import {cancelSoundCloudList, lookUpFirst, prepareSoundCloudList} from '../keptSongs.js';
+
+/* The Mash status when this Banana is a guest in one, else null. */
+export function mashGuest() {
+ const status = typeof window !== 'undefined' && window.__bananaMash ? window.__bananaMash.status() : null;
+ return status && status.state === 'together' && status.role === 'guest' ? status : null;
+}
+/* The most characters of a name that cross in a Mash (MAX_TEXT_CHARS in wire.rs), and the longest song. */
+const MASH_TEXT = 200, MASH_LONGEST_MS = 24 * 60 * 60 * 1000;
+/* A name as the host takes it: no control characters, and a long one cut between two letters, never inside one (an emoji or
+   an accent can be several characters). */
+export function mashText(value) {
+ const text = String(value ?? '').replace(/[\p{Cc}\p{Cs}]/gu, '').trim();
+ const all = Array.from(text);
+ if (all.length <= MASH_TEXT) return text;
+ let out = '', used = 0;
+ for (const {segment} of new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text)) {
+  used += Array.from(segment).length;
+  if (used > MASH_TEXT) break;
+  out += segment;
+ }
+ return (out || all.slice(0, MASH_TEXT).join('')).trim();
+}
+/* Which song it is on its service, in the only forms the host takes (ServiceSong in wire.rs). */
+const MASH_ID = {soundcloud: id => id.length <= 300, spotify: id => /^spotify:track:[0-9A-Za-z]{22}$/.test(id), apple: id => /^[0-9]{1,20}$/.test(id)};
+/* A song as it goes to the host for its queue: names, length, and which song it is on its service. A song from this PC goes
+   by its names only, and the host looks for its own copy. `local` says to this side's Banana which song it is, and goes no
+   further: a song named after its file is not sent. */
+export function mashSong(id) {
+ const s = song(id); if (!s) return null;
+ const link = scTrackLink(s), m = metaOf(id) || {};
+ const ident = m.identity || s.identity || {};
+ const local = LOCAL_ID.test(ident.local) ? ident.local : '';
+ const service = local ? null : link ? {source: 'soundcloud', id: link}
+  : ident.addon && ident.addon.source === 'spotify' ? {source: 'spotify', id: ident.addon.id}
+  : typeof ident.spotify === 'string' ? {source: 'spotify', id: ident.spotify}
+  : typeof ident.catalog === 'string' ? {source: 'apple', id: ident.catalog} : null;
+ const title = mashText(m.title ?? s.title); if (!title) return null;
+ const out = {title, artist: mashText(m.artist ?? s.artistName)}, album = mashText(m.album);
+ if (album) out.album = album;
+ if (m.durationMs > 0 && m.durationMs <= MASH_LONGEST_MS) out.durationMs = Math.round(m.durationMs);
+ if (service && MASH_ID[service.source](String(service.id))) out.service = service;
+ else if (local) out.local = local;
+ return out;
+}
+export const MASH_ADD_WHY = {
+ hostOnly: 'Only the host adds songs now',
+ notFound: "The host can't play this song",
+ tooMany: 'You added a lot of songs. Try again in a minute',
+ untitled: "This song has no title of its own, so it isn't shared",
+ unshared: "This song can't be shared",
+};
+/* What became of the songs of one Add to queue: `taken` of the `of` songs are in the host's queue. */
+const MASH_REST = {hostOnly: '. Only the host adds songs now', notFound: ". The host can't play the rest", tooMany: '. Try the rest in a minute', untitled: '. The rest have no title of their own', unshared: ". The rest can't be shared"};
+const MASH_NONE = {notFound: "The host can't play these songs", untitled: "These songs have no title of their own, so they aren't shared", unshared: "These songs can't be shared"};
+export function mashAddText({of, taken, why}) {
+ if (taken >= of) return of === 1 ? "Added to the host's queue" : 'Added ' + of + " songs to the host's queue";
+ if (taken > 0) return 'Added ' + taken + ' of ' + of + ' songs' + (MASH_REST[why] || '');
+ return of > 1 && MASH_NONE[why] || MASH_ADD_WHY[why] || "The host didn't take " + (of === 1 ? 'this song' : 'these songs');
+}
+/* The host's answer: the Mash pop-up hands each one over once. */
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('banana-mash-added', e => {
+ const a = e.detail; if (!a || !(a.of > 0) || !(a.taken >= 0)) return;
+ toast(mashAddText(a));
+});
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
 /* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
@@ -73,6 +138,7 @@ const LIST_PART_SONGS = 200;
 const LIST_PART_BYTES = 60000;
 const LIST_KINDS = {playlist: 'playlist', album: 'album', spotifyAlbum: 'album', spotifyPlaylist: 'playlist', library: 'library', liked: 'liked', artist: 'artist', appleArtist: 'artist', spotifyArtist: 'artist', scArtist: 'artist', scAlbum: 'album', scPlaylist: 'playlist', scLiked: 'liked'};
 let listNumber = 0;
+let savedSoundCloudList = null;
 function listParts(tracks) {
  const parts = [], encoder = new TextEncoder();
  let part = null, bytes = 0;
@@ -88,11 +154,11 @@ function listSource(src) {
  const id = String(src?.id ?? '');
  return {kind: LIST_KINDS[src?.kind] || 'search', id: /^[\x21-\x7e]{1,128}$/.test(id) ? id : 'list', title: src?.title || ''};
 }
-function startList(tracks, src, earlier = [], picked = false) {
+function startList(tracks, src, earlier = [], picked = false, startedNotice = null) {
  const list = listNumber = listNumber % 0xffffffff + 1;
  const [first, ...rest] = listParts(tracks);
- // A mix or a selection has no name to put in "Started ...".
- if (!src?.title) quiet(1, 'started', '');
+ // A selection has no name to show. Saved SoundCloud lists coordinate this with their loading and skip messages.
+ if (!src?.title || startedNotice) quiet(1, 'started', '').startedNotice = startedNotice;
  send('startList', {list, source: listSource(src), tracks: first, ...(picked && {picked})});
  queueListParts(list, rest);
  queueListParts(list, listParts(earlier), true);
@@ -136,6 +202,8 @@ function pumpQueueJobs() {
    never sent, says nothing, and only waits briefly for the notices of the songs that did go out, so a later action's notices
    and Undo are never swallowed by it. */
 function cancelQueueJobs() {
+ cancelSoundCloudList();
+ savedSoundCloudList = null;
  if (artistPlay) {
   const {artist} = artistPlay;
   artistPlay = null;
@@ -154,6 +222,13 @@ function cancelQueueJobs() {
  queueJobs.length = 0;
  if (queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
 }
+function stopSavedSoundCloudList() {
+ cancelSoundCloudList();
+ if (savedSoundCloudList === null) return;
+ for (let i = queueJobs.length - 1; i >= 0; i--) if (queueJobs[i].list === savedSoundCloudList) queueJobs.splice(i, 1);
+ if (!queueJobs.length && queueTimer) { clearTimeout(queueTimer); queueTimer = 0; }
+ savedSoundCloudList = null;
+}
 // How long a dropped action keeps folding the notices of the songs it already sent.
 const CANCELLED_QUIET_MS = 1500;
 
@@ -168,14 +243,6 @@ export const isBoundedSource = src => !!src && (BOUNDED_KINDS.has(src.kind) || s
 /* Actions: one surface for the UI, two engines behind it */
 export const A = {
  playList(ids, at = 0, src = null, shuffle = false, pick = false) {
-  // The host reads SoundCloud songs one link at a time, so a picked one plays on its own and a list plays its other songs.
-  if (live && ids.some(id => song(id)?.sc)) {
-   const lone = pick ? ids[at] : ids.every(id => song(id)?.sc) ? ids[0] : null;
-   if (song(lone)?.sc) return A.playSong(lone);
-   const start = ids[at];
-   ids = ids.filter(id => !song(id)?.sc);
-   at = Math.max(0, ids.indexOf(start));
-  }
   const contextPlaylist = src && src.kind === 'playlist' ? Lib.playlists.get(src.id) : null;
   const playable = [];
   let pickedAt = -1;
@@ -198,6 +265,37 @@ export const A = {
   if (src && src.kind === 'playlist') { store.plPlayed[src.id] = Date.now(); save(); renderPlaylists(); }
   if (!live) { if (shuffle !== S.shuffle && shuffle) Sim.setShuffle(true); Sim.start(ids, at, src); return; }
   cancelQueueJobs();
+  if (ids.some(id => song(id)?.sc)) {
+   cancelRun();
+   cancelAdds();
+   cancelStation();
+   const mixed = shuffle || S.shuffle;
+   const rows = ids.map((id, index) => {
+    const s = song(id), earlier = index < at && !mixed, picked = pick && index === at;
+    if (!s.sc) return {track: metaOf(id), earlier, picked};
+    const link = scTrackLink(s);
+    return {link, title: s.title, earlier, picked, track: link && s.providerSource === 'soundcloud'
+     ? {identity: {soundCloud: link}, title: s.title, artist: artistName(s), album: null, durationMs: s.durationMs || null}
+     : null};
+   });
+   // One saved link can still play directly without the add-on.
+   if (rows.length === 1 && rows[0].link && !rows[0].track) return playLink(rows[0].link);
+   let list = null, skipped = false, undo = null;
+   prepareSoundCloudList(rows.slice(at).concat(rows.slice(0, at)), (tracks, earlier, picked) => {
+    if (list === null) {
+     if (shuffle && !S.shuffle) send('setShuffle', {on: true});
+     list = savedSoundCloudList = startList(tracks, src, [], picked, (p, k) => {
+      if (savedSoundCloudList !== list) return;
+      if (p.undo != null) undo = () => {
+       if (savedSoundCloudList === list) stopSavedSoundCloudList();
+       send('undo', {scope: {kind: 'notice', token: p.undo}});
+      };
+      if (!skipped && src?.title) toast(NOTICE.started(k), undo);
+     });
+    } else queueListParts(list, listParts(tracks), earlier);
+   }, text => { skipped = true; toast(text, undo); }, () => A.playSong(ids[at]));
+   return;
+  }
   if (shuffle && !S.shuffle) send('setShuffle', {on: true});
   // A song the listener clicked stays with its error when it can't play. After Play or Shuffle the host goes on to the next.
   const start = (source, startAt) => send('startCollection', {source, startAt, ...(pick && {picked: true})});
@@ -282,6 +380,7 @@ export const A = {
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
   if (!isSongPlayable(playlist, song(id))) return;
+  stopSavedSoundCloudList();
   // A song kept from an earlier run, pressed on its own, plays once its service gave it again (keptSongs.js).
   if (live && !(ctx && ctx.ids) && lookUpFirst(id, found => A.playSong(found))) return;
   // A search result plays on its own: the other results are not queued. Related songs follow it instead (see radio.js).
@@ -321,6 +420,15 @@ export const A = {
  addToQueue(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
+  // A guest in a Mash adds to the host's queue, when the host lets guests add songs. While it plays a song of its own, Up
+  // next is its own queue, so the song goes there.
+  const mash = mashGuest();
+  if (live && mash && mash.own !== true) {
+   if (!mash.can || !mash.can.add) { toast(MASH_ADD_WHY.hostOnly); return; }
+   const songs = ids.map(mashSong).filter(Boolean);
+   if (songs.length) window.__bananaMash.add(songs); else toast(mashAddText({of: ids.length, taken: 0, why: 'unshared'}));
+   return;
+  }
   if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.addToQueue([found], playlist), {queue: true})) return;
   if (!live) {
    Sim.addEnd(ids);
@@ -343,9 +451,9 @@ export const A = {
  toggle() { if (S.cur && S.playing) cancelAutoplay(); if (live) send('togglePlay'); else Sim.toggle(); },
  next() { noteSongDirection('next'); nudgeSkip('next'); if (live) send('next'); else Sim.skip(false); },
  // Previous after more than 3 s into a song only restarts it: no nudge, and no cover motion since the song does not change.
- prev() { seekMarker.count++; noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
- seekPreview(ms) { seekMarker.count++; if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
- seek(ms) { ms = Math.round(ms); seekMarker.count++; if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
+ prev() { noteSongDirection('prev'); if (position() <= 3000) nudgeSkip('prev'); if (live) send('previous'); else Sim.prev(); },
+ seekPreview(ms) { if (live) send('seekPreview', {position_ms: Math.round(ms)}); },
+ seek(ms) { ms = Math.round(ms); if (live) { send('seekCommit', {position_ms: ms}); S.posMs = ms; S.at = performance.now(); } else Sim.seek(ms); },
  seekCancel() { if (live) send('seekCancel'); },
  jump(key) { noteSongDirection('next'); if (live) send('jump', {entry: key}); else Sim.jump(key); },
  move(key, direction) { if (direction !== 'up' && direction !== 'down') return; if (live) send('move', {entry: key, direction}); else Sim.move(key, direction); },
@@ -417,7 +525,7 @@ export const A = {
   return true;
  },
  // A long Play or Add to queue still loading, or a SoundCloud song still waiting its turn, would fill Up next again, so Clear ends both, even while it looks empty.
- clear() { cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
+ clear() { stopSavedSoundCloudList(); cancelAutoplay(); cancelRun(); stopSpotifyRun(); cancelStation(); cancelAdds(); cancelWaiting(); if (!S.up.length && !artistPlay) return; if (!live) { Sim.clear(); toast('Up next cleared'); return; } cancelQueueJobs(); send('clearQueue'); },
  shuffle() { const on = !S.shuffle; if (live) send('setShuffle', {on}); else Sim.setShuffle(on); },
  repeat() { const m = {off: 'all', all: 'one', one: 'off'}[S.repeat] || 'off'; if (m !== 'off') cancelAutoplay(); if (live) send('setRepeat', {mode: m}); else Sim.setRepeat(m); },
  // `silent` updates the page only (a slider drag between two sends); the release sends the final value.
@@ -470,7 +578,8 @@ export function onNotice(p) {
   if (p.undo != null) q.undo = p.undo;
   if (--q.left <= 0) {
    quietGroups.splice(i, 1); Q = quietGroups[quietGroups.length - 1] || null;
-   if (q.text) toast(q.text);
+   if (q.startedNotice) q.startedNotice(p, k);
+   else if (q.text) toast(q.text);
   }
   return;
  }

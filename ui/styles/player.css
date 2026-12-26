@@ -4,8 +4,6 @@
 .nphead h2{font:500 14px/1 var(--ui);color:var(--text2);margin-right:auto}
 .nphbtns{display:flex;align-items:center;gap:4px}
 .nphead .iconbtn{flex:none}
-.nphead .sleepbtn.sleepon{width:auto;min-width:28px;display:flex;align-items:center;gap:5px;padding:0 8px;color:var(--accent-text);background:var(--s5)}
-.sleepleft{font-size:12px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .np .iconbtn{color:var(--text2)}
 .np .bigart{width:100%;aspect-ratio:1;border-radius:12px;margin-top:-6px}
 .np .bigart.blank{display:grid;place-items:center;background:var(--s4)}
@@ -77,7 +75,7 @@
 /* A drag in progress keeps every other row at rest so passing over them cannot slide them; the lifted row stays open. */
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]{padding-left:0}
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip{opacity:0}
-.uprow:hover:has(.upact:not(:disabled)) .tm,.uprow.hv:has(.upact:not(:disabled)) .tm,.uprow:focus-within:has(.upact:not(:disabled)) .tm{opacity:0}
+.uprow:hover .upside>.tm:has(+.upact:not(:disabled)),.uprow.hv .upside>.tm:has(+.upact:not(:disabled)),.uprow:focus-within .upside>.tm:has(+.upact:not(:disabled)){opacity:0}
 .uprow:hover .upact:not(:disabled),.uprow.hv .upact:not(:disabled),.uprow:focus-within .upact:not(:disabled){opacity:1;pointer-events:auto}
 .uprow .autotag{display:none}
 .uprow:hover .autotag,.uprow.hv .autotag,.uprow:focus-within .autotag{display:block}
@@ -88,9 +86,10 @@
 /* An unavailable row puts Skip and Retry on a second line, under the title, so the title and the status keep the width of any
    other row instead of being squeezed beside the buttons. The first line holds the song and the end column. */
 .uprow:has(>.mini) .upbtn{flex:1 1 calc(100% - 90px)}
-.uprow:has(>.mini) .upend{order:1}
-.uprow:has(>.mini) .mini,.uprow:has(>.mini) .iconbtn{order:2}
-.uprow:has(>.mini) .mini[data-act="skipU"]{margin-left:68px}
+/* Skip and Retry come before the other parts, so these need no :has(), which the song list would pay for too. */
+.uprow>.mini~.upend{order:1}
+.uprow>.mini,.uprow>.mini~.iconbtn{order:2}
+.uprow>.mini[data-act="skipU"]{margin-left:68px}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}
@@ -124,7 +123,7 @@
 .now .sclogo-bar:focus-visible{outline-offset:-2px}
 
 /* Player bar */
-.bar{grid-area:bar;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 640px minmax(0,1fr);align-items:center;padding:0 24px}
+.bar{grid-area:bar;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) min(640px,calc(100% - 492px)) minmax(0,1fr);align-items:center;padding:0 24px}
 .now{display:flex;align-items:center;gap:14px;min-width:0}
 .now .art{width:56px;height:56px;border-radius:6px}
 .now .barcover{position:relative;flex:none;width:56px;height:56px}
@@ -140,7 +139,7 @@
 .now>.heart svg,.nowin+.heart svg{width:19px;height:19px}
 /* Unavailable song: the same row as above while it fits. When the bar gives .now under 300px (narrow
    windows and just past the 960px and 1180px steps), title and reason stack beside the cover with Skip
-   and Retry under them; under 170px the cover leaves too. Sized by .now itself, so every bar tier is
+   and Retry under them; under 230px the cover leaves too, or Retry would lie on the heart. Sized by .now itself, so every bar tier is
    covered. With the cover in the sidebar there is no cover cell: title and buttons take the full row. */
 .now.un{container:barnow/inline-size}
 .nowin{display:flex;align-items:center;gap:14px;flex:1 1 auto;min-width:0}
@@ -157,7 +156,7 @@
  .nowin .tl{line-height:18px}
  .nowin .ar{line-height:16px}
 }
-@container barnow (max-width:169px){
+@container barnow (max-width:229px){
  .nowin{grid-template-columns:minmax(0,1fr);grid-template-areas:"tx" "fix"}
  .nowin>.barcover{display:none}
 }

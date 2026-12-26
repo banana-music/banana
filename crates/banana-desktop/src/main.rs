@@ -37,13 +37,15 @@ mod desktop {
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
+            EarlyAnswers, IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
-        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        library_worker::{
+            ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine,
+        },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         responses::{clip_response, ui_response},
@@ -64,7 +66,6 @@ mod desktop {
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
-    use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
@@ -72,7 +73,7 @@ mod desktop {
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use banana_win32::window_chrome::{self, Frame};
     use std::{
-        cell::{Cell, OnceCell},
+        cell::{Cell, OnceCell, RefCell},
         collections::HashSet,
         ffi::c_void,
         io::{self, Write},
@@ -152,6 +153,8 @@ mod desktop {
         OpenLink(String),
         /// Open the release page of this version, as the user asked.
         OpenReleasePage(String),
+        /// Open the themes folder, as the listener asked.
+        OpenThemesFolder,
         /// Open the file dialog for Soloist's zip.
         PickSoloist,
         /// Open one of Spotify's two pages for Soloist, as the user asked.
@@ -223,6 +226,24 @@ mod desktop {
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
+        }
+    }
+
+    /// Opens Banana's own themes folder in Explorer, and makes it first when it isn't there. The page names no path.
+    fn open_themes_folder(app_dir: &Path, last: &mut Option<Instant>) {
+        if !link_allowed_now(last) {
+            return;
+        }
+        let Ok(folder) = themes::folder(app_dir) else {
+            log("themes folder not made");
+            return;
+        };
+        // Held for the same reason as in `open_link`.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_folder(&folder);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("themes folder open failed");
         }
     }
 
@@ -336,6 +357,8 @@ mod desktop {
         window: Window,
         ipc: Rc<IpcBridge>,
         generation: Rc<Cell<u64>>,
+        /// What the core answers while the page still loads.
+        early: Rc<RefCell<EarlyAnswers>>,
         core: CoreHandle,
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
@@ -357,6 +380,7 @@ mod desktop {
 
             let ipc = Rc::clone(&self.ipc);
             let active_generation = Rc::clone(&self.generation);
+            let early = Rc::clone(&self.early);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
@@ -428,6 +452,7 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
+                        early.borrow_mut().page_spoke(generation);
                         let local_proxy = local_proxy.clone();
                         ipc.receive_local(
                             &request.uri().to_string(),
@@ -901,7 +926,7 @@ mod desktop {
         let library = LibrarySetup {
             roots,
             roots_store: Box::new(roots_store),
-            cache: ScanCache::load(&app_dir),
+            cache: SavedCache::load(&app_dir),
             data_dir: app_dir.clone(),
             art_dir: app_dir.join(ART_DIR_NAME),
             indexes: Arc::clone(&indexes),
@@ -995,6 +1020,7 @@ mod desktop {
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::OpenReleasePage(version) => UserEvent::OpenReleasePage(version),
+                        CoreEvent::OpenThemesFolder => UserEvent::OpenThemesFolder,
                         CoreEvent::PickSoloist => UserEvent::PickSoloist,
                         CoreEvent::OpenSoloistPage(page) => UserEvent::OpenSoloistPage(page),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
@@ -1014,7 +1040,7 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
-        // Told once the page has loaded: replies before that are dropped.
+        // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
@@ -1022,10 +1048,18 @@ mod desktop {
         }
 
         // Lets the core ask GitHub about newer releases: once at launch while the switch is on, and on Check now.
-        let _ = core.enable_update_check(Arc::new(
+        let check: Arc<dyn banana_desktop::addons::install::Releases> = Arc::new(
             banana_desktop::addons::install::GitHub::with_timeout(Duration::from_secs(20))
                 .logging_to(diag.clone()),
-        ));
+        );
+        // A test copy asks its stand-in release folder instead.
+        #[cfg(feature = "update-test")]
+        let check: Arc<dyn banana_desktop::addons::install::Releases> =
+            match banana_desktop::self_update::test_feed::from_env() {
+                Some(feed) => Arc::new(feed),
+                None => check,
+            };
+        let _ = core.enable_update_check(check);
 
         // The theme gallery, while it is switched on. It asks for nothing until the listener opens it.
         let gallery = gallery_source(&diag);
@@ -1142,6 +1176,7 @@ mod desktop {
             window,
             ipc: Rc::default(),
             generation: Rc::default(),
+            early: Rc::default(),
             core,
             proxy,
             art: Arc::new(art),
@@ -1180,6 +1215,7 @@ mod desktop {
                 view.core.addon_sink(),
             )
             .with_covers(Covers::new(addon_art))
+            .trusting_test_copies(cfg!(feature = "cdp-test"))
             .with_sessions(Box::new(CredentialSessions::new(&app_dir, name_suffix)))
             .with_spotify_route(banana_desktop::soloist::SpotifyRoute::new(
                 &app_dir,
@@ -1284,6 +1320,8 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    } else {
+                        view.early.borrow_mut().keep(probe.generation(), messages);
                     }
                 }
                 #[cfg(feature = "listen-together")]
@@ -1410,6 +1448,9 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
+                        // The first thing the page gets, before the window shows.
+                        let early = view.early.borrow_mut().take(generation);
+                        view.deliver(early);
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
@@ -1490,6 +1531,9 @@ mod desktop {
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
                 Event::UserEvent(UserEvent::OpenReleasePage(version)) => {
                     open_release_page(&version, &mut last_link);
+                }
+                Event::UserEvent(UserEvent::OpenThemesFolder) => {
+                    open_themes_folder(&app_dir, &mut last_link);
                 }
                 Event::UserEvent(UserEvent::PickSoloist) => {
                     // Modal over the window, like the folder picker.

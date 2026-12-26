@@ -52,6 +52,14 @@ pub const CATALOG: &[Official] = &[
         // 0.1.0 is the first public release (2026-12-23).
         min_version: "0.1.0",
     },
+    Official {
+        id: "lastfm",
+        repo: "banana-music/banana-lastfm",
+        name: "Last.fm",
+        source: "lastfm",
+        disclaimer: "Sends the Apple Music and Spotify songs you play to Last.fm.",
+        min_version: "0.1.0",
+    },
 ];
 
 /// The official add-on with `id`, if Banana lists one.
@@ -139,7 +147,7 @@ pub fn is_signed(message: &[u8], signature: &[u8]) -> bool {
     is_signed_by(&PUBLIC_KEY, message, signature)
 }
 
-pub(crate) fn is_signed_by(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+pub fn is_signed_by(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     ED25519
         .verify_signature(public_key, message, signature)
         .is_ok()

@@ -96,13 +96,12 @@ pub enum OpName {
     WatchLevels,
     /// The lyrics of the queue entry that is playing. The answer is a `lyrics` message.
     RequestLyrics,
-    /// When the host pauses for the sleep timer, or that it no longer should.
-    SleepAt,
     AddFolder,
     RemoveFolder,
     Rescan,
     ClearArtCache,
     RequestThemes,
+    OpenThemesFolder,
     RequestThemeGallery,
     InstallTheme,
     RemoveTheme,
@@ -143,6 +142,7 @@ pub enum OpName {
     CheckForUpdate,
     DismissUpdate,
     OpenReleasePage,
+    InstallUpdate,
     SoloistState,
     SoloistPick,
     SoloistKey,
@@ -312,11 +312,6 @@ pub enum Inbound {
     RequestLyrics {
         entry: banana_core::ids::EntryId,
     },
-    /// Pause at this time, in milliseconds since 1970. `None` drops the sleep timer. The page draws the countdown; the
-    /// host keeps the time, because a hidden page's timers can run a minute late.
-    SleepAt {
-        at: Option<u64>,
-    },
     AddFolder,
     RemoveFolder {
         index: u8,
@@ -325,6 +320,8 @@ pub enum Inbound {
     ClearArtCache,
     /// Read the themes folder and list what is in it.
     RequestThemes,
+    /// Open the themes folder in Explorer. The page names no folder: the desktop opens its own.
+    OpenThemesFolder,
     /// The listener opened the theme gallery, or asked again.
     RequestThemeGallery,
     /// Install a theme from the gallery, or update it.
@@ -477,9 +474,11 @@ pub enum Inbound {
         id: String,
         sign_in: bool,
     },
-    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link.
+    /// Open the sign-in link a running add-on gave. The page names the add-on only; the host holds the link. `auto` is
+    /// true when the page opens it without a click on Open link, which the host allows only for Last.fm's own page.
     OpenAddonSignIn {
         id: String,
+        auto: bool,
     },
     /// Debug builds only: look for newer releases of the installed official add-ons now.
     CheckAddonUpdates,
@@ -489,6 +488,8 @@ pub enum Inbound {
     DismissUpdate,
     /// Open the release page of the newer version. The page sends no address: the host builds it.
     OpenReleasePage,
+    /// Download, check and install the newer version, then start Banana again. Only after the listener pressed Update.
+    InstallUpdate,
     /// The Soloist setup steps and switch.
     Soloist(SoloistOp),
 }
@@ -551,7 +552,6 @@ impl fmt::Debug for Inbound {
                 .debug_struct("RequestLyrics")
                 .field("entry", entry)
                 .finish(),
-            Self::SleepAt { at } => f.debug_struct("SleepAt").field("at", at).finish(),
             Self::AddFolder => f.write_str("AddFolder"),
             Self::RemoveFolder { index } => f
                 .debug_struct("RemoveFolder")
@@ -560,6 +560,7 @@ impl fmt::Debug for Inbound {
             Self::Rescan => f.write_str("Rescan"),
             Self::ClearArtCache => f.write_str("ClearArtCache"),
             Self::RequestThemes => f.write_str("RequestThemes"),
+            Self::OpenThemesFolder => f.write_str("OpenThemesFolder"),
             Self::RequestThemeGallery => f.write_str("RequestThemeGallery"),
             Self::InstallTheme { .. } => f.write_str("InstallTheme"),
             Self::RemoveTheme { .. } => f.write_str("RemoveTheme"),
@@ -689,13 +690,16 @@ impl fmt::Debug for Inbound {
                 .field("id", id)
                 .field("sign_in", sign_in)
                 .finish(),
-            Self::OpenAddonSignIn { id } => {
-                f.debug_struct("OpenAddonSignIn").field("id", id).finish()
-            }
+            Self::OpenAddonSignIn { id, auto } => f
+                .debug_struct("OpenAddonSignIn")
+                .field("id", id)
+                .field("auto", auto)
+                .finish(),
             Self::CheckAddonUpdates => f.write_str("CheckAddonUpdates"),
             Self::CheckForUpdate => f.write_str("CheckForUpdate"),
             Self::DismissUpdate => f.write_str("DismissUpdate"),
             Self::OpenReleasePage => f.write_str("OpenReleasePage"),
+            Self::InstallUpdate => f.write_str("InstallUpdate"),
             Self::Soloist(op) => f.debug_tuple("Soloist").field(op).finish(),
         }
     }
@@ -787,6 +791,12 @@ pub enum UpdateState {
     Available,
     NoRelease,
     Failed,
+    /// The listener pressed Update: the installer is downloading.
+    Downloading,
+    /// Checked and started: the installer closes Banana and starts it again.
+    Installing,
+    /// The update did not go through. `reason` says why.
+    UpdateFailed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -965,6 +975,12 @@ pub enum Outbound {
         version: Option<String>,
         /// The listener already put the notice for `version` away.
         dismissed: bool,
+        /// While downloading: how much has arrived, 0 to 100.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        percent: Option<u8>,
+        /// After a failed update: one word for why.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Local songs whose lyrics hold what `lyricsSearch` asked for. `done` is false while lyrics are still being read;
     /// another answer then follows.
@@ -2359,12 +2375,12 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | WatchLevels
                 | RequestLyrics
                 | LyricsSearch
-                | SleepAt
                 | AddFolder
                 | RemoveFolder
                 | Rescan
                 | ClearArtCache
                 | RequestThemes
+                | OpenThemesFolder
                 | RequestThemeGallery
                 | InstallTheme
                 | RemoveTheme
@@ -2403,6 +2419,7 @@ pub fn allowed(sender: Sender, op: OpName) -> bool {
                 | CheckForUpdate
                 | DismissUpdate
                 | OpenReleasePage
+                | InstallUpdate
                 | SoloistState
                 | SoloistPick
                 | SoloistKey
@@ -2546,14 +2563,6 @@ struct WatchLevelsPayload {
 #[serde(deny_unknown_fields)]
 struct RequestLyricsPayload {
     entry: banana_core::ids::EntryId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SleepAtPayload {
-    // Required, so an empty payload never cancels a running timer.
-    #[serde(deserialize_with = "Option::deserialize")]
-    at: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -2719,6 +2728,14 @@ struct AddonAccountPayload {
 enum AddonAccountAction {
     SignIn,
     SignOut,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSignInPayload {
+    id: String,
+    #[serde(default)]
+    auto: bool,
 }
 
 #[derive(Deserialize)]
@@ -3063,11 +3080,11 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
         }
         OpenAddonSignIn => {
-            let AddonIdPayload { id } = parse(payload)?;
+            let OpenSignInPayload { id, auto } = parse(payload)?;
             if !banana_addon::is_addon_id(&id) {
                 return Err(IpcError::Bounds);
             }
-            Inbound::OpenAddonSignIn { id }
+            Inbound::OpenAddonSignIn { id, auto }
         }
         InstallTheme | RemoveTheme => {
             let AddonIdPayload { id } = parse(payload)?;
@@ -3089,7 +3106,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             Inbound::CheckAddonUpdates
         }
-        CheckForUpdate | DismissUpdate | OpenReleasePage => {
+        CheckForUpdate | DismissUpdate | OpenReleasePage | InstallUpdate => {
             match payload {
                 Value::Null => {}
                 Value::Object(fields) if fields.is_empty() => {}
@@ -3098,6 +3115,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             match op {
                 CheckForUpdate => Inbound::CheckForUpdate,
                 DismissUpdate => Inbound::DismissUpdate,
+                InstallUpdate => Inbound::InstallUpdate,
                 _ => Inbound::OpenReleasePage,
             }
         }
@@ -3311,11 +3329,8 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             let RequestLyricsPayload { entry } = parse(payload)?;
             Inbound::RequestLyrics { entry }
         }
-        SleepAt => {
-            let SleepAtPayload { at } = parse(payload)?;
-            Inbound::SleepAt { at }
-        }
-        AddFolder | Rescan | ClearArtCache | RequestThemes | RequestThemeGallery => {
+        AddFolder | Rescan | ClearArtCache | RequestThemes | OpenThemesFolder
+        | RequestThemeGallery => {
             match payload {
                 Value::Object(fields) if fields.is_empty() => {}
                 _ => return Err(IpcError::Schema),
@@ -3325,6 +3340,7 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
                 Rescan => Inbound::Rescan,
                 ClearArtCache => Inbound::ClearArtCache,
                 RequestThemes => Inbound::RequestThemes,
+                OpenThemesFolder => Inbound::OpenThemesFolder,
                 RequestThemeGallery => Inbound::RequestThemeGallery,
                 _ => unreachable!(),
             }

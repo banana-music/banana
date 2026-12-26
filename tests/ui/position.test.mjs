@@ -9,7 +9,6 @@ globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const {onBridge} = await import('../../ui/js/host.js');
 const {S, curSong, position, setSeekDrag, upTotal} = await import('../../ui/js/state.js');
 const {UP_NEXT_CAP, upMoreHtml} = await import('../../ui/js/player/nowplaying.js');
-const {initSleepTimer, setSleepEndOfTrack, sleepStatus} = await import('../../ui/js/sleepTimer.js');
 
 let now = 1000;
 const realNow = performance.now;
@@ -109,18 +108,6 @@ test('while the sound waits the clock stands where it was and goes on from there
  snapshot({current: sc, positionMs: 20});
  now += 100;
  assert.equal(position(), 120);
-});
-
-test('End of track sees Repeat one start the song again when only positions came before it', () => {
- snapshot({positionMs: 100000, repeat: 'one'});
- let paused = 0;
- initSleepTimer({pause: () => { paused++; }});
- assert.equal(setSleepEndOfTrack(), true);
- now += 99500;
- at(1, 199500);
- snapshot({positionMs: 0, repeat: 'one'});
- assert.equal(paused, 1);
- assert.equal(sleepStatus().active, false);
 });
 
 test('Up next says how many songs it does not hold, after the last row it draws', () => {

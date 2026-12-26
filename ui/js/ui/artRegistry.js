@@ -12,6 +12,7 @@ import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
 import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
+import {menuDrawn} from './menu.js';
 import {artFailed, artNamed, watchCover} from '../views/index.js';
 
 /* ---------- Covers of the player ----------
@@ -47,7 +48,7 @@ export const pageHooks = new Set();
 export const demandHooks = new Set();
 
 function forget() { ART.entries.clear(); prune(); }
-function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); }
+function forgetAll() { ART.tokens.clear(); ART.entries.clear(); ART.spots.clear(); tokenArt.clear(); goneArt.clear(); settleQueueArt(true); }
 /* Keeps the records of the covers a queue entry or a page still names. */
 function prune() {
  while (ART.spots.size > MAX_SPOTS) ART.spots.delete(ART.spots.keys().next().value);
@@ -72,9 +73,10 @@ function take(r) {
  if (GONE.includes(r.state)) goneArt.add(r.token); else goneArt.delete(r.token);
 }
 
-/* Gives every Apple song of the queue the cover of its entry and takes it from songs that left. True when a song draws
-   another picture now. */
-export function settleQueueArt() {
+/* Gives every Apple song of the queue the cover of its entry. A song that left keeps it as its thumbnail when no page brought
+   it one: a song that came through a Mash has no other, and Jump back in shows it next. With `drop` (another account, or
+   none) it goes. True when a song draws another picture now. */
+export function settleQueueArt(drop = false) {
  const paths = new Map();
  for (const e of queueEntries()) {
   const rec = ART.tokens.get(ART.entries.get(e.key));
@@ -86,6 +88,7 @@ export function settleQueueArt() {
   if (path) ART.held.add(id); else ART.held.delete(id);
   if (!s || !s.apple) continue;
   const before = s.art;
+  if (!path && !drop && !s.thumb && s.boundArt && !artBroken(s.boundArt)) s.thumb = s.boundArt;
   s.boundArt = path;
   settleArt(s);
   if (s.art !== before) changed = true;
@@ -225,7 +228,7 @@ function nameSongs(page, tokens) {
    form, and so is the page when `redraw` says so. */
 function lay(tokens, redraw = false) {
  const changed = new Set(tokens);
- for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art]')) {
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art], #menu .art[data-art]')) {
   const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
@@ -262,7 +265,6 @@ export function onArtState(p) {
 /* The account went: nothing of it is drawn from here any more. */
 export function dropArtRegistry() {
  forgetAll(); ART.asked.clear(); ART.gen = null;
- settleQueueArt();
 }
 
 /* ---------- Drawing a cover in place ---------- */
@@ -349,7 +351,7 @@ function onScreen() {
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
  for (const token of headerArt()) want.set(token, 'visible');
- for (const root of [$('#view'), $('.findstage .view'), $('#pllist')]) {
+ for (const root of [$('#view'), $('.findstage .view'), $('#pllist'), $('#menu')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
   if (!(height > 0)) continue;
@@ -411,4 +413,5 @@ export function onListScroll(e) {
 export function installArtRegistry(root) {
  root.addEventListener('error', onArtError, true);
  root.addEventListener('scroll', onListScroll, {capture: true, passive: true});
+ menuDrawn.add(scheduleDemand);
 }

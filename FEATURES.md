@@ -7,6 +7,7 @@
 - Find a song on this PC by typing a line of its lyrics, from its tags or a `.lrc` file beside it. Type at least three words (four characters in Japanese, Chinese or Thai), or start with `lyrics:`.
 - Find your playlists, recent additions and most played artists on Home.
 - Jump back into music you played recently from Home. Spotify songs show there until Banana quits or Spotify stops: disconnected, turned off or uninstalled.
+- Put Home in your own order with Edit: move the services, On this PC and Jump back in, open a logo and move its rows, or press Reset order.
 - See each music service's shelves on Home under its own logo, the one chosen under Play songs from first. Jump back in sits above them when it holds songs from a service.
 - Go to Search from an empty Home when Spotify or SoundCloud is set up, and from an empty Liked songs with Spotify.
 - Narrow results by type, artist, year or genre.
@@ -19,20 +20,23 @@
 ## Playing music
 - Adjust the volume or press M to mute and unmute.
 - Click an artist or album name in lists, cards, search, the players and Song info to open its page, when Banana has one.
-- Copy a title, artist and title, or local file path from the song menu.
+- Copy a title, artist and title, or local file path from Song info.
 - Cycle through repeat all, repeat one and repeat off with Ctrl+R.
 - Drag the progress slider to jump to another part of a song.
 - Find lyrics on LRCLIB for songs that have none, with Find lyrics online in Settings under Playback. It's on by default, and you can turn it off there. A song listed there under a slightly different name is found too, but never another version of it.
 - See Apple Music's own lyrics for its songs when LRCLIB has none. This uses the same switch and needs you to be signed in to Apple Music.
 - Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
-- Go to an album or artist from the song menu.
+- Go to an album or artist from the song menu where the song's row doesn't link it.
+- Hear the same songs at the same time as other people in a Mash: up to 8 people over the internet, or two on one network. With a code, it works without a Banana account.
+- In a Mash, everybody sees the host's songs up next, and guests can add songs to the host's queue.
+- See who is in a Mash. With a Banana account your name shows, and over the internet your picture too. The host decides whether guests may add songs and invite others with a code of their own.
 - Loop a whole list with Repeat all, even if you start partway through it.
-- Open a song's link on the original service when available.
+- Open a song's link on the original service from Song info when available.
 - Open Song info from a song's menu to see its source, duration and available file details.
+- Play a song of your own while you're a guest in a Mash. Banana shows it beside the host's song, and Sync in the Mash pop-up takes you back to the host's song and place.
 - Play or pause with Space when the focus is outside a control.
 - Resume a local song and its queue when you reopen Banana. Change this in Settings under Playback.
 - Right-click the cover, title or artist of the song playing, in the player bar, Now playing or full screen, to open its song menu. Shift+F10 and the Menu key work too.
-- Set the sleep timer to stop after a delay or at the end of the current track.
 - Share copies the Apple Music, SoundCloud or Spotify link of a song, and of a SoundCloud or Spotify artist, album or playlist where its menu has one. For a song on this PC it copies the title and artist and says that it is not a link.
 - Show lyrics from a local song's tags or a `.lrc` file beside it with the Lyrics button in Now playing or full screen. Click a line of synced lyrics in Now playing to jump to it. There the lines slide as the song goes, and the current line fills and moves in a wave.
 - Show a song's synced lyrics earlier or later with the small − and + buttons under them, in Now playing and full screen, or with [ and ] while lyrics have focus. Each press is a quarter second, up to 10 seconds. Press the time between the buttons to reset it. Banana keeps it for that song on this PC.
@@ -75,15 +79,19 @@
 
 ## Playlists and likes
 - Add a selection to an existing playlist or make a new one.
+- Delete your own playlists from their menu. Banana asks first, and you can undo it.
 - Drag songs to a playlist or into Up next.
+- Duplicate your own playlists from the menu on their page.
 - Edit a playlist's name, description, cover style and colors under Edit details.
 - Find a playlist with Ctrl+F while the sidebar has focus.
 - Group playlists by service or show just one service in the sidebar.
 - Keep your likes and playlists after restarting Banana.
 - Like or unlike the current song with L. Find saved songs in Liked songs.
 - Move playlists into folders under Edit details.
-- Rename, duplicate or delete your own playlists from their menu.
+- Rename your own playlists under Edit details or in the title on their page.
 - Reorder songs in your playlists in Original order.
+- Right-click one of several selected songs to play them next, queue them, add them to a playlist or remove them together.
+- See each playlist's cover under Add to playlist, with a check on those that already hold the song. Apple Music playlists get the check once you've opened them.
 - Select separate songs with Ctrl+click, a range with Shift+click or the whole list with Ctrl+A.
 - Set a playlist's genre on the playlist page.
 - Sort the sidebar by name, last played or song count, or drag playlists into a custom order.
@@ -99,6 +107,13 @@
 - Play consecutive tracks without added silence. AAC and some MP3 files can still have a short gap.
 - Turn on the ten-band equalizer under Audio quality and pick a preset or adjust each band. It's off by default.
 - Use Volume normalization under Playback to even out loudness by track or album. It's off by default.
+
+## Banana account
+- Add the songs you already like in Banana to your account when you sign in. Banana asks first.
+- Keep your likes the same in Banana and on the Banana website.
+- See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
+- Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
+- Turn Sync off in Settings under Accounts to stop sending plays and likes.
 
 ## Apple Music
 - Add albums, playlists and artists to your Apple Music favorites, from an album or playlist menu or with Follow on an artist page.
@@ -165,20 +180,20 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 For accounts Spotify refuses, Banana can play through Soloist, Spotify's own player. You download it from Spotify and make your own key. Once it is set up, your Spotify songs play through it.
 
 - Be warned when the copy of Soloist is about to stop working, and choose a newer one. Spotify ends each one after 90 days.
-- Set it up with a four-step guide that opens when Spotify refuses a song, or from Settings under Accounts.
-- Turn it off, pair it again or remove it in Settings under Accounts.
+- Set it up with a four-step guide that opens when Spotify refuses a song, or from the Soloist button on the Spotify row in Settings under Accounts.
+- Turn it off, pair it again or remove it in that button's menu.
 
 ## Add-ons
-- Connect or disconnect an account on its add-on card.
+- Connect or disconnect an account on the service's row in Settings under Accounts.
 - Install available add-ons from Settings under Accounts. They are optional and Banana checks the download before installing it.
 - Restart an add-on that stopped or reinstall it from its menu.
 - Turn an add-on off without uninstalling it, or remove it altogether.
-- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for update looks whenever you press it.
+- Update installed add-ons when Banana offers a new release. While Check for updates automatically is on, Banana looks at start, about once a day while it stays open and when you open Settings on Accounts. Check for add-on updates looks whenever you press it.
 
 ## Appearance and player windows
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
-- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray. It stays off until you pick it.
-- Add your own color themes by putting them in a folder on your PC, then pick one in Settings under Appearance. [The guide](docs/themes.md) has a sample to start from.
+- Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray.
+- Add your own color themes: open your themes folder in Settings under Appearance, put them in it and pick one. [The guide](docs/themes.md) has a sample to start from.
 - Choose a dark or light theme or follow Windows in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
@@ -196,7 +211,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 
 ## Windows and settings
 - Check the installed version in Settings under System.
-- Get a notice when a newer version of Banana is out, with a button that opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System. It never downloads or installs anything by itself.
+- Get a notice when a newer version of Banana is out. Update downloads and installs it and opens Banana again. If that fails, a button opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
 - Close the window to keep playing in the tray, or turn this off in Settings under System.
 - Control playback with keyboard media keys even when another app has focus.
@@ -207,6 +222,15 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Quit Banana, reopen the window, pause or skip songs from the tray menu.
 - Read the Terms of Service and the Privacy Policy from Settings under System or from the installer. They open on GitHub.
 - Start Banana when you sign in to Windows by turning on the option under System. It's off by default.
+
+## Last.fm
+
+### Last.fm add-on
+Turn on Last.fm in Settings under Integrations. Banana tells it only about songs from Apple Music and Spotify.
+
+- Connect your Last.fm account with the switch. Turn it off to stop sending, or use Disconnect in its menu to remove the sign-in and the scrobbles still waiting.
+- Scrobble songs you play for half their length or 4 minutes. Songs of 30 seconds or less don't count. Scrobbles are sent in groups, so they can reach your profile late.
+- See the song playing now on your Last.fm profile while it plays, once you've heard 30 seconds of it.
 
 ## Discord
 - Choose the cover, small image, time display, line order and name in the member list.

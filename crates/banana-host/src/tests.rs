@@ -773,6 +773,31 @@ mod wave5_local {
     }
 
     #[test]
+    fn a_big_library_asks_for_a_turn_until_its_last_page_is_out() {
+        let now = std::time::Instant::now();
+        let mut router = Router::with_local(fake(), catalog(1_000, &"x".repeat(1024)));
+        assert_eq!(router.library_wake(now), None);
+        let mut pages = ui(&mut router, "requestLibrary", json!({})).split_off(1);
+        while let Some(at) = router.library_wake(now) {
+            assert!(at > now);
+            let next = router.library_pages();
+            assert!((1..=8).contains(&page_count(&next)));
+            pages.extend(next);
+        }
+        assert!(pages.len() > 16);
+        for (i, page) in pages.iter().enumerate() {
+            assert!(
+                matches!(page, Outbound::LibraryPage { seq, last, .. } if (*seq as usize, *last) == (i, i + 1 == pages.len()))
+            );
+        }
+        assert!(router.library_pages().is_empty());
+        // A small one needs no turn of its own.
+        router.set_library(catalog(3, "Tide"));
+        ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(router.library_wake(now), None);
+    }
+
+    #[test]
     fn requests_and_library_changes_abandon_old_pages() {
         let mut router = Router::with_local(fake(), catalog(530, &"x".repeat(1024)));
         let first = ui(&mut router, "requestLibrary", json!({}));
@@ -1140,6 +1165,29 @@ mod wave5_local {
         let settings = settings_of(&ui(&mut router, "requestSettings", json!({})));
         assert_eq!(settings["volume"], 36);
         assert_eq!(settings["muted"], true);
+    }
+
+    #[test]
+    fn dragging_the_volume_or_the_seek_bar_sends_no_queue() {
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        let step = ui(
+            &mut router,
+            "setVolume",
+            json!({"percent": 44, "muted": false}),
+        );
+        assert!(matches!(&step[..], [Outbound::Settings(s)] if s.volume == 44));
+        let step = ui(&mut router, "seekPreview", json!({"position_ms": 5_000}));
+        assert!(matches!(
+            step[..],
+            [Outbound::Position { entry: told, position_ms: 5_000, .. }] if told == entry
+        ));
+        // Letting go is a seek, and that has a snapshot.
+        let end = ui(&mut router, "seekCommit", json!({"position_ms": 5_000}));
+        assert!(
+            end.iter()
+                .any(|message| matches!(message, Outbound::Snapshot(_)))
+        );
     }
 
     #[test]
@@ -3541,7 +3589,8 @@ fn add_on_requests_are_refused_without_a_supervisor_and_queued_in_order_with_one
                 sign_in: false
             },
             AddonRequest::OpenSignIn {
-                id: "spotify-librespot".into()
+                id: "spotify-librespot".into(),
+                auto: false
             },
             AddonRequest::CheckUpdates,
         ]
@@ -3964,34 +4013,6 @@ fn lyrics_offset_is_saved_rounded_and_read_from_reloaded_preferences() {
 }
 
 #[test]
-fn the_sleep_timer_pauses_once_at_its_time_and_never_starts_music() {
-    let playing =
-        |router: &Router| matches!(router.snapshot(), QueueSnapshot::Open { playing: true, .. });
-    let (mut router, _) = demo_with_two_picks();
-    if !playing(&router) {
-        router.relay(Inbound::Command(Command::TogglePlay));
-    }
-    assert!(playing(&router));
-
-    router.relay(Inbound::SleepAt { at: Some(u64::MAX) });
-    router.tick(250);
-    assert!(playing(&router), "not yet");
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.relay(Inbound::SleepAt { at: None });
-    router.tick(500);
-    assert!(playing(&router), "cancelled");
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.tick(750);
-    assert!(!playing(&router));
-
-    router.relay(Inbound::SleepAt { at: Some(1) });
-    router.tick(1_000);
-    assert!(!playing(&router), "a paused song stays paused");
-}
-
-#[test]
 fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
     // Outbound has no PartialEq, so both sides are compared as their debug text.
     let shown = |messages: Vec<Outbound>| format!("{messages:?}");
@@ -4000,6 +4021,8 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
             state: UpdateState::Available,
             version: Some(version.into()),
             dismissed,
+            percent: None,
+            reason: None,
         }])
     };
     let mut router = Router::new(HostMode::Demo);
@@ -4030,6 +4053,49 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
             found(version, dismissed)
         );
     }
+}
+
+#[test]
+fn a_failed_update_can_be_put_away_and_tried_again() {
+    let shown = |messages: Vec<Outbound>| format!("{messages:?}");
+    let status = |state, dismissed, reason: Option<&str>| {
+        shown(vec![Outbound::UpdateStatus {
+            state,
+            version: Some("9.0.0".into()),
+            dismissed,
+            percent: None,
+            reason: reason.map(str::to_owned),
+        }])
+    };
+    for page in [false, true] {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_update_check();
+        assert!(router.take_update_check());
+        router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()));
+        router.relay(Inbound::InstallUpdate);
+        assert_eq!(router.take_install_update().as_deref(), Some("9.0.0"));
+        assert_eq!(
+            shown(router.update_install_failed("download")),
+            status(UpdateState::UpdateFailed, false, Some("download"))
+        );
+        let put_away = if page {
+            router.relay(Inbound::OpenReleasePage)
+        } else {
+            router.relay(Inbound::DismissUpdate)
+        };
+        assert_eq!(shown(put_away), status(UpdateState::Available, true, None));
+        router.relay(Inbound::InstallUpdate);
+        assert_eq!(router.take_install_update().as_deref(), Some("9.0.0"));
+    }
+}
+
+#[test]
+fn the_themes_folder_opens_once_for_each_press_and_answers_nothing() {
+    let mut router = Router::new(HostMode::Demo);
+    assert!(!router.take_themes_folder());
+    assert!(router.relay(Inbound::OpenThemesFolder).is_empty());
+    assert!(router.take_themes_folder());
+    assert!(!router.take_themes_folder());
 }
 
 #[test]

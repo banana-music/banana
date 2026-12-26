@@ -36,11 +36,10 @@ const PROBLEMS = {
 };
 export const problemText = r => (Object.hasOwn(PROBLEMS, r.problem) ? PROBLEMS[r.problem] : () => 'Banana can\'t use it')(r.detail);
 
-export const THEMES_FOLDER = '%LOCALAPPDATA%\\Banana\\themes';
 const SHOWN = 3;
-/* What Settings says under the picker: how to add a theme, why the chosen one is not on, and which folders were passed over. */
+/* What Settings says under the picker: why the chosen one is not on, and which folders were passed over. */
 export function themesNote(found, chosen) {
- const lines = ['Add your own in ' + THEMES_FOLDER + '.'];
+ const lines = [];
  const missing = chosen && !allThemes(found).some(t => t.id === chosen), broken = missing && found.refused.find(r => r.folder === chosen);
  if (missing) lines.push('Banana\'s own colors are on, because ' + (broken ? 'the theme "' + chosen + '" can\'t be used: ' + problemText(broken) : 'the theme "' + chosen + '" is not in that folder any more') + '.');
  const others = found.refused.filter(r => r !== broken);

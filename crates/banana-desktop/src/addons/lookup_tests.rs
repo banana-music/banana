@@ -8,6 +8,7 @@ const GONE: &str = "spotify:track:0000000000000000000000";
 const BLOCKED: &str = "spotify:track:1111111111111111111111";
 const SLOW: &str = "spotify:track:2222222222222222222222";
 const BUSY: &str = "spotify:track:3333333333333333333333";
+const COVER: &str = "https://i.scdn.co/image/ab67616d0000b273aaaaaaaaaaaaaaaaaaaaaaaa";
 /// An artist page the stand-in never answers, and one it answers `rateLimited`.
 const HELD: &str = "spotify:artist:4444444444444444444444";
 const LIMITED: &str = "spotify:artist:5555555555555555555555";
@@ -24,12 +25,22 @@ fn looking(message: &Value) -> Vec<Value> {
         }
         Some("resolve") => match message["url"].as_str() {
             Some(SONG) => vec![json!({"type": "results", "id": id, "tracks": [
-                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000}]})],
+                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000,
+                 "artworkUrl": COVER}]})],
             Some(GONE) => vec![json!({"type": "results", "id": id, "tracks": []})],
             Some(BLOCKED) => vec![json!({"type": "error", "id": id, "code": "notFound"})],
             Some(BUSY) => vec![json!({"type": "error", "id": id, "code": "rateLimited"})],
             _ => vec![json!({"type": "error", "id": id, "code": "offline"})],
         },
+        // A find searches: two songs, one with its ISRC, one with a malformed code that is left out.
+        Some("search") if message["query"].as_str() == Some("Band Song") => {
+            vec![json!({"type": "results", "id": id, "tracks": [
+                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000, "isrc": "USRC11700001"},
+                {"id": GONE, "title": "Song (Live)", "artist": "Band", "durationMs": 260000, "isrc": "usrc-11"}]})]
+        }
+        Some("search") if message["query"].as_str() == Some("Band Busy") => {
+            vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
+        }
         Some("artist") if message["ref"].as_str() == Some(LIMITED) => {
             vec![json!({"type": "error", "id": id, "code": "rateLimited"})]
         }
@@ -341,6 +352,31 @@ fn a_kept_song_the_listener_pressed_is_looked_up_and_the_answer_goes_to_the_page
     assert_eq!(kept_answer(&out, 8), Some((None, Some(BrowseProblem::Off))));
 }
 
+/// Recently played keeps no cover, so a song from an earlier run, or one a Mash brought, gets its picture with its lookup.
+#[test]
+fn a_kept_song_that_is_looked_up_brings_its_cover() {
+    let mut harness = ready();
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    kept(&mut harness, 1, SONG);
+    let cover = |out: &[Outbound]| {
+        out.iter().find_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                source,
+                query_id: 1,
+                covers,
+            } if source == "spotify" => Some((covers[0].index, covers[0].art_url.clone())),
+            _ => None,
+        })
+    };
+    let out = harness.until(|out| cover(out).is_some());
+    let (index, path) = cover(&out).unwrap();
+    assert_eq!(index, 1);
+    assert!(path.starts_with("/art/"), "{path}");
+}
+
 #[test]
 fn a_kept_song_and_listen_together_share_the_one_lookup_out() {
     let mut harness = ready();
@@ -395,4 +431,33 @@ fn a_kept_song_pressed_while_its_add_on_starts_is_no_off_add_on() {
         kept_answer(&kept(&mut harness, 1, SONG), 1),
         Some((None, Some(BrowseProblem::TimedOut)))
     );
+}
+
+#[test]
+fn a_find_searches_the_listeners_own_add_on_and_brings_back_each_song_with_its_isrc() {
+    let mut harness = ready();
+    harness
+        .addons
+        .find(40, "spotify", "Band Song".into(), harness.now);
+    let Looked::Candidates(songs) = answer_to(&mut harness, 40) else {
+        panic!("the songs found");
+    };
+    let found: Vec<(&str, Option<&str>)> = songs
+        .iter()
+        .map(|(track, isrc)| (track.title.as_str(), isrc.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [("Song", Some("USRC11700001")), ("Song (Live)", None)]
+    );
+    // A slow-down answers as one.
+    harness
+        .addons
+        .find(41, "spotify", "Band Busy".into(), harness.now);
+    assert_eq!(answer_to(&mut harness, 41), Looked::Limited);
+    // A service without an add-on that searches is off.
+    harness
+        .addons
+        .find(42, "soundcloud", "Band Song".into(), harness.now);
+    assert_eq!(answer_to(&mut harness, 42), Looked::NoService);
 }

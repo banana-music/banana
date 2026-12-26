@@ -31,7 +31,6 @@
 .tt tr.playing:hover .n .bn-np,.tt tr.playing:focus-within .n .bn-np{display:none}
 .tt .n .bn-np{display:none;position:absolute;left:31px;top:50%;margin-top:-8.75px;overflow:visible}
 :root.light .tt tr.playing .n .bn-np g{fill:var(--accent-text)}
-:root.light .tt tr.playing .n .bn-np .bn-eq b{background:var(--accent-text)}
 .tt .ti{display:flex;align-items:center;gap:14px;min-width:0;padding-right:16px}
 .tt .ti .art{width:44px;height:44px;border-radius:6px}
 .tt .ti .tx{min-width:0}
@@ -113,6 +112,8 @@
 .empty h2{font-size:22px;color:var(--text);margin-bottom:8px}
 .empty p+p{margin-top:6px}
 .empty .acts{justify-content:center;margin-top:16px}
+.plmissing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 0 12px;color:var(--text2)}
+.plmissing p{margin:0}
 .splask{padding:24px 0}
 
 /* SoundCloud credit: SoundCloud's own logo, unaltered, linked to the work. The white logo sits on the

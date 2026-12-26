@@ -1,3 +1,4 @@
+import {arrangeRows} from '../homeEdit.js';
 import {PLAY_FROM, store} from '../state.js';
 import {esc} from '../ui/dom.js';
 import {APPLE_FRUIT, SERVICE_PATHS, icon} from '../ui/icons.js';
@@ -5,8 +6,10 @@ import {APPLE_FRUIT, SERVICE_PATHS, icon} from '../ui/icons.js';
 /* ---------- Service sections on Home ----------
    Each music service that has something for Home gets one section: its logo heading, then its shelves. A service adds
    itself with addHomeService(id, draw); draw() returns null when the service has nothing for Home (signed out, off, or
-   every shelf empty or refused), or {body, busy} where body is the shelves or a loading, failed or Connect again state.
-   The sections follow "Play songs from": the chosen service first, then the others in that menu's order. One service
+   every shelf empty or refused), or {body, busy, rows} where body is the shelves or a loading, failed or Connect again state
+   and rows are the shelves in it (serviceRows), which Edit mode on Home lists.
+   The sections follow "Play songs from", the chosen service first, then the others in that menu's order, until the listener
+   moves one in Edit mode (homeEdit.js). One service
    failing to draw is left out on its own and never hides or moves the others. */
 
 const LOCKUPS = {
@@ -16,12 +19,24 @@ const LOCKUPS = {
  soundcloud: {label: 'SoundCloud', mark: SERVICE_PATHS.soundcloud, word: 'SoundCloud'}
 };
 
+/* The service's mark and name on their own, for Edit mode. */
+export function serviceMarkHtml(id) {
+ const l = LOCKUPS[id];
+ return l ? '<svg class="svcmark' + (l.markCls || '') + '" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + l.mark + '</svg><span class="svcword' + (l.wordCls || '') + '" aria-hidden="true">' + esc(l.word) + '</span>' : '';
+}
 /* The section heading: the service's unaltered mark and its name in one colour. The heading's accessible name is the
    service's name; the mark and the visible word are hidden from screen readers so the name is read once. */
 export function serviceLockupHtml(id) {
  const l = LOCKUPS[id];
  if (!l) return '';
- return '<h2 id="src-' + id + '" class="svclock' + (l.cls || '') + '" aria-label="' + esc(l.label) + '"><svg class="svcmark' + (l.markCls || '') + '" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + l.mark + '</svg><span class="svcword' + (l.wordCls || '') + '" aria-hidden="true">' + esc(l.word) + '</span></h2>';
+ return '<h2 id="src-' + id + '" class="svclock' + (l.cls || '') + '" aria-label="' + esc(l.label) + '">' + serviceMarkHtml(id) + '</h2>';
+}
+
+/* A service's shelves in the listener's order. `rows` are {key, title, html} in their usual order; one without html is left out. */
+export function serviceRows(id, rows, {lead = '', tail = ''} = {}) {
+ const shown = rows.filter(r => r.html);
+ const own = arrangeRows(id, shown);
+ return {body: lead + own.map(r => r.html).join('') + tail, rows: own.map(({key, title}) => ({key, title})), usual: shown.map(r => r.key)};
 }
 
 /* One service's section around its body. `tag` is "src" for a section with shelves and "sec" for a one-line state
@@ -66,7 +81,8 @@ export function homeServiceOrder() {
  return ids.includes(chosen) ? [chosen, ...ids.filter(id => id !== chosen)] : ids;
 }
 
-/* The service sections Home shows now, in order. Each is {id, html}. */
+/* The service sections Home shows now, in order. Each is {id, html, rows, usual}: the shelves by name in the listener's order,
+   and their names in the usual one. */
 export function homeServiceSections() {
  const out = [];
  for (const id of homeServiceOrder()) {
@@ -75,7 +91,7 @@ export function homeServiceSections() {
   let got = null;
   // A service whose drawing throws is left out, so the others still show in their places.
   try { got = draw(); } catch { got = null; }
-  if (got && got.body) out.push({id, html: serviceSectionHtml(id, got.body, {busy: !!got.busy})});
+  if (got && got.body) out.push({id, html: serviceSectionHtml(id, got.body, {busy: !!got.busy}), rows: got.rows || [], usual: got.usual || []});
  }
  return out;
 }

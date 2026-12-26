@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -433,7 +433,7 @@ fn setup(
             roots: roots.iter().map(|root| (*root).to_owned()).collect(),
         },
         roots_store: Box::new(roots_backend(scratch.0.join("library.json"))),
-        cache,
+        cache: SavedCache::Read(cache),
         data_dir: scratch.0.clone(),
         art_dir: scratch.art_dir(),
         indexes: Arc::clone(&indexes),
@@ -460,7 +460,10 @@ fn start_up_installs_the_cached_library_then_rescans_the_saved_folders() {
     let root = fixtures_good().to_str().unwrap().to_owned();
 
     let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
-    let (setup, indexes) = setup(&scratch, &[&root], first.cache.clone(), scanner.clone());
+    let (mut setup, indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    // As the app starts: read from its file on a thread of its own.
+    first.cache.save(&scratch.0).unwrap();
+    setup.cache = SavedCache::load(&scratch.0);
     let (tx, events) = mpsc::channel();
     let mut runtime = LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
 
@@ -697,6 +700,36 @@ fn the_page_gets_the_color_themes_of_the_data_folder() {
     worker.join().unwrap();
 }
 
+#[test]
+fn the_page_can_ask_for_the_themes_folder_but_never_name_one() {
+    let scratch = Scratch::new("themes-folder");
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let opens = |window: Duration| {
+        let end = Instant::now() + window;
+        let mut count = 0;
+        while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            count += usize::from(matches!(event, CoreEvent::OpenThemesFolder));
+        }
+        count
+    };
+    core.send(ui_frame("openThemesFolder", json!({"path": "C:\\Windows"})))
+        .unwrap();
+    assert_eq!(opens(Duration::from_millis(400)), 0);
+    core.send(ui_frame("openThemesFolder", json!({}))).unwrap();
+    assert_eq!(opens(Duration::from_millis(400)), 1);
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+
+    // The desktop makes its own folder when it isn't there, and leaves what is in it alone.
+    let dir = scratch.0.join(crate::themes::THEMES_DIR);
+    assert!(!dir.exists());
+    assert_eq!(crate::themes::folder(&scratch.0).unwrap(), dir);
+    fs::write(dir.join("mine.txt"), "x").unwrap();
+    assert_eq!(crate::themes::folder(&scratch.0).unwrap(), dir);
+    assert!(dir.join("mine.txt").exists());
+}
+
 fn count_picks(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> usize {
     let deadline = Instant::now() + window;
     let mut picks = 0;
@@ -782,6 +815,63 @@ fn the_core_thread_runs_the_folder_lifecycle() {
     worker.join().unwrap();
 }
 
+/// Eight pages for each tick alone would keep a listener with 20,000 songs waiting for almost four seconds.
+#[test]
+fn a_big_library_goes_out_between_the_ticks() {
+    let scratch = Scratch::new("pages");
+    let mut found = real_scan(&scratch.art_dir());
+    let mut song = found.library.songs[0].clone();
+    song.genre_names = vec!["a long genre ".repeat(80).into()];
+    found.library.songs = vec![song; 4_000];
+    let (scanner, _started) = FakeScanner::new(vec![], found);
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (library, _) = setup(&scratch, &[&root], ScanCache::default(), scanner);
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ticks);
+    let (events_tx, events) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn_with_library(
+        HostMode::Demo,
+        Preferences::default(),
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library),
+        move |event| events_tx.send(event).is_ok(),
+        move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        },
+    )
+    .unwrap();
+    wait_settings(&events, |settings| {
+        matches!(settings.scan, ScanStatus::Idle { songs: 4_000, .. })
+    });
+
+    let before = ticks.load(Ordering::Relaxed);
+    core.send(ui_frame("requestLibrary", json!({}))).unwrap();
+    let mut pages = 0;
+    let mut done = false;
+    while !done {
+        let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap() else {
+            continue;
+        };
+        for message in messages {
+            if let Outbound::LibraryPage { seq, last, .. } = message {
+                assert_eq!(seq, pages);
+                pages += 1;
+                done = last;
+            }
+        }
+    }
+    // A slow PC may run a tick in every turn. Even then each turn also takes eight pages of its own along.
+    let ticks = ticks.load(Ordering::Relaxed) - before;
+    assert!(pages > 80, "{pages} pages");
+    assert!(
+        ticks <= pages as usize / 16 + 2,
+        "{ticks} ticks for {pages} pages"
+    );
+
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 #[test]
 fn page_requests_reach_the_shell_and_repeats_are_dropped() {
     let scratch = Scratch::new("pagerequests");
@@ -852,7 +942,7 @@ fn without_a_library_the_new_messages_do_nothing() {
     let (events_tx, events) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Demo,
-        move |event| events_tx.send(event).is_ok(),
+        move |event| crate::tests::feature_status(&event) || events_tx.send(event).is_ok(),
         |_| {},
     )
     .unwrap();
