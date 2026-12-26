@@ -120,10 +120,12 @@ test('the page moves the background and the bars itself, 25 times a second also 
  try {
   const made = animationName => { let at = 100, state = 'running'; return { animationName, turns: 0, get playState() { return state; }, pause() { state = 'paused'; }, get currentTime() { return at; }, set currentTime(v) { at = v; this.turns++; } }; };
   const drift = made('fsDrift1'), bar = made('fsBar'), other = made('spin');
-  const root = { classList: { toggle() {} }, style: { setProperty() {}, removeProperty() {} }, querySelectorAll: () => [], getAnimations: () => [drift, bar, other] };
+  const snow = [...read('ui/styles/christmas.css').matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => made(name));
+  const root = { classList: { toggle() {} }, style: { setProperty() {}, removeProperty() {} }, querySelectorAll: () => [], getAnimations: () => [drift, bar, other, ...snow] };
   m.startMotion(root);
   screen.run(6000, 180);
   assert.equal(drift.playState, 'paused', 'the browser no longer moves it in every frame');
+  assert.deepEqual(snow.map(s => s.playState), ['paused', 'paused', 'paused'], 'nor the Christmas snow, whose steps would fall between these turns');
   const from = drift.currentTime, turns = drift.turns, began = screen.now;
   screen.run(4000, 180);
   assert.ok(Math.abs(drift.turns - turns - 100) <= 5, 'turns in 4 s: ' + (drift.turns - turns));
