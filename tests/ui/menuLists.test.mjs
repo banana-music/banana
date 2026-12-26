@@ -15,6 +15,7 @@ const { shownWhere } = await import('../../ui/js/menuRule.js');
 const { playlistMenu } = await import('../../ui/js/batch.js');
 const selection = await import('../../ui/js/selection.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
+const { icon } = await import('../../ui/js/ui/icons.js');
 const { setRoute } = await import('../../ui/js/router.js');
 
 const menu = env.el('#menu');
@@ -94,7 +95,7 @@ test('the song list has its order, and More opens the same menu', () => {
  el.closest = (was => sel => sel === '.tt tbody tr' ? el : was(sel))(el.closest);
  assert.deepEqual(menuOf(el), ['next', 'queue', 'addTo', 'radio', 'album', 'artist', 'block', 'plremove', 'info', 'share']);
  assert.equal(menuButtons().find(b => b.dataset.mi === 'plremove').text, 'Remove from Road trip');
- assert.equal((menu.innerHTML.match(/role="separator"/g) || []).length, 3);
+ assert.equal((menu.innerHTML.match(/role="separator"/g) || []).length, 2);
  const byRightClick = menu.innerHTML;
  closeMenu();
  const more = { ...row('d101'), closest: el.closest };
@@ -165,6 +166,16 @@ test('Don\'t recommend asks what, and offers the way back once it is chosen', ()
  assert.deepEqual(labels(), ['Don\'t recommend', 'Recommend this song again', 'This artist']);
  click('unblockSong');
  assert.equal(store.blocked.length, 0);
+ reset();
+});
+
+test('the queue, a playlist, a song and an artist each have their own icon', () => {
+ reset();
+ own('local.pl.a', 'Road trip', []);
+ const items = songMenuItems('d101'), of = id => items.find(i => i.id === id);
+ assert.notEqual(of('addTo').icon, of('queue').icon);
+ assert.deepEqual(of('block').sub.items.map(i => i.icon), [icon('note'), icon('artist')]);
+ for (const i of [...items, ...of('addTo').sub.items, ...of('block').sub.items]) if (i !== '-') assert.doesNotMatch(i.icon, /undefined/, i.id);
  reset();
 });
 
