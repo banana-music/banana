@@ -14,7 +14,6 @@ const SHINE = /\((.*),/.exec(M.unsungColor)[1];
 const UNSUNG = +/([\d.]+)\)$/.exec(M.unsungColor)[1];
 /* To a whole pixel, halves down as the browser has it, in spite of the last digits a scale leaves behind. */
 const snap = v => Math.floor(v + .492);
-const NUMBERS = /-?[\d.]+(?=%)/g, GLOW = /([\d.]+)px rgba\((.*),([\d.]+)\)/;
 
 /* A blur is the dearest thing to draw, and the same letters come back all song long. So each character's glow is drawn once
    at a few widths, and the ones in between are two of them over each other. A glow has no fine detail, so about a third of a
@@ -115,15 +114,16 @@ export function createLetters(line, box, letters, isEmoji, glowing) {
   }
  }
 
- /* One frame of the design's motion. `glowing` is off on the light theme. */
- function draw(frames, glowing) {
+ /* One frame of the design's motion, from letterMoves (logic/lyricWords.js). `glowing` is off on the light theme. */
+ function draw(moves, glowing) {
   g.clearRect(0, 0, canvas.width, canvas.height);
   cells.forEach((c, i) => {
-   const f = frames[i], top = c.top + f.ty * ratio, glow = glowing && GLOW.exec(f.filter);
-   const [sung, unsung] = c.emoji ? [100, 200] : f.background.match(NUMBERS).map(Number);
-   const strength = column => 1 - (1 - UNSUNG) * Math.max(0, Math.min(1, ((column + .5 - edge - c.part) / c.width * 100 - sung) / (unsung - sung)));
+   const f = moves[i], top = c.top + f.ty * ratio;
+   // An emoji is bright from the start.
+   const sung = c.emoji ? 200 : f.edge - M.fillSoft;
+   const strength = column => 1 - (1 - UNSUNG) * Math.max(0, Math.min(1, ((column + .5 - edge - c.part) / c.width * 100 - sung) / M.fillSoft));
    const from = strength(0), to = strength(c.w - 1);
-   if (glow) shine(c, top, +glow[1], glow[3] * (from + to) / 2);
+   if (glowing && f.crest) shine(c, top, 3 + 6 * f.crest, .5 * f.crest * (from + to) / 2);
    if (from === to) {
     g.globalAlpha = from;
     g.drawImage(sheet, c.x, c.y, c.w, c.h, c.at, top, c.w, c.h);

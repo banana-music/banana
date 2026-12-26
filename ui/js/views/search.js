@@ -475,6 +475,16 @@ function topAccentSource(x) {
  if (x.kind === 'song') return x.art ? {art: x.art, cover: x.cover || songCover(x.id).cover} : songCover(x.id);
  return {art: x.art, cover: x.cover};
 }
+/* The color the top card glows in until its own picture has loaded. */
+function topAccent(x) {
+ const src = topAccentSource(x), cover = src?.cover;
+ const sampled = coverTint({art: src?.art});
+ return (typeof sampled === 'string' && (/^#[0-9a-f]{6}$/i.test(sampled) || /^rgb\(/i.test(sampled)))
+  ? sampled
+  : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
+   ? cover[2]
+   : (coverTint(src) || '#766243');
+}
 /* Applies the top result card's art-accent gradient via CSS custom property (CSP style-src 'self' safe). */
 export function applySearchTopGlow(root) {
  const hero = root?.querySelector?.('.findTop');
@@ -494,14 +504,6 @@ const hasMenu = s => !!s && (!!s.sc || !s.providerSearch);
 function card(x, top = false) {
  const rawName = x.name || x.title || '';
  const name = esc(rawName), yours = x.src === 'library';
- const src = topAccentSource(x);
- const cover = src?.cover;
- const sampled = coverTint({art: src?.art});
- const accent = (typeof sampled === 'string' && (/^#[0-9a-f]{6}$/i.test(sampled) || /^rgb\(/i.test(sampled)))
-  ? sampled
-  : (Array.isArray(cover) && typeof cover[2] === 'string' && /^#[0-9a-f]{6}$/i.test(cover[2]))
-   ? cover[2]
-   : (coverTint(src) || '#766243');
  const match = x.hits ? 'Has ' + plural(x.hits,'matching song','matching songs') : 'Name matches';
  const topSong = top && x.kind === 'song' ? song(x.id) : null;
  // Keep artist buttons beside the card button so each has its own click and tab stop.
@@ -514,7 +516,7 @@ function card(x, top = false) {
  const found = !top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : '';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
  const canMore = x.kind === 'song' ? hasMenu(topSong) : x.kind !== 'artist' && !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
- return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
+ return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''}${top ? ` data-accent="${esc(topAccent(x))}"` : ''}${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong>${split ? '' : line + found}${top && x.lyricOnly ? lyricLine(x) : ''}</button>${split ? line + found : ''}
  ${topSong && likeableSong(topSong) ? heartBtn(x.id, 'findHeart') : ''}
@@ -598,7 +600,7 @@ function songByline(x, s, top = false) {
  const icons = ids.map(id => {
   const page = pages.get(id);
   return page ? artistButton(id, page, logo(id,size), id === src ? 'artistSource preferred' : 'artistSource')
-   : `<span role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
+   : `<span class="artistOff" role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
  }).join('');
  return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
   (year ? '<span class="artistYear">' + year + '</span>' : '');
@@ -611,7 +613,7 @@ function artistServices(x, label, size) {
  const routes = {local: 'artist', apple: 'appleArtist', soundcloud: 'scArtist'};
  const icons = x.srcs.map(src => ids[src] && (src === 'local' || canProviderBrowse(src) || src === 'apple')
   ? artistButton(src, {name: x.name, route: routes[src], id: ids[src]}, logo(src, size), 'artistSource')
-  : `<span role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
+  : `<span class="artistOff" role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
  return `<span class="artistChip">${label}${logos(x, size, icons)}</span>`;
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).

@@ -8,7 +8,7 @@ import {syncNPShown} from './player/nowplaying.js';
 import {zoomedViewport} from './shellZoom.js';
 import {curSong, store} from './state.js';
 import {activeTheme, paintTheme, themeColor} from './themes.js';
-import {coverTint, songCover} from './ui/art.js';
+import {coverTint, loadingCover, songCover} from './ui/art.js';
 import {$} from './ui/dom.js';
 import {syncMarks} from './ui/playingMark.js';
 import {measureShelves, renderView} from './views/index.js';
@@ -58,11 +58,16 @@ export function initShellZoom() {
  }
  applyZoom();
 }
+/* The marks that bounce keep the color they were drawn in until they are told (ui/playingMark.js). */
+const accentLoaded = () => { applyAccent(); syncMarks(); };
 export function applyAccent() {
  const root = document.documentElement.style, light = document.documentElement.classList.contains('light');
  const s = curSong();
- const src = s ? songCover(s.id) : null;
- const c = store.settings.accent === 'art' && src ? parseColor(coverTint(src)) : null;
+ const src = s && store.settings.accent === 'art' ? songCover(s.id) : null, tint = coverTint(src);
+ // The cover of a song that just started may still be loading: the colors on screen stay until it is there.
+ const late = src && !tint ? loadingCover(src) : null;
+ if (late) { late.addEventListener('load', accentLoaded, {once: true}); return; }
+ const c = parseColor(tint);
  if (!c) { ['--accent', '--on-accent', '--accent-text', '--accent-soft'].forEach(p => { const own = themeColor(p); if (own) root.setProperty(p, own); else root.removeProperty(p); }); return; }
  let [h, sat] = rgbToHsl(c); sat = Math.max(sat, .5);
  const fill = hslToRgb(h, sat, .66), text = hslToRgb(h, sat, light ? .3 : .7);
