@@ -1,10 +1,11 @@
-//! System media controls (Windows SMTC) behind the `banana_os::MediaControls` boundary.
+//! System media controls (Windows SMTC, Now Playing on macOS) behind the `banana_os::MediaControls` boundary.
 //!
 //! The pure parts (event mapping, metadata and playback conversion, snapshot
 //! application, key gating, push caching) are tested on a recording fake. Only
-//! [`SystemMediaControls`] touches souvlaki, and it is never created in unit tests.
+//! [`SystemMediaControls`] touches souvlaki, and no unit test lets it reach the
+//! operating system.
 //!
-//! Integration rules for `main.rs`:
+//! Integration rules for `main.rs` and `mac.rs`:
 //!
 //! 1. Create [`SystemMediaControls`] on the main thread after the window exists,
 //!    and call `attach` before the first snapshot push. souvlaki enables the
@@ -14,13 +15,18 @@
 //!    panic, and must ignore the proxy send result (the loop may be gone while
 //!    the app exits). souvlaki calls it under a lock and unwraps that lock.
 //! 3. Windows media keys never arrive as `Toggle`: the play/pause key comes as
-//!    `Play` or `Pause` according to the last pushed state. On the main thread,
-//!    pass every key through [`KeyGate`] before acting on it.
+//!    `Play` or `Pause` according to the last pushed state. On macOS the key is
+//!    `Toggle`, and the buttons in Control Center are `Play` and `Pause`. On the
+//!    main thread, pass every key through [`KeyGate`] before acting on it.
 //! 4. Push snapshots through [`MediaSync`], not `apply_snapshot` directly, so
 //!    position-only snapshots do not churn the system panel.
 //! 5. Drop [`SystemMediaControls`] before the tao window is destroyed.
 //! 6. Attach once per process. Re-attach after `detach` is not supported
 //!    (see [`AttachOnce`]).
+//!
+//! macOS has one Now Playing entry for each app, so no window belongs to it, and
+//! souvlaki reports no errors there. It does not hear how long the song is: with
+//! that Control Center has a bar to move, and nothing follows it yet.
 
 use banana_core::session::QueueSnapshot;
 use banana_os::{
@@ -118,7 +124,7 @@ pub fn event_to_key(event: &MediaControlEvent) -> Option<MediaKey> {
 }
 
 /// Text and duration handed to souvlaki. Cleared metadata uses empty strings,
-/// because souvlaki leaves a field untouched when it is `None`.
+/// and [`text_field`] makes of them what each system needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MetadataFields<'a> {
     pub title: &'a str,
@@ -145,6 +151,14 @@ pub fn metadata_fields(meta: Option<&NowPlayingMeta>) -> MetadataFields<'_> {
             duration: None,
         },
     }
+}
+
+/// The text of a field for souvlaki. On Windows a field that is left out keeps
+/// its old text, so there an empty text clears it. On macOS every push replaces
+/// the whole entry, so an empty text is left out and Control Center shows no
+/// empty line for it.
+fn text_field(text: &str) -> Option<&str> {
+    (cfg!(windows) || !text.is_empty()).then_some(text)
 }
 
 /// Converts Banana playback state to the souvlaki value.
@@ -251,7 +265,8 @@ fn playback_needs_push(
     (actual - expected).abs() > POSITION_TOLERANCE_MS
 }
 
-/// Windows System Media Transport Controls through souvlaki.
+/// Windows System Media Transport Controls, or Now Playing and the media keys on
+/// macOS, through souvlaki.
 ///
 /// Main-thread object. Drop it before the tao window is destroyed; `Drop`
 /// detaches the handler.
@@ -271,17 +286,40 @@ impl std::fmt::Debug for SystemMediaControls {
 impl SystemMediaControls {
     /// Creates the controls for the window with this handle (tao `hwnd()`
     /// cast to `*mut c_void`). Call it on the main thread after the window exists.
+    #[cfg(windows)]
     pub fn new(hwnd: *mut c_void) -> Result<Self, OsError> {
+        Self::with_config(Some(hwnd))
+    }
+
+    /// Creates the controls of this app. Call it on the main thread.
+    #[cfg(target_os = "macos")]
+    pub fn new() -> Result<Self, OsError> {
+        Self::with_config(None)
+    }
+
+    fn with_config(hwnd: Option<*mut c_void>) -> Result<Self, OsError> {
         let inner = souvlaki::MediaControls::new(PlatformConfig {
             dbus_name: "banana",
             display_name: "Banana",
-            hwnd: Some(hwnd),
+            hwnd,
         })
         .map_err(|_| OsError::Unavailable)?;
         Ok(Self {
             inner,
             attached: false,
         })
+    }
+
+    /// The song as souvlaki gets it.
+    fn metadata(meta: Option<&NowPlayingMeta>) -> souvlaki::MediaMetadata<'_> {
+        let fields = metadata_fields(meta);
+        souvlaki::MediaMetadata {
+            title: text_field(fields.title),
+            album: text_field(fields.album),
+            artist: text_field(fields.artist),
+            cover_url: None,
+            duration: fields.duration.filter(|_| cfg!(windows)),
+        }
     }
 }
 
@@ -314,15 +352,8 @@ impl MediaControls for SystemMediaControls {
     }
 
     fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
-        let fields = metadata_fields(meta);
         self.inner
-            .set_metadata(souvlaki::MediaMetadata {
-                title: Some(fields.title),
-                album: Some(fields.album),
-                artist: Some(fields.artist),
-                cover_url: None,
-                duration: fields.duration,
-            })
+            .set_metadata(Self::metadata(meta))
             .map_err(|_| OsError::Unavailable)
     }
 
@@ -334,6 +365,12 @@ impl MediaControls for SystemMediaControls {
 
     fn detach(&mut self) {
         if self.attached {
+            // Without this Control Center shows the last song until the process is gone.
+            #[cfg(target_os = "macos")]
+            {
+                let _ = self.set_metadata(None);
+                let _ = self.set_playback(MediaPlayback::Stopped);
+            }
             // The attach claim stays set: attach once per process, no re-attach.
             let _ = self.inner.detach();
             self.attached = false;
@@ -476,6 +513,31 @@ mod tests {
         let cleared = metadata_fields(None);
         assert_eq!((cleared.title, cleared.artist, cleared.album), ("", "", ""));
         assert_eq!(cleared.duration, None);
+    }
+
+    #[test]
+    fn t_empty_text_clears_a_field_on_windows_and_is_left_out_on_macos() {
+        assert_eq!(text_field("Harbor"), Some("Harbor"));
+        assert_eq!(text_field(""), cfg!(windows).then_some(""));
+    }
+
+    #[test]
+    fn t_the_song_goes_to_macos_without_its_length() {
+        let meta = NowPlayingMeta {
+            title: PlainText::sanitize("Harbor"),
+            artist: PlainText::sanitize("North Hall"),
+            album: Some(PlainText::sanitize("Shoreline")),
+            duration_ms: Some(312_000),
+        };
+        let song = SystemMediaControls::metadata(Some(&meta));
+        assert_eq!(
+            (song.title, song.artist, song.album),
+            (Some("Harbor"), Some("North Hall"), Some("Shoreline"))
+        );
+        assert_eq!(
+            song.duration,
+            cfg!(windows).then_some(Duration::from_secs(312))
+        );
     }
 
     #[test]

@@ -968,25 +968,23 @@ test('folder watching stays off on a Mac, whatever the host saved', () => {
   }
 });
 
-test('media keys stay off on a Mac, and are the saved choice on Windows', () => {
+test('media keys are the saved choice on a Mac as on Windows', () => {
   const press = () => settingControl({ dataset: { set: 'mediaKeys' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   for (const saved of [true, false]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
     env.take();
-    onMac(() => {
-      assert.deepEqual(lockOf('mediaKeys'), { value: false, note: 'Not available on Mac yet.' });
-      const html = sectionHtml('shortcuts'), row = settingRow(html, 'mediaKeys');
-      assert.deepEqual([row.marks, row.said], [['Not available on Mac yet.'], 'Not available on Mac yet.']);
-      assert.match(controls(html, 'mediaKeys')[0], / aria-checked="false"[^>]* disabled data-locked="true">$/);
+    const check = () => {
+      assert.equal(lockOf('mediaKeys'), null);
+      const html = sectionHtml('shortcuts'), [found] = controls(html, 'mediaKeys'), row = settingRow(html, 'mediaKeys');
+      assert.equal(row.name, 'Use keyboard media keys');
+      assert.deepEqual([row.marks, row.said], [[], ''], 'no note');
+      assert.ok(found.includes('aria-checked="' + saved + '"'));
+      assert.doesNotMatch(found, / disabled|data-locked/);
       press();
-      assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
-    });
-    const html = sectionHtml('shortcuts'), [found] = controls(html, 'mediaKeys');
-    assert.deepEqual(settingRow(html, 'mediaKeys').marks, []);
-    assert.ok(found.includes('aria-checked="' + saved + '"'));
-    assert.doesNotMatch(found, / disabled|data-locked/);
-    press();
-    assert.deepEqual(env.take(), [['setSetting', { key: 'mediaKeys', value: !saved }]]);
+      assert.deepEqual(env.take(), [['setSetting', { key: 'mediaKeys', value: !saved }]]);
+    };
+    onMac(check);
+    check();
   }
 });
 

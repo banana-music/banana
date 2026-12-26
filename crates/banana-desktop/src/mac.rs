@@ -1,8 +1,8 @@
 //! Banana's window on macOS: its own event loop, the window, the page in it and the core behind them. The page gets its
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
-//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist,
+//! Listen together, opening at sign-in, the update check and the theme gallery.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -22,15 +22,16 @@ use banana_desktop::{
     mac_lock::{self, SingleCopy},
     mac_menu,
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
+    media::SystemMediaControls,
     responses::PageFiles,
-    shell::StartupError,
+    shell::{MediaPipeline, StartupError, TrayRoute, route_tray},
     start_watch::{StartLog, StartWatch},
     themes::{self, InstalledThemes},
 };
 use banana_host::HostMode;
 use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
 use banana_library::ScanOptions;
-use banana_os::Frame;
+use banana_os::{Frame, MediaControls, OsError};
 use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
 use serde::Deserialize;
 use std::{
@@ -46,6 +47,7 @@ use std::{
 use tao::event_loop::ControlFlow;
 use tao::{
     dpi::LogicalSize,
+    event::Event,
     event_loop::{EventLoopBuilder, EventLoopProxy},
     platform::{
         macos::{EventLoopExtMacOS, WindowBuilderExtMacOS},
@@ -100,10 +102,10 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::Deliver(messages) => Some(UserEvent::Deliver(messages)),
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
-        CoreEvent::Quit => Some(UserEvent::Quit),
         // Closing always keeps the music on here, so `keep_in_tray` changes nothing.
-        CoreEvent::Settings { .. }
-        | CoreEvent::SoundCloud(_)
+        CoreEvent::Settings { media_keys, .. } => Some(UserEvent::MediaKeys(media_keys)),
+        CoreEvent::Quit => Some(UserEvent::Quit),
+        CoreEvent::SoundCloud(_)
         | CoreEvent::SoundCloudFade(_)
         | CoreEvent::SoundCloudOutput(_)
         | CoreEvent::SoundCloudList(_)
@@ -171,6 +173,65 @@ fn page_load(generation: u64, event: &PageLoadEvent, url: &str) -> Option<UserEv
         generation,
         finished: matches!(event, PageLoadEvent::Finished),
     })
+}
+
+/// Whether this run takes the media keys. A test run opens beside whatever the person at this Mac listens to, and the keys
+/// are for that. `asked` is `BANANA_TEST_MEDIA_KEYS`, for the test that is about the keys.
+fn takes_media_keys(test_run: bool, asked: bool) -> bool {
+    !test_run || asked
+}
+
+/// The song in Control Center and the media keys, which come as events. When macOS does not give them, the log says so and
+/// Banana goes on without them.
+fn attach_media<C: MediaControls>(
+    controls: Result<C, OsError>,
+    keys_enabled: bool,
+    send: impl Fn(UserEvent) + Send + 'static,
+    log: impl FnOnce(&str),
+) -> Option<MediaPipeline<C>> {
+    let attached = controls.and_then(|controls| {
+        // Demo until the core says otherwise, which comes with its settings.
+        MediaPipeline::attach(
+            controls,
+            true,
+            Box::new(move |key| send(UserEvent::MediaKey(key))),
+        )
+    });
+    match attached {
+        Ok(mut media) => {
+            media.set_keys_enabled(keys_enabled);
+            Some(media)
+        }
+        Err(error) => {
+            log(&format!("media unavailable error={error:?}"));
+            None
+        }
+    }
+}
+
+/// Shows the core's song in Control Center, and hands the core the media keys.
+fn follow_media<C: MediaControls>(
+    media: &mut MediaPipeline<C>,
+    event: &UserEvent,
+    core: &CoreHandle,
+    now_ms: u64,
+) {
+    match event {
+        UserEvent::Deliver(messages) => {
+            for message in messages {
+                if let Some(error) = media.on_message(message, now_ms) {
+                    log(&format!("media error {error:?}"));
+                }
+            }
+        }
+        UserEvent::MediaKeys(enabled) => media.set_keys_enabled(*enabled),
+        UserEvent::MediaKey(key) => {
+            if let Some(TrayRoute::Core(action)) = media.on_key(*key, now_ms).map(route_tray) {
+                let _ = core.tray_action(action);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
@@ -292,6 +353,24 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
             StartupError::Setup("window")
         })?;
 
+    start.step("media controls");
+    // Before the core, so they are there for its first song.
+    let mut media = None;
+    if takes_media_keys(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_MEDIA_KEYS").is_some(),
+    ) {
+        let key_proxy = proxy.clone();
+        media = attach_media(
+            SystemMediaControls::new(),
+            prefs.media_keys,
+            move |event| {
+                let _ = key_proxy.send_event(event);
+            },
+            |line| log_both(&diag, line),
+        );
+    }
+
     start.step("core");
     let memory_art = Arc::new(MemoryArt::default());
     let core_proxy = proxy.clone();
@@ -339,7 +418,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         takes_focus: TAKES_FOCUS,
         settings_reset,
         folders_reset,
-        core,
+        core: core.clone(),
         diag,
         start_log: start,
         late,
@@ -349,6 +428,15 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         now_ms: Box::new(move || elapsed_ms(clock)),
     });
     let status = event_loop.run_return(|event, _, control_flow| {
+        // First at the end of Banana, which waits for the last save and more: Control Center would show a song that no
+        // longer plays.
+        if matches!(event, Event::LoopDestroyed) {
+            drop(media.take());
+        }
+        // Whatever the page and the window do: the music goes on while the page loads and while the window is closed.
+        if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) {
+            follow_media(media, event, &core, elapsed_ms(clock));
+        }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
@@ -533,9 +621,17 @@ mod tests {
     use banana_desktop::{addons::SignInWindowCommand, bridge::WindowMode};
     use banana_host::ListRequest;
     use banana_ipc::{Outbound, SoloistPage};
+    use banana_os::{MediaKey, MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
     use banana_store::{MemoryPrefsBackend, PrefsBackend};
-    use std::{cell::RefCell, fs, sync::mpsc, time::Duration};
+    use serde_json::{Value, json};
+    use std::{
+        cell::RefCell,
+        fs,
+        sync::{Mutex, MutexGuard, mpsc},
+        thread::JoinHandle,
+        time::Duration,
+    };
 
     /// How long a test waits for another thread, which can be slow on a busy Mac.
     const PATIENCE: Duration = Duration::from_secs(60);
@@ -598,16 +694,18 @@ mod tests {
             Some(UserEvent::OpenThemesFolder)
         ));
         assert!(matches!(from_core(CoreEvent::Quit), Some(UserEvent::Quit)));
+        for (keep_in_tray, media_keys) in [(true, false), (false, true)] {
+            assert!(matches!(
+                from_core(CoreEvent::Settings { keep_in_tray, media_keys }),
+                Some(UserEvent::MediaKeys(on)) if on == media_keys
+            ));
+        }
 
         let permalink = banana_api::soundcloud::Permalink::parse(
             "https://soundcloud.com/some-artist/some-song",
         )
         .unwrap();
         for event in [
-            CoreEvent::Settings {
-                keep_in_tray: true,
-                media_keys: true,
-            },
             CoreEvent::SoundCloud(Vec::new()),
             CoreEvent::SoundCloudFade(Vec::new()),
             CoreEvent::SoundCloudOutput(WebOutput {
@@ -765,6 +863,254 @@ mod tests {
     #[test]
     fn a_test_run_stays_behind_and_banana_comes_to_the_front() {
         assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
+    }
+
+    #[test]
+    fn a_test_run_leaves_the_media_keys_alone_unless_it_asks_for_them() {
+        assert!(takes_media_keys(false, false));
+        assert!(takes_media_keys(false, true));
+        assert!(!takes_media_keys(true, false));
+        assert!(takes_media_keys(true, true));
+    }
+
+    type KeyHandler = Box<dyn FnMut(MediaKey) + Send>;
+
+    /// Control Center and the media keys, as far as a test needs them.
+    #[derive(Clone, Default)]
+    struct Panel(Arc<Mutex<Shown>>);
+
+    #[derive(Default)]
+    struct Shown {
+        song: Option<String>,
+        playback: Option<MediaPlayback>,
+        press: Option<KeyHandler>,
+    }
+
+    impl Panel {
+        fn shown(&self) -> MutexGuard<'_, Shown> {
+            self.0.lock().unwrap()
+        }
+
+        fn is_playing(&self) -> bool {
+            matches!(self.shown().playback, Some(MediaPlayback::Playing { .. }))
+        }
+
+        fn is_paused(&self) -> bool {
+            matches!(self.shown().playback, Some(MediaPlayback::Paused { .. }))
+        }
+    }
+
+    impl MediaControls for Panel {
+        fn attach(&mut self, press: KeyHandler) -> Result<(), OsError> {
+            self.shown().press = Some(press);
+            Ok(())
+        }
+        fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
+            self.shown().song = meta.map(|meta| meta.title.as_str().to_owned());
+            Ok(())
+        }
+        fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), OsError> {
+            self.shown().playback = Some(playback);
+            Ok(())
+        }
+        fn detach(&mut self) {}
+    }
+
+    /// The core and Control Center with what is between them in `run`. There is no page and no window, so nothing here
+    /// waits for one.
+    struct Music {
+        core: CoreHandle,
+        worker: JoinHandle<()>,
+        events: mpsc::Receiver<UserEvent>,
+        media: MediaPipeline<Panel>,
+        panel: Panel,
+        ipc: IpcBridge,
+        now_ms: u64,
+        last_id: u32,
+    }
+
+    impl Music {
+        /// Two songs, the first one playing. `keys_enabled` is the saved setting.
+        fn new(keys_enabled: bool) -> Self {
+            let (send, events) = mpsc::channel();
+            let keys = send.clone();
+            let (core, worker) = CoreHandle::spawn(
+                HostMode::Demo,
+                move |event| to_window(event, |event| send.send(event).is_ok()),
+                |_| {},
+            )
+            .unwrap();
+            let panel = Panel::default();
+            let media = attach_media(
+                Ok(panel.clone()),
+                keys_enabled,
+                move |event| keys.send(event).unwrap(),
+                |line| panic!("{line}"),
+            );
+            let mut music = Self {
+                core,
+                worker,
+                events,
+                media: media.unwrap(),
+                panel,
+                ipc: IpcBridge::new(),
+                now_ms: 0,
+                last_id: 0,
+            };
+            music.page("playNow", json!({"track": track(1), "origin": "pick"}));
+            music.page("playNext", json!({"track": track(2)}));
+            music.settle();
+            music
+        }
+
+        /// A request that the page made while it was there.
+        fn page(&mut self, op: &str, payload: Value) {
+            self.last_id += 1;
+            let body =
+                json!({"v": 1, "id": self.last_id, "sender": "ui", "op": op, "payload": payload});
+            self.ipc
+                .receive(config::INITIAL_URL, &body.to_string(), &self.core);
+        }
+
+        /// One press, a second after the one before it, and all that comes of it.
+        fn press(&mut self, key: MediaKey) {
+            self.now_ms += 1_000;
+            self.press_again(key);
+            self.settle();
+        }
+
+        /// A press that comes together with the one before it.
+        fn press_again(&mut self, key: MediaKey) {
+            let mut shown = self.panel.shown();
+            shown.press.as_mut().unwrap()(key);
+        }
+
+        /// One turn of the loop.
+        fn turn(&mut self, event: &UserEvent) {
+            follow_media(&mut self.media, event, &self.core, self.now_ms);
+        }
+
+        /// Runs the loop until the core has answered everything.
+        fn settle(&mut self) {
+            for event in self.events.try_iter().collect::<Vec<_>>() {
+                self.turn(&event);
+            }
+            // The core works through its messages in order, so the answer to this one is the last.
+            self.page("search", json!({"query": "x"}));
+            loop {
+                let event = self.events.recv_timeout(PATIENCE).unwrap();
+                self.turn(&event);
+                let answer = |message: &Outbound| matches!(message, Outbound::SearchResults { query_id, .. } if *query_id == self.last_id);
+                if matches!(&event, UserEvent::Deliver(messages) if messages.iter().any(answer)) {
+                    return;
+                }
+            }
+        }
+
+        fn song(&self) -> Option<String> {
+            self.panel.shown().song.clone()
+        }
+
+        fn end(self) {
+            assert!(self.core.save_and_stop(PATIENCE));
+            self.worker.join().unwrap();
+        }
+    }
+
+    fn track(number: u32) -> Value {
+        json!({
+            "identity": {"catalog": format!("c00{number}")},
+            "title": format!("Song {number}"),
+            "artist": "North Hall",
+            "album": "Shoreline",
+            "durationMs": 200_000
+        })
+    }
+
+    #[test]
+    fn the_song_goes_to_macos_without_a_page_and_with_the_window_closed() {
+        let mut music = Music::new(true);
+        assert_eq!(music.song().as_deref(), Some("Song 1"));
+        assert!(music.panel.is_playing());
+        music.core.window_closed().unwrap();
+        for (key, song) in [(MediaKey::Next, "Song 2"), (MediaKey::Previous, "Song 1")] {
+            music.press(key);
+            assert_eq!(music.song().as_deref(), Some(song));
+            assert!(music.panel.is_playing());
+        }
+        music.end();
+    }
+
+    /// The key on the keyboard is `Toggle`. Control Center has a button for `Play` and one for `Pause`.
+    #[test]
+    fn one_press_of_a_media_key_does_one_thing() {
+        let mut music = Music::new(true);
+        for _ in 0..2 {
+            music.press(MediaKey::Toggle);
+            assert!(music.panel.is_paused());
+            music.press(MediaKey::Pause);
+            assert!(music.panel.is_paused(), "it is paused already");
+            music.press(MediaKey::Play);
+            assert!(music.panel.is_playing());
+            music.press(MediaKey::Play);
+            assert!(music.panel.is_playing(), "it plays already");
+        }
+        // macOS sends the same press twice, or as two keys.
+        for keys in [
+            [MediaKey::Toggle, MediaKey::Toggle],
+            [MediaKey::Toggle, MediaKey::Pause],
+            [MediaKey::Pause, MediaKey::Toggle],
+        ] {
+            assert!(music.panel.is_playing());
+            music.now_ms += 1_000;
+            for key in keys {
+                music.press_again(key);
+            }
+            music.settle();
+            assert!(music.panel.is_paused(), "{keys:?}");
+            music.press(MediaKey::Toggle);
+        }
+        music.end();
+    }
+
+    #[test]
+    fn the_media_keys_follow_their_setting_from_the_start_and_at_once() {
+        let mut music = Music::new(false);
+        let set = |music: &mut Music, on: bool| {
+            music.page("setSetting", json!({"key": "mediaKeys", "value": on}));
+            music.settle();
+        };
+        let keys = [MediaKey::Toggle, MediaKey::Pause, MediaKey::Next];
+        for key in keys {
+            music.press(key);
+            assert!(music.panel.is_playing(), "{key:?}");
+            assert_eq!(music.song().as_deref(), Some("Song 1"), "{key:?}");
+        }
+        // The host's own setting starts as on, so it changes only when it goes off first.
+        set(&mut music, false);
+        set(&mut music, true);
+        music.press(MediaKey::Toggle);
+        assert!(music.panel.is_paused());
+        set(&mut music, false);
+        music.press(MediaKey::Play);
+        assert!(music.panel.is_paused());
+        assert_eq!(music.song().as_deref(), Some("Song 1"), "it still shows");
+        music.end();
+    }
+
+    #[test]
+    fn banana_goes_on_without_media_controls_and_the_log_says_so() {
+        for error in [OsError::Unavailable, OsError::DuplicateHandler] {
+            let mut lines = Vec::new();
+            let media = attach_media(
+                Err::<Panel, _>(error),
+                true,
+                |_| {},
+                |line| lines.push(line.to_owned()),
+            );
+            assert!(media.is_none());
+            assert_eq!(lines, [format!("media unavailable error={error:?}")]);
+        }
     }
 
     /// The signal is worth something only as long as the page asks after it listens.
@@ -948,6 +1294,20 @@ mod tests {
         let source = source();
         for (what, code) in [
             (
+                "a test run leaves the media keys to the listener's own music",
+                "if takes_media_keys( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_MEDIA_KEYS\").is_some(), ) {",
+            ),
+            (
+                "the media keys do what their saved setting says",
+                "prefs.media_keys, move |event| {",
+            ),
+            (
+                "what macOS does not take of the song is in the log",
+                "if let Some(error) = media.on_message(message, now_ms) { \
+                 log(&format!(\"media error {error:?}\")); }",
+            ),
+            (
                 "the core has the saved settings, the library and its covers",
                 "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)),",
             ),
@@ -978,12 +1338,41 @@ mod tests {
                 "the window hears of everything and says how the loop goes on",
                 ".turn(event).control_flow(clock);",
             ),
+            (
+                "and the song to macOS, whatever the page and the window do",
+                "if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) { \
+                 follow_media(media, event, &core, elapsed_ms(clock)); }",
+            ),
         ] {
             assert!(source.contains(code), "{what}: {code}");
         }
-        // The late start, the core, the window itself, and four from the page: a link, its messages, that it has loaded and
-        // that it is gone.
-        assert!(source.matches(".send_event(").count() >= 7);
+        // The media controls say why they are not there.
+        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 1);
+        // The late start, the media keys, the core, the window itself, and four from the page: a link, its messages, that it has
+        // loaded and that it is gone.
+        assert!(source.matches(".send_event(").count() >= 8);
+    }
+
+    /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the
+    /// website and for the listener who reads its last message.
+    #[test]
+    fn the_media_controls_come_before_the_first_song_and_go_before_the_last_message() {
+        let source = source();
+        let at = |code: &str| {
+            assert_eq!(source.matches(code).count(), 1, "{code}");
+            source.find(code)
+        };
+        let steps = [
+            "WindowBuilder::new()",
+            "SystemMediaControls::new(",
+            "CoreHandle::spawn_desktop_with_apple(",
+            "event_loop.run_return(",
+            "if matches!(event, Event::LoopDestroyed) { drop(media.take()); }",
+            "life.turn(event)",
+            "mac_alert::show",
+        ]
+        .map(at);
+        assert!(steps.is_sorted(), "{steps:?}");
     }
 
     /// A second copy ends before it touches a file of the first. What does so is only reached with the hold on the folder.

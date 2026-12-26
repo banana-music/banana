@@ -13,7 +13,7 @@ use crate::{
     start_watch::{StartLog, StartWatch},
 };
 use banana_ipc::{Outbound, to_ui_script};
-use banana_os::Frame;
+use banana_os::{Frame, MediaKey};
 use std::{
     fmt,
     io::{self, Write},
@@ -69,6 +69,10 @@ pub enum UserEvent {
     OpenThemesFolder,
     /// A link of the page that already passed `config::external_link`.
     OpenLink(String),
+    /// The keyboard, the headphones or Control Center asked for this.
+    MediaKey(MediaKey),
+    /// The "Use keyboard media keys" setting, on or off.
+    MediaKeys(bool),
     /// Banana was opened again, by a click in the Dock for example.
     Show,
     Quit,
@@ -466,7 +470,7 @@ impl<W: Window> Lifecycle<W> {
                 }
             }
             UserEvent::Quit => return Some(0),
-            // From a page that is gone or does not listen yet.
+            // From a page that is gone or does not listen yet, or for the media controls (mac.rs).
             _ => {}
         }
         None
