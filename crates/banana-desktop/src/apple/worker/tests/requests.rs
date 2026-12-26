@@ -254,7 +254,14 @@ fn positions(items: &[AppleBrowseItem]) -> Vec<u32> {
 fn whoever_goes_on_in_a_playlist_gets_the_next_pages_in_one_answer() {
     let mut count = Count::new(&[]);
     sign_in_browse(&mut count.rig);
+    // Leave counts queued past the request log's old quiet window.
+    count.rig.worker.browse.counts_next_start =
+        Some(count.rig.worker.now() + Duration::from_millis(500));
     let list = playlist(&mut count, 0);
+    // Drive any count left behind by playlist() into the request log before checking it.
+    count
+        .rig
+        .until_rig(|rig| rig.worker.browse.counts.is_empty());
     let first = count.read(list.clone(), 1);
     assert_eq!(first.len(), 25);
     assert_eq!(
