@@ -489,6 +489,11 @@ impl Router {
             .filter(|revision| Some(*revision) != self.resume_baseline)
     }
 
+    /// Stays the same while only the place in the song moves (see [`Router::resume_revision`]).
+    pub fn state_revision(&self) -> u64 {
+        self.session.state_revision()
+    }
+
     pub fn resume_state(
         &self,
     ) -> Option<(
