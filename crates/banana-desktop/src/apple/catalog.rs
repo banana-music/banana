@@ -12,8 +12,9 @@
 //! * **Every way a request can fail is a typed [`CatalogError`]:** a command the supervisor dropped (not ready, unwritable,
 //!   busy), the helper's own refusals (`response-filtered`, `request-blocked`, `response-too-large`, `busy`, rate limits), an
 //!   HTTP status, a timeout and a response the parser rejects.
-//! * **One dedicated thread drains the link's notices** and routes each `apiResult` to its waiting request. Every other
-//!   notice goes unchanged to the `forward` callback, so the owner of the link still sees status, player and error events.
+//! * **One dedicated thread drains the link's notices.** It sleeps until one comes or a request times out, and
+//!   routes each `apiResult` to its waiting request. Every other notice goes unchanged to the `forward` callback, so the owner
+//!   of the link still sees status, player and error events.
 //! * **Only approved reads exist.** The legacy builders make `/v1/me/storefront`, the library fingerprint and
 //!   `/v1/catalog/<storefront>/search`, `/songs`, `/songs/<id>` and `/artists/<id>`. The browse builders send a typed [`BrowseRequest`] and
 //!   the helper constructs its closed path and query. Both refuse a storefront, id or language tag that is not valid.
@@ -23,8 +24,8 @@
 //!   and [`Catalog::save_to_library`].** Each is a command of its own, sent for a click, and nothing here sends one a second
 //!   time.
 //!
-//! The catalog owns the link. Dropping the catalog stops the drain thread, fails every waiting request with
-//! [`CatalogError::Stopped`] and drops the link.
+//! The catalog owns the link. Dropping the catalog fails every waiting request with [`CatalogError::Stopped`] and drops the
+//! link at once. The drain thread ends when it wakes up next.
 
 use banana_api::apple_json::{
     self, AppleArtist, AppleJsonError, AppleSimilarArtist, BrowsePage, GenresPage,
@@ -44,9 +45,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Requests that may wait on the helper at once.
@@ -59,8 +59,8 @@ pub const MAX_SEARCH_LIMIT: u8 = 25;
 pub const MAX_TERM_BYTES: usize = 256;
 /// Most ids in one lookup. The helper's 256 byte parameter limit may refuse a list of long ids sooner.
 pub const MAX_LOOKUP_IDS: usize = 20;
-/// How often the drain thread looks for notices and expired requests when the link is quiet.
-const DRAIN_POLL: Duration = Duration::from_millis(5);
+/// The longest the drain thread sleeps on a quiet link. A notice wakes it at once, and so does the end of the link.
+const DRAIN_WAIT: Duration = Duration::from_secs(1);
 
 /// The views of the core artist read, of the smaller fallback and of the optional read (Apple's `views` parameter).
 const ARTIST_CORE_VIEWS: &str = "top-songs,full-albums";
@@ -165,8 +165,43 @@ impl std::error::Error for CatalogError {}
 pub trait HelperLink: Send + 'static {
     /// Queues a command and returns the id the helper will echo as `replyTo`.
     fn send(&self, command: &Command) -> Result<u32, CommandError>;
-    /// The next notice if one is ready, without waiting.
-    fn try_notice(&self) -> LinkRecv;
+    /// The link's notices, for the one thread that reads them. Asked for once.
+    fn notices(&mut self) -> Box<dyn Notices>;
+}
+
+/// The receiving end of a link.
+pub trait Notices: Send {
+    /// The next notice. Waits up to `wait` for one.
+    fn next(&mut self, wait: Duration) -> LinkRecv;
+}
+
+impl Notices for Receiver<Notice> {
+    fn next(&mut self, wait: Duration) -> LinkRecv {
+        match self.recv_timeout(wait) {
+            Ok(notice) => LinkRecv::Notice(notice),
+            Err(RecvTimeoutError::Timeout) => LinkRecv::Empty,
+            Err(RecvTimeoutError::Disconnected) => LinkRecv::Closed,
+        }
+    }
+}
+
+/// The notices of a test link that can only be looked at.
+#[cfg(test)]
+pub(crate) struct Polled<F>(pub(crate) F);
+
+#[cfg(test)]
+impl<F: FnMut() -> LinkRecv + Send> Notices for Polled<F> {
+    fn next(&mut self, wait: Duration) -> LinkRecv {
+        let end = Instant::now() + wait;
+        loop {
+            match (self.0)() {
+                LinkRecv::Empty if Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                looked => return looked,
+            }
+        }
+    }
 }
 
 /// One look at a link's notices.
@@ -183,12 +218,8 @@ impl HelperLink for Handle {
         Handle::send(self, command)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        match self.notices().try_recv() {
-            Ok(notice) => LinkRecv::Notice(notice),
-            Err(TryRecvError::Empty) => LinkRecv::Empty,
-            Err(TryRecvError::Disconnected) => LinkRecv::Closed,
-        }
+    fn notices(&mut self) -> Box<dyn Notices> {
+        Box::new(self.take_notices())
     }
 }
 
@@ -233,7 +264,8 @@ impl State {
 }
 
 struct Shared {
-    link: Mutex<Box<dyn HelperLink>>,
+    /// `None` once the catalog is dropped.
+    link: Mutex<Option<Box<dyn HelperLink>>>,
     state: Mutex<State>,
     stop: AtomicBool,
     config: CatalogConfig,
@@ -277,7 +309,6 @@ impl<T> Pending<T> {
 /// The catalog client: a link to the helper and the thread that drains it.
 pub struct Catalog {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl fmt::Debug for Catalog {
@@ -302,27 +333,25 @@ impl Catalog {
 
     /// As [`Catalog::new`], with tighter limits (see [`CatalogConfig`]).
     pub fn with_config(
-        link: impl HelperLink,
+        mut link: impl HelperLink,
         forward: impl FnMut(Notice) + Send + 'static,
         answered: impl Fn() + Send + Sync + 'static,
         config: CatalogConfig,
     ) -> Result<Self, CatalogError> {
+        let notices = link.notices();
         let shared = Arc::new(Shared {
-            link: Mutex::new(Box::new(link)),
+            link: Mutex::new(Some(Box::new(link))),
             state: Mutex::new(State::default()),
             stop: AtomicBool::new(false),
             config: config.clamped(),
             answered: Arc::new(answered),
         });
         let worker = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("apple-catalog".into())
-            .spawn(move || worker.drain(forward))
+            .spawn(move || worker.drain(notices, forward))
             .map_err(|_| CatalogError::Stopped)?;
-        Ok(Self {
-            shared,
-            thread: Some(thread),
-        })
+        Ok(Self { shared })
     }
 
     /// How many requests are waiting for an answer.
@@ -1396,6 +1425,8 @@ impl Catalog {
             return Err(CatalogError::TooManyInFlight);
         }
         let id = lock(&self.shared.link)
+            .as_ref()
+            .ok_or(CatalogError::Stopped)?
             .send(&command)
             .map_err(|e| match e {
                 CommandError::Stopped => CatalogError::Stopped,
@@ -1415,10 +1446,11 @@ impl Catalog {
 impl Drop for Catalog {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
         self.shared.close();
+        // The link goes now, not when the drain thread wakes up: the helper ends with its last handle, and that wakes the
+        // thread.
+        let link = lock(&self.shared.link).take();
+        drop(link);
     }
 }
 
@@ -1465,24 +1497,28 @@ fn page_request(
 }
 
 impl Shared {
-    fn drain(&self, mut forward: impl FnMut(Notice)) {
+    fn drain(&self, mut notices: Box<dyn Notices>, mut forward: impl FnMut(Notice)) {
         while !self.stop.load(Ordering::Acquire) {
-            // The link lock is not held while a notice is routed.
-            let next = lock(&self.link).try_notice();
-            match next {
+            match notices.next(self.quiet_until(Instant::now())) {
                 LinkRecv::Notice(notice) => self.route(notice, &mut forward),
                 LinkRecv::Closed => {
                     self.close();
                     return;
                 }
-                LinkRecv::Empty => {
-                    self.expire(Instant::now());
-                    std::thread::sleep(DRAIN_POLL);
-                    continue;
-                }
+                LinkRecv::Empty => {}
             }
             self.expire(Instant::now());
         }
+    }
+
+    /// How long the drain thread may sleep: to the next deadline, and never longer than one request may take, so that a
+    /// request sent while it sleeps still ends in time.
+    fn quiet_until(&self, now: Instant) -> Duration {
+        let state = lock(&self.state);
+        let next = state.pending.values().map(|waiter| waiter.deadline).min();
+        next.map_or(DRAIN_WAIT, |at| at.saturating_duration_since(now))
+            .min(DRAIN_WAIT)
+            .min(self.config.timeout)
     }
 
     fn route(&self, notice: Notice, forward: &mut impl FnMut(Notice)) {

@@ -926,10 +926,13 @@ impl HelperLink for Link {
         Ok(id)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        match self.0.lock().unwrap().inbox.pop_front() {
-            Some(notice) => LinkRecv::Notice(notice),
-            None => LinkRecv::Empty,
-        }
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let link = self.clone();
+        Box::new(Polled(move || {
+            match link.0.lock().unwrap().inbox.pop_front() {
+                Some(notice) => LinkRecv::Notice(notice),
+                None => LinkRecv::Empty,
+            }
+        }))
     }
 }
