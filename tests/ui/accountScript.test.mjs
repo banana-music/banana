@@ -207,6 +207,20 @@ test('when only some likes from the website fit, the first handed over go in, wi
  assert.deepEqual(p.likes(), []);
 });
 
+test('after a sign-out and a new sign-in with Banana open, likes handed over before come in again', async () => {
+ const p = page();
+ const likesIn = [{ songId: 'dddddddddd', liked: true, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ p.status({ state: 'signedOut', likesIn: [] });
+ delete p.store.appleLikes['3'];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ assert.equal(p.sent.filter(m => m.do === 'applied').length, 2, 'answered both times');
+});
+
 // Banana stays open: a change taken back on the website and made again must count again.
 for (const [name, steps] of [['like, unlike, like', [true, false, true]], ['unlike, like, unlike', [false, true, false]]]) {
  test(`a website ${name} of one song while Banana is open: each one counts`, async () => {

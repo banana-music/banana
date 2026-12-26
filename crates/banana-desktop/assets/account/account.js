@@ -154,6 +154,9 @@
     // A like from the website goes in Banana's own lists, and nowhere else. Every like handed over is answered: put in
     // place, or with no place on this PC, so none waits in the host for good.
     async function applyIncoming(list) {
+        // The app hands a like over until it hears the answer. One it doesn't hand over now is done, and may come again.
+        const handed = new Set(list.map((like) => like.songId + ":" + !!like.liked));
+        for (const seen of applied) if (!handed.has(seen)) applied.delete(seen);
         if (!list.length) return;
         const m = await load().catch(() => null);
         if (!m || !m.state.Lib.data) return;
@@ -188,7 +191,6 @@
             const known = snap || atStart;
             if (key && known) { if (like.liked) known.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || known.get(key) || null); else known.delete(key); }
             applied.add(seen);
-            applied.delete(like.songId + ":" + !like.liked);
             done.push(like.songId);
         }
         if (done.length) send({ do: "applied", ids: done });
