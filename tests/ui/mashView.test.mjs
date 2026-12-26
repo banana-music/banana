@@ -97,6 +97,30 @@ test("the host's half keeps the cover heard with the host, and never shows the g
   assert.deepEqual(page.art(), { cover: ['drawn', 'Later\u0000Band'] });
 });
 
+test("the guest's own cover shows with the accents of its file written another way than the host's", () => {
+  const row = panel.slice(panel.indexOf('function songRow'), panel.indexOf('// The cover of the song heard with the host'));
+  const kept = panel.slice(panel.indexOf('let hostCover = null;'), panel.indexOf("// The host's song, while the guest plays"));
+  const whole = 'Caf\u00e9', apart = 'Cafe\u0301';
+  for (const [host, guest] of [[whole, apart], [apart, whole]]) {
+    const cur = { id: 'l.1', title: guest, artist: guest };
+    const M = {
+      state: { curSong: () => cur, artistName: s => s.artist },
+      color: { fallbackCover: () => ['drawn'] },
+      cover: { coverArt: () => 'own cover' },
+      art: { artHtml: () => 'drawn cover', songCover: () => ({ art: '/art/own.jpg' }) }
+    };
+    const el = () => ({ html: '', insertAdjacentHTML(_, html) { this.html += html; }, append() {} });
+    const page = new Function('M', 'el', `let status = {}; ${row} ${kept} return { say(next) { status = next; keepCover(); }, row: () => songRow(M).html, kept: () => hostArt(M) };`)(M, el);
+    page.say({ state: 'together', title: host, artist: host });
+    assert.equal(page.row(), 'own cover');
+    page.say({ state: 'together', own: true, title: 'Mine', artist: 'Me', hostSong: { title: host, artist: host } });
+    assert.deepEqual(page.kept(), { art: '/art/own.jpg' });
+    // Without the accent it is another song.
+    page.say({ state: 'together', title: 'Cafe', artist: 'Cafe' });
+    assert.equal(page.row(), 'drawn cover');
+  }
+});
+
 test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {
   const fs = await import('../../ui/js/player/fullscreen.js');
   mq.setMashQueue([{ id: 'q1', title: 'Host Song', artist: 'Nate' }, { id: 'q2', title: 'Guest Pick', artist: 'Ana', by: 'p1' }], people);

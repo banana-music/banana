@@ -308,6 +308,7 @@ dependencies = [
  "aws-lc-rs",
  "banana-core",
  "base64 0.22.1",
+ "icu_normalizer",
  "serde",
  "serde_json",
  "spake2",

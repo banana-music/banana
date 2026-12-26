@@ -3226,6 +3226,16 @@ mod tests {
             own_title(Path::new(&long), "Holiday"),
             "a short title of its own may begin the file's name"
         );
+        // A Mac can write each accent as a character after its letter, and the library's title is then written so too.
+        let apart = Path::new("Cafe\u{301} da Manha\u{303} 2026.flac");
+        assert!(own_title(apart, "Blue Monday"));
+        assert!(!own_title(apart, "Cafe\u{301} da Manha\u{303} 2026"));
+        // Also when the cut falls between a letter and its accent.
+        for front in ["", "x"] {
+            let long = format!("{front}{}.flac", "e\u{301}".repeat(120));
+            let cut = Song::bounded(&long, "", None, None).title;
+            assert!(!own_title(Path::new(&long), &cut), "{front}");
+        }
         let mut listen = Listen::new(mpsc::channel().0, None);
         let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
         assert!(
