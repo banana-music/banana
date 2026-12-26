@@ -2,9 +2,13 @@
 
 use super::*;
 
+fn settle(rig: &mut Rig) -> Vec<WorkerOut> {
+    rig.drain(Duration::from_millis(30))
+}
+
 /// What the supervisor was told since the last look, without the other commands.
 fn told(rig: &mut Rig) -> Vec<String> {
-    rig.poll();
+    settle(rig);
     rig.port
         .take()
         .into_iter()
@@ -84,11 +88,12 @@ fn a_rest_keeps_the_account_and_says_nothing_to_the_page() {
     let mut rig = new_rig(&[]);
     rig.send(status(Status::Ready));
     let generation = sign_in_browse(&mut rig);
+    settle(&mut rig);
     let account = rig.worker.account_gen;
     let mut out = rig.send(status(Status::Resting));
     out.extend(rig.send(configured_again(AuthState::SignedIn)));
     out.extend(rig.send(status(Status::Ready)));
-    out.extend(rig.poll());
+    out.extend(settle(&mut rig));
     assert!(events(&out).is_empty(), "{:?}", events(&out));
     assert_eq!(rig.worker.account_gen, account);
     assert_eq!(rig.worker.browse.generation, generation);
@@ -120,7 +125,7 @@ fn a_player_that_does_not_come_back_is_a_lost_one() {
     assert!(events(&out).iter().any(|event| matches!(
         event,
         AppleEvent::Status {
-            state: AppleState::Recovering,
+            state: banana_ipc::AppleState::Recovering,
             ..
         }
     )));
