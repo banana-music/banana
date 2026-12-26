@@ -11,10 +11,12 @@ import {AB, SIDEBAR_VIEW, colOf, sideItems} from './browse/collections.js';
 import {request, syncAppleSidebar} from './browse/requests.js';
 import {hasOp, send} from './host.js';
 import {go, route} from './router.js';
+import {appleRowId, sidebarAppleRows} from './logic/appleLibrary.js';
 import {ARTIST_LINES} from './logic/appleText.js';
 import {WIRE, cleanFavorite, cleanRef, isCatalogId, refKey, sameRef} from './logic/appleWire.js';
 import {plural} from './logic/util.js';
 import {save as saveStore, song, store} from './state.js';
+import {playlistArt} from './ui/art.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
 import {toast} from './ui/toast.js';
@@ -349,13 +351,21 @@ export function confirmApplePrompt() {
    menu opens, so a refresh while it is open cannot turn a pick into another playlist. */
 export function applePlaylistItems() {
  const cards = editableApplePlaylists();
- const items = [{id: 'aplNew', label: 'New Apple Music playlist', icon: icon('plus')}, ...cards.map((c, i) => ({id: 'apl:' + i, label: c.title, icon: icon('playlist')}))];
+ const rows = new Map(sidebarAppleRows(cards).map(r => [r.id, r]));
+ const items = [{id: 'aplNew', label: 'New Apple Music playlist', icon: icon('plus')}, ...cards.map((c, i) => ({id: 'apl:' + i, label: c.title, icon: playlistArt(rows.get(appleRowId(c.ref)) || {})}))];
  const pick = (id, songs) => {
   if (id === 'aplNew') return openNewApplePlaylist(songs);
   const card = id.startsWith('apl:') ? cards[Number(id.slice(4))] : null;
   return card ? addToApplePlaylist(card, songs) : false;
  };
- return {items, pick};
+ // Banana knows what is in an Apple playlist only once it has read that playlist's songs.
+ const holds = (id, ids) => {
+  const card = id.startsWith('apl:') ? cards[Number(id.slice(4))] : null, read = card && colOf('playlistTracks', card.ref);
+  if (!read) return false;
+  const have = new Set(read.items.filter(it => it.kind === 'song').map(it => it.track.identity.catalog));
+  return ids.every(song => have.has(catalogOf(song)));
+ };
+ return {items, pick, holds};
 }
 
 /* ---------- A new playlist ----------

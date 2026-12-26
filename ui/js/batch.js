@@ -190,7 +190,7 @@ function pickPlaylist(pick, apple) {
 }
 export function playlistMenu(button) {
  const k = selectionInfo(), apple = k.apple.length ? applePlaylistItems() : null;
- openMenu(button, playlistChoices(k.pl.length, k.apple.length, apple).items, {title: 'Add to playlist', onPick: pick => pickPlaylist(pick, apple)});
+ openMenu(button, playlistChoices(k.pl, k.apple, apple).items, {title: 'Add to playlist', onPick: pick => pickPlaylist(pick, apple)});
 }
 /* The menu of several selected songs, for a right-click or More on one of them. False anywhere else. */
 export function openSelectionMenu(el, at, {btn = null, returnTo = null} = {}) {
@@ -200,7 +200,7 @@ export function openSelectionMenu(el, at, {btn = null, returnTo = null} = {}) {
  const some = (label, n) => label + (n < count() ? ' (' + plural(n, 'song', 'songs') + ')' : '');
  const apple = k.apple.length ? applePlaylistItems() : null;
  if (k.play.length) items.push({id: 'next', label: some('Play next', k.play.length), icon: icon('next')}, {id: 'queue', label: some('Add to queue', k.play.length), icon: icon('queue')});
- if (k.pl.length || k.apple.length) items.push(addToPlaylistItem(k.pl.length, k.apple.length, apple));
+ if (k.pl.length || k.apple.length) items.push(addToPlaylistItem(k.pl, k.apple, apple));
  if (rm) {
   if (items.length) items.push('-');
   items.push({id: 'remove', label: rm === 'queue' ? 'Remove from queue' : rm === 'playlist' ? 'Remove from ' + Lib.playlists.get(route.id).title : REMOVE_TITLE[rm], icon: icon('minus')});

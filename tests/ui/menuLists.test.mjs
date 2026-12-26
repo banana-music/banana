@@ -2,6 +2,7 @@
 // in the same menu, and several selected songs share one menu.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
 const env = installEnv();
@@ -16,6 +17,7 @@ const { playlistMenu } = await import('../../ui/js/batch.js');
 const selection = await import('../../ui/js/selection.js');
 const { closeMenu } = await import('../../ui/js/ui/menu.js');
 const { icon } = await import('../../ui/js/ui/icons.js');
+const { artHtml } = await import('../../ui/js/ui/art.js');
 const { setRoute } = await import('../../ui/js/router.js');
 
 const menu = env.el('#menu');
@@ -259,4 +261,54 @@ test('the bar and the menu name the same playlists', () => {
  assert.deepEqual(labels(), inMenu);
  env.el('#view').querySelectorAll = () => [];
  reset();
+});
+
+/* The ids of the lines in the drawn menu that carry the check of a playlist that already holds the song. */
+const held = () => [...menu.innerHTML.matchAll(/<button[^>]*data-mi="([^"]+)">((?:(?!<\/button>)[\s\S])*)<\/button>/g)].filter(m => m[2].includes('class="tick held"')).map(m => m[1]);
+
+test('Add to playlist checks each playlist that already holds the song, and a click does what it did before', () => {
+ reset();
+ own('local.pl.a', 'Road trip', ['d101', 'd102']); own('local.pl.b', 'Rain', ['d102']);
+ menuOf(row('d101')); click('addTo');
+ assert.deepEqual(held(), ['pl:local.pl.a']);
+ assert.match(menu.innerHTML, />Road trip<\/span><span class="sr">, already added<\/span>/, 'said, not only drawn');
+ menuOf(row('d102')); click('addTo');
+ assert.deepEqual(held(), ['pl:local.pl.a', 'pl:local.pl.b']);
+ menuOf(row('d103')); click('addTo');
+ assert.deepEqual(held(), []);
+ menuOf(row('d101')); click('addTo'); click('pl:local.pl.a');
+ assert.deepEqual(store.playlists[0].songIds, ['d101', 'd102', 'd101']);
+ reset();
+});
+
+test('with several songs a playlist is checked only when it holds all of them', () => {
+ reset();
+ own('local.pl.a', 'Road trip', ['d101', 'd102']); own('local.pl.b', 'Rain', ['d101']);
+ const rows = pageOf(['d101', 'd102']);
+ setRoute({ name: 'library', source: 'pc' });
+ selection.afterRender({ name: 'library', source: 'pc' });
+ selection.selectEvery();
+ menuOf(rows[0]); click('addTo');
+ assert.deepEqual(held(), ['pl:local.pl.a']);
+ closeMenu();
+ playlistMenu(rows[0]);
+ assert.deepEqual(held(), ['pl:local.pl.a'], 'the list of the bar too');
+ env.el('#view').querySelectorAll = () => [];
+ reset();
+});
+
+test('each playlist in the list has the cover its sidebar row has, and New playlist keeps its icon', () => {
+ reset();
+ const a = own('local.pl.a', 'Road trip', []);
+ menuOf(row('d101')); click('addTo');
+ const line = id => new RegExp('data-mi="' + id + '"><span class="mi-ic">([\\s\\S]*?)</span><span class="mi-t"').exec(menu.innerHTML)[1];
+ assert.equal(line('pl:local.pl.a'), artHtml({ cover: a.cover }, '', { tint: false }));
+ assert.equal(line('plNew'), icon('plus'));
+ reset();
+});
+
+test('an open menu lies over the message at the bottom', () => {
+ const css = name => readFileSync(new URL('../../ui/styles/' + name, import.meta.url), 'utf8');
+ const z = (sheet, rule) => Number(new RegExp('^\\' + rule + '\\{[^}]*z-index:(\\d+)', 'm').exec(css(sheet))[1]);
+ assert.ok(z('controls.css', '.menu') > z('artist.css', '.toast'));
 });

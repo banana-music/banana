@@ -645,3 +645,20 @@ test('a drop names the row and the one before it, also for a song that is there 
  assert.equal(sent.length, 1);
  AB.cols.delete('playlistTracks:library.playlist.m1');
 });
+
+test('an Apple playlist has a cover in the list, and a check once its songs were read and hold them all', () => {
+ setup();
+ AB.cols.delete('playlistTracks:library.playlist.m1');
+ const have = apple(9001), other = apple(9002), holds = ids => applePlaylistItems().holds('apl:0', ids);
+ assert.match(applePlaylistItems().items[1].icon, /^<span class="art /);
+ assert.equal(holds([have]), false, 'Banana has not read the playlist');
+ openPlaylist('m1', [9001]);
+ assert.equal(holds([have]), true);
+ assert.equal(holds([other]), false);
+ assert.equal(holds([have, other]), false);
+ assert.equal(applePlaylistItems().holds('aplNew', [have]), false);
+ openSongContextMenu(have, { x: 1, y: 1 });
+ openSubMenu('addTo');
+ assert.match(menu.innerHTML, />Mine<\/span><span class="sr">, already added<\/span>/);
+ AB.cols.delete('playlistTracks:library.playlist.m1');
+});
