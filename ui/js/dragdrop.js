@@ -177,8 +177,10 @@ function land(d, to) {
    but for its sorting, its filter or its length. */
 function blockedMove({src, table}, x, y) {
  const over = document.elementFromPoint(x, y)?.closest?.(ROW);
- // In a long table the row that was picked up can have left the page, or be there again as a new element.
- return over && over.dataset.i !== src.dataset.i && over.closest('.tt') === table ? reorderBlock(over) : '';
+ // In a long table the row that was picked up can have left the page, or be there again as a new element. An Apple Music row
+ // says its place in data-fk, any other in data-i.
+ const place = r => r.dataset.fk ?? r.dataset.i;
+ return over && place(over) !== place(src) && over.closest('.tt') === table ? reorderBlock(over) : '';
 }
 function drop(ev) {
  const d = cleanup(), t = d.target, ids = d.p.ids;

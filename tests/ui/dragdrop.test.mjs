@@ -322,6 +322,14 @@ test('a sorted playlist says why a song cannot be moved only when somebody drags
   leaves(rows[1]);
   assert.match(toast.innerHTML, /Choose Original order to move songs\./);
   toast.innerHTML = '';
+  // A short Apple Music table has no data-i.
+  for (const [i, r] of rows.entries()) { delete r.dataset.i; r.dataset.fk = 'i' + i; }
+  drag(rows[0]);
+  assert.equal(toast.innerHTML, '');
+  drag(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  for (const [i, r] of rows.entries()) { delete r.dataset.fk; r.dataset.i = String(i); }
+  toast.innerHTML = '';
   const bound = [], view = env.el('#view'), add = view.addEventListener;
   view.addEventListener = (type, f) => { if (type === 'keydown') bound.push(f); };
   try { reorder.initReorder(); } finally { view.addEventListener = add; }
