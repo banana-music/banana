@@ -463,7 +463,6 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         blocked: (name) => name + " blocked. You can undo it in Settings on the website.",
         notBlocked: (name) => "Couldn't block " + name + ". Try again.",
         slowDown: () => "Too many requests. Try again later.",
-        newAccount: () => "New accounts can send requests after 3 days.",
         tooManyFriends: () => "You already have 200 friends, the most there can be.",
         failed: () => "Couldn't reach the website. Try again.",
     };
