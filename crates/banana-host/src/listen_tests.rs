@@ -269,3 +269,33 @@ fn events_nobody_takes_are_capped_and_the_oldest_go() {
         Some(ListenEvent::Resume { .. } | ListenEvent::Seek { .. })
     ));
 }
+
+#[test]
+fn unknown_album_is_left_out_of_listen_events() {
+    let mut listen = Listen::new(Sources::AllButDemo);
+    let mut clock = 0;
+    let mut unknown = entry(1, local());
+    unknown.track.album = Some(PlainText::sanitize("Unknown Album"));
+    play(&mut listen, &mut clock, &unknown, 0, 500);
+    let events = taken(&mut listen);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ListenEvent::Start { song, .. }] if song.album.is_none()
+        ),
+        "{events:?}"
+    );
+
+    let mut real = entry(2, local());
+    real.track.album = Some(PlainText::sanitize("Real Album"));
+    play(&mut listen, &mut clock, &real, 0, 500);
+    let events = taken(&mut listen);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [ListenEvent::End { .. }, ListenEvent::Start { song, .. }]
+                if song.album.as_deref() == Some("Real Album")
+        ),
+        "{events:?}"
+    );
+}

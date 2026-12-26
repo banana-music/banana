@@ -880,7 +880,11 @@ fn share_song(router: &Router, track: &TrackMeta, own: &OwnTitle) -> Option<Song
         Song::bounded(
             track.title.as_str(),
             track.artist.as_str(),
-            track.album.as_ref().map(|album| album.as_str()),
+            track
+                .album
+                .as_ref()
+                .map(|album| album.as_str())
+                .filter(|album| *album != "Unknown Album"),
             track.duration_ms,
         )
         .on(service)
@@ -3251,6 +3255,21 @@ mod tests {
             album: None,
             duration_ms: Some(200_000),
         }
+    }
+
+    #[test]
+    fn unknown_album_is_not_shared_in_mash() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let allow: OwnTitle = Box::new(|_, _| true);
+        let mut unknown = spotify_track(1, "Tone");
+        unknown.album = Some("Unknown Album".to_owned().into());
+        assert_eq!(share_song(&router, &unknown, &allow).unwrap().album, None);
+        let mut real = spotify_track(2, "Tone");
+        real.album = Some("Real Album".to_owned().into());
+        assert_eq!(
+            share_song(&router, &real, &allow).unwrap().album.as_deref(),
+            Some("Real Album")
+        );
     }
 
     /// A guest saw an empty queue in a Mash while the host saw its own.
