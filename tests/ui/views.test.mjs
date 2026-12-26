@@ -459,6 +459,15 @@ test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is of
 
 // R3 chrome: settings window, player bar, Now playing and motion.
 const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-(?:set|drop)="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
+// One row of Settings by its key: the words of its marks, what its control points a screen reader to, and its HTML.
+const settingRow = (html, key) => {
+  const row = html.split(/<div class="krow|<\/section>/).find(r => r.includes('id="lbl-' + key + '"'));
+  assert.ok(row, 'no row for ' + key);
+  const plain = s => s.replace(/&#39;/g, '\'').replace(/&quot;/g, '"');
+  return { marks: [...row.matchAll(/<button type="button" class="kmark[^>]*? aria-label="([^"]*)"/g)].map(m => plain(m[1])), said: plain(new RegExp('id="dsc-' + key + '">([^<]*)<').exec(row)?.[1] ?? ''), html: row };
+};
+// The Audio quality page with its list of format choices open.
+const audioOpen = () => { setListOpen('fmt', true); try { return sectionHtml('audio'); } finally { setListOpen('fmt', false); } };
 
 test('settings the engine cannot honour are disabled and show what Banana really does', () => {
   // A saved value from an older build must not change what a locked control shows.
@@ -940,6 +949,69 @@ test('folder watching needs a host that sends the saved choice', () => {
   assert.deepEqual(env.take(), [['setSetting', { key: 'watchFolders', value: false }]]);
   settings({ watchFolders: 'yes' });
   assert.equal(isLocked('watchFolders'), true);
+});
+
+test('the sample rate stays at Match source on a Mac and says why, and is the saved choice on Windows', () => {
+  const note = 'Banana follows your Mac\'s output rate.';
+  const press = rate => settingControl({ dataset: { set: 'sampleRate', val: rate }, disabled: false, getAttribute: () => 'radio', setAttribute() {} });
+  const chosen = html => controls(html, 'sampleRate').filter(c => c.includes('aria-checked="true"')).map(c => /data-val="([^"]+)"/.exec(c)[1]);
+  const settings = quality => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput: { selected: '', devices: [], quality, path: { sourceRate: 96000, streamRate: 48000, mode: 'shared' } } } });
+  const onAMac = () => {
+    const html = audioOpen(), row = settingRow(html, 'sampleRate');
+    assert.deepEqual(lockOf('sampleRate'), { value: 'source', note });
+    assert.deepEqual(chosen(html), ['source'], 'the saved rate is not what plays, so it is not shown');
+    assert.equal(controls(html, 'sampleRate').length, 5);
+    for (const c of controls(html, 'sampleRate')) assert.match(c, / disabled data-locked="true"/);
+    assert.deepEqual([row.marks, row.said], [[note], note], 'the note is all the row says');
+    assert.match(settingRow(html, 'outputPath').html, /<span class="kval">Match source/, 'nor does the row that opens the list name it');
+    assert.match(html, /Resampled by Banana\. Shared mode: macOS mixes this stream with other apps and may convert it\./);
+    press('44100');
+    setSetting('sampleRate', '44100');
+    assert.deepEqual(env.take(), [], 'a locked choice sends nothing');
+  };
+  const before = S.cur;
+  S.cur = null;
+  try {
+    for (const sampleRate of ['source', '96000']) {
+      settings({ exclusive: false, sampleRate, bitDepth: 'source', resampler: 'balanced' });
+      env.take();
+      onMac(() => {
+        onAMac();
+        assert.equal(isLocked('resampler'), false, 'Banana resamples on a Mac, so its quality stays a choice');
+      });
+      const html = audioOpen();
+      assert.equal(lockOf('sampleRate'), null);
+      assert.deepEqual(chosen(html), [sampleRate]);
+      assert.deepEqual(settingRow(html, 'sampleRate').marks, ['Fixed rates resample.']);
+      assert.match(html, /Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and may convert it\./);
+      press('44100');
+      assert.deepEqual(env.take(), [['setSetting', { key: 'sampleRate', value: '44100' }]]);
+    }
+    // A song that never passes through Banana's output locks the row on Windows with the saved rate. A Mac says the same as always.
+    Lib.songs.set('sc-rate', { id: 'sc-rate', title: 'Set', artistName: 'x', albumName: 'y', durationMs: 1000, sc: true });
+    S.cur = { song: 'sc-rate', key: 'ksc' };
+    assert.deepEqual(lockOf('sampleRate'), { value: '96000', note: 'Not used for SoundCloud.' });
+    onMac(onAMac);
+    // The same for a host that sends no choices.
+    S.cur = null;
+    settings(undefined);
+    env.take();
+    assert.equal(lockOf('sampleRate').note, 'Manual rates coming later.');
+    onMac(onAMac);
+  } finally {
+    S.cur = before;
+    Lib.songs.delete('sc-rate');
+  }
+});
+
+test('Settings names the rate of a Mac device that runs above 384 kHz', () => {
+  const line = (sourceRate, streamRate) => {
+    onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput: { selected: '', devices: [], path: { sourceRate, streamRate, sourceBits: 16, mode: 'shared' } } } });
+    return onMac(() => /id="dsc-outputPath">([^<]*)</.exec(sectionHtml('audio'))[1]);
+  };
+  for (const [rate, text] of [[705600, '705.6 kHz'], [768000, '768 kHz']])
+    assert.equal(line(44100, rate), 'Source 44.1 kHz 16-bit, output stream ' + text + '. Resampled by Banana. Shared mode: macOS mixes this stream with other apps and may convert it.');
+  assert.equal(line(44100, 768001), 'Play a local file to see its format.');
 });
 
 test('resume needs a local host that sends the saved choice', () => {
