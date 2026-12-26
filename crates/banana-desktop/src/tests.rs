@@ -483,19 +483,40 @@ fn bridge_probe_waits_longer_for_a_page_nobody_sees_and_afresh_once_it_is_back()
 }
 
 #[test]
-fn bridge_a_page_nobody_sees_gets_everything_but_the_place_in_the_song() {
-    use crate::bridge::reaches_unseen_page;
-    use banana_core::ids::EntryId;
+fn bridge_a_page_nobody_sees_hears_the_place_in_the_song_only_when_its_clock_is_off() {
+    use crate::bridge::UnseenPage;
+    use banana_core::{ids::EntryId, session::QueueSnapshot};
     use banana_ipc::Outbound;
+    use std::time::{Duration, Instant};
 
-    assert!(!reaches_unseen_page(&Outbound::Position {
-        entry: EntryId::from_raw(1),
-        position_ms: 1000,
-        age_ms: 0,
-    }));
-    // The last levels say that none follow, so the page must get them.
-    assert!(reaches_unseen_page(&Outbound::AudioLevels(None)));
-    assert!(reaches_unseen_page(&Outbound::SettingsSaveFailed));
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let place = |song, position_ms, age_ms| Outbound::Position {
+        entry: EntryId::from_raw(song),
+        position_ms,
+        age_ms,
+    };
+    let mut page = UnseenPage::default();
+    assert!(page.gets(&place(1, 10_000, 0), start));
+    for ms in (250_u32..60_000).step_by(250) {
+        // The report is a little old when it gets here, and says so.
+        let known = place(1, 9_970 + ms, 30);
+        assert!(!page.gets(&known, at(ms.into())), "at {ms} ms");
+    }
+    // The PC slept for an hour, and the page's clock went on.
+    assert!(page.gets(&place(1, 70_000, 0), at(3_660_000)));
+    assert!(!page.gets(&place(1, 70_250, 0), at(3_660_250)));
+    // Another song starts a new count, and so does a snapshot.
+    assert!(page.gets(&place(2, 70_500, 0), at(3_660_500)));
+    assert!(!page.gets(&place(2, 70_750, 0), at(3_660_750)));
+    assert!(page.gets(
+        &Outbound::Snapshot(QueueSnapshot::Locked { rev: 1 }),
+        at(3_660_800)
+    ));
+    assert!(page.gets(&place(2, 71_000, 0), at(3_661_000)));
+    // Everything else goes out. The last levels say that none follow, so the page must get them.
+    assert!(page.gets(&Outbound::AudioLevels(None), at(3_661_000)));
+    assert!(page.gets(&Outbound::SettingsSaveFailed, at(3_661_000)));
 }
 
 #[test]

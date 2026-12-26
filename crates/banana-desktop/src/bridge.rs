@@ -1,4 +1,5 @@
 use crate::core_thread::{CoreHandle, CoreMsg};
+use banana_core::ids::EntryId;
 use banana_ipc::{
     IpcError, MAX_FRAME_BYTES, OpName, Outbound, PROTOCOL_VERSION, RateLimiter, Reject, Sender,
     admit,
@@ -327,10 +328,44 @@ impl RebuildReason {
     }
 }
 
-/// Whether a page that nobody can see still gets `message`. The place in the song only moves what the page draws. The
-/// page's own clock goes on without it, and a snapshot brings the place when the window is back.
-pub fn reaches_unseen_page(message: &Outbound) -> bool {
-    !matches!(message, Outbound::Position { .. })
+/// How far the clock of a page that nobody can see may be from the player before the page hears the place in the song.
+const UNSEEN_CLOCK_OFF_MS: u64 = 250;
+
+/// What a page that nobody can see still gets: everything but the places in the song that its own clock is at already.
+/// It draws none of them. After a wait for the sound, or after the PC slept, its clock is off and the place goes out, so
+/// the page is right at once when its window is back.
+#[derive(Debug, Default)]
+pub struct UnseenPage {
+    /// What the page heard last: the song, the place in it in ms and when the song was there.
+    told: Option<(EntryId, u64, Instant)>,
+}
+
+impl UnseenPage {
+    pub fn gets(&mut self, message: &Outbound, now: Instant) -> bool {
+        match message {
+            // The page's clock starts again at the snapshot's place, which can be a quarter second old.
+            Outbound::Snapshot(_) => self.told = None,
+            Outbound::Position {
+                entry,
+                position_ms,
+                age_ms,
+            } => {
+                let place = u64::from(*position_ms) + u64::from(*age_ms);
+                if let Some((song, then, at)) = self.told
+                    && song == *entry
+                {
+                    let since = now.saturating_duration_since(at).as_millis();
+                    let clock = then.saturating_add(u64::try_from(since).unwrap_or(u64::MAX));
+                    if clock.abs_diff(place) <= UNSEEN_CLOCK_OFF_MS {
+                        return false;
+                    }
+                }
+                self.told = Some((*entry, place, now));
+            }
+            _ => {}
+        }
+        true
+    }
 }
 
 /// Watches that the page still runs. The window thread calls [`Probe::deadline`] every two seconds and sends the page

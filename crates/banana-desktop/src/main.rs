@@ -37,7 +37,7 @@ mod desktop {
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
+            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
@@ -352,8 +352,8 @@ mod desktop {
         mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
-        /// Whether anybody can see the page: its window is neither minimized nor in the tray.
-        seen: bool,
+        /// While nobody can see the page, because its window is minimized or in the tray: what it still gets.
+        unseen: Option<UnseenPage>,
         context: WebContext,
         window: Window,
         ipc: Rc<IpcBridge>,
@@ -530,7 +530,7 @@ mod desktop {
 
             self.webview = Some(webview);
             // A new web view starts like one on screen.
-            self.seen = true;
+            self.unseen = None;
             Ok(())
         }
 
@@ -619,7 +619,7 @@ mod desktop {
             }
         }
 
-        fn deliver(&self, messages: Vec<Outbound>) {
+        fn deliver(&mut self, messages: Vec<Outbound>) {
             if let Some(webview) = &self.webview {
                 if !webview.url().is_ok_and(|url| is_delivery_url(&url)) {
                     let _ = writeln!(
@@ -630,7 +630,9 @@ mod desktop {
                     return;
                 }
                 for message in messages {
-                    if !self.seen && !banana_desktop::bridge::reaches_unseen_page(&message) {
+                    if let Some(page) = &mut self.unseen
+                        && !page.gets(&message, Instant::now())
+                    {
                         continue;
                     }
                     if let Ok(Some(script)) = to_ui_script(&message) {
@@ -752,7 +754,7 @@ mod desktop {
 
         /// While nobody can see the page, WebView2 gives back the memory it can do without.
         fn set_seen(&mut self, seen: bool) {
-            self.seen = seen;
+            self.unseen = (!seen).then(UnseenPage::default);
             if let Some(webview) = &self.webview {
                 let _ = webview.set_memory_usage_level(if seen {
                     MemoryUsageLevel::Normal
@@ -763,14 +765,11 @@ mod desktop {
         }
 
         /// Notes when the page's window is minimized, which hides the page as the tray does (`hidden`), and when it is
-        /// back. WebView2 stops drawing a minimized page by itself. Back on screen, the page is told where the song is.
+        /// back. WebView2 stops drawing a minimized page by itself.
         fn follow_window(&mut self, hidden: bool) {
             let seen = !hidden && !self.active_window().is_minimized();
-            if seen != self.seen {
+            if seen != self.unseen.is_none() {
                 self.set_seen(seen);
-                if seen {
-                    let _ = self.core.activate();
-                }
             }
         }
 
@@ -1233,7 +1232,7 @@ mod desktop {
             mini_taskbar_controls: TaskbarControls::default(),
             shell_errors: HashSet::new(),
             webview: None,
-            seen: true,
+            unseen: None,
             context: WebContext::new(Some(data_dir)),
             window,
             ipc: Rc::default(),
@@ -1314,7 +1313,7 @@ mod desktop {
                     }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
-                    probe.in_sight(view.seen);
+                    probe.in_sight(view.unseen.is_none());
                     match probe.deadline(now_ms) {
                         ProbeAction::Send(generation) => {
                             held = false;
