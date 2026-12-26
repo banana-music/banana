@@ -1,3 +1,4 @@
+import {compareListValues} from '../logic/listTools.js';
 import {fmt, longDate, plural} from '../logic/util.js';
 import {Lib, S, album, artist, artistAlbums, artistAppearsOn, artistSongs, song, songPlays, store} from '../state.js';
 import {artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
@@ -9,8 +10,7 @@ import {albumCard, artistCircle, bigRowHtml, circleCols, ctxs, notFound, overflo
 export let uid = 0;
 export function viewArtist(id) {
  const a = artist(id); if (!a) return notFound();
- const byTitle = (x, y) => String(x.title).localeCompare(String(y.title), undefined, {sensitivity: 'base', numeric: true});
- const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id) || byTitle(x, y)).slice(0, 6).map(s => s.id);
+ const albums = artistAlbums(id), top = artistSongs(id).filter(x => !x.unplayable).sort((x, y) => songPlays(y.id) - songPlays(x.id) || compareListValues(x.title, y.title)).slice(0, 6).map(s => s.id);
  const ctx = {key: 'artist:' + id, ids: top.length ? top : artistSongs(id).filter(x => !x.unplayable).map(s => s.id), src: {kind: 'artist', id, title: a.name}};
  ctxs.set(ctx.key, ctx);
  const following = store.follows.has(id);
