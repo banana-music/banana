@@ -42,10 +42,15 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .app:has(>.main.drag-on) .selpill,html.dd-on .selpill{pointer-events:none}
 .selx svg{width:15px;height:15px}
 /* The toast, the update card and the bar share the bottom edge: the two stand on the bar while it is on screen. It wraps to
-   more rows in a small or zoomed window, so they stand on its real top edge, not at a set height. */
+   more rows in a small or zoomed window, so they stand on its real top edge, not at a set height. A web view without anchor()
+   (see artist.css) keeps the set height. */
 .selbar:not([hidden]){anchor-name:--selbar}
-.app:has(>.selbar:not([hidden])) ~ .toast,.app:has(>.selbar:not([hidden])) ~ .updnote{bottom:calc(anchor(--selbar top,calc(var(--bar) + 70px)) + 8px)}
-@media (max-width:1280px){.app:has(>.selbar:not([hidden])) ~ .toast{bottom:min(anchor(--note top,calc(anchor(--selbar top,calc(var(--bar) + 70px)) - 4px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
+.app:has(>.selbar:not([hidden])) ~ .toast{bottom:calc(var(--bar) + 78px)}
+.app:has(>.selbar:not([hidden])) ~ .updnote{bottom:calc(var(--bar) + 78px)}
+@supports (bottom:anchor(top)){
+ .app:has(>.selbar:not([hidden])) ~ .toast,.app:has(>.selbar:not([hidden])) ~ .updnote{bottom:calc(anchor(--selbar top,calc(var(--bar) + 70px)) + 8px)}
+ @media (max-width:1280px){.app:has(>.selbar:not([hidden])) ~ .toast{bottom:min(anchor(--note top,calc(anchor(--selbar top,calc(var(--bar) + 70px)) - 4px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
+}
 @media (max-width:760px){.selpill{padding-left:12px}.selbtn span{display:none}.selbtn{width:34px;padding:0;justify-content:center}.selbtn.primary{width:auto;padding:0 12px}.selbtn.primary span{display:inline}}
 
 /* 3. Reorder in place: Up next rows and a local playlist's tracks lift and make way like the sidebar playlists. */

@@ -136,9 +136,12 @@
 /* The lists beside it can scroll their last rows clear of it. */
 body:has(>.updnote:not([hidden])) .np :is(.uplist,.frscroll){padding-bottom:248px}
 /* No room beside each other: the toast stands on the card, or keeps its own place without one. It never
-   leaves the window at the top. */
-@media (max-width:1280px){
- .toast{bottom:min(anchor(--note top,calc(var(--bar) + 8px)) + 12px,var(--ui-view-h,100vh) - 84px)}
+   leaves the window at the top. The web view of macOS 15 has no anchor(). It would still take a rule with var() in it
+   and then lose the toast below the window, so the toast keeps the place above there. */
+@supports (bottom:anchor(top)){
+ @media (max-width:1280px){
+  .toast{bottom:min(anchor(--note top,calc(var(--bar) + 8px)) + 12px,var(--ui-view-h,100vh) - 84px)}
+ }
 }
 .updtitle{margin:0;font-size:15px;font-weight:600}
 .updtext{margin:4px 0 0;font-size:14px;color:var(--text2)}
