@@ -58,13 +58,15 @@ export function initShellZoom() {
  }
  applyZoom();
 }
+/* The marks that bounce keep the color they were drawn in until they are told (ui/playingMark.js). */
+const accentLoaded = () => { applyAccent(); syncMarks(); };
 export function applyAccent() {
  const root = document.documentElement.style, light = document.documentElement.classList.contains('light');
  const s = curSong();
  const src = s && store.settings.accent === 'art' ? songCover(s.id) : null, tint = coverTint(src);
  // The cover of a song that just started may still be loading: the colors on screen stay until it is there.
  const late = src && !tint ? loadingCover(src) : null;
- if (late) { late.addEventListener('load', applyAccent, {once: true}); return; }
+ if (late) { late.addEventListener('load', accentLoaded, {once: true}); return; }
  const c = parseColor(tint);
  if (!c) { ['--accent', '--on-accent', '--accent-text', '--accent-soft'].forEach(p => { const own = themeColor(p); if (own) root.setProperty(p, own); else root.removeProperty(p); }); return; }
  let [h, sat] = rgbToHsl(c); sat = Math.max(sat, .5);

@@ -7,6 +7,12 @@ import {installEnv, localId, localLibrary} from './env.mjs';
 const env = installEnv();
 const vars = new Map();
 document.documentElement.style = {setProperty: (k, v) => vars.set(k, v), removeProperty: k => vars.delete(k)};
+// In the light theme the mark of the playing row is filled with the accent.
+globalThis.getComputedStyle = () => ({paddingLeft: '40px', fill: vars.get('--accent-text') ?? 'banana'});
+globalThis.devicePixelRatio = 1;
+let frame = null, laidOut = null;
+globalThis.requestAnimationFrame = f => { frame = f; return 1; };
+globalThis.ResizeObserver = class { constructor(f) { this.f = f; } observe(target) { laidOut = () => this.f([{target, contentRect: {width: 24, height: 17}}]); } unobserve() {} disconnect() {} };
 
 /* ---------- The pictures the page's HTML names ----------
    `there` holds the ones that have loaded. A row's picture (loading="lazy") only loads near the window, which `near` holds. */
@@ -33,12 +39,13 @@ const drawn = part => {
 };
 const everywhere = () => ['#view', '#barNow', '#np', '#sideCover'].flatMap(drawn);
 const pick = (all, sel) => { const url = /^img\[src="([^"]+)"\]$/.exec(sel)?.[1]; return url ? all.filter(x => x.src === url) : sel === 'img[data-tint-src]' ? all.filter(x => x.tag.includes(' data-tint-src')) : []; };
-document.querySelectorAll = sel => pick(everywhere(), sel);
+const marks = [], filled = [];
+document.querySelectorAll = sel => sel === '.bn-np' ? marks : pick(everywhere(), sel);
 env.el('#view').querySelectorAll = sel => pick(drawn('#view'), sel);
 const element = document.createElement;
-document.createElement = tag => tag !== 'canvas' ? element(tag) : {getContext: () => {
+document.createElement = tag => tag !== 'canvas' ? element(tag) : {remove() {}, getContext: () => {
  let of = null;
- return {drawImage(img) { assert.ok(img.naturalWidth, 'a picture that is not there has no colour'); of = colour(img.src); read.push(img.src); }, getImageData: () => ({data: Uint8ClampedArray.from({length: 24 * 24 * 4}, (_, i) => i % 4 === 3 ? 255 : of[i % 4])})};
+ return {setTransform() {}, clearRect() {}, beginPath() {}, roundRect() {}, fill() { filled.push(this.fillStyle); }, drawImage(img) { assert.ok(img.naturalWidth, 'a picture that is not there has no colour'); of = colour(img.src); read.push(img.src); }, getImageData: () => ({data: Uint8ClampedArray.from({length: 24 * 24 * 4}, (_, i) => i % 4 === 3 ? 255 : of[i % 4])})};
 }};
 function arrive(url) {
  there.add(url);
@@ -106,6 +113,21 @@ test('the accent waits for the big cover in the sidebar too, and only when it is
   arrive(art(21));
   assert.match(accent(), /^rgb\(/);
  } finally { store.coverInSidebar = false; }
+});
+
+test('the mark of the playing row changes its colour with the accent, also when that waited for the cover', () => {
+ const has = new Set(['bn-np', 'bn-np--s']);
+ const mark = {isConnected: true, classList: {contains: c => has.has(c), add: c => has.add(c), remove: c => has.delete(c), toggle: (c, on) => on ? has.add(c) : has.delete(c)},
+  querySelector: sel => sel === 'svg' ? {getAttribute: () => '8 14 104 76'} : {}, closest: sel => sel === 'tr[data-song]' ? {classList: {contains: () => true}} : null, append(canvas) { canvas.parentNode = mark; }};
+ const drawnIn = () => { frame(performance.now()); return filled.at(-1); };
+ marks.push(mark); store.settings.accent = 'art'; S.playing = true;
+ try {
+  play(80); laidOut();
+  assert.equal(drawnIn(), 'banana');
+  arrive(art(80));
+  assert.match(vars.get('--accent-text'), /^rgb\(/);
+  assert.equal(drawnIn(), vars.get('--accent-text'));
+ } finally { mark.isConnected = false; marks.length = 0; S.playing = false; onPlayerChange(); }
 });
 
 test('a long list reads no cover, and an album opened from it has its colour on the first draw', () => {
