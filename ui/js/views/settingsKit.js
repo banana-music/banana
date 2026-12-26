@@ -109,10 +109,12 @@ const askId = (act, data) => act + '|' + JSON.stringify(data || {});
 export const isAsking = () => asking !== null;
 /* The question that is open now: one button's word, or none. */
 export function setAsking(act, data) { asking = act === null ? null : askId(act, data); }
+/* Whether the open question is the one of `act` with `data`. */
+export const isAskingFor = (act, data) => asking === askId(act, data);
 export function askHtml(act, name, word, iconName, data = {}, o = {}) {
  if (asking === askId(act, data)) {
   const attrs = Object.entries(data).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
-  return '<span class="kask" role="group" aria-label="' + esc(name) + '"><button type="button" class="go" data-act="' + esc(act) + '"' + attrs + ' data-asked="1">' + esc(word) + '</button><button type="button" class="no" data-kit="keep" aria-label="Keep it" data-tip>' + ic('x', 16) + '</button></span>';
+  return '<span class="kask" role="group" aria-label="' + esc(name) + '"><button type="button" class="go" data-act="' + esc(act) + '"' + attrs + ' data-asked="1"' + (o.disabled ? ' disabled' : '') + '>' + esc(word) + '</button><button type="button" class="no" data-kit="keep" aria-label="Keep it" data-tip>' + ic('x', 16) + '</button></span>';
  }
  return btnHtml(null, name, iconName, {...o, attrs: ' data-ask="' + esc(askId(act, data)) + '"'});
 }
@@ -179,6 +181,8 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
  // A press on another control takes a question back.
  dialog.addEventListener('pointerdown', e => { if (asking && !e.target.closest('.kask')) { asking = null; queueMicrotask(redraw); } }, true);
  dialog.addEventListener('keydown', e => {
+  // Enter still held from the press that asked doesn't answer the question: that takes a press of its own.
+  if (e.key === 'Enter' && e.repeat && e.target.closest?.('.kask .go')) { e.preventDefault(); return; }
   if (e.key !== 'Escape') return;
   tip.hide();
   // Esc takes the question back and leaves Settings open.

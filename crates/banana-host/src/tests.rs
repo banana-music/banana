@@ -4042,6 +4042,15 @@ fn a_failed_update_can_be_put_away_and_tried_again() {
 }
 
 #[test]
+fn the_themes_folder_opens_once_for_each_press_and_answers_nothing() {
+    let mut router = Router::new(HostMode::Demo);
+    assert!(!router.take_themes_folder());
+    assert!(router.relay(Inbound::OpenThemesFolder).is_empty());
+    assert!(router.take_themes_folder());
+    assert!(!router.take_themes_folder());
+}
+
+#[test]
 fn a_quiet_update_check_shows_only_an_answer() {
     let mut router = Router::new(HostMode::Demo);
     router.enable_update_check();

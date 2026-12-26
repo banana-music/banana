@@ -95,3 +95,63 @@ test('focus the window moves itself shows its ring only after a key', () => {
   const page = read('ui/js/views/settings.js');
   assert.match(page, /d\.showModal\(\); focusQuiet\(\$\('#tab-' \+ settingsTab\)\);/);
 });
+
+test('a question that is open goes when Settings closes, and its word is off while the button is off', () => {
+  kit.setAsking('removeFolder', {index: 0});
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 0}, {disabled: true}), /data-asked="1" disabled>Remove</);
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 0}), /data-asked="1">Remove</);
+  kit.setAsking(null);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /export function closeSettings\(\) \{ setAsking\(null\);/);
+  assert.match(src, /addEventListener\('close', \(\) => \{ setAsking\(null\);/, 'Esc, Ctrl+, and a click outside all close through here');
+  assert.match(src, /aria-label="Close settings" data-tip>/);
+});
+
+test('a scan that failed shows no check and no Done', () => {
+  assert.match(read('ui/js/views/settings.js'), /!scanning && hs\.scan\.state !== 'failed'\) flashDone\('rescan'/);
+});
+
+test('Remove knows its folder by the path, and nothing is removed when the list changed under the open question', () => {
+  kit.setAsking('removeFolder', {index: 1, path: 'D:\\Music'});
+  assert.match(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 1, path: 'D:\\Music'}), /data-asked="1"/);
+  assert.doesNotMatch(kit.askHtml('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', {index: 1, path: 'E:\\Other'}), /kask/, 'another folder at the same place is not armed');
+  kit.setAsking(null);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /askHtml\('removeFolder', 'Remove from Banana', 'Remove', 'folder-minus', \{index: i, path: f\.path\}/);
+  assert.match(src, /export function setSettingsTab\(t\) \{ if \(t !== settingsTab\) \{ setAsking\(null\);/, 'a new tab takes the question back');
+  assert.match(read('ui/js/main.js'), /case 'removeFolder': \{[^}]*H\.settings\?\.folders\?\.\[i\] === b\.dataset\.path\) send\('removeFolder', \{index: i\}\)/);
+});
+
+test('a redraw keeps the keyboard where it was: a choice that is no setting, a mark and a link', () => {
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused in the Discord preview is not Playing');
+  assert.match(src, /a\.getAttribute\('aria-label'\) \? '\[aria-label="'/);
+  assert.match(src, /a\.getAttribute\('href'\) \? 'a\[href="'/);
+});
+
+test('focus comes back to the new control after a menu choice or a Playing/Paused choice redraws Settings', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /const backSel = settingsOpenerSel\(backTo\);[\s\S]*if \(backTo && !document\.body\.contains\(backTo\) && backSel\) backTo = \$\(backSel\);/);
+  assert.match(main, /d\.drop \? '#settings \[data-drop="'/);
+  const src = read('ui/js/views/settings.js');
+  assert.match(src, /a\.dataset\.act \? '\[data-act="' \+ CSS\.escape\(a\.dataset\.act\) \+ '"\]' \+ \(a\.dataset\.val \? '\[data-val="'/, 'Paused keeps the focus on Paused');
+  assert.match(src, /a\.classList\?\.contains\('kmark'\) \? '\.kmark\[aria-label="'/, 'a mark keeps the focus too');
+});
+
+test('Disconnect from a menu keeps the focus on its question', () => {
+  const main = read('ui/js/main.js');
+  assert.match(main, /const pickMovedFocus = \(\) => !!document\.activeElement\?\.closest\('#settings \.sbody \*'\);/);
+  assert.match(main, /pick\(mi\.dataset\.mi, e\.isTrusted\); if \(backSel && pickMovedFocus\(\)\) return; if \(backTo/, 'asked before focus goes back to the menu button');
+});
+
+test('a held Enter asks the question but does not answer it', () => {
+  const src = read('ui/js/views/settingsKit.js');
+  assert.match(src, /if \(e\.key === 'Enter' && e\.repeat && e\.target\.closest\?\.\('\.kask \.go'\)\) \{ e\.preventDefault\(\); return; \}/);
+});
+
+test('the Last.fm and Live lyrics switches point to their help text', () => {
+  const src = read('ui/js/views/integrations.js');
+  assert.match(src, /aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm"/);
+  assert.match(src, /toggle\('discordLiveLyrics', 'Show lyrics on the card', true\), LYRICS_NOTE, 'discordLiveLyrics'\)/);
+  assert.match(src, /'<span class="sr" id="dsc-' \+ esc\(k\) \+ '">' \+ esc\(info\)/);
+});

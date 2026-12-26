@@ -149,7 +149,9 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 - `refused` holds the folders Banana can't use: `{folder, problem, detail?}`. `problem` is `badId`, `noFile`, `tooLarge`, `badFile`, `wrongId`, `badText`, `unknownVariable`, `badColor` or `lowContrast`, and `detail` names the variable or field.
 - `more` is true when the folder holds more than the 24 that are read.
 
-The page asks when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
+`openThemesFolder` takes no payload and has no answer. The desktop opens its own `themes` folder in Explorer and makes it first when it isn't there; the page never sends or receives a path.
+
+The page asks for the themes when its window gets the focus, at most once a second. For the first frame it imports `js/installedThemes.js`: in the repository that file is empty, and the desktop answers its address with what the folder held at the start. The chosen theme's `id` is saved with the page settings as `themePack`. The limits and the list of variables are in `crates/banana-desktop/src/themes.rs`.
 
 ## Theme gallery
 

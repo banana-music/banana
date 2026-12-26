@@ -2,7 +2,7 @@
 
 Last updated: December 25, 2026
 
-This policy explains what the Banana app does with information. It describes Banana 0.2.1 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
+This policy explains what the Banana app does with information. It describes Banana 0.2.2 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
 
 ## Coming changes
 
@@ -158,7 +158,7 @@ If the website stops accepting the key, for example because you disconnected thi
 
 Up to 8 people can hear the same songs at the same time over the internet, and two on one network. With a code, it works without a Banana account.
 
-The host's Banana tells the others which song plays, by its title, artist, album and length, whether it plays and where it is. Each of the others tells the host's whether it has the song and how far its copy is from the host's. For a song from Spotify, Apple Music or SoundCloud, the host's Banana also sends the song's ID or link there and, when Banana knows it, its ISRC, the code of the recording. A SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. These messages are sealed with a key made from the code, so only someone who has the code can open them.
+The host's Banana tells the others which song plays, by its title, artist, album and length, whether it plays and where it is. Each of the others tells the host's whether it has the song and how far its copy is from the host's. For a song from Spotify, Apple Music or SoundCloud, the host's Banana also sends the song's ID or link there and, when Banana knows it, its ISRC, the code of the recording. A SoundCloud link names the page of whoever uploaded the song. If you play your own upload, that's your page. The host's Banana also sends its songs up next, with the same details. When you add a song, your Banana sends the same details about it to the host's. Everyone's name, username and picture go along if they have an account. These messages are sealed with a key made from the code, so only someone who has the code can open them. Over the internet, Banana downloads the pictures from the Banana website.
 
 When you invite a friend, Banana locks the code for your friend's Banana. The lock and the invite both go through our server, which deletes the invite after two minutes. To limit invites, it remembers for about 11 minutes whom you invited.
 

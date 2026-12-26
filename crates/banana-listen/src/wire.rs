@@ -161,6 +161,125 @@ pub enum ToGuest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<Refused>,
     },
+    /// Everybody in the Mash now, the host first.
+    People {
+        people: Vec<Person>,
+    },
+    /// The code for one more person that this guest asked for with `more`.
+    Code {
+        code: String,
+    },
+}
+
+/// The most people in one Mash, the host included.
+pub const MAX_PEOPLE: usize = 8;
+const MAX_NAME_CHARS: usize = 60;
+const MAX_HANDLE_CHARS: usize = 40;
+/// An internet code (`ROOM5-SECRET`) with room to spare.
+const MAX_CODE_CHARS: usize = 24;
+
+/// Somebody in a Mash: a name to show, and for somebody with a Banana account the handle and the picture in the site's
+/// form (`face:1` to `face:6` or `/media/p/<22 of A-Za-z0-9_->.jpg`). Every field is checked on both sides.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Person {
+    /// `p0` for the host, `p1` and on for the guests: stays the same while that person is there.
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pic: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
+    /// The guest this list went to: so each side knows which one is itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub you: bool,
+}
+
+/// A picture in the site's one form, or `None`.
+pub fn site_pic(pic: &str) -> Option<&str> {
+    let face = pic
+        .strip_prefix("face:")
+        .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6"));
+    let media = pic
+        .strip_prefix("/media/p/")
+        .and_then(|rest| rest.strip_suffix(".jpg"))
+        .is_some_and(|id| {
+            id.len() == 22
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        });
+    (face || media).then_some(pic)
+}
+
+/// A name cut to what a Mash shows: no control characters and none that turn the writing direction, trimmed, at most 60 characters, never empty.
+pub fn person_name(name: &str) -> Option<String> {
+    let cleaned: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(MAX_NAME_CHARS)
+        .collect();
+    let cleaned = cleaned.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+/// A Banana handle: lower-case letters, digits, `_` and `-`, at most 40.
+pub fn handle(text: &str) -> Option<&str> {
+    (!text.is_empty()
+        && text.len() <= MAX_HANDLE_CHARS
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'))
+    .then_some(text)
+}
+
+impl Person {
+    /// The person with each field cleaned; a handle or picture in another form is left out. `None` without a name.
+    pub fn bounded(
+        place: u16,
+        name: &str,
+        handle_: Option<&str>,
+        pic: Option<&str>,
+        host: bool,
+    ) -> Option<Self> {
+        Some(Self {
+            id: format!("p{place}"),
+            name: person_name(name)?,
+            handle: handle_.and_then(handle).map(str::to_owned),
+            pic: pic.and_then(site_pic).map(str::to_owned),
+            host,
+            you: false,
+        })
+    }
+
+    fn fine(&self) -> bool {
+        let place_fine = self
+            .id
+            .strip_prefix('p')
+            .and_then(|n| n.parse::<u16>().ok())
+            .is_some_and(|n| n <= 256 && format!("p{n}") == self.id);
+        place_fine
+            && person_name(&self.name).as_deref() == Some(self.name.as_str())
+            && self.handle.as_deref().is_none_or(|h| handle(h).is_some())
+            && self.pic.as_deref().is_none_or(|p| site_pic(p).is_some())
+    }
+}
+
+/// A code in the form the host's server gives: letters and digits around one dash.
+fn code_fine(code: &str) -> bool {
+    code.len() <= MAX_CODE_CHARS
+        && code.split_once('-').is_some_and(|(room, secret)| {
+            !room.is_empty()
+                && !secret.is_empty()
+                && room
+                    .bytes()
+                    .chain(secret.bytes())
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
 }
 
 /// A song up next at the host. `id` stays the same while the song waits, so the guest can tell a move from a new song;
@@ -229,10 +348,20 @@ pub enum ToHost {
         ask: u32,
         song: Song,
     },
+    /// A code for one more person, please. The host decides by its `invite` rule and answers with `code`.
+    More,
+    /// The guest's own name, and with a Banana account its handle and picture. Sent after the welcome and on a change.
+    Me {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pic: Option<String>,
+    },
 }
 
-/// 2: songs may name their Spotify or SoundCloud song. 3: and their ISRC. 4: the host's queue, rules and Repeat, and a
-/// guest's songs for it. A side of an older version would refuse those, so the two don't pair.
+/// 2: songs may name their Spotify or SoundCloud song. 3: and their ISRC. 4: the host's queue, rules and Repeat, a
+/// guest's songs for it, the people in the Mash, and a guest's code for one more. A side of an older version would refuse those, so the two don't pair.
 pub const VERSION: u16 = 4;
 /// At most this many of the host's songs up next cross.
 pub const MAX_QUEUE: usize = 50;
@@ -397,6 +526,18 @@ pub fn decode_to_guest(bytes: &[u8]) -> Result<ToGuest, WireError> {
                 songs,
             })
         }
+        // Only the host's people, each checked, the host once and first.
+        ToGuest::People { people }
+            if people.len() > MAX_PEOPLE
+                || !people.iter().all(Person::fine)
+                || people.first().is_none_or(|first| !first.host)
+                || people.iter().skip(1).any(|person| person.host)
+                || people.iter().filter(|person| person.you).count() > 1
+                || people.iter().any(|person| person.host && person.you) =>
+        {
+            Err(WireError)
+        }
+        ToGuest::Code { code } if !code_fine(&code) => Err(WireError),
         other => Ok(other),
     }
 }
@@ -410,6 +551,25 @@ pub fn decode_to_host(bytes: &[u8]) -> Result<ToHost, WireError> {
             ask,
             song: song.checked()?,
         }),
+        // The guest's own name as the host will pass it on: cleaned, or refused when it isn't.
+        ToHost::Me {
+            name,
+            handle: h,
+            pic,
+        } => {
+            let fine = person_name(&name).as_deref() == Some(name.as_str())
+                && h.as_deref().is_none_or(|h| handle(h).is_some())
+                && pic.as_deref().is_none_or(|p| site_pic(p).is_some());
+            if fine {
+                Ok(ToHost::Me {
+                    name,
+                    handle: h,
+                    pic,
+                })
+            } else {
+                Err(WireError)
+            }
+        }
         other => Ok(other),
     }
 }
@@ -417,6 +577,85 @@ pub fn decode_to_host(bytes: &[u8]) -> Result<ToHost, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_codes_and_names_cross_only_in_their_checked_form() {
+        let host = Person::bounded(0, " Nate\u{7}", Some("nate"), Some("face:3"), true).unwrap();
+        assert_eq!(host.name, "Nate");
+        let odd = Person::bounded(2, "Ana", Some("Ana!"), Some("/art/0123.jpg"), false).unwrap();
+        assert_eq!(
+            (odd.handle, odd.pic),
+            (None, None),
+            "another form is left out"
+        );
+        assert_eq!(Person::bounded(1, "  ", None, None, false), None);
+        let guest = Person::bounded(
+            1,
+            "Ana",
+            None,
+            Some("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg"),
+            false,
+        )
+        .unwrap();
+        let people = ToGuest::People {
+            people: vec![host.clone(), guest.clone()],
+        };
+        let bytes = serde_json::to_vec(&people).unwrap();
+        assert_eq!(decode_to_guest(&bytes).unwrap(), people);
+        for bad in [
+            vec![guest.clone(), host.clone()],
+            vec![
+                host.clone(),
+                Person {
+                    host: true,
+                    ..guest.clone()
+                },
+            ],
+            vec![
+                host.clone(),
+                Person {
+                    pic: Some("https://x/y.jpg".into()),
+                    ..guest.clone()
+                },
+            ],
+            vec![
+                host.clone(),
+                Person {
+                    id: "p01".into(),
+                    ..guest.clone()
+                },
+            ],
+            vec![host.clone(); MAX_PEOPLE + 1],
+        ] {
+            let bytes = serde_json::to_vec(&ToGuest::People { people: bad }).unwrap();
+            assert_eq!(decode_to_guest(&bytes), Err(WireError));
+        }
+        for (code, fine) in [
+            ("K7MQ4-XP2RT9", true),
+            ("K7MQ4XP2RT9", false),
+            ("k7mq4-xp2rt9", false),
+            ("A-<B>", false),
+        ] {
+            let bytes = serde_json::to_vec(&ToGuest::Code { code: code.into() }).unwrap();
+            assert_eq!(decode_to_guest(&bytes).is_ok(), fine, "{code}");
+        }
+        let me = |name: &str, h: Option<&str>, pic: Option<&str>| {
+            serde_json::to_vec(&ToHost::Me {
+                name: name.into(),
+                handle: h.map(str::to_owned),
+                pic: pic.map(str::to_owned),
+            })
+            .unwrap()
+        };
+        assert!(decode_to_host(&me("Ana", Some("ana"), Some("face:1"))).is_ok());
+        assert!(
+            decode_to_host(&me(" Ana", None, None)).is_err(),
+            "not in its cleaned form"
+        );
+        assert!(decode_to_host(&me("Ana", None, Some("C:\\x.jpg"))).is_err());
+        assert!(decode_to_host(&me(&"a".repeat(61), None, None)).is_err());
+        assert_eq!(decode_to_host(br#"{"t":"more"}"#), Ok(ToHost::More));
+    }
 
     #[test]
     fn messages_round_trip() {

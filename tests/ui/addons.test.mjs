@@ -235,7 +235,7 @@ test('SoundCloud add-on search renders standard search layout, handles loading/e
   onLinkQueued([queued(12)]);
   assert.equal(SC.state, 'added');
   assert.equal(jumped.length, 0);
-  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 4).map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song']);
+  assert.deepEqual(songMenuItems(id).filter(x => x !== '-').slice(0, 3).map(x => x.label), ['Play next', 'Add to queue', 'Like song']);
   S.up = before;
   delete globalThis.window.banana.jump;
 
@@ -736,11 +736,13 @@ test('a SoundCloud song can be liked: the like is kept by its link and Liked son
    assert.ok(html.includes('data-song="' + likedId + '"'));
    assert.ok(html.includes('src="/art/' + 'a'.repeat(32) + '.jpg"'));
    assert.match(html, /<span class="tr-svc">.*?<span class="sr">SoundCloud<\/span><\/span><span data-artist-name="Up &amp; Co" data-artist-source="soundcloud">Up &amp; Co<\/span>/);
-   // Picked, it plays by its link. In a list, the songs the host can queue by themselves play.
+   // Picking a saved like still plays its public link when the add-on is unavailable.
    const local = [...Lib.songs.values()].filter(s => !s.sc && !s.transient).slice(0, 2);
    A.playList([local[0].id, likedId, local[1].id], 1, null, false, true);
+   assert.deepEqual(sent, [['link', link]], 'only the picked song starts');
    A.playList([likedId, local[0].id, local[1].id], 0, null);
    assert.deepEqual(sent, [['link', link], ['list', local[0].title, local[1].title]]);
+   assert.match(document.querySelector('#toast').innerHTML, /Could not play Kept on SoundCloud/);
    onLinkQueued([{id: 77, track: {identity: {soundCloud: link}}}]);
    // The row shows as playing though the queue has its own id for the song.
    Lib.songs.set('sc.77', {id: 'sc.77', title: 'Kept', artistName: 'Up & Co', sc: {link, sound: null}});
@@ -1163,7 +1165,7 @@ test('Add-on songs play and queue from the standard results, and take the length
    assert.deepEqual(metaOf(id).identity, track.identity);
    assert.equal(likeableSong(id), false);
    assert.equal(playlistableSong(id), false);
-   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['play', 'next', 'queue', 'info', 'copyInfo', 'copyTitle', 'copyArtistTitle', 'share']);
+   assert.deepEqual(songMenuItems(id).filter(item => item !== '-').map(item => item.id), ['next', 'queue', 'info', 'share']);
 
    assert.equal(Lib.songs.get(id).durationMs, 0);
    onBridge({op: 'snapshot', payload: {state: 'open', playing: true, current: {entry: {id: 'e1', track: {...track, durationMs: 181000}}}}});

@@ -334,6 +334,8 @@ pub enum CoreEvent {
     },
     /// Open the release page of this version in the user's browser, on the main thread. Sent only after they asked.
     OpenReleasePage(String),
+    /// Open the themes folder in Explorer, on the main thread. Sent only after the listener asked.
+    OpenThemesFolder,
     /// Open the file dialog for Soloist's zip on the main thread. It answers with [`CoreMsg::SoloistPicked`].
     PickSoloist,
     /// Open one of the two Spotify pages of the Soloist guide in the user's browser. Sent only after they asked.
@@ -1798,6 +1800,18 @@ fn run(
                 listen.mash_join(&code);
             }
             account.mash_phase(listen.mash_phase());
+            // Who this side is in a Mash, and the pictures of the people in it. Without an account nothing is named.
+            match account.own_name() {
+                Some((name, handle)) => {
+                    listen.set_me(Some(name), Some(handle), account.own_picture())
+                }
+                None => listen.set_me(None, None, None),
+            }
+            for picture in listen.wanted_pictures() {
+                if let Some(page) = account.picture_for_page(&picture) {
+                    listen.set_picture(&picture, page);
+                }
+            }
         }
         // The account follows the song and makes its calls after every message too, not only on the player's tick.
         #[cfg(all(feature = "accounts", windows))]
@@ -2188,6 +2202,9 @@ fn run(
             {
                 break;
             }
+        }
+        if router.take_themes_folder() && !sink(CoreEvent::OpenThemesFolder) {
+            break;
         }
         if let Some(version) = router.take_release_page()
             && !sink(CoreEvent::OpenReleasePage(version))

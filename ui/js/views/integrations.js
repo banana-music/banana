@@ -6,7 +6,7 @@ import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK, MARK_SMALL} from '../ui/icons.js';
 import {H} from '../state.js';
-import {BADGE, btnHtml, card, ic, logo, markHtml, moreHtml, row, segHtml, switchHtml} from './settingsKit.js';
+import {btnHtml, card, ic, logo, markHtml, moreHtml, row, segHtml, switchHtml, tileHtml} from './settingsKit.js';
 import {infoOf} from './settingsPages.js';
 import {isLocked, refreshSettings, setSetting, settingsTab, valueOf} from './settings.js';
 
@@ -44,8 +44,9 @@ export function lineOrderMenu(btn) {
   onPick: id => { if (LINE_ORDERS.some(([v]) => v === id)) setSetting('discordOrder', id); }
  });
 }
-const optionRow = (label, control, info = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) : '') + '<span class="ksp"></span>' + control + '</div>';
-const tile = (cls, face, badge = false) => '<span class="ktile ' + cls + '">' + face + (badge ? BADGE : '') + '</span>';
+// A row with help text names it for the screen reader too (k is the switch it belongs to).
+const optionRow = (label, control, info = '', k = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) + (k ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(info) + '</span>' : '') : '') + '<span class="ksp"></span>' + control + '</div>';
+const tile = (cls, face) => '<span class="ktile ' + cls + '">' + face + '</span>';
 
 /* Last.fm: run by its add-on (addons.js `lastfmView`). What it sends is in the mark and who is connected stands after the
    name; anything else the add-on says takes the second line, over the credit Last.fm asks for. Disconnect and the add-on's
@@ -53,16 +54,19 @@ const tile = (cls, face, badge = false) => '<span class="ktile ' + cls + '">' + 
 function lastfmHtml() {
  const v = lastfmView(), data = {addon: v.id}, id = esc(v.id);
  const said = v.connected && v.sub.startsWith('Connected');
- const account = said ? '<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
+ // The name stays while the second line tells a problem with the connected account.
+ const account = v.connected && (v.account || said) ? '<span class="kacct"><span class="sr">' + esc(v.account ? 'Connected as ' : 'Connected') + '</span>' + esc(v.account) + '</span>' : '';
  const tag = v.tag ? '<span class="kacct">Not from Banana</span>' : '';
- const again = v.link ? ' <button type="button" class="iglink" data-act="addonOpenSignIn" data-addon="' + id + '">' + (v.link === 'again' ? 'Open it again' : 'Open link') + '</button>' : '';
- const status = said || v.sub === lastfmSends() ? '' : '<span class="igstatus" role="status">' + esc(v.sub) + again + '</span>';
+ // The sign-in page is a round `external` button beside the switch, and a step under way a turning one (SPEC 5).
+ const link = v.link ? btnHtml('addonOpenSignIn', v.link === 'again' ? 'Open it again' : 'Open link', 'external', {data}) : '';
+ const working = v.busy ? btnHtml(null, v.sub, 'refresh-cw', {state: 'working'}) : '';
+ const status = said || v.sub === lastfmSends() ? '' : '<span class="igstatus" role="status">' + esc(v.sub) + '</span>';
  const credit = '<a class="iglink" href="https://www.last.fm/" target="_blank" rel="noopener noreferrer">Powered by AudioScrobbler and Last.fm</a>';
  const control = v.confirm
   ? btnHtml('cancelUninstallAddon', 'Keep', 'x', {data}) + btnHtml('confirmUninstallAddon', 'Remove', 'trash-2', {data})
-  : '<button type="button" class="ksw" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '><i></i></button>';
- return row({k: 'lastfm', leadHtml: tile('lastfm', LASTFM_LOGO, v.connected), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}], lineHtml: status + credit, tile: true,
-  attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
+  : '<button type="button" class="ksw" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm" aria-describedby="dsc-lastfm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '><i></i></button>';
+ return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}], lineHtml: status + credit, tile: true,
+  attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.ask || '') + link + working + (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
 }
 
 /* ---------- The preview's song: what the host last sent, and the state shown ---------- */
@@ -167,7 +171,7 @@ export function integrationsHtml() {
   optionRow('Line order', orderButton()) +
   optionRow('Member list', segmented('discordName', 'Name in the member list', [['song', 'Song', small('music')], ['artist', 'Artist', small('artist')], ['banana', 'Banana', mark]])) +
   optionRow('When paused', segmented('discordPaused', 'When paused', [['show', 'Show', small('eye')], ['hide', 'Hide', small('eye-off')]])) +
-  optionRow('Live lyrics', toggle('discordLiveLyrics', 'Show lyrics on the card'), LYRICS_NOTE) +
+  optionRow('Live lyrics', toggle('discordLiveLyrics', 'Show lyrics on the card', true), LYRICS_NOTE, 'discordLiveLyrics') +
   optionRow('Open song', openIn + toggle('discordSongButton', 'Open Song button')) +
   optionRow('Listen on Banana', toggle('discordBananaButton', 'Listen on Banana button')) +
   '</div>';

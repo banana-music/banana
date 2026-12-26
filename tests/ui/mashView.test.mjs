@@ -144,3 +144,12 @@ test('the split cover has a gap between its halves and names the host\'s song on
   assert.doesNotMatch(panel, /\.lt-pic\{overflow:hidden\}/, 'the round picture does not clip its own dot');
   assert.match(panel, /\.ltpanel \.lt-pic::after\{content:"";position:absolute;right:0;bottom:0;/);
 });
+
+test("a guest's Add to queue goes through the pop-up, and the page itself names nothing of a build without the Mash", () => {
+  const page = readFileSync(new URL('../../ui/js/host/commands.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /listenTogether|__bananaListen/);
+  assert.match(page, /ids\.map\(mashSong\)\.filter\(Boolean\)\) window\.__bananaMash\.add\(s\);/);
+  assert.match(panel, /"__bananaMash"[\s\S]{0,160}status: \(\) => status, add: \(song\) => send\(\{ do: "add", song \}\)/);
+  // Each Mash counts its answers from 1, so the page keeps no last number.
+  assert.doesNotMatch(page, /mashHeard/);
+});

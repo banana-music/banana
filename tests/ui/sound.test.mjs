@@ -380,7 +380,7 @@ test('the page wires the sliders, the let go and the lock for a SoundCloud song'
   const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
   assert.match(read('ui/js/main.js'), /input\[type=range\]\[data-band\]'\)\) bandEnd\(\)/);
   assert.match(read('ui/js/main.js'), /\['pointerup', 'pointercancel'\]\) document\.addEventListener\(type, \(\) => bandEnd\(\), true\)/);
-  assert.match(read('ui/js/views/settings.js'), /addEventListener\('close', \(\) => \{ bandEnd\(\);/);
+  assert.match(read('ui/js/views/settings.js'), /addEventListener\('close', \(\) => \{ (setAsking\(null\); )?bandEnd\(\);/);
   assert.match(read('ui/js/host.js'), /eqDragging\(\)\) holdRefresh\(\); else refreshSettings\(\)/);
   assert.match(read('ui/js/player/nowplaying.js'), /s\.apple \|\| s\.sc/);
   assert.match(read('ui/styles/settings.css'), /input\.eqrange\{writing-mode:vertical-lr/);

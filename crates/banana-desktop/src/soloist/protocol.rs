@@ -15,6 +15,9 @@ pub enum Command {
     Seek(u32),
     /// 0 to 100.
     SetVolume(u8),
+    /// Repeat off is two commands, as documented: this one first, then [`Command::RepeatContextOff`].
+    RepeatTrackOff,
+    RepeatContextOff,
     /// Make Soloist the active Spotify Connect device.
     Activate,
     GetState,
@@ -32,6 +35,12 @@ impl Command {
             }
             Self::SetVolume(volume) => {
                 json!({"type": "command", "command": "set_volume", "volume": (*volume).min(100)})
+            }
+            Self::RepeatTrackOff => {
+                json!({"type": "command", "command": "set_repeat_track", "enabled": false})
+            }
+            Self::RepeatContextOff => {
+                json!({"type": "command", "command": "set_repeat_context", "enabled": false})
             }
             Self::Activate => json!({"type": "command", "command": "activate"}),
             Self::GetState => json!({"type": "command", "command": "get_state"}),
@@ -59,6 +68,39 @@ impl Status {
             Some("buffering") => Self::Buffering,
             _ => Self::Unknown,
         }
+    }
+}
+
+/// Soloist's own repeat, `options.repeat`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    /// The playlist or album again. For a song played by its own URI that is the same song.
+    Context,
+    Track,
+    Unknown,
+}
+
+impl Repeat {
+    /// The word for the log.
+    pub fn word(repeat: Option<Self>) -> &'static str {
+        match repeat {
+            Some(Self::Off) => "off",
+            Some(Self::Context) => "context",
+            Some(Self::Track) => "track",
+            Some(Self::Unknown) => "unknown",
+            None => "none",
+        }
+    }
+
+    /// `options` of a snapshot or of `options_changed`. `None` when it doesn't name repeat.
+    fn parse(options: Option<&Value>) -> Option<Self> {
+        Some(match options?.get("repeat")?.as_str()? {
+            "off" => Self::Off,
+            "context" => Self::Context,
+            "track" => Self::Track,
+            _ => Self::Unknown,
+        })
     }
 }
 
@@ -126,7 +168,9 @@ pub enum Event {
         item: Option<Item>,
         position: Option<Position>,
         is_active: Option<bool>,
+        repeat: Option<Repeat>,
     },
+    OptionsChanged(Option<Repeat>),
     TrackChanged(Option<Item>),
     PlaybackChanged(Status),
     PositionSync(Position),
@@ -136,7 +180,7 @@ pub enum Event {
     CommandResult,
     /// A command was refused. Its text is not kept.
     Error,
-    /// Anything else Soloist says: volume, queue, context and option changes.
+    /// Anything else Soloist says: volume, queue and context changes.
     Other,
 }
 
@@ -154,7 +198,9 @@ pub fn parse(text: &str) -> Option<Event> {
             item: Item::parse(value.get("item")),
             position: Position::parse(value.get("position")),
             is_active: flag("is_active"),
+            repeat: Repeat::parse(value.get("options")),
         },
+        "options_changed" => Event::OptionsChanged(Repeat::parse(value.get("options"))),
         "track_changed" => Event::TrackChanged(Item::parse(value.get("item"))),
         "playback_changed" => Event::PlaybackChanged(Status::parse(value.get("status"))),
         "position_sync" => Event::PositionSync(Position::parse(value.get("position"))?),
@@ -192,6 +238,14 @@ mod tests {
             parsed(Command::SetVolume(150)),
             json!({"type": "command", "command": "set_volume", "volume": 100})
         );
+        assert_eq!(
+            parsed(Command::RepeatTrackOff),
+            json!({"type": "command", "command": "set_repeat_track", "enabled": false})
+        );
+        assert_eq!(
+            parsed(Command::RepeatContextOff),
+            json!({"type": "command", "command": "set_repeat_context", "enabled": false})
+        );
         assert_eq!(parsed(Command::Activate)["command"], "activate");
         assert_eq!(parsed(Command::Pause)["command"], "pause");
     }
@@ -201,7 +255,7 @@ mod tests {
         let state = r#"{"type":"playback_state","status":"playing","audio_quality":{"tier":"lossless","source_bit_depth":24},
             "item":{"uri":"spotify:track:2JRo0gjbX4GrCqBYdRohoo","entity_type":"track","decorations":{"identity":{"name":"My Song"},
             "playback":{"duration_ms":210000,"content_ratings":[]}}},"position":{"position_ms":45000,"timestamp_ms":1747654321000,
-            "speed":1.0},"volume":65,"is_active":true}"#;
+            "speed":1.0},"volume":65,"is_active":true,"options":{"shuffle":false,"repeat":"context"}}"#;
         let event = parse(state).unwrap();
         assert_eq!(
             event,
@@ -217,8 +271,18 @@ mod tests {
                     speed: 1.0
                 }),
                 is_active: Some(true),
+                repeat: Some(Repeat::Context),
             }
         );
+        for (options, repeat) in [
+            (r#"{"repeat":"off"}"#, Some(Repeat::Off)),
+            (r#"{"repeat":"track"}"#, Some(Repeat::Track)),
+            (r#"{"repeat":"new"}"#, Some(Repeat::Unknown)),
+            (r#"{"shuffle":true}"#, None),
+        ] {
+            let text = format!(r#"{{"type":"options_changed","options":{options}}}"#);
+            assert_eq!(parse(&text), Some(Event::OptionsChanged(repeat)));
+        }
         assert!(!format!("{event:?}").contains("My Song"));
         let auth = parse(
             r#"{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"Someone's PC"}"#,
