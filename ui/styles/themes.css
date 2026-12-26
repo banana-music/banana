@@ -22,7 +22,6 @@
 :root.themed .heart[aria-pressed="true"],:root.themed .card .cardheart[aria-pressed="true"]{color:var(--accent-text)}
 :root.themed .fs .heart[aria-pressed="true"]{color:var(--accent)}
 :root.themed .tt tr.playing .n .bn-np g,:root.themed .findNum .bn-np g{fill:var(--accent-text)}
-:root.themed .tt tr.playing .n .bn-np .bn-eq b,:root.themed .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 :root.themed .fs .ctl.big{box-shadow:0 12px 32px var(--accent-soft)}
 :root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"],:root.themed .fs-top .iconbtn[data-id="lyrics"][aria-pressed="true"]:hover:not(:disabled){color:var(--accent);background:var(--accent-soft)}
 

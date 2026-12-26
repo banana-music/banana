@@ -37,13 +37,15 @@ mod desktop {
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
+            EarlyAnswers, IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
-        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        library_worker::{
+            ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine,
+        },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         roots::validate_new_root,
@@ -63,7 +65,6 @@ mod desktop {
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
-    use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
@@ -72,7 +73,7 @@ mod desktop {
     use banana_win32::window_chrome::{self, Frame};
     use std::{
         borrow::Cow,
-        cell::{Cell, OnceCell},
+        cell::{Cell, OnceCell, RefCell},
         collections::HashSet,
         ffi::c_void,
         io::{self, Write},
@@ -356,6 +357,8 @@ mod desktop {
         window: Window,
         ipc: Rc<IpcBridge>,
         generation: Rc<Cell<u64>>,
+        /// What the core answers while the page still loads.
+        early: Rc<RefCell<EarlyAnswers>>,
         core: CoreHandle,
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
@@ -406,6 +409,7 @@ mod desktop {
 
             let ipc = Rc::clone(&self.ipc);
             let active_generation = Rc::clone(&self.generation);
+            let early = Rc::clone(&self.early);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
@@ -477,6 +481,7 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
+                        early.borrow_mut().page_spoke(generation);
                         let local_proxy = local_proxy.clone();
                         ipc.receive_local(
                             &request.uri().to_string(),
@@ -951,7 +956,7 @@ mod desktop {
         let library = LibrarySetup {
             roots,
             roots_store: Box::new(roots_store),
-            cache: ScanCache::load(&app_dir),
+            cache: SavedCache::load(&app_dir),
             data_dir: app_dir.clone(),
             art_dir: app_dir.join(ART_DIR_NAME),
             indexes: Arc::clone(&indexes),
@@ -1067,7 +1072,7 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
-        // Told once the page has loaded: replies before that are dropped.
+        // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
@@ -1203,6 +1208,7 @@ mod desktop {
             window,
             ipc: Rc::default(),
             generation: Rc::default(),
+            early: Rc::default(),
             core,
             proxy,
             art: Arc::new(art),
@@ -1346,6 +1352,8 @@ mod desktop {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    } else {
+                        view.early.borrow_mut().keep(probe.generation(), messages);
                     }
                 }
                 #[cfg(feature = "listen-together")]
@@ -1472,6 +1480,9 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
+                        // The first thing the page gets, before the window shows.
+                        let early = view.early.borrow_mut().take(generation);
+                        view.deliver(early);
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
