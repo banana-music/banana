@@ -13,9 +13,9 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
 const identifier = 'io.github.banana-music.banana';
 const legal = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-LICENSES.txt'];
-/** The names that give away a program with Banana accounts or Listen together. Both are off in public builds. */
+/** The names that give away a program with Banana accounts or Listen together. The Mac app does not support either yet. */
 const markers = ['Banana.Account.v1', 'listenTogether'];
-const refused = (marker) => new RegExp(`^package\\.sh: .* was built with a feature that is off in public builds \\(${marker.replaceAll('.', '\\.')}\\)\\.$`, 'm');
+const refused = (marker) => new RegExp(`^package\\.sh: .* was built with a feature the Mac app does not support yet \\(${marker.replaceAll('.', '\\.')}\\)\\.$`, 'm');
 
 /** What `cargo metadata` says about a Banana that links the crate `a`, which comes with its own licence text. */
 function metadata(dir) {
@@ -34,7 +34,7 @@ test('the Mac app carries the same legal files as the Windows installer', () => 
   assert.deepEqual(expected, legal);
 });
 
-test('the Mac app refuses the same features as the Windows installer', () => {
+test('the Mac and Windows scripts look for the same feature names', () => {
   const [windows, mac] = [read('tools/windows/package.ps1'), read('tools/macos/package.sh')];
   assert.deepEqual(/foreach \(\$marker in (.+)\) \{/.exec(windows)[1].split(', '), markers.map((marker) => `'${marker}'`));
   assert.deepEqual(/for marker in (.+); do/.exec(mac)[1].split(' '), markers);
