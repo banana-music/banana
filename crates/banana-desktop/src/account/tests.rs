@@ -1105,7 +1105,7 @@ fn a_friend_request_goes_once_and_the_answer_is_told_without_saying_who_exists()
     );
     assert_eq!(
         account.friends.note.as_ref().map(|n| n.1),
-        Some(Note::NewAccount)
+        Some(Note::SlowDown)
     );
     assert_eq!(account.failures, 0);
 
