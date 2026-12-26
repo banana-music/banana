@@ -1293,6 +1293,12 @@ fn dropping_the_catalog_lets_its_link_go_at_once() {
     .expect("starts");
     // The test, the link and its notices.
     assert_eq!(Arc::strong_count(&alive), 3);
+    // Dropped earlier, the thread may not have looked for its link yet, and would find none and end.
+    let started = Instant::now();
+    while alive.lock().expect("alive").is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never waited");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let started = Instant::now();
     drop(catalog);
     assert!(started.elapsed() < Duration::from_millis(500));
