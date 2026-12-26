@@ -31,7 +31,8 @@ const { onBridge } = await import('../../ui/js/host.js');
 const { Lib, S, song } = await import('../../ui/js/state.js');
 const { WIRE, cleanArtBindings, cleanArtState } = await import('../../ui/js/logic/appleWire.js');
 const { artBroken, artArrived } = await import('../../ui/js/ui/art.js');
-const { ART, RELEASE_MS, onArtError, onListScroll, patchRows, syncDemand } = await import('../../ui/js/ui/artRegistry.js');
+const { ART, RELEASE_MS, installArtRegistry, onArtError, onListScroll, patchRows, syncDemand } = await import('../../ui/js/ui/artRegistry.js');
+const { menuDrawn } = await import('../../ui/js/ui/menu.js');
 const { onPlayerChange, upShown } = await import('../../ui/js/player/nowplaying.js');
 
 const hex = n => n.toString(16).padStart(32, '0');
@@ -259,4 +260,27 @@ test('rows that are not the queue as it is now are drawn again, never patched wi
     bind(1, [[2, art(72)]]);
     assert.equal(page.draws(), 1);
   } finally { page.close(); }
+});
+
+test('a cover in the open menu is asked for, and laid there when it comes', () => {
+  start(view(1, 700), []);
+  bind(9, [], true);
+  ART.tokens.set(T(90), { token: T(90), revision: 1, state: 'pending' });
+  ART.spots.set(T(90), []);
+  const cover = { ...new Cover('<span class="art "><svg></svg></span>', '#menu'), getAttribute: k => k === 'data-art' ? T(90) : null, getBoundingClientRect: () => ({ top: 20, bottom: 44, left: 20, right: 44 }) };
+  const menu = env.el('#menu'), all = document.querySelectorAll, height = globalThis.innerHeight;
+  globalThis.innerHeight = 800;
+  menu.getBoundingClientRect = () => ({ top: 10, bottom: 300, left: 10, right: 250, width: 240, height: 290 });
+  menu.querySelectorAll = sel => sel === '.art[data-art]' ? [cover] : [];
+  let laid = '';
+  document.querySelectorAll = sel => { if (sel.includes('#menu .art[data-art]')) laid = sel; return all(sel); };
+  try {
+    takeSent();
+    syncDemand();
+    assert.deepEqual(takeSent('appleArtDemand').flatMap(p => p.add).filter(a => a.token === T(90)), [{ token: T(90), revision: 1, visibility: 'visible' }]);
+    states(9, art(90));
+    assert.ok(laid, 'the menu is among the places a cover is laid');
+    installArtRegistry({ addEventListener() {} });
+    assert.equal(menuDrawn.size, 1, 'a list that is drawn asks again');
+  } finally { document.querySelectorAll = all; menu.querySelectorAll = () => []; globalThis.innerHeight = height; }
 });

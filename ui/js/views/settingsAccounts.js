@@ -25,6 +25,11 @@ function appleRowHtml() {
   const wait = a.sent && a.note;
   return serviceRow('apple', {...lines(a.note ? [a.note] : []), control: wait ? btnHtml(null, 'Signing in', 'refresh-cw', {state: 'working'}) : connectBtn('apple')});
  }
+ // The player ships with Banana, so this means its files went missing later. Installing Banana again brings them back.
+ if (a.state === 'notInstalled') {
+  const gone = a.line + '. Install Banana again.';
+  return serviceRow('apple', {marks: [{kind: 'risk', text: gone}], ...lines([gone])});
+ }
  const retry = a.actions.find(x => x.act === 'appleRetry');
  const busy = a.state === 'starting' || a.state === 'recovering';
  return serviceRow('apple', {...lines(said), control: retry ? btnHtml('appleRetry', 'Retry', 'rotate-cw', {disabled: retry.disabled}) : busy ? btnHtml(null, a.line, 'refresh-cw', {state: 'working'}) : ''});
@@ -51,11 +56,12 @@ export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one
 /* One choice of service for songs that search finds on more than one. It is the page's own setting, saved with the others, and
    search follows it at once. */
 function playFromRow() {
- // Apple Music is listed only while Banana has it, as everywhere else. Without it the choice sits on the service songs
- // really play from: the next one down the list.
+ // Apple Music is listed only while Banana has it and its player's files are there. Without it the choice sits on the
+ // service songs really play from: the next one down the list.
  // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
  // choice is never rewritten for that; the choice just sits on the first service left.
- const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
+ const apple = appleOn() && appleSays().state !== 'notInstalled';
+ const shown = PLAY_FROM.filter(id => (id !== 'apple' || apple) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
  // With one choice left (this computer) there is nothing to pick, so the row is not drawn.
  if (shown.length < 2) return '';

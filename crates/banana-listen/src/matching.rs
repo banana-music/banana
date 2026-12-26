@@ -7,7 +7,9 @@
 //! versions, first artist and length. A live, remix, acoustic, sped-up or cover version never stands in for the studio
 //! one, nor the other way round.
 
-use crate::wire::Song;
+use std::borrow::Cow;
+
+use crate::wire::{MAX_TEXT_CHARS, Song};
 
 /// How far two copies of a song may differ in length: encoders pad or trim the ends a little.
 pub const LENGTH_SLACK_MS: u32 = 3_000;
@@ -98,6 +100,21 @@ fn lengths_agree(a: Option<u32>, b: Option<u32>) -> bool {
     }
 }
 
+/// `own`, one of this side's names, as the other side's Banana sends it: a name past [`MAX_TEXT_CHARS`] crosses cut, a
+/// little shorter still when the cut would fall inside a letter made of several characters.
+fn as_sent<'a>(own: &'a str, wanted: &str) -> Cow<'a, str> {
+    const LETTER: usize = 20;
+    let came = wanted.chars().count();
+    if own.chars().count() <= MAX_TEXT_CHARS || came + LETTER < MAX_TEXT_CHARS {
+        return Cow::Borrowed(own);
+    }
+    own.chars()
+        .filter(|c| !c.is_control())
+        .take(came)
+        .collect::<String>()
+        .into()
+}
+
 /// The best of `songs` for `wanted`, or `None` when none is the same song. Among equals: the same album first, then the
 /// closest length.
 pub fn best_match<'a, T>(
@@ -112,8 +129,8 @@ pub fn best_match<'a, T>(
     }
     let mut best: Option<((bool, u32), T)> = None;
     for (item, song) in songs {
-        if fold_title(song.title) != title
-            || first_artist(song.artist) != artist
+        if fold_title(&as_sent(song.title, &wanted.title)) != title
+            || first_artist(&as_sent(song.artist, &wanted.artist)) != artist
             || !lengths_agree(wanted.duration_ms, song.duration_ms)
         {
             continue;
@@ -470,6 +487,26 @@ mod tests {
             album,
             duration_ms: ms,
         }
+    }
+
+    #[test]
+    fn a_name_that_crossed_cut_still_finds_its_whole_song() {
+        let long = format!("Long {}", "tone ".repeat(60));
+        let other = format!("Long {}", "tune ".repeat(60));
+        let library = [
+            (1, candidate(&other, "Artist", None, Some(600_000))),
+            (2, candidate("Long tone", "Artist", None, Some(600_000))),
+            (3, candidate(&long, "Artist", None, Some(600_000))),
+        ];
+        let sent = song(&long, "Artist", None, Some(600_000));
+        assert_eq!(sent.title.chars().count(), MAX_TEXT_CHARS);
+        assert_eq!(best_match(&sent, library), Some(3));
+        // Cut before a letter of several characters, so a little shorter than the limit.
+        let shorter = song(&long[..190], "Artist", None, Some(600_000));
+        assert_eq!(best_match(&shorter, library), Some(3));
+        // A short name is no beginning of a long one.
+        let short = song("Long tone tone", "Artist", None, Some(600_000));
+        assert_eq!(best_match(&short, library), None);
     }
 
     #[test]

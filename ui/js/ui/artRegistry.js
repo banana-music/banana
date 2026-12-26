@@ -12,6 +12,7 @@ import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
 import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
+import {menuDrawn} from './menu.js';
 import {artFailed, artNamed, watchCover} from '../views/index.js';
 
 /* ---------- Covers of the player ----------
@@ -227,7 +228,7 @@ function nameSongs(page, tokens) {
    form, and so is the page when `redraw` says so. */
 function lay(tokens, redraw = false) {
  const changed = new Set(tokens);
- for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art]')) {
+ for (const el of $$('#view .art[data-art], #view .art[data-art-copy], .findstage .art[data-art], #qSuggest .art[data-art], #pllist .art[data-art], #menu .art[data-art]')) {
   const copy = el.getAttribute('data-art-copy'), token = copy || el.getAttribute('data-art');
   if (!changed.has(token)) continue;
   const path = tokenArt.get(token), img = base(el), now = img ? img.getAttribute('src') : null;
@@ -350,7 +351,7 @@ function onScreen() {
  }
  for (const source of demandSources) for (const token of source()) if (ART.tokens.has(token) && !want.has(token)) want.set(token, 'near');
  for (const token of headerArt()) want.set(token, 'visible');
- for (const root of [$('#view'), $('.findstage .view'), $('#pllist')]) {
+ for (const root of [$('#view'), $('.findstage .view'), $('#pllist'), $('#menu')]) {
   if (!ART.spots.size || !root || typeof root.querySelectorAll !== 'function') continue;
   const all = root.getBoundingClientRect(), top = Math.max(all.top, 0), bottom = Math.min(all.bottom, innerHeight), height = bottom - top;
   if (!(height > 0)) continue;
@@ -412,4 +413,5 @@ export function onListScroll(e) {
 export function installArtRegistry(root) {
  root.addEventListener('error', onArtError, true);
  root.addEventListener('scroll', onListScroll, {capture: true, passive: true});
+ menuDrawn.add(scheduleDemand);
 }

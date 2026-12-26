@@ -165,8 +165,9 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
    return;
   }
   if (t.closest('[data-kit="keep"]')) { e.stopPropagation(); takeBack(); return; }
-  // The word does it: the real action goes on to the page's handler with the question already gone.
-  if (t.closest('.kask .go')) { asking = null; return; }
+  // The word does it once: the real action goes on to the page's handler with the question already gone. Until the answer
+  // redraws the row the word is still there, and another press on it stops here.
+  if (t.closest('.kask .go')) { if (asking === null) e.stopPropagation(); asking = null; return; }
   if (asking && !t.closest('.kask')) { asking = null; redraw(); }
   const list = t.closest('[data-kit="list"]');
   if (list) { e.stopPropagation(); setListOpen(list.dataset.list, !listOpen(list.dataset.list), alone(list.dataset.list)); redraw(); return; }
@@ -181,8 +182,8 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
  // A press on another control takes a question back.
  dialog.addEventListener('pointerdown', e => { if (asking && !e.target.closest('.kask')) { asking = null; queueMicrotask(redraw); } }, true);
  dialog.addEventListener('keydown', e => {
-  // Enter still held from the press that asked doesn't answer the question: that takes a press of its own.
-  if (e.key === 'Enter' && e.repeat && e.target.closest?.('.kask .go')) { e.preventDefault(); return; }
+  // Enter or Space still held from the press that asked doesn't answer the question: that takes a press of its own.
+  if ((e.key === 'Enter' || e.key === ' ') && e.repeat && e.target.closest?.('.kask .go')) { e.preventDefault(); return; }
   if (e.key !== 'Escape') return;
   tip.hide();
   // Esc takes the question back and leaves Settings open.

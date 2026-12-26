@@ -216,13 +216,22 @@ pub enum PageRequest {
     Status,
     /// A code for one more person while the Mash runs: the host's own, or a guest's when the host lets everybody.
     More,
+    /// The guest leaves its own song and goes back to the host's.
+    Sync,
     /// The host's rules: who may add songs, who may ask for a code. Either may be left as it is.
     Rules {
         add: Option<Who>,
         invite: Option<Who>,
     },
-    /// A guest's Add to queue, for the host's queue.
-    Add(Box<Song>),
+    /// One song of a guest's Add to queue, for the host's queue. `follows`: the next song of the same press comes right
+    /// after it. `left`: with the last one, how many songs of the press the page left out as too many.
+    /// `local`: which song of this PC it is. That stays here: a song named after its file goes nowhere.
+    Add {
+        song: Box<Song>,
+        local: Option<LocalId>,
+        follows: bool,
+        left: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -250,6 +259,12 @@ struct Payload {
     invite: Option<String>,
     #[serde(default)]
     song: Option<Song>,
+    #[serde(default)]
+    local: Option<String>,
+    #[serde(default)]
+    follows: bool,
+    #[serde(default)]
+    left: u32,
 }
 
 /// The page's listen together frame in `body`, if it is one.
@@ -273,8 +288,11 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         add,
         invite,
         song,
+        local,
+        follows,
+        left,
     } = envelope.payload;
-    if what != "add" && body.len() > 512 {
+    if what != "add" && (body.len() > 512 || local.is_some() || follows || left > 0) {
         return None;
     }
     let who = |text: Option<String>| match text.as_deref() {
@@ -303,13 +321,25 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         let ToHost::Add { song, .. } = wire::decode_to_host(&bytes).ok()? else {
             return None;
         };
-        return Some(PageRequest::Add(Box::new(song)));
+        let local = match local {
+            Some(id) if song.service.is_none() => Some(LocalId::parse(&id).ok()?),
+            Some(_) => return None,
+            None => None,
+        };
+        // Only the last song of a press says what was left out.
+        return (!follows || left == 0).then(|| PageRequest::Add {
+            song: Box::new(song),
+            local,
+            follows,
+            left,
+        });
     }
     if song.is_some() {
         return None;
     }
     match (what.as_str(), code, over.as_deref()) {
         ("more", None, None) => Some(PageRequest::More),
+        ("sync", None, None) => Some(PageRequest::Sync),
         ("host", None, None) => Some(PageRequest::Host { internet: false }),
         ("host", None, Some("internet")) => Some(PageRequest::Host { internet: true }),
         ("join", Some(code), None) => Some(PageRequest::Join(code)),
@@ -327,12 +357,15 @@ struct Can {
     add: bool,
 }
 
-/// The host's answer to the guest's last song for its queue: `n` counts the songs asked, `why` is `hostOnly`, `notFound`
-/// or `tooMany` when it wasn't taken.
+/// What became of the guest's last Add to queue, once the host answered for every song of it. `n` counts these
+/// answers in this Mash. The host's queue has `taken` of the `of` songs. `why` is there when all the others stayed out
+/// for one reason: `hostOnly`, `notFound` or `tooMany`, or `untitled` (named after its file) or `unshared`, which this
+/// side found itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct AddAnswer {
     n: u32,
-    ok: bool,
+    of: u32,
+    taken: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<&'static str>,
 }
@@ -370,6 +403,54 @@ struct PagePerson {
     pic: Option<String>,
     host: bool,
     me: bool,
+}
+
+impl Leading {
+    /// Who the guests hear may invite. Once guests used up their rooms it is the host alone, and no guest is offered a
+    /// code it can't get.
+    fn who_invites(&self) -> Who {
+        if self.party.guests_may_ask() {
+            self.invite
+        } else {
+            Who::Host
+        }
+    }
+
+    /// Everybody in the Mash, for the guest of room `id`.
+    fn send_people(&mut self, host: &Person, id: u8) {
+        let people = self
+            .party
+            .people(host, Some(id))
+            .into_iter()
+            .map(|(person, you)| Person { you, ..person })
+            .collect();
+        self.party.send_to(id, &ToGuest::People { people });
+    }
+
+    /// The code `code` for a guest who asked. The people go first: a guest takes somebody new in the list for the one who
+    /// used its code, so a list that is still held back would clear this new one from its screen.
+    fn send_code(&mut self, host: &Person, id: u8, code: String) {
+        self.send_people(host, id);
+        self.party.send_to(id, &ToGuest::Code { code });
+    }
+
+    /// The code guest `id` shows lets nobody in any more. There is no message for that, and Banana 0.2.2 refuses an empty
+    /// code, but every guest forgets its code when only the host may invite. The rule as it is follows at once.
+    fn take_code_back(&mut self, id: u8) {
+        let Some(ToGuest::Rules { repeat, .. }) = self.share.rules else {
+            return;
+        };
+        let (add, now) = (self.add, self.who_invites());
+        let back_on = (now == Who::All).then_some(Who::All);
+        for invite in [Who::Host].into_iter().chain(back_on) {
+            let rules = ToGuest::Rules {
+                add,
+                invite,
+                repeat,
+            };
+            self.party.send_to(id, &rules);
+        }
+    }
 }
 
 /// The host as the guests see it: its own name, or "Host".
@@ -456,9 +537,25 @@ struct Status {
     /// The guest: the host's Repeat, `off`, `one` or `all`.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_repeat: Option<&'static str>,
-    /// The guest: the answer to its last song for the host's queue.
+    /// The guest: what became of its last songs for the host's queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     added: Option<AddAnswer>,
+    /// The guest plays a song of its own: `title` and `artist` are that song's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
+    /// The song the host plays meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_song: Option<HostSong>,
+}
+
+/// The host's song beside the guest's own one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct HostSong {
+    title: String,
+    artist: String,
+    /// This side's copy, when it is a file on this PC: the page finds the cover by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -482,8 +579,9 @@ const QUEUE_EVERY: Duration = Duration::from_secs(1);
 /// One part of the queue goes at most this often, so that the queue and the states together stay well under the server's
 /// 20 messages a second.
 const QUEUE_PART_GAP: Duration = Duration::from_millis(250);
-/// The list of people goes at most this often.
-const PEOPLE_GAP: Duration = Duration::from_secs(2);
+/// The list of people goes at most this often. A guest that changes its name without end must leave room for the queue and
+/// the states in the 8 MiB an hour that the server allows each guest's connection.
+const PEOPLE_GAP: Duration = Duration::from_secs(5);
 /// Changed queues take at most this much of a guest's connection: the server allows 8 MiB an hour, about 2,300 bytes a second.
 const QUEUE_BYTES_A_SECOND: usize = 1000;
 
@@ -497,6 +595,8 @@ struct Share {
     /// Parts still to go, and when the last one went.
     out: VecDeque<ToGuest>,
     part_at: Option<Instant>,
+    /// Parts for one guest each, who came in after the queue had gone to the others.
+    welcome: VecDeque<(u8, ToGuest)>,
     rules: Option<ToGuest>,
     /// No changed queue goes before this: see [`QUEUE_BYTES_A_SECOND`].
     quiet_until: Option<Instant>,
@@ -573,13 +673,22 @@ fn added_track(router: &Router, song: &Song) -> Option<(TrackMeta, bool)> {
 }
 
 impl Share {
-    /// Everything is news to a guest who just came in.
-    fn again(&mut self) {
-        self.sent = None;
+    /// Everything is news to the guest of `room`, who just came in. With `others` there, only this guest gets the queue
+    /// they have: each guest's connection has its own part of the server's limit, and people who come and go must not use
+    /// up the part of those who stay.
+    fn welcome(&mut self, room: u8, others: bool) {
         self.looked = None;
         self.rules = None;
-        self.quiet_until = None;
-        self.out.clear();
+        if !others {
+            self.sent = None;
+            self.quiet_until = None;
+            self.out.clear();
+            self.welcome.clear();
+        } else if let Some(queue) = &self.sent {
+            let parts = wire::queue_parts(self.rev, queue);
+            self.welcome
+                .extend(parts.into_iter().map(|part| (room, part)));
+        }
     }
 
     /// The queue `queue` as it is now: queued in parts when it changed. After a long one the next change waits, and the
@@ -602,15 +711,19 @@ impl Share {
         self.sent = Some(queue);
     }
 
-    /// The next part, when its time has come.
-    fn next_part(&mut self, now: Instant) -> Option<ToGuest> {
+    /// The next part, when its time has come, and the room it is for, or `None` for everybody. A new guest's parts go
+    /// first, so that an older queue never follows a newer one.
+    fn next_part(&mut self, now: Instant) -> Option<(Option<u8>, ToGuest)> {
         if self
             .part_at
             .is_some_and(|at| now.saturating_duration_since(at) < QUEUE_PART_GAP)
         {
             return None;
         }
-        let part = self.out.pop_front()?;
+        let part = match self.welcome.pop_front() {
+            Some((room, part)) => (Some(room), part),
+            None => (None, self.out.pop_front()?),
+        };
         self.part_at = Some(now);
         Some(part)
     }
@@ -622,9 +735,111 @@ struct Heard {
     rev: Option<u32>,
     queue: Vec<Option<QueueSong>>,
     repeat: Option<Repeat>,
-    /// The last song this guest asked to add, and the host's answer once it came.
+    adds: OwnAdds,
+}
+
+/// The songs this guest asked to add to the host's queue. The answers of one press are told to the page together: they come
+/// one by one, and the page would hear only the last one of those that come at once.
+#[derive(Default)]
+struct OwnAdds {
+    /// The songs that went to the host in this Mash, and the ones it hasn't answered yet, in whatever order it does.
     asked: u32,
-    answer: Option<(u32, Option<Refused>)>,
+    waiting: BTreeSet<u32>,
+    /// More songs of the same press are on their way from the page.
+    open: bool,
+    /// Since the last answer for the page: the songs, how many the host took, and why not the others.
+    of: u32,
+    taken: u32,
+    refused: Vec<&'static str>,
+    answer: Option<AddAnswer>,
+}
+
+impl OwnAdds {
+    /// One more song from the page, and `left` that it left out as too many.
+    fn song(&mut self, follows: bool, left: u32) {
+        self.open = follows;
+        self.of = self.of.saturating_add(1).saturating_add(left);
+        if left > 0 {
+            self.not_taken(refused_name(Refused::TooMany));
+        }
+    }
+
+    /// It goes to the host: its number there.
+    fn ask(&mut self) -> u32 {
+        self.asked = self.asked.wrapping_add(1);
+        self.waiting.insert(self.asked);
+        self.asked
+    }
+
+    /// What goes to the host for this song. `None` when it stays here: by the host's rule, or because the host's side
+    /// wouldn't share such a song either, see [`share_song`].
+    fn goes(
+        &mut self,
+        song: Song,
+        local: Option<LocalId>,
+        allowed: bool,
+        own: &OwnTitle,
+    ) -> Option<ToHost> {
+        let why = if !allowed {
+            refused_name(Refused::HostOnly)
+        } else {
+            match local {
+                Some(id) if !own(&id, &song.title) => "untitled",
+                None if song.service.is_none() => "unshared",
+                _ => {
+                    return Some(ToHost::Add {
+                        ask: self.ask(),
+                        song,
+                    });
+                }
+            }
+        };
+        self.stays(why);
+        None
+    }
+
+    /// It stays here: nothing goes out.
+    fn stays(&mut self, why: &'static str) {
+        self.not_taken(why);
+        self.settle();
+    }
+
+    fn not_taken(&mut self, why: &'static str) {
+        if !self.refused.contains(&why) {
+            self.refused.push(why);
+        }
+    }
+
+    /// The host's answer to song `ask`. It answers in order, so one that comes late or twice counts for nothing.
+    fn answered(&mut self, ask: u32, refused: Option<Refused>) {
+        if !self.waiting.remove(&ask) {
+            return;
+        }
+        match refused {
+            None => self.taken += 1,
+            Some(why) => self.not_taken(refused_name(why)),
+        }
+        self.settle();
+    }
+
+    /// The answer for the page, once nothing of the press is out any more.
+    fn settle(&mut self) {
+        if self.open || !self.waiting.is_empty() {
+            return;
+        }
+        self.answer = Some(AddAnswer {
+            n: self.answer.map_or(1, |last| last.n.wrapping_add(1)),
+            of: self.of,
+            taken: self.taken,
+            why: match self.refused[..] {
+                [why] => Some(why),
+                _ => None,
+            },
+        });
+        self.of = 0;
+        self.taken = 0;
+        self.refused.clear();
+    }
 }
 
 impl Heard {
@@ -793,8 +1008,71 @@ struct Following {
     /// The host lets everybody ask for a code for one more person, and everybody add songs.
     invite_all: bool,
     add_all: bool,
-    /// The code this guest asked for.
-    more: Option<String>,
+    /// The code this guest asked for, and when it came.
+    more: Option<(String, Instant)>,
+    /// The entry this side played when last looked at. A new one that `follow` did not load is the listener's choice.
+    seen: Option<Option<EntryId>>,
+    /// Title and artist of the song the listener plays instead of the host's. Only Sync goes back.
+    own: Option<(String, String)>,
+}
+
+impl Following {
+    /// Notes the song there now. A song the listener started is its own, unless it is the one the host plays. A song that
+    /// only came back paused, as the saved queue does, was not started by anybody.
+    fn look(&mut self, now: &Now) {
+        let entry = now.entry.as_ref();
+        let paused = now.head.is_some_and(|head| !head.playing);
+        let id = entry.map(|(id, _)| *id);
+        let changed = self.seen.is_some_and(|seen| seen != id);
+        self.seen = Some(id);
+        let Some((_, track)) = entry else {
+            return;
+        };
+        let hosts = self
+            .matched
+            .as_ref()
+            .is_some_and(|matched| matched.identity == track.identity);
+        if self.own.is_some() || (changed && !hosts && !paused) {
+            self.own = Some((
+                track.title.as_str().to_owned(),
+                track.artist.as_str().to_owned(),
+            ));
+            self.off_ms = None;
+        }
+    }
+}
+
+/// A guest that has not joined yet.
+fn following(guest: net::Guest) -> Following {
+    Following {
+        guest,
+        over_internet: false,
+        joined: false,
+        offset: Offset::default(),
+        pings: Vec::new(),
+        next_ping: 1,
+        ping_at: Instant::now(),
+        song: None,
+        matched: None,
+        told: None,
+        state: None,
+        follower: Follower::default(),
+        off_ms: None,
+        last_off_sent: None,
+        hushed: None,
+        matched_n: None,
+        song_at: Instant::now(),
+        last_match: None,
+        lookups: Lookups::default(),
+        heard: Heard::default(),
+        seen: None,
+        own: None,
+        people: Vec::new(),
+        pics: party::Pics::default(),
+        invite_all: false,
+        add_all: false,
+        more: None,
+    }
 }
 
 /// Why the guest can't play the host's song, for the guest's own screen.
@@ -1472,6 +1750,7 @@ impl Listen {
     /// A page request or a network event. Returns what the router answered, for the page.
     pub fn handle(&mut self, message: ListenMsg, router: &mut Router) -> Vec<Outbound> {
         match message {
+            ListenMsg::Page(PageRequest::Sync) => return self.sync(router),
             ListenMsg::Page(request) => self.page(request),
             ListenMsg::Host(session, room, event) if session == self.session => {
                 return self.host_event(room, event, router);
@@ -1486,11 +1765,28 @@ impl Listen {
     }
 
     fn close(&mut self) {
+        // The next Mash has its own pictures: those of earlier ones don't take their place.
+        self.pictures.clear();
         match std::mem::replace(&mut self.role, Role::Off) {
             Role::Leading(leading) => leading.party.close(),
             Role::Following(following) => following.guest.link.close(Some(&ToHost::Bye)),
             Role::Off | Role::Ended(..) => {}
         }
+    }
+
+    /// Back from the guest's own song to the host's song and place.
+    fn sync(&mut self, router: &mut Router) -> Vec<Outbound> {
+        let Role::Following(following) = &mut self.role else {
+            return Vec::new();
+        };
+        if following.own.take().is_none() {
+            return Vec::new();
+        }
+        // The song playing now is the one to leave, and nothing the follower did before it counts.
+        following.seen = None;
+        following.follower = Follower::default();
+        following.hushed = None;
+        self.step(router, Instant::now())
     }
 
     /// A link from a website: only its code, and only while no session runs, so a link can't end or change one.
@@ -1535,22 +1831,30 @@ impl Listen {
                     }
                     // The guests hear it with the next look at the queue.
                     leading.share.looked = None;
-                }
-            }
-            PageRequest::Add(song) => {
-                if let Role::Following(following) = &mut self.role
-                    && following.joined
-                {
-                    following.heard.asked = following.heard.asked.wrapping_add(1);
-                    let ask = following.heard.asked;
-                    if following.add_all {
-                        following.guest.link.send(&ToHost::Add { ask, song: *song });
-                    } else {
-                        // The host's rule says no: the guest hears it at once, nothing goes out.
-                        following.heard.answer = Some((ask, Some(Refused::HostOnly)));
+                    if leading.invite == Who::Host {
+                        self.withdraw_codes();
                     }
                 }
             }
+            PageRequest::Add {
+                song,
+                local,
+                follows,
+                left,
+            } => {
+                if let Role::Following(following) = &mut self.role
+                    && following.joined
+                {
+                    let allowed = following.add_all;
+                    let adds = &mut following.heard.adds;
+                    adds.song(follows, left);
+                    if let Some(add) = adds.goes(*song, local, allowed, &self.own_title) {
+                        following.guest.link.send(&add);
+                    }
+                }
+            }
+            // Needs the player: see `handle`.
+            PageRequest::Sync => {}
             PageRequest::Leave => self.close(),
             PageRequest::Host { internet } => {
                 self.close();
@@ -1608,31 +1912,8 @@ impl Listen {
                 };
                 self.role = match joined {
                     Ok(guest) => Role::Following(Box::new(Following {
-                        guest,
                         over_internet,
-                        joined: false,
-                        offset: Offset::default(),
-                        pings: Vec::new(),
-                        next_ping: 1,
-                        ping_at: Instant::now(),
-                        song: None,
-                        matched: None,
-                        told: None,
-                        state: None,
-                        follower: Follower::default(),
-                        off_ms: None,
-                        last_off_sent: None,
-                        hushed: None,
-                        matched_n: None,
-                        song_at: Instant::now(),
-                        last_match: None,
-                        lookups: Lookups::default(),
-                        heard: Heard::default(),
-                        people: Vec::new(),
-                        pics: party::Pics::default(),
-                        invite_all: false,
-                        add_all: false,
-                        more: None,
+                        ..following(guest)
                     })),
                     Err(end) => Role::Ended("guest", end),
                 };
@@ -1663,9 +1944,21 @@ impl Listen {
     /// One more room, for the host's own screen or for guest `asker`, who then gets its code.
     fn more_for(&mut self, asker: Option<u8>) {
         let session = self.session;
-        let Role::Leading(leading) = &self.role else {
+        let Role::Leading(leading) = &mut self.role else {
             return;
         };
+        if let Some(asker) = asker {
+            // A room waits already: its code is as good for this guest.
+            if let Some(code) = leading.party.ask(asker) {
+                if !code.is_empty() {
+                    leading.send_code(&host_person(&self.me), asker, code);
+                }
+                return;
+            }
+            if !leading.party.guests_may_ask() {
+                return;
+            }
+        }
         if !leading.over_internet || !leading.party.room_for_more() {
             return;
         }
@@ -1676,20 +1969,54 @@ impl Listen {
         }
     }
 
+    /// Guests may no longer invite: a code one of them got lets nobody in any more. It is the host's too, if the host
+    /// showed the same one, and the host can get a new one.
+    fn withdraw_codes(&mut self) {
+        let Role::Leading(leading) = &mut self.role else {
+            return;
+        };
+        let Some(askers) = leading.party.withdraw() else {
+            return;
+        };
+        leading.wrong_left = None;
+        for asker in askers {
+            leading.take_code_back(asker);
+        }
+        // Said again to everybody, also when the switch is back on before the next look.
+        leading.share.rules = None;
+        // Every guest had left, and this room was all there was: the host waits on with a code of its own.
+        if leading.party.is_empty() {
+            self.more();
+            if matches!(&self.role, Role::Leading(leading) if leading.party.is_empty()) {
+                self.role = Role::Ended("host", End::Failed);
+            }
+        }
+    }
+
     fn host_event(&mut self, room: u8, event: Event<ToHost>, router: &mut Router) -> Vec<Outbound> {
         let mut out = Vec::new();
         let Role::Leading(leading) = &mut self.role else {
             return out;
         };
+        // A room that was closed meanwhile.
+        if !leading.party.knows(room) {
+            return out;
+        }
         if matches!(event, Event::Message(_)) {
             leading.party.heard_from(room, Instant::now());
         }
         match event {
             Event::Joined => {
+                let others = leading.party.any_joined();
+                let askers = leading.party.askers(room);
                 leading.party.joined(room);
                 leading.wrong_left = None;
-                // The new guest hears the queue and the rules; the others hear them again, which changes nothing there.
-                leading.share.again();
+                // Who asked for the code sees at once that it is used, and can ask for the next one.
+                for asker in askers {
+                    leading.send_people(&host_person(&self.me), asker);
+                }
+                // The new guest hears the queue and the rules; the others hear the rules again, which changes nothing there.
+                leading.share.welcome(room, others);
                 if leading.joined && leading.announced {
                     // A guest more: only it hears the song. The same song again would make the others look it up
                     // anew and pause meanwhile. A fresh state goes to all, which only confirms where it is.
@@ -1708,11 +2035,9 @@ impl Listen {
                 self.lead(router, Instant::now());
             }
             Event::Code(code) => {
-                // A guest asked for this room: the code goes to that guest over its sealed link.
-                if let Some(asker) = leading.party.asker(room) {
-                    leading
-                        .party
-                        .send_to(asker, &ToGuest::Code { code: code.clone() });
+                // Guests asked for this room: the code goes to each over its sealed link.
+                for asker in leading.party.askers(room) {
+                    leading.send_code(&host_person(&self.me), asker, code.clone());
                 }
                 leading.party.set_code(room, code);
             }
@@ -1772,7 +2097,12 @@ impl Listen {
             Event::Ended(end) => {
                 // Each guest's end in the log, so that more than the last one is known later. No codes, no names.
                 let silent = leading.party.silent_for(room, Instant::now());
+                let askers = leading.party.askers(room);
                 let gone = leading.party.ended(room);
+                // The room ran out or was lost before anybody came.
+                for asker in askers {
+                    leading.take_code_back(asker);
+                }
                 if let (Some(log), Some(silent)) = (&self.log, silent) {
                     log.write(
                         SystemTime::now(),
@@ -1863,7 +2193,7 @@ impl Listen {
             }
             Event::Message(ToGuest::People { mut people }) => {
                 for person in &mut people {
-                    person.pic = following.pics.keep(person.pic.take());
+                    person.pic = following.pics.keep(&person.id, person.pic.take());
                 }
                 // Somebody came: the code this guest showed is used, and the next one is asked for anew.
                 let came = people
@@ -1876,14 +2206,14 @@ impl Listen {
                 return Vec::new();
             }
             Event::Message(ToGuest::Code { code }) => {
-                following.more = Some(code);
+                following.more = Some((code, Instant::now()));
                 return Vec::new();
             }
             Event::Code(_)
             | Event::WrongTry { .. }
             | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
             Event::Message(ToGuest::Added { ask, refused }) => {
-                following.heard.answer = Some((ask, refused));
+                following.heard.adds.answered(ask, refused);
                 return Vec::new();
             }
             Event::Message(ToGuest::Queue {
@@ -1975,7 +2305,8 @@ impl Listen {
         };
         // While the guest follows, its own queue stands still: the host's song stops at its end instead of moving on to a
         // song the guest had queued, and the queue is the guest's again once the session is over, however it ends.
-        let hold = matches!(&self.role, Role::Following(following) if following.joined);
+        // A song of its own is not the host's: there the guest's queue goes on.
+        let hold = matches!(&self.role, Role::Following(following) if following.joined && following.own.is_none());
         if hold != self.held {
             self.held = hold;
             out.extend(router.relay(Inbound::Command(Command::HoldQueue { on: hold })));
@@ -2085,7 +2416,7 @@ impl Listen {
                 leading.share.queue(queue, now);
                 let rules = ToGuest::Rules {
                     add: leading.add,
-                    invite: leading.invite,
+                    invite: leading.who_invites(),
                     repeat,
                 };
                 if leading.share.rules.as_ref() != Some(&rules) {
@@ -2093,8 +2424,10 @@ impl Listen {
                     leading.share.rules = Some(rules);
                 }
             }
-            if let Some(part) = leading.share.next_part(now) {
-                leading.party.send_all(&part);
+            match leading.share.next_part(now) {
+                Some((Some(room), part)) => leading.party.send_to(room, &part),
+                Some((None, part)) => leading.party.send_all(&part),
+                None => {}
             }
             // Everybody's names, each guest with itself marked, when somebody came, left or changed.
             let host = host_person(me);
@@ -2113,13 +2446,7 @@ impl Listen {
             {
                 leading.people_at = Some(now);
                 for id in leading.party.guest_ids() {
-                    let people = leading
-                        .party
-                        .people(&host, Some(id))
-                        .into_iter()
-                        .map(|(person, you)| Person { you, ..person })
-                        .collect();
-                    leading.party.send_to(id, &ToGuest::People { people });
+                    leading.send_people(&host, id);
                 }
                 leading.people_sent = Some(now_people);
             }
@@ -2135,6 +2462,7 @@ impl Listen {
         if !following.joined {
             return Vec::new();
         }
+        following.look(&current);
         // Pings, to read the host's clock.
         let every = if following.next_ping <= FIRST_PINGS {
             PING_FIRST
@@ -2154,6 +2482,7 @@ impl Listen {
         let Some((n, _)) = &following.song else {
             // The host plays nothing it shares: the guest's own song does not play on alone.
             if let Some(state) = following.state
+                && following.own.is_none()
                 && following.hushed != Some(state.n)
                 && current.head.is_some_and(|head| head.playing)
             {
@@ -2206,6 +2535,10 @@ impl Listen {
             &mut self.next_lookup,
         ) {
             self.asks.push(ask);
+        }
+        // The listener chose another song: it plays on until Sync, and until then the host hears nothing about its songs.
+        if following.own.is_some() {
+            return Vec::new();
         }
         // The host hears whether the guest has the song once that is known, never why not.
         let settled =
@@ -2323,7 +2656,10 @@ impl Listen {
             Some(Action::Toggle) => Command::TogglePlay,
             Some(Action::Seek(position_ms)) => Command::SeekCommit { position_ms },
         };
-        router.relay(Inbound::Command(command))
+        let out = router.relay(Inbound::Command(command));
+        // What this just loaded is the host's song, not the listener's.
+        following.seen = Some(now_of(router, now).entry.map(|(id, _)| id));
+        out
     }
 
     /// The lookups for the add-on supervisor since the last call: number, add-on source, the song's reference there.
@@ -2384,8 +2720,18 @@ impl Listen {
         self.follow(router, now)
     }
 
+    /// A guest's code that nobody used runs out with its room. A host with Banana 0.2.2 doesn't say so.
+    fn drop_old_code(&mut self, now: Instant) {
+        if let Role::Following(following) = &mut self.role {
+            following
+                .more
+                .take_if(|(_, since)| now.saturating_duration_since(*since) >= net::CODE_LIFETIME);
+        }
+    }
+
     /// The page's status as JSON, when it changed since the page last heard it.
     pub fn take_status(&mut self) -> Option<String> {
+        self.drop_old_code(Instant::now());
         let status = self.status();
         if self.shown.as_ref() == Some(&status) {
             return None;
@@ -2501,12 +2847,23 @@ impl Listen {
                 let looked = following.song.as_ref().is_some_and(|(n, song)| {
                     song.service.is_none() || following.lookups.settled(*n)
                 });
-                Status {
+                let title = found
+                    .map(|track| track.title.as_str().to_owned())
+                    .or_else(|| song.map(|song| song.title.clone()));
+                let artist = found
+                    .map(|track| track.artist.as_str().to_owned())
+                    .or_else(|| song.map(|song| song.artist.clone()));
+                let status = Status {
                     state: "together",
                     role: Some("guest"),
-                    more: following.more.clone(),
+                    unshared: following.song.is_none() && following.state.is_some(),
+                    queue: following.heard.rev.map(|_| following.heard.items()),
+                    host_repeat: following.heard.repeat.map(repeat_name),
+                    more: following.more.as_ref().map(|(code, _)| code.clone()),
                     can: Some(Can {
-                        invite: following.over_internet && following.invite_all,
+                        invite: following.over_internet
+                            && following.invite_all
+                            && following.people.len() < party::MAX_PEOPLE,
                         add: following.add_all,
                     }),
                     rules: following.heard.repeat.map(|_| Rules {
@@ -2523,27 +2880,41 @@ impl Listen {
                             })
                             .collect()
                     }),
-                    title: found
-                        .map(|track| track.title.as_str().to_owned())
-                        .or_else(|| song.map(|song| song.title.clone())),
-                    artist: found
-                        .map(|track| track.artist.as_str().to_owned())
-                        .or_else(|| song.map(|song| song.artist.clone())),
+                    added: following.heard.adds.answer,
+                    ..Status::default()
+                };
+                if let Some((own_title, own_artist)) = &following.own {
+                    // What is said about the host's song (missing, why, its service) would read as the guest's own.
+                    return Status {
+                        title: Some(own_title.clone()),
+                        artist: Some(own_artist.clone()),
+                        own: true,
+                        // Up next is what this side plays next: its own queue.
+                        queue: None,
+                        host_repeat: None,
+                        host_song: title.zip(artist).map(|(title, artist)| HostSong {
+                            title,
+                            artist,
+                            id: following.matched.as_ref().and_then(|track| {
+                                match &track.identity {
+                                    TrackIdentity::Local(id) => Some(id.as_str().to_owned()),
+                                    _ => None,
+                                }
+                            }),
+                        }),
+                        ..status
+                    };
+                }
+                Status {
+                    title,
+                    artist,
                     missing: song.is_some()
                         && following.matched.is_none()
                         && (looked || following.lookups.why().is_some()),
                     why: following.lookups.why().map(missing_name),
                     service: song.and_then(service_name),
-                    unshared: following.song.is_none() && following.state.is_some(),
                     off_ms: following.off_ms,
-                    queue: following.heard.rev.map(|_| following.heard.items()),
-                    host_repeat: following.heard.repeat.map(repeat_name),
-                    added: following.heard.answer.map(|(n, refused)| AddAnswer {
-                        n,
-                        ok: refused.is_none(),
-                        why: refused.map(refused_name),
-                    }),
-                    ..Status::default()
+                    ..status
                 }
             }
         }
@@ -2650,7 +3021,8 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
     data_dir.join(MEASURE_FILE)
 }
 
-/// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title").
+/// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title"). A long name
+/// comes cut from the page, so a long title that begins a file name longer than the cut counts as the file's name.
 fn own_title(path: &Path, title: &str) -> bool {
     let fold = |text: &str| -> String {
         text.chars()
@@ -2658,9 +3030,17 @@ fn own_title(path: &Path, title: &str) -> bool {
             .filter(|c| c.is_alphanumeric())
             .collect()
     };
+    let long = title.chars().count() >= wire::MAX_TEXT_CHARS / 2;
     let title = fold(title);
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).map(fold);
-    !title.is_empty() && stem.as_deref() != Some(title.as_str()) && title != "unknowntitle"
+    let file = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| {
+            let cut = long && stem.chars().count() > wire::MAX_TEXT_CHARS;
+            let stem = fold(stem);
+            stem == title || cut && stem.starts_with(&title)
+        });
+    !title.is_empty() && !file && title != "unknowntitle"
 }
 
 /// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
@@ -2915,6 +3295,15 @@ mod tests {
         );
         assert!(!own_title(path, "Unknown Title"));
         assert!(!own_title(path, " "));
+        // A long file name comes cut, from the page and in `Song::bounded`: it is still the file's name.
+        let long = format!("{}.flac", "Holiday at Sam's, 2026. ".repeat(10));
+        let cut = Song::bounded(&long, "", None, None).title;
+        assert!(!own_title(Path::new(&long), &cut));
+        assert!(!own_title(Path::new(&long), &cut[..190]));
+        assert!(
+            own_title(Path::new(&long), "Holiday"),
+            "a short title of its own may begin the file's name"
+        );
         let mut listen = Listen::new(mpsc::channel().0, None);
         let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
         assert!(
@@ -2985,7 +3374,7 @@ mod tests {
         let mut share = Share::default();
         let start = Instant::now();
         share.queue(vec![song(1, "Next"), song(2, "Later")], start);
-        let first = share.next_part(start).expect("a part goes at once");
+        let (_, first) = share.next_part(start).expect("a part goes at once");
         assert_eq!(share.next_part(start + Duration::from_millis(10)), None);
         // The same queue again: nothing new goes.
         share.queue(
@@ -3024,24 +3413,30 @@ mod tests {
         // A shorter, newer queue replaces it; an emptied one leaves nothing.
         let later = start + Duration::from_secs(2);
         share.queue(vec![song(2, "Later")], later);
-        let Some(ToGuest::Queue {
-            rev,
-            from,
-            total,
-            songs,
-        }) = share.next_part(later)
+        let Some((
+            _,
+            ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            },
+        )) = share.next_part(later)
         else {
             panic!("the new queue");
         };
         heard.part(rev, from, total, songs);
         assert_eq!(heard.items().len(), 1);
         share.queue(Vec::new(), later + Duration::from_secs(2));
-        let Some(ToGuest::Queue {
-            rev,
-            from,
-            total,
-            songs,
-        }) = share.next_part(later + Duration::from_secs(2))
+        let Some((
+            _,
+            ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            },
+        )) = share.next_part(later + Duration::from_secs(2))
         else {
             panic!("the empty queue");
         };
@@ -3074,7 +3469,7 @@ mod tests {
             let now = start + Duration::from_secs(change.into());
             share.queue(queue(change), now);
             for turn in 0..4 {
-                if let Some(part) = share.next_part(now + QUEUE_PART_GAP * turn) {
+                if let Some((_, part)) = share.next_part(now + QUEUE_PART_GAP * turn) {
                     bytes += serde_json::to_vec(&part).unwrap().len();
                     let ToGuest::Queue { rev, .. } = part else {
                         panic!("a queue part");
@@ -3088,10 +3483,158 @@ mod tests {
         // Once it is calm, the newest queue goes.
         share.queue(queue(59), start + Duration::from_secs(120));
         assert_eq!(share.sent.as_ref(), Some(&queue(59)));
-        // A new guest doesn't wait.
-        share.again();
-        share.queue(queue(59), start + Duration::from_secs(121));
-        assert!(share.next_part(start + Duration::from_secs(121)).is_some());
+    }
+
+    /// Fifty songs with the longest names the wire takes: the biggest queue there is.
+    fn biggest_queue(id: u32) -> Vec<QueueSong> {
+        let long = "\u{4e2d}".repeat(200);
+        let song = Song::bounded(&long, &long, Some(&long), Some(200_000));
+        (0..50)
+            .map(|n| QueueSong {
+                id: id + n,
+                song: song.clone(),
+                by: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_guest_gets_the_queue_alone_and_at_once_and_a_change_still_goes_to_everybody() {
+        let (mut share, start) = (Share::default(), Instant::now());
+        // Everything `share` has to send by `until`, from `from` on.
+        fn drain(share: &mut Share, from: Instant, parts: u32) -> Vec<(Option<u8>, ToGuest)> {
+            (0..parts)
+                .filter_map(|n| share.next_part(from + QUEUE_PART_GAP * n))
+                .collect()
+        }
+        share.welcome(0, false);
+        share.queue(biggest_queue(1), start);
+        let all = share.out.len() as u32;
+        assert!(all > 4, "{all} parts");
+        // The second guest comes while the first still gets its parts.
+        assert_eq!(drain(&mut share, start, 3).len(), 3);
+        share.welcome(1, true);
+        let now = start + QUEUE_PART_GAP * 3;
+        share.queue(biggest_queue(1), now);
+        let went = drain(&mut share, now, 2 * all);
+        let (alone, everybody): (Vec<_>, Vec<_>) =
+            went.into_iter().partition(|(room, _)| room.is_some());
+        assert!(alone.iter().all(|(room, _)| *room == Some(1)));
+        assert_eq!(alone.len() as u32, all, "the whole queue for the new guest");
+        assert_eq!(everybody.len() as u32, all - 3, "the first guest's rest");
+        let mut heard = Heard::default();
+        for (_, part) in alone.into_iter().chain(everybody) {
+            let ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            } = part
+            else {
+                panic!("a queue part");
+            };
+            heard.part(rev, from, total, songs);
+        }
+        assert_eq!(heard.items().len(), 50);
+        // The queue changes in the quiet time after such a long one: a third guest gets what the others have at once,
+        // and the change goes to all of them when its time has come.
+        let now = start + Duration::from_secs(20);
+        share.queue(biggest_queue(100), now);
+        share.welcome(2, true);
+        let went = drain(&mut share, now, 2 * all);
+        assert_eq!(went.len() as u32, all);
+        assert!(
+            went.iter()
+                .all(|(room, part)| *room == Some(2)
+                    && matches!(part, ToGuest::Queue { rev: 1, .. }))
+        );
+        let quiet = share.quiet_until.expect("a long queue went");
+        share.queue(biggest_queue(100), quiet);
+        let went = drain(&mut share, quiet, 2 * all);
+        assert_eq!(went.len() as u32, all);
+        assert!(went.iter().all(|(room, part)| room.is_none()
+            && matches!(part, ToGuest::Queue { rev: 2, .. })));
+        // Nobody there but the new guest: the queue as it is now, without the wait.
+        share.welcome(3, false);
+        share.queue(biggest_queue(200), quiet);
+        assert!(matches!(
+            share.next_part(quiet + Duration::from_secs(60)),
+            Some((None, ToGuest::Queue { rev: 3, .. }))
+        ));
+    }
+
+    /// The server counts 8 MiB an hour for each guest's room, and lets a host open 30 rooms in ten minutes.
+    #[test]
+    fn people_who_come_and_go_don_t_use_up_the_limit_of_the_guest_who_stays() {
+        let (mut share, start) = (Share::default(), Instant::now());
+        share.welcome(0, false);
+        let mut stays = 0;
+        for step in 0..4 * 3600_u32 {
+            let now = start + QUEUE_PART_GAP * step;
+            // Every 20 seconds somebody else comes in, and the host's queue changes every second.
+            if step % 80 == 79 {
+                share.welcome(u8::try_from(step / 80 % 200 + 1).unwrap(), true);
+            }
+            if step % 4 == 0 {
+                share.queue(biggest_queue(step), now);
+            }
+            if let Some((None, part)) = share.next_part(now) {
+                // Sealed and written as text, in the server's message.
+                stays += (serde_json::to_vec(&part).unwrap().len() + 16).div_ceil(3) * 4 + 64;
+            }
+        }
+        assert!(stays > 1024 * 1024, "changes still arrive: {stays} bytes");
+        assert!(stays < 5 * 1024 * 1024, "{stays} bytes in an hour");
+    }
+
+    #[test]
+    fn a_guest_who_joins_or_comes_back_gets_the_hosts_queue_and_the_others_don_t_again() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        let queues = |listen: &mut Listen| -> Vec<u8> {
+            party(listen)
+                .heard
+                .drain(..)
+                .filter(|(_, kind)| *kind == "queue")
+                .map(|(room, _)| room)
+                .collect()
+        };
+        let mut now = Instant::now();
+        listen.host_event(0, Event::Joined, &mut router);
+        assert_eq!(queues(&mut listen), [0], "the first guest");
+        add(&mut listen, &mut router, 0, 1, spotify_wire(1, "Next"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Next")
+        });
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        assert_eq!(queues(&mut listen), [0], "a change");
+        // A second guest, who leaves and comes back in a new room, as after a lost connection.
+        for _ in 0..2 {
+            let next = party(&mut listen).next_id();
+            party(&mut listen).add(party::tests::room());
+            listen.host_event(next, Event::Joined, &mut router);
+            now += Duration::from_secs(30);
+            listen.lead(&router, now);
+            assert_eq!(queues(&mut listen), [next], "only the guest who came in");
+            assert_eq!(party(&mut listen).ended(next), party::Gone::One);
+        }
+        // Two there: a change goes to both.
+        let next = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(next, Event::Joined, &mut router);
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        queues(&mut listen);
+        add(&mut listen, &mut router, 0, 2, spotify_wire(2, "Later"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Later")
+        });
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        assert_eq!(queues(&mut listen), [0, next]);
     }
 
     fn hosting(listen: &mut Listen) {
@@ -3186,7 +3729,7 @@ mod tests {
 
     /// The server ends a Mash past 20 messages a second, so one guest's many names must not reach the others one by one.
     #[test]
-    fn a_guest_that_keeps_changing_its_name_costs_the_others_one_list_in_two_seconds() {
+    fn a_guest_that_keeps_changing_its_name_costs_the_others_one_list_in_a_gap() {
         let mut router = Router::new(banana_host::HostMode::Demo);
         let mut listen = Listen::new(mpsc::channel().0, None);
         hosting(&mut listen);
@@ -3225,6 +3768,81 @@ mod tests {
         assert!(sent.iter().any(|person| person.name == "Name 39"));
     }
 
+    /// The lists sent to each room since the last look, and the names in the newest one.
+    fn lists_and_names(listen: &mut Listen) -> (Vec<u8>, Vec<String>) {
+        let rooms = std::mem::take(&mut party(listen).heard)
+            .into_iter()
+            .filter_map(|(room, kind)| (kind == "people").then_some(room))
+            .collect();
+        let Role::Leading(leading) = &listen.role else {
+            panic!("hosting");
+        };
+        let sent = leading.people_sent.iter().flatten();
+        (rooms, sent.map(|person| person.name.clone()).collect())
+    }
+
+    fn named(name: &str) -> Event<ToHost> {
+        Event::Message(ToHost::Me {
+            name: name.into(),
+            handle: None,
+            pic: None,
+        })
+    }
+
+    #[test]
+    fn a_minute_of_new_names_costs_the_others_twelve_lists_and_the_last_one_arrives() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        let start = Instant::now() + PEOPLE_GAP;
+        lists_and_names(&mut listen);
+        // Twenty names a second for a minute, as many as the server lets through. They are set without the step that a
+        // message takes at the real time, so that only the times below count.
+        for n in 0..1200 {
+            party(&mut listen).set_me(0, format!("Name {n}"), None, None);
+            listen.lead(&router, start + Duration::from_millis(50 * n));
+        }
+        let (rooms, _) = lists_and_names(&mut listen);
+        assert_eq!(rooms.len(), 12, "one list every five seconds");
+        listen.lead(&router, start + Duration::from_secs(60) + PEOPLE_GAP);
+        let (rooms, names) = lists_and_names(&mut listen);
+        assert_eq!(rooms, [0]);
+        assert_eq!(names, ["Host", "Name 1199"]);
+    }
+
+    #[test]
+    fn somebody_who_joins_or_gives_a_name_right_after_a_list_is_in_the_next_one_for_everybody() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        // The first guest comes: a list goes at once. Its name follows, and then a second guest with a name.
+        listen.host_event(0, Event::Joined, &mut router);
+        let first = Instant::now();
+        assert_eq!(lists_and_names(&mut listen).0, [0]);
+        listen.host_event(0, named("Ana"), &mut router);
+        let second = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(second, Event::Joined, &mut router);
+        // The song doesn't wait for the list.
+        assert!(
+            party(&mut listen)
+                .heard
+                .iter()
+                .any(|(room, kind)| *room == second && matches!(*kind, "song" | "nothing"))
+        );
+        listen.host_event(second, named("Ben"), &mut router);
+        assert!(lists_and_names(&mut listen).0.is_empty(), "within the gap");
+        listen.lead(&router, first + PEOPLE_GAP);
+        let (rooms, names) = lists_and_names(&mut listen);
+        assert_eq!(
+            rooms,
+            [0, second],
+            "one list with both names, also to the new guest"
+        );
+        assert_eq!(names, ["Host", "Ana", "Ben"]);
+    }
+
     #[test]
     fn on_this_network_only_no_picture_is_asked_for_or_shown() {
         let mut listen = Listen::new(mpsc::channel().0, None);
@@ -3256,6 +3874,93 @@ mod tests {
             Some(page)
         );
         assert!(listen.wanted_pictures().is_empty());
+    }
+
+    /// Without room of its own, the page's list of fetched pictures would fill up after a few Mashes and stay full.
+    #[test]
+    fn every_mash_has_place_for_its_pictures() {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        for mash in 0..5 {
+            listen.close();
+            assert!(listen.pictures.is_empty());
+            hosting(&mut listen);
+            listen.host_event(0, Event::Joined, &mut router);
+            while party(&mut listen).room_for_more() {
+                let id = party(&mut listen).next_id();
+                party(&mut listen).add(party::tests::room());
+                listen.host_event(id, Event::Joined, &mut router);
+            }
+            for change in 0..3 {
+                for id in party(&mut listen).guest_ids() {
+                    let pic = party::tests::upload(1000 * mash + 100 * change + usize::from(id));
+                    let me = ToHost::Me {
+                        name: "Ana".into(),
+                        handle: None,
+                        pic,
+                    };
+                    listen.host_event(id, Event::Message(me), &mut router);
+                }
+                for site in listen.wanted_pictures() {
+                    listen.set_picture(&site, format!("/art/{site}"));
+                }
+                let people = listen.status().people.unwrap();
+                let drawn = people.iter().filter(|person| person.pic.is_some()).count();
+                assert_eq!(
+                    drawn,
+                    if change < 2 { 7 } else { 0 },
+                    "Mash {mash}, change {change}"
+                );
+                assert!(
+                    listen.wanted_pictures().is_empty(),
+                    "nothing is asked for again"
+                );
+            }
+            assert_eq!(listen.pictures.len(), 14);
+        }
+    }
+
+    /// The host of 0.2.2 passes on up to 16 pictures of one guest: the guest's own count keeps the others' places.
+    #[test]
+    fn a_guest_counts_the_pictures_of_each_person_itself() {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join("K7MQ4-XP2RT9".into()));
+        let now = listen.session;
+        listen.handle(ListenMsg::Guest(now, Event::Joined), &mut router);
+        let mut hear = |list: &[(u16, usize)]| -> Vec<bool> {
+            let people = list
+                .iter()
+                .map(|(place, n)| {
+                    let pic = party::tests::upload(*n);
+                    Person::bounded(*place, "Ana", None, pic.as_deref(), *place == 0).unwrap()
+                })
+                .collect();
+            let event = Event::Message(ToGuest::People { people });
+            listen.handle(ListenMsg::Guest(now, event), &mut router);
+            for site in listen.wanted_pictures() {
+                listen.set_picture(&site, format!("/art/{site}"));
+            }
+            let people = listen.status().people.unwrap();
+            people.iter().map(|person| person.pic.is_some()).collect()
+        };
+        assert_eq!(hear(&[(0, 500), (1, 0)]), [true, true]);
+        for n in 1..20 {
+            assert_eq!(hear(&[(0, 500), (1, n)]), [true, n < 2], "picture {n}");
+        }
+        // Six more people come, each with a picture and one change; then the first one comes back under a new number.
+        let six = |from: usize| (2..8).map(move |place| (place, from + usize::from(place)));
+        let list = |from| -> Vec<_> { [(0, 500), (1, 0)].into_iter().chain(six(from)).collect() };
+        assert_eq!(hear(&list(600)), [true; 8]);
+        assert_eq!(hear(&list(700)), [true; 8]);
+        assert_eq!(hear(&[(0, 500), (8, 1)]), [true, true]);
+        // A host that makes up new people for every list still ends at the limit of the Mash.
+        for n in 0..40 {
+            hear(&[(0, 500), (9 + n, 800 + usize::from(n))]);
+        }
+        assert_eq!(hear(&[(0, 500), (60, 999)]), [true, false]);
+        assert_eq!(listen.pictures.len(), party::MAX_PICS);
     }
 
     #[test]
@@ -3290,10 +3995,213 @@ mod tests {
         party(&mut listen).add_for(party::tests::room(), Some(0));
         party(&mut listen).heard.clear();
         listen.host_event(before, Event::Code("K7MQ4-XP2RT9".into()), &mut router);
-        assert_eq!(party(&mut listen).heard, [(0, "code")]);
-        assert_eq!(party(&mut listen).asker(before), Some(0));
+        assert_eq!(party(&mut listen).heard, [(0, "people"), (0, "code")]);
+        assert_eq!(party(&mut listen).askers(before), [0]);
         party(&mut listen).ended(0);
-        assert_eq!(party(&mut listen).asker(before), None);
+        assert!(party(&mut listen).askers(before).is_empty());
+    }
+
+    const CODE: &str = "K7MQ4-XP2RT9";
+
+    /// A host over the internet, through a server on this PC that isn't there, with one guest who may invite.
+    fn inviting(router: &mut Router) -> (Listen, mpsc::Receiver<CoreMsg>) {
+        let (tx, rx) = mpsc::channel();
+        let mut listen = Listen::new(tx, None);
+        listen.place = Some(internet::Place::ThisPc(1));
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, router);
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::All),
+        });
+        listen.lead(router, Instant::now());
+        party(&mut listen).heard.clear();
+        (listen, rx)
+    }
+
+    /// Guest `guest` asks for a code, and the server gives the room `code`. Returns the room.
+    fn asks(listen: &mut Listen, guest: u8, code: &str, router: &mut Router) -> u8 {
+        let room = party(listen).next_id();
+        listen.host_event(guest, Event::Message(ToHost::More), router);
+        listen.host_event(room, Event::Code(code.into()), router);
+        room
+    }
+
+    /// Joins a further guest through a room of the host's own.
+    fn one_more(listen: &mut Listen, router: &mut Router) -> u8 {
+        let room = party(listen).next_id();
+        party(listen).add(party::tests::room());
+        listen.host_event(room, Event::Joined, router);
+        room
+    }
+
+    fn heard_by(listen: &mut Listen, guest: u8) -> Vec<&'static str> {
+        let heard = party(listen).heard.iter();
+        heard
+            .filter(|(room, _)| *room == guest)
+            .map(|(_, kind)| *kind)
+            .collect()
+    }
+
+    #[test]
+    fn a_code_a_guest_got_ends_when_the_host_stops_guests_from_inviting() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        assert_eq!(
+            listen.status().more.as_deref(),
+            Some(CODE),
+            "the host sees it too"
+        );
+        party(&mut listen).heard.clear();
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert!(!party(&mut listen).knows(room), "its room is closed");
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["only the host invites"],
+            "never an empty code"
+        );
+        assert_eq!(listen.status().more, None);
+        // Somebody who got in at that very moment, and the end of the closed room, change nothing.
+        listen.host_event(room, Event::Joined, &mut router);
+        listen.host_event(room, Event::Ended(End::Closed), &mut router);
+        assert_eq!(listen.status().connected, Some(1));
+        // On again before the next look: every guest hears the rule again.
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::All),
+        });
+        party(&mut listen).heard.clear();
+        listen.lead(&router, Instant::now());
+        assert!(heard_by(&mut listen, 0).contains(&"all invite"));
+        assert_eq!(
+            asks(&mut listen, 0, CODE, &mut router),
+            room + 1,
+            "a new room"
+        );
+    }
+
+    #[test]
+    fn the_host_keeps_its_own_code_when_no_guest_has_it() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        party(&mut listen).add(party::tests::room());
+        let code = listen.status().more;
+        assert!(code.is_some());
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert_eq!(listen.status().more, code);
+    }
+
+    #[test]
+    fn a_host_whose_guests_all_left_waits_on_with_a_new_code() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        listen.host_event(0, Event::Ended(End::Left), &mut router);
+        assert_eq!(listen.status().code.as_deref(), Some(CODE));
+        listen.page(PageRequest::Rules {
+            add: None,
+            invite: Some(Who::Host),
+        });
+        assert!(!party(&mut listen).knows(room));
+        assert_eq!(listen.status().state, "waiting");
+        listen.host_event(room + 1, Event::Code("AAAAA-BBBBBB".into()), &mut router);
+        assert_eq!(listen.status().code.as_deref(), Some("AAAAA-BBBBBB"));
+    }
+
+    #[test]
+    fn a_second_guest_who_asks_gets_the_code_that_waits() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let second = one_more(&mut listen, &mut router);
+        let third = one_more(&mut listen, &mut router);
+        // The second one asks before the server gave the code, the first one again after it.
+        let room = party(&mut listen).next_id();
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(second, Event::Message(ToHost::More), &mut router);
+        assert!(party(&mut listen).heard.is_empty(), "no code yet");
+        listen.host_event(room, Event::Code(CODE.into()), &mut router);
+        for guest in [0, second] {
+            assert_eq!(heard_by(&mut listen, guest), ["people", "code"]);
+        }
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["people", "code", "people", "code"]
+        );
+        assert!(heard_by(&mut listen, third).is_empty(), "only who asked");
+        assert_eq!(party(&mut listen).next_id(), room + 1, "one room for both");
+        // Somebody comes with it: both hear the new list at once, which clears their code.
+        party(&mut listen).heard.clear();
+        listen.host_event(room, Event::Joined, &mut router);
+        for guest in [0, second] {
+            assert_eq!(heard_by(&mut listen, guest)[0], "people");
+        }
+    }
+
+    #[test]
+    fn a_code_that_ran_out_leaves_the_guest_who_asked_and_a_new_one_can_be_had() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        let room = asks(&mut listen, 0, CODE, &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(room, Event::Ended(End::Expired), &mut router);
+        assert_eq!(
+            heard_by(&mut listen, 0),
+            ["only the host invites", "all invite"]
+        );
+        party(&mut listen).heard.clear();
+        let next = asks(&mut listen, 0, CODE, &mut router);
+        assert_eq!(next, room + 1);
+        assert_eq!(heard_by(&mut listen, 0), ["people", "code"]);
+        // The invited person came and left again: that is no news about a code.
+        listen.host_event(next, Event::Joined, &mut router);
+        party(&mut listen).heard.clear();
+        listen.host_event(next, Event::Ended(End::Left), &mut router);
+        assert!(!heard_by(&mut listen, 0).contains(&"only the host invites"));
+    }
+
+    #[test]
+    fn guests_open_at_most_sixteen_rooms_and_the_host_can_still_invite() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let (mut listen, _rx) = inviting(&mut router);
+        for n in 1..=party::MAX_ASKED {
+            let room = asks(&mut listen, 0, CODE, &mut router);
+            assert_eq!(room, n);
+            listen.lead(&router, Instant::now() + QUEUE_EVERY);
+            assert_eq!(party(&mut listen).askers(room), [0], "room {n} is there");
+            listen.host_event(room, Event::Joined, &mut router);
+            listen.host_event(room, Event::Ended(End::Left), &mut router);
+        }
+        let next = party(&mut listen).next_id();
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
+        assert_eq!(party(&mut listen).next_id(), next, "no seventeenth");
+        // The guests hear that only the host invites now; the host's own switch stays as it was.
+        listen.lead(&router, Instant::now() + 2 * QUEUE_EVERY);
+        let heard = heard_by(&mut listen, 0);
+        let last = heard
+            .iter()
+            .rfind(|kind| kind.ends_with("invite") || kind.ends_with("invites"));
+        assert_eq!(last, Some(&"only the host invites"));
+        assert_eq!(listen.status().rules.unwrap().invite, "all");
+        assert_eq!(
+            listen.status().can,
+            Some(Can {
+                invite: true,
+                add: true
+            })
+        );
+        listen.page(PageRequest::More);
+        assert_eq!(party(&mut listen).next_id(), next + 1);
+        // While the host's own code waits, a guest who asks can have it.
+        assert_eq!(party(&mut listen).ask(0).as_deref(), Some(""));
     }
 
     fn party(listen: &mut Listen) -> &mut Party {
@@ -3582,9 +4490,43 @@ mod tests {
         let song = r#"{"title":"Tone","artist":"Band","durationMs":200000,"service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}}"#;
         assert!(matches!(
             page_request(&frame(&format!(r#"{{"do":"add","song":{song}}}"#))),
-            Some(PageRequest::Add(_))
+            Some(PageRequest::Add {
+                follows: false,
+                left: 0,
+                ..
+            })
+        ));
+        // Several songs of one press: each says whether another follows, the last one how many the page left out.
+        assert!(matches!(
+            page_request(&frame(&format!(
+                r#"{{"do":"add","song":{song},"follows":true}}"#
+            ))),
+            Some(PageRequest::Add {
+                follows: true,
+                left: 0,
+                ..
+            })
+        ));
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{song},"left":4}}"#))),
+            Some(PageRequest::Add {
+                follows: false,
+                left: 4,
+                ..
+            })
+        ));
+        // A song of this PC: its id is for this Banana alone, beside the song, and never with a service's.
+        let mine = format!(r#""local":"l.{}""#, "a".repeat(32));
+        let named = r#"{"title":"Tone","artist":"Band"}"#;
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{named},{mine}}}"#))),
+            Some(PageRequest::Add { local: Some(_), .. })
         ));
         for bad in [
+            format!(r#"{{"do":"add","song":{song},{mine}}}"#),
+            format!(r#"{{"do":"add","song":{{"title":"Tone","artist":"Band",{mine}}}}}"#),
+            format!(r#"{{"do":"add","song":{named},"local":"C:\\x.flac"}}"#),
+            format!(r#"{{"do":"leave",{mine}}}"#),
             r#"{"do":"rules","add":"anyone"}"#.to_owned(),
             r#"{"do":"rules"}"#.to_owned(),
             r#"{"do":"add","song":{"title":"","artist":"Band"}}"#.to_owned(),
@@ -3592,9 +4534,105 @@ mod tests {
             format!(r#"{{"do":"add","song":{song},"code":"ABC-DEF"}}"#),
             format!(r#"{{"do":"host","song":{song}}}"#),
             format!(r#"{{"do":"rules","add":"all","song":{song}}}"#),
+            format!(r#"{{"do":"add","song":{song},"follows":true,"left":4}}"#),
+            format!(r#"{{"do":"add","song":{song},"left":-1}}"#),
+            r#"{"do":"leave","left":4}"#.to_owned(),
+            r#"{"do":"more","follows":true}"#.to_owned(),
         ] {
             assert_eq!(page_request(&frame(&bad)), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_songs_of_one_press_are_told_together_with_how_many_the_host_took() {
+        let answer = |n, of, taken, why| Some(AddAnswer { n, of, taken, why });
+        let mut adds = OwnAdds::default();
+        let ask = |adds: &mut OwnAdds, follows, left| {
+            adds.song(follows, left);
+            adds.ask()
+        };
+        // One song, as before.
+        assert_eq!(ask(&mut adds, false, 0), 1);
+        assert_eq!(adds.answer, None);
+        adds.answered(1, None);
+        assert_eq!(adds.answer, answer(1, 1, 1, None));
+        // Fourteen songs: the page sends ten, and the host's limit still holds the first one.
+        for n in 2..=11 {
+            ask(&mut adds, n < 11, if n == 11 { 4 } else { 0 });
+            // The host may answer the first songs before the page's last one is here.
+            if n < 6 {
+                adds.answered(n, None);
+                assert_eq!(adds.answer, answer(1, 1, 1, None), "not yet: {n}");
+            }
+        }
+        for n in 6..=10 {
+            adds.answered(n, None);
+        }
+        assert_eq!(adds.answer, answer(1, 1, 1, None), "one is still out");
+        adds.answered(11, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // An answer that comes twice, or to a song nobody asked for, counts for nothing.
+        adds.answered(11, None);
+        adds.answered(40, None);
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // Two reasons: neither is named for all.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(12, Some(Refused::NotFound));
+        adds.answered(13, None);
+        adds.answered(14, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(3, 3, 1, None));
+        // A host may refuse a later song before it has settled an earlier one.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(16, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(3, 3, 1, None), "one is still out");
+        adds.answered(15, None);
+        assert_eq!(adds.answer, answer(4, 2, 1, Some("tooMany")));
+        // The host's rule changes in the middle: what went out still counts, what stayed here is refused.
+        ask(&mut adds, true, 0);
+        adds.song(false, 0);
+        adds.stays("hostOnly");
+        assert_eq!(
+            adds.answer,
+            answer(4, 2, 1, Some("tooMany")),
+            "one is still out"
+        );
+        adds.answered(17, None);
+        assert_eq!(adds.answer, answer(5, 2, 1, Some("hostOnly")));
+    }
+
+    #[test]
+    fn a_guests_song_named_after_its_file_goes_nowhere_and_the_guest_hears_why() {
+        let id = |n: char| LocalId::parse(&format!("l.{}", String::from(n).repeat(32))).unwrap();
+        // Song `a` has a title of its own; the library named every other one after its file.
+        let titled = id('a');
+        let own: OwnTitle = Box::new(move |id, _| *id == titled);
+        let named = |title: &str| Song::bounded(title, "Band", None, Some(200_000));
+        let file = named("Holiday at Sam's 2026");
+        let mut adds = OwnAdds::default();
+        let mut goes = |song: &Song, local, allowed| {
+            adds.song(false, 0);
+            let sent = adds.goes(song.clone(), local, allowed, &own);
+            let ask = sent.map(|add| {
+                let ToHost::Add { ask, song: sent } = add else {
+                    panic!("a song for the host");
+                };
+                assert_eq!(sent, *song);
+                adds.answered(ask, None);
+                ask
+            });
+            (ask, adds.answer.and_then(|answer| answer.why))
+        };
+        assert_eq!(goes(&file, Some(id('b')), true), (None, Some("untitled")));
+        // Neither a song of this PC nor one of a service, such as an upload to Apple Music.
+        assert_eq!(goes(&file, None, true), (None, Some("unshared")));
+        let tone = named("Blue Monday");
+        assert_eq!(goes(&tone, Some(id('a')), false), (None, Some("hostOnly")));
+        // A song with a title goes, and one of a service by its id.
+        assert_eq!(goes(&tone, Some(id('a')), true), (Some(1), None));
+        assert_eq!(goes(&spotify_wire(1, "Tone"), None, true), (Some(2), None));
     }
 
     #[test]
@@ -3652,6 +4690,233 @@ mod tests {
             })
         );
         assert!(status.more.is_some_and(|code| !code.is_empty()));
+    }
+
+    /// A guest in a Mash whose host plays song `n`, which this side has as `matched`, one minute in.
+    fn joined_guest(listen: &mut Listen, router: &mut Router, n: u32, matched: &TrackMeta) {
+        let sockets = vec![std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            9,
+        )];
+        let guest = net::join_on(Code::parse("ABC-DEF").expect("a code"), sockets, |_| {})
+            .expect("a guest");
+        let mut following = following(guest);
+        following.joined = true;
+        listen.role = Role::Following(Box::new(following));
+        host_plays(listen, n, matched);
+        listen.step(router, Instant::now());
+    }
+
+    /// The host moved on to song `n`, found here as `matched`.
+    fn host_plays(listen: &mut Listen, n: u32, matched: &TrackMeta) {
+        let at = listen.micros(Instant::now());
+        let following = guest_side(listen);
+        let song = Song::bounded(
+            matched.title.as_str(),
+            matched.artist.as_str(),
+            None,
+            Some(200_000),
+        );
+        following.song = Some((n, song));
+        following.matched = Some(matched.clone());
+        following.matched_n = Some(n);
+        following.offset.add(at, at, at);
+        following.state = Some(HostState {
+            n,
+            playing: true,
+            pos_ms: 60_000,
+            at_us: at,
+        });
+    }
+
+    fn guest_side(listen: &mut Listen) -> &mut Following {
+        match &mut listen.role {
+            Role::Following(following) => following,
+            _ => panic!("not a guest"),
+        }
+    }
+
+    fn playing_title(router: &Router) -> Option<String> {
+        now_of(router, Instant::now())
+            .entry
+            .map(|(_, track)| track.title.as_str().to_owned())
+    }
+
+    fn click(router: &mut Router, track: &TrackMeta) {
+        router.allow_addon_track(track);
+        router.relay(Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: Origin::Pick,
+        }));
+    }
+
+    fn guest_with(first: &TrackMeta) -> (Listen, Router) {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        router.allow_addon_track(first);
+        joined_guest(&mut listen, &mut router, 1, first);
+        (listen, router)
+    }
+
+    #[test]
+    fn a_guest_plays_its_own_song_until_sync_brings_the_hosts_back() {
+        let (hosts, mine, later) = (
+            spotify_track(1, "Hosts"),
+            spotify_track(2, "Mine"),
+            spotify_track(3, "Later"),
+        );
+        let (mut listen, mut router) = guest_with(&hosts);
+        assert_eq!(
+            playing_title(&router).as_deref(),
+            Some("Hosts"),
+            "the guest follows"
+        );
+        assert!(
+            !listen.status().own,
+            "what the Mash loads is not the listener's choice"
+        );
+        guest_side(&mut listen).heard.part(1, 0, 0, Vec::new());
+        assert!(listen.status().queue.is_some());
+        assert!(listen.held);
+
+        click(&mut router, &mine);
+        listen.step(&mut router, Instant::now());
+        assert_eq!(
+            playing_title(&router).as_deref(),
+            Some("Mine"),
+            "it isn't taken away"
+        );
+        let status = listen.status();
+        assert!(status.own);
+        assert!(
+            status.queue.is_none(),
+            "Up next shows the guest's own songs"
+        );
+        assert_eq!(status.title.as_deref(), Some("Mine"));
+        assert_eq!(
+            status.host_song.map(|song| song.title).as_deref(),
+            Some("Hosts")
+        );
+        assert!(!listen.held, "the guest's own queue goes on");
+
+        // The host's next song changes only what the pop-up says.
+        router.allow_addon_track(&later);
+        host_plays(&mut listen, 2, &later);
+        listen.step(&mut router, Instant::now() + Duration::from_secs(5));
+        assert_eq!(playing_title(&router).as_deref(), Some("Mine"));
+        assert_eq!(
+            listen.status().host_song.map(|song| song.title).as_deref(),
+            Some("Later")
+        );
+
+        assert_ne!(
+            guest_side(&mut listen).told.map(|(n, _)| n),
+            Some(2),
+            "the host hears nothing about its songs meanwhile"
+        );
+
+        listen.handle(ListenMsg::Page(PageRequest::Sync), &mut router);
+        assert_eq!(playing_title(&router).as_deref(), Some("Later"));
+        let status = listen.status();
+        assert!(!status.own && status.host_song.is_none());
+        assert_eq!(status.title.as_deref(), Some("Later"));
+        assert!(listen.held);
+        listen.step(&mut router, Instant::now());
+        listen.step(&mut router, Instant::now() + Duration::from_secs(5));
+        assert_eq!(
+            guest_side(&mut listen).told,
+            Some((2, true)),
+            "and hears it after Sync"
+        );
+        assert!(!listen.status().own, "the song Sync loaded is the host's");
+    }
+
+    #[test]
+    fn the_hosts_song_clicked_by_the_guest_and_the_song_from_before_are_not_its_own() {
+        let hosts = spotify_track(1, "Hosts");
+        let (mut listen, mut router) = guest_with(&hosts);
+        click(&mut router, &hosts);
+        listen.step(&mut router, Instant::now());
+        assert!(!listen.status().own);
+
+        // A song that played before the join gives way to the host's.
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        click(&mut router, &spotify_track(4, "Before"));
+        router.allow_addon_track(&hosts);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        joined_guest(&mut listen, &mut router, 1, &hosts);
+        assert_eq!(playing_title(&router).as_deref(), Some("Hosts"));
+        assert!(!listen.status().own);
+    }
+
+    /// The host's song fails on the guest's side while the guest has songs waiting: its queue stands still, so none of
+    /// them starts and counts as the listener's choice.
+    #[test]
+    fn a_hosts_song_that_fails_here_is_no_choice_of_the_listener() {
+        use banana_core::player::PlayerReport;
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Hosts"));
+        let waiting = spotify_track(2, "Waiting");
+        router.allow_addon_track(&waiting);
+        router.relay(Inbound::Command(Command::AddToEnd { track: waiting }));
+        listen.step(&mut router, Instant::now());
+        let entry = now_of(&router, Instant::now()).entry.expect("a song").0;
+        router.report_addon(PlayerReport::Started { entry });
+        router.report_addon(PlayerReport::Failed {
+            entry,
+            reason: banana_core::player::UnavailableReason::Unknown,
+        });
+        listen.step(&mut router, Instant::now());
+        assert_ne!(playing_title(&router).as_deref(), Some("Waiting"));
+        assert!(!listen.status().own);
+    }
+
+    #[test]
+    fn a_song_that_only_came_back_paused_is_not_the_listeners_choice() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        joined_guest(&mut listen, &mut router, 1, &spotify_track(1, "Hosts"));
+        let side = guest_side(&mut listen);
+        side.seen = Some(None);
+        side.own = None;
+        let song = |playing| Now {
+            entry: Some((EntryId::from_raw(77), spotify_track(3, "Saved"))),
+            head: Some(Head {
+                heard_ms: 5_000,
+                since: Duration::ZERO,
+                playing,
+                now_ms: 5_000,
+            }),
+        };
+        side.look(&song(false));
+        assert!(side.own.is_none());
+        side.seen = Some(None);
+        side.look(&song(true));
+        assert!(side.own.is_some());
+    }
+
+    #[test]
+    fn a_host_that_stops_leaves_the_guests_own_song_alone() {
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Hosts"));
+        click(&mut router, &spotify_track(2, "Mine"));
+        listen.step(&mut router, Instant::now());
+        listen.guest_event(Event::Message(ToGuest::Nothing { n: 2 }), &mut router);
+        let status = listen.status();
+        assert!(status.own && status.host_song.is_none() && status.unshared);
+        assert_eq!(playing_title(&router).as_deref(), Some("Mine"));
+        assert_eq!(guest_side(&mut listen).hushed, None, "it was not paused");
+    }
+
+    #[test]
+    fn the_page_hears_nothing_of_an_own_song_while_the_guest_follows() {
+        let (listen, _router) = guest_with(&spotify_track(1, "Hosts"));
+        let json = serde_json::to_string(&listen.status()).unwrap();
+        assert!(
+            !json.contains("own") && !json.contains("hostSong"),
+            "{json}"
+        );
     }
 
     /// A Spotify song with its title, artist, length and ISRC, as the host sends it.
@@ -4270,6 +5535,10 @@ mod tests {
             Some(PageRequest::Join(code)) if code == "ABC-DEF"
         ));
         assert!(matches!(
+            page_request(&frame(r#"{"do":"sync"}"#)),
+            Some(PageRequest::Sync)
+        ));
+        assert!(matches!(
             page_request(&frame(r#"{"do":"leave"}"#)),
             Some(PageRequest::Leave)
         ));
@@ -4410,6 +5679,77 @@ mod tests {
         };
         listen.handle(ListenMsg::Guest(now, Event::Message(changed)), &mut router);
         assert_eq!(listen.status().more, None);
+    }
+
+    /// A guest over the internet that has joined and hears `messages`.
+    fn guest_that_hears(messages: Vec<ToGuest>) -> (Listen, Router) {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join(CODE.into()));
+        let now = listen.session;
+        listen.handle(ListenMsg::Guest(now, Event::Joined), &mut router);
+        for message in messages {
+            listen.handle(ListenMsg::Guest(now, Event::Message(message)), &mut router);
+        }
+        (listen, router)
+    }
+
+    fn rules(invite: Who) -> ToGuest {
+        ToGuest::Rules {
+            add: Who::All,
+            invite,
+            repeat: wire::Repeat::Off,
+        }
+    }
+
+    fn people_list(n: u16) -> ToGuest {
+        let person = |place| Person::bounded(place, "Ana", None, None, place == 0).unwrap();
+        ToGuest::People {
+            people: (0..n).map(person).collect(),
+        }
+    }
+
+    #[test]
+    fn a_guest_forgets_a_code_nobody_used_after_ten_minutes_whatever_the_host_says() {
+        let code = ToGuest::Code { code: CODE.into() };
+        let (mut listen, _router) = guest_that_hears(vec![rules(Who::All), people_list(2), code]);
+        let came = Instant::now();
+        listen.drop_old_code(came + net::CODE_LIFETIME - Duration::from_secs(5));
+        assert_eq!(listen.status().more.as_deref(), Some(CODE));
+        listen.drop_old_code(came + net::CODE_LIFETIME);
+        let status = listen.status();
+        assert_eq!(status.more, None);
+        assert_eq!(
+            status.can.map(|can| can.invite),
+            Some(true),
+            "and can ask again"
+        );
+    }
+
+    #[test]
+    fn the_rule_off_and_on_clears_a_code_and_a_list_before_a_code_does_not() {
+        let code = || ToGuest::Code { code: CODE.into() };
+        let start = || vec![rules(Who::All), people_list(2), code()];
+        // What the host sends when a code ran out.
+        let mut messages = start();
+        messages.extend([rules(Who::Host), rules(Who::All)]);
+        let (listen, _router) = guest_that_hears(messages);
+        assert_eq!(listen.status().more, None);
+        assert_eq!(listen.status().can.map(|can| can.invite), Some(true));
+        // What it sends with the next code: the new person first, and the held back list again later.
+        let mut messages = start();
+        messages.extend([people_list(3), code(), people_list(3)]);
+        let (listen, _router) = guest_that_hears(messages);
+        assert_eq!(listen.status().more.as_deref(), Some(CODE));
+    }
+
+    #[test]
+    fn a_guest_is_offered_no_code_while_the_mash_is_full() {
+        for (people, invite) in [(7, true), (8, false)] {
+            let (listen, _router) = guest_that_hears(vec![rules(Who::All), people_list(people)]);
+            assert_eq!(listen.status().can.map(|can| can.invite), Some(invite));
+        }
     }
 
     #[test]

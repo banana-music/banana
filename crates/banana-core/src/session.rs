@@ -2714,7 +2714,9 @@ impl Session {
     /// The current song can't play. When that is about this song alone and its turn came by itself, the next one starts and
     /// this one keeps its marked row in Up next. A song the listener started, Repeat one and the last song stay where they are.
     fn failed_at_turn(&mut self, id: EntryId, reason: UnavailableReason, changes: &mut Changes) {
-        let goes_on = self.playing
+        // Held for Listen together, the queue stands still here too, as at a song's end.
+        let goes_on = !self.held
+            && self.playing
             && self.by_hand != Some(id)
             && self.repeat != RepeatMode::One
             && reason.is_of_the_song()

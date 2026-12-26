@@ -17,6 +17,7 @@ import {toast} from './ui/toast.js';
 import {lookForThemes, onThemes} from './themes.js';
 import {onThemeGallery} from './themeGallery.js';
 import {renderView} from './views/index.js';
+import {playlistHasMissingSongs} from './views/playlist.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {askAppleEqualizer} from './appleEqualizer.js';
 import {onDiscordPreview} from './views/integrations.js';
@@ -189,7 +190,10 @@ export function onSettings(p) {
  renderUpdateNotice();
  // A switch between the demo and local music, or a scan that changed the library, means a new one: ask for it. A host
  // that sends no libraryRev is asked after every scan.
- if (prev && (prev.mode !== s.mode || (prev.scan && prev.scan.state === 'scanning' && !(s.scan && s.scan.state === 'scanning') && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ const scanEnded = !!prev && prev.scan?.state === 'scanning' && s.scan?.state !== 'scanning';
+ if (prev && (prev.mode !== s.mode || (scanEnded && (s.libraryRev === undefined || s.libraryRev !== prev.libraryRev)))) { LIB.left = Math.max(LIB.left, 1); reaskLibrary(); }
+ // A playlist says which songs are missing only once a scan has ended, also one that changed nothing.
+ else if (scanEnded && route.name === 'playlist' && playlistHasMissingSongs(route.id)) renderView({keepFocus: true});
  // A held equalizer band is not redrawn under the pointer; the window follows the host when it is let go.
  if ($('#settings').open) { if (eqDragging()) holdRefresh(); else refreshSettings(); }
  askAppleEqualizer();
