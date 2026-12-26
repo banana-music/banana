@@ -434,6 +434,46 @@ fn site_likes_wait_for_the_page_and_none_is_dropped() {
 }
 
 #[test]
+fn likes_from_the_site_reach_the_page_newest_first_after_the_unlikes() {
+    let (mut account, _jobs) = signed_in();
+    account.saved.merged = true;
+    let at = |n: usize, day: u32, liked: bool| {
+        let mut value = change(n);
+        value["at"] = serde_json::json!(format!("2026-12-{day:02}T10:00:00.000Z"));
+        value["liked"] = serde_json::json!(liked);
+        value
+    };
+    let mut handed = |changes: Vec<serde_json::Value>| {
+        account.likes_down(
+            &serde_json::json!({"changes": changes, "cursor": "c", "more": false}),
+            Instant::now(),
+        );
+        let status: serde_json::Value =
+            serde_json::from_str(&account.take_status().unwrap()).unwrap();
+        status["likesIn"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|like| {
+                (
+                    like["songId"].as_str().unwrap().to_owned(),
+                    like["at"].as_u64(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    handed(vec![at(1, 2, true), at(2, 20, true)]);
+    // A later page can hold older and newer ones, and an unlike that makes room.
+    let got = handed(vec![at(3, 9, true), at(4, 1, false)]);
+    let ids: Vec<&str> = got.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["s000000004", "s000000002", "s000000003", "s000000001"]
+    );
+    assert_eq!(got[1].1, parse_iso_ms("2026-12-20T10:00:00.000Z"));
+}
+
+#[test]
 fn an_unlike_on_the_site_of_a_song_banana_sent_carries_banana_s_key() {
     let (mut account, _jobs) = signed_in();
     account.saved.merged = true;
@@ -1600,6 +1640,81 @@ fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usi
     (site, server)
 }
 
+/// A signed-in account with a file of its own. The second value is what that file holds now.
+fn with_file(name: &str) -> (Account, mpsc::Receiver<net::Job>, impl Fn() -> Saved) {
+    let file = std::env::temp_dir().join(format!("banana-{name}-{}.json", std::process::id()));
+    let _ = fs::remove_file(&file);
+    let (mut account, jobs) = signed_in();
+    account.file = Some(file.clone());
+    // Something was saved a moment ago, so the next save would wait.
+    account.last_save = Some(Instant::now());
+    let read = move || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(&file);
+        serde_json::from_str(&text).unwrap_or_default()
+    };
+    (account, jobs, read)
+}
+
+#[test]
+fn a_like_is_on_disk_at_once() {
+    let like = |n: usize| {
+        serde_json::from_value::<PageLike>(serde_json::json!({
+            "title": format!("Song {n}"), "artist": "Band", "album": "", "source": "apple",
+            "ref": (1000 + n).to_string(), "liked": true, "at": 5
+        }))
+        .unwrap()
+    };
+    let (mut account, _jobs, on_disk) = with_file("like-at-once");
+    let mut router = router();
+    // Many old likes at once: only the last batch is written, with all of them.
+    account.page(
+        PageRequest::Likes((0..MAX_PAGE_CHANGES).map(like).collect()),
+        &mut router,
+    );
+    assert_eq!(on_disk().outbox.waiting_likes(), 0);
+    account.page(PageRequest::Likes(vec![like(99)]), &mut router);
+    assert_eq!(on_disk().outbox.waiting_likes(), MAX_PAGE_CHANGES + 1);
+}
+
+#[test]
+fn the_sync_switch_is_on_disk_at_once() {
+    let (mut account, _jobs, on_disk) = with_file("sync-at-once");
+    account.page(PageRequest::Sync(false), &mut router());
+    assert!(!on_disk().sync);
+}
+
+#[test]
+fn sync_switched_twice_leaves_the_site_with_the_newer_choice() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account.page(PageRequest::Sync(false), &mut router);
+    account.step(&mut router, now);
+    let body = |job: Option<(Kind, &'static str, String, Option<String>)>| job.and_then(|j| j.3);
+    assert_eq!(body(call_of(&jobs)).as_deref(), Some(r#"{"sync":"off"}"#));
+    account.page(PageRequest::Sync(true), &mut router);
+
+    // Banana ends now: the newer choice goes after the call that is out.
+    let calls = account.last_calls();
+    assert_eq!(
+        calls.iter().map(|c| c.path).collect::<Vec<_>>(),
+        ["/api/v1/device/state"]
+    );
+    // It stays open: the same, once the first call is answered.
+    answer(&mut account, &mut router, Kind::SetSync, 200, "{}");
+    account.step(&mut router, now);
+    assert_eq!(body(call_of(&jobs)).as_deref(), Some(r#"{"sync":"on"}"#));
+    assert!(
+        account.last_calls().is_empty(),
+        "the call that is out has the last choice"
+    );
+    answer(&mut account, &mut router, Kind::SetSync, 200, "{}");
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none_or(|c| c.0 != Kind::SetSync));
+}
+
 #[test]
 fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() {
     use std::io::Write;
@@ -1730,6 +1845,41 @@ fn a_sign_out_the_site_confirms_while_banana_ends_leaves_no_key() {
         assert_eq!(lines, vec!["POST /api/v1/device/revoke"; heard], "{case}");
         assert_eq!(account.leaving.all().len(), left, "{case}");
     }
+}
+
+#[test]
+fn settings_shows_only_the_current_accounts_picture() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    let (want, wanted) = mpsc::channel();
+    let art = Arc::new(MemoryArt::default());
+    account.pictures = Some(pictures::Pictures::new(Arc::clone(&art), want));
+    let status = |a: &mut Account| -> serde_json::Value {
+        serde_json::from_str(&a.take_status().unwrap()).unwrap()
+    };
+    account.picture = Some("face:2".into());
+    assert_eq!(status(&mut account)["pic"], "face:2");
+    assert!(wanted.try_recv().is_err());
+    answer(
+        &mut account,
+        &mut router,
+        Kind::State,
+        200,
+        r#"{"picture":null}"#,
+    );
+    assert!(status(&mut account).get("pic").is_none());
+    account.picture = Some(NAME.into());
+    assert!(account.take_status().is_none(), "still showing the initial");
+    assert_eq!(wanted.try_recv().as_deref(), Ok(NAME));
+    account.handle(AccountMsg::Picture(NAME.into(), Some(jpeg(1))), &mut router);
+    let shown = status(&mut account);
+    assert!(art.holds(shown["pic"].as_str().unwrap()));
+    account.sign_out(&mut router, false);
+    assert!(account.picture.is_none());
+    assert!(status(&mut account).get("pic").is_none());
+    account.phase = Phase::SignedIn;
+    account.token = Some(Zeroizing::new("other".to_owned()));
+    assert!(status(&mut account).get("pic").is_none());
 }
 
 #[test]

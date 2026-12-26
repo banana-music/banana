@@ -1,5 +1,6 @@
 import {A} from '../host.js';
 import {clamp, fmt} from '../logic/util.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {S, curSong, position, setSeekDrag} from '../state.js';
 import {$} from '../ui/dom.js';
 import {renderVolume, setSeekPreview, tickProgress} from './bar.js';
@@ -102,6 +103,8 @@ function finish(e, how) {
 }
 export function initSliders(doc = document) {
  doc.addEventListener('pointerdown', e => {
+  // Control+click is the right button on a Mac: it opens a menu and must not seek or change the volume.
+  if (e.ctrlKey && isMacPlatform()) return;
   const el = sliderOf(e.target); if (!el || drag || disabled(el)) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const kind = kindOf(el); if (!kind) return;
