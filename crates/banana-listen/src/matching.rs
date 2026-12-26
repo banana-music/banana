@@ -432,6 +432,10 @@ pub fn upload_isrc<'a>(wanted: &Song, code: Option<&'a str>) -> Option<&'a str> 
     code.filter(|code| wanted.isrc.as_deref() == Some(*code))
 }
 
+/// How well a recording that passes fits, the first that differs deciding: the ISRC, the artist's own account, the album,
+/// the rating, the length.
+type Rank = (bool, bool, bool, bool, u32);
+
 /// Which of `found` is the host's recording, or `None` when none surely is.
 ///
 /// - The same ISRC is the recording, unless both lengths are known and more than [`LENGTH_SLACK_MS`] apart.
@@ -452,7 +456,7 @@ pub fn pick_recording<'a, T>(
         .map(album_name)
         .filter(|album| !album.is_empty());
     let wanted_rating = rating(&wanted.title);
-    let mut best: Option<((bool, bool, bool, bool, u32), T)> = None;
+    let mut best: Option<(Rank, T)> = None;
     for (item, song) in found {
         let same_code = wanted.isrc.as_deref().zip(song.isrc).map(|(a, b)| a == b);
         let gap = wanted
