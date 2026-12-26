@@ -8,9 +8,9 @@ use banana_core::{
     soundcloud::Permalink,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
-    ListenId, Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources,
-    StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
+    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, ListRequest, Listed, ListenId,
+    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources, StartupRegistration,
+    UpdateOutcome,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -47,6 +47,7 @@ use crate::{
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
+    soundcloud_pictures,
     theme_gallery::{self, Gallery},
     update_check::{self, spread_out},
 };
@@ -891,44 +892,6 @@ struct Startup {
     back: mpsc::Sender<CoreMsg>,
 }
 
-/// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
-fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
-    let artwork = soundcloud::artwork(http, remote).ok()?;
-    Some(art.insert(remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
-/// push the covers of the queue out.
-fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
-    let http = HttpOEmbed::new();
-    let remote = soundcloud::metadata(&http, permalink).ok()?.thumbnail_url?;
-    if let Some(held) = art.find_source(&remote) {
-        return Some(held);
-    }
-    let artwork = soundcloud::artwork(&http, &remote).ok()?;
-    Some(art.insert_cover(&remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// Resolves one link on its own worker: oEmbed metadata, then the artwork into
-/// the in-memory store. A failed artwork download only leaves the cover blank.
-fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
-    let http = HttpOEmbed::new();
-    resolve_link(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
-}
-
-/// Settles the songs of one listed playlist on its own worker, within the playlist's time budget.
-fn resolve_soundcloud_playlist(
-    request: banana_host::PlaylistRequest,
-    art: &MemoryArt,
-) -> ResolvedPlaylist {
-    let http = HttpOEmbed::new();
-    resolve_playlist(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
-}
-
 /// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
 /// covers. `url` passed [`soundcloud::cover_url`].
 fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
@@ -1401,7 +1364,8 @@ fn run(
                     let started = thread::Builder::new()
                         .name("banana-soundcloud-link".into())
                         .spawn(move || {
-                            let resolved = resolve_soundcloud(request, &art);
+                            let resolved =
+                                soundcloud_pictures::link(&HttpOEmbed::new(), request, &art);
                             let _ = tx.send(CoreMsg::SoundCloudLink(resolved));
                         });
                     if started.is_err() {
@@ -1492,7 +1456,11 @@ fn run(
                             thread::Builder::new()
                                 .name("banana-soundcloud-playlist".into())
                                 .spawn(move || {
-                                    let resolved = resolve_soundcloud_playlist(request, &art);
+                                    let resolved = soundcloud_pictures::playlist(
+                                        &HttpOEmbed::new(),
+                                        request,
+                                        &art,
+                                    );
                                     let _ =
                                         tx.send(CoreMsg::SoundCloudPlaylist(Box::new(resolved)));
                                 })
@@ -2117,11 +2085,8 @@ fn run(
                 .name("banana-soundcloud-cover".into())
                 .spawn(move || {
                     let http = HttpOEmbed::new();
-                    let path = soundcloud::metadata(&http, &permalink)
-                        .ok()
-                        .and_then(|found| found.thumbnail_url)
-                        .and_then(|remote| store_soundcloud_art(&http, &art, &remote));
-                    if let Some(path) = path {
+                    if let Some(path) = soundcloud_pictures::playing_cover(&http, &permalink, &art)
+                    {
                         let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
                     }
                 })
@@ -2135,7 +2100,8 @@ fn run(
                 let started = thread::Builder::new()
                     .name("banana-soundcloud-like-cover".into())
                     .spawn(move || {
-                        let path = read_row_cover(&permalink, &art);
+                        let path =
+                            soundcloud_pictures::row_cover(&HttpOEmbed::new(), &permalink, &art);
                         let _ = tx.send(CoreMsg::SoundCloudRowCover { link, path });
                     });
                 if started.is_err() {

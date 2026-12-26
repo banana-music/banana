@@ -603,12 +603,19 @@ impl MemoryArt {
         if let Some(found) = state.entries.iter().find(|entry| entry.source == source) {
             return Some(route_path(&found.key, found.kind));
         }
-        let (kind, bytes, origin) = state
+        let (kind, bytes, origin, apple) = state
             .thumbs
             .iter()
             .find(|entry| entry.source == source)
-            .map(|entry| (entry.kind, Arc::clone(&entry.bytes), entry.origin.clone()))?;
-        Some(self.insert_main(&mut state, source, kind, bytes, origin, true))
+            .map(|entry| {
+                (
+                    entry.kind,
+                    Arc::clone(&entry.bytes),
+                    entry.origin.clone(),
+                    entry.apple,
+                )
+            })?;
+        Some(self.insert_main(&mut state, source, kind, bytes, origin, apple))
     }
 
     fn find<'a>(
