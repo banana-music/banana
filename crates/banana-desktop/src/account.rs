@@ -374,8 +374,6 @@ struct Saved {
     handle: String,
     name: String,
     sync: bool,
-    /// The website doesn't have this choice of `sync` yet. It is sent until it does, also after a restart.
-    sync_owed: bool,
     /// The first merge after sign-in has run: from then on, unlikes from the site apply too.
     merged: bool,
     /// The listener answered "Also add the songs you already like?".
@@ -545,6 +543,7 @@ pub struct Account {
     next_likes_up: Option<Instant>,
     next_likes_down: Option<Instant>,
     next_state: Option<Instant>,
+    sync_told: bool,
     /// The choice in the last call that tells the site about Sync.
     sync_sent: Option<bool>,
     /// The website said no to "Keep my account", so asking again is no use.
@@ -709,6 +708,7 @@ impl Account {
             next_likes_up: None,
             next_likes_down: None,
             next_state: None,
+            sync_told: true,
             sync_sent: None,
             keep_refused: false,
             tracker: None,
@@ -849,7 +849,7 @@ impl Account {
                     self.saved.outbox.clear_plays();
                     self.following = None;
                 }
-                self.saved.sync_owed = true;
+                self.sync_told = false;
                 self.dirty = true;
                 self.save(now, true);
             }
@@ -1109,10 +1109,10 @@ impl Account {
                     handle,
                     name,
                     sync: true,
-                    sync_owed: true,
                     ..Saved::default()
                 };
                 self.problem = None;
+                self.sync_told = false;
                 self.next_state = Some(now);
                 self.next_likes_down = Some(now);
                 self.friends.next_requests = Some(now);
@@ -1302,7 +1302,7 @@ impl Account {
                 }
                 if kind == Kind::SetSync {
                     // Switched again while the call was out: the site gets the newer choice next.
-                    self.saved.sync_owed = self.sync_sent.take() != Some(self.saved.sync);
+                    self.sync_told = self.sync_sent.take() == Some(self.saved.sync);
                 }
                 // Only "everyone" and "friends" let the song playing now go; anything else, or none, keeps it here.
                 self.share_now = matches!(
@@ -1595,8 +1595,7 @@ impl Account {
             return None;
         }
         let want = self.now_song().map(|f| f.listen_play);
-        if self.saved.keep || self.saved.sync_owed || (want.is_none() && self.now_shared.is_some())
-        {
+        if self.saved.keep || !self.sync_told || (want.is_none() && self.now_shared.is_some()) {
             return Some(now);
         }
         let mut due = Vec::new();
@@ -1695,7 +1694,7 @@ impl Account {
                 token,
             ));
         }
-        if self.saved.sync_owed {
+        if !self.sync_told {
             self.sync_sent = Some(self.saved.sync);
             return self.send(net::Job::call(
                 Kind::SetSync,
@@ -2124,7 +2123,7 @@ impl Account {
             add("DELETE", "/api/v1/me/now", None);
         }
         let sent = self.sending(Kind::SetSync) && self.sync_sent == Some(self.saved.sync);
-        if self.saved.sync_owed && !sent {
+        if !self.sync_told && !sent {
             add("PUT", "/api/v1/device/state", Some(self.sync_body()));
         }
         if self.mash.close_call().is_some() || self.sending(Kind::MashOpen) {
