@@ -2163,7 +2163,7 @@ fn run(
                 break;
             }
             // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, its Apple Music songs through its
-            // own Apple Music, and the answers go back to it.
+            // own Apple Music, and the answers go back to it. The host's services name the songs guests add the same way.
             let mut looked = Vec::new();
             for ask in listen.take_asks() {
                 use crate::listen::Ask;

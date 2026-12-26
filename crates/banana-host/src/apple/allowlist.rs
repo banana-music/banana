@@ -125,6 +125,7 @@ impl Router {
                     // Search or lookup is a trusted admission and is never revoked by browse page retirement.
                     existing.track = track;
                     existing.trusted = true;
+                    existing.as_asked = false;
                 }
                 None => {
                     apple.allowed.insert(
@@ -133,6 +134,7 @@ impl Router {
                             track,
                             trusted: true,
                             browse_scopes: HashSet::new(),
+                            as_asked: false,
                         },
                     );
                     apple.allowed_order.push_back(identity);
@@ -162,8 +164,9 @@ impl Router {
             match apple.allowed.get_mut(&identity) {
                 Some(existing) => {
                     existing.browse_scopes.insert(scope);
-                    if !existing.trusted {
+                    if !existing.trusted || existing.as_asked {
                         existing.track = track;
+                        existing.as_asked = false;
                     }
                 }
                 None => {
@@ -173,6 +176,7 @@ impl Router {
                             track,
                             trusted: false,
                             browse_scopes: HashSet::from([scope]),
+                            as_asked: false,
                         },
                     );
                     apple.allowed_order.push_back(identity);
@@ -262,5 +266,22 @@ impl Router {
             .enabled
             .then(|| self.apple.allowed.get(identity).map(|entry| &entry.track))
             .flatten()
+    }
+
+    /// The same, but only in Apple's words, never in those of a guest of Listen together.
+    pub(crate) fn named_apple_track(&self, identity: &TrackIdentity) -> Option<&TrackMeta> {
+        self.allowed_apple_track(identity).filter(|_| {
+            self.apple
+                .allowed
+                .get(identity)
+                .is_some_and(|entry| !entry.as_asked)
+        })
+    }
+
+    pub(crate) fn allow_apple_song_as_asked(&mut self, track: &TrackMeta) {
+        self.allow_apple_tracks([track.clone()]);
+        if let Some(entry) = self.apple.allowed.get_mut(&track.identity) {
+            entry.as_asked = true;
+        }
     }
 }
