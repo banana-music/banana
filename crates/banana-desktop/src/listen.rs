@@ -2210,6 +2210,10 @@ impl Listen {
         ) {
             self.asks.push(ask);
         }
+        // The listener chose another song: it plays on until Sync, and until then the host hears nothing about its songs.
+        if following.own.is_some() {
+            return Vec::new();
+        }
         // The host hears whether the guest has the song once that is known, never why not.
         let settled =
             following.matched.is_some() || service.is_none() || following.lookups.settled(n);
@@ -2221,10 +2225,6 @@ impl Listen {
         {
             following.told = Some((n, found));
             following.guest.link.send(&ToHost::Have { n, found });
-        }
-        // The listener chose another song: it plays on until Sync.
-        if following.own.is_some() {
-            return Vec::new();
         }
         let (Some(state), Some(offset)) = (following.state, following.offset.offset_us()) else {
             return Vec::new();
@@ -3628,6 +3628,12 @@ mod tests {
             Some("Later")
         );
 
+        assert_ne!(
+            guest_side(&mut listen).told.map(|(n, _)| n),
+            Some(2),
+            "the host hears nothing about its songs meanwhile"
+        );
+
         listen.handle(ListenMsg::Page(PageRequest::Sync), &mut router);
         assert_eq!(playing_title(&router).as_deref(), Some("Later"));
         let status = listen.status();
@@ -3635,6 +3641,12 @@ mod tests {
         assert_eq!(status.title.as_deref(), Some("Later"));
         assert!(listen.held);
         listen.step(&mut router, Instant::now());
+        listen.step(&mut router, Instant::now() + Duration::from_secs(5));
+        assert_eq!(
+            guest_side(&mut listen).told,
+            Some((2, true)),
+            "and hears it after Sync"
+        );
         assert!(!listen.status().own, "the song Sync loaded is the host's");
     }
 

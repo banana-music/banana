@@ -388,9 +388,10 @@ export const A = {
  addToQueue(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
-  // A guest in a Mash adds to the host's queue, when the host lets guests add songs.
+  // A guest in a Mash adds to the host's queue, when the host lets guests add songs. While it plays a song of its own, Up
+  // next is its own queue, so the song goes there.
   const mash = mashGuest();
-  if (live && mash) {
+  if (live && mash && mash.own !== true) {
    if (!mash.can || !mash.can.add) { toast(MASH_ADD_WHY.hostOnly); return; }
    for (const s of ids.map(mashSong).filter(Boolean)) window.__bananaMash.add(s);
    return;
