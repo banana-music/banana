@@ -316,6 +316,8 @@ pub enum CoreMsg {
     RootRefused(crate::roots::RootError),
     /// The settings file could not be used at this start. Sent once the page has loaded, and told to it at once.
     SettingsReset,
+    /// The same for the saved list of music folders.
+    FoldersReset,
     /// A folder request from the page (see [`library_host::take_requests`]).
     Library(LibraryRequest),
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
@@ -1624,6 +1626,11 @@ fn run(
             Ok(CoreMsg::Startup(control)) => router.set_startup_registration(control.0),
             Ok(CoreMsg::SettingsReset) => {
                 if !deliver(&mut sink, vec![Outbound::SettingsReset]) {
+                    break;
+                }
+            }
+            Ok(CoreMsg::FoldersReset) => {
+                if !deliver(&mut sink, vec![Outbound::FoldersReset]) {
                     break;
                 }
             }

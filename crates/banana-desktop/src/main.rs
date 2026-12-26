@@ -45,6 +45,7 @@ mod desktop {
         diag_log::DiagLog,
         library_worker::{
             ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine,
+            saved_roots,
         },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
@@ -67,7 +68,7 @@ mod desktop {
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
-    use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
+    use banana_store::{FileBackend, ListenerStart, load_prefs, roots_backend};
     use banana_win32::Win32InstanceGuard;
     use banana_win32::taskbar::{ThumbnailEvent, ThumbnailToolbar};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
@@ -1012,10 +1013,7 @@ mod desktop {
         // The saved music folders and the scan cache load now too; the core
         // thread installs the cached library and starts a background rescan.
         let roots_store = roots_backend(app_dir.join(config::LIBRARY_FILE));
-        let (roots, roots_warning) = load_roots(&roots_store);
-        if roots_warning.is_some() {
-            log("library folders reset to defaults");
-        }
+        let (roots, mut folders_reset) = saved_roots(&roots_store);
         let indexes = Indexes::new();
         let library = LibrarySetup {
             roots,
@@ -1522,6 +1520,9 @@ mod desktop {
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
+                        }
+                        if std::mem::take(&mut folders_reset) {
+                            let _ = view.core.send(CoreMsg::FoldersReset);
                         }
                         if std::mem::take(&mut first_load) {
                             banana_desktop::self_update::clear_used_later();
