@@ -28,7 +28,7 @@ test('a cover from your files loads its small copy where that looks like the who
  assert.equal(artHtml(fileCover(album), '', {px: 44}), '<span class="art "><img alt="" src="' + JPG + '" data-tint-src srcset="' + SMALL + '"></span>');
  assert.deepEqual(offered(artHtml(fileCover({cover: album.cover, art: '/art/' + HEX + '.png'}), '', {px: 44})), ['/art/' + HEX + '.small.png']);
  for (const [px, scale, zoom, fits] of [
-  [44, 1, 100, true], [44, 3, 120, true], [300, 1, 100, true], [301, 1, 100, false], [240, 1.25, 100, true],
+  [44, 1, 100, true], [44, 3, 120, true], [302, 1, 100, true], [303, 1, 100, false], [240.2, 1.25, 100, true],
   [240, 1.25, 110, false], [240, 1.5, 100, false], [192, 1.5, 100, true], [140, 2, 100, true], [140, 2.25, 100, false], [undefined, 1, 100, false]
  ]) {
   screen(scale, zoom);
@@ -38,6 +38,13 @@ test('a cover from your files loads its small copy where that looks like the who
  // The host has none for a picture that came from a service, and a placeholder is no picture.
  assert.deepEqual(offered(artHtml({cover: album.cover, art: JPG}, '', {px: 44})), [undefined]);
  assert.deepEqual(offered(artHtml(fileCover({cover: album.cover}), '', {px: 44})), []);
+});
+
+test('at 125% the cards of every window with three or more in a row load the small copy', () => {
+ screen(1.25);
+ // The cards share the width in a row of three to six; past the widest row of six they grow without an end.
+ for (let width = 568; width <= 6 * 241 + 100; width += .4) { page(width); assert.deepEqual(offered(albumCard(album, '')), [SMALL], width + ' px'); }
+ screen(1);
 });
 
 test('rows, cards and artists load the small copy, large covers and the next song the whole picture', () => {
