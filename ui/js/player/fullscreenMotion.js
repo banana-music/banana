@@ -1,7 +1,8 @@
+import {move, rest} from '../beat.js';
 import {send} from '../host.js';
 import {artPath} from '../logic/clean.js';
 import {parseColor} from '../logic/color.js';
-import {motionReduced} from '../motion.js';
+import {motionReduced, whenMotionChanges} from '../motion.js';
 import {S} from '../state.js';
 import {artBroken, coverSvg, songCover} from '../ui/art.js';
 import {refitBlend, useBackdrop} from './crossfadeBlend.js';
@@ -13,7 +14,10 @@ import {refitBlend, useBackdrop} from './crossfadeBlend.js';
    A local song moves them by how loud it is: the host's `audioLevels`, smoothed so the breath takes about two seconds to rise or
    fall, and five frequency bands for the wave mark, which never moves faster than the board's bars. Apple Music and SoundCloud
    play in their own players, whose sound Banana does not hear: those keep the board's steady 4.8 s breath and timed bars (CSS).
-   The host sends the levels only while the view is open (`watchLevels`). Nothing changes on a beat. Reduced motion stops all of it: no frame runs, and the CSS animations are off. */
+   The host sends the levels only while the view is open (`watchLevels`). Nothing changes on a beat. Reduced motion stops all of it: no frame runs, and the CSS animations are off.
+   Run by the browser, the timed part would be shown anew in every frame of the screen, up to 180 a second, and three blurs as
+   large as the window with each of them. So the page holds those animations and moves them on itself, with everything else that
+   moves (beat.js). In one turn the fastest corner of a copy moves by a tenth of its blur. */
 
 export const COPY_PX = 96;
 export const BREATH_MAX = 1.06;
@@ -97,11 +101,14 @@ export function onAudioLevels(p) {
 }
 /* A local song (not Apple Music, SoundCloud or another service) on a host that measures what it plays. */
 export const liveSong = s => !!s && heard && !s.apple && !s.sc && !s.service;
-export const motionState = () => ({levels, heard, running: !!frame, breath: M.breath, bars: M.bars.slice()});
+export const motionState = () => ({levels, heard, running, breath: M.breath, bars: M.bars.slice()});
 
 /* ---------- The open view ---------- */
 const M = {root: null, live: false, breath: 0, bars: [WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN], peaks: [], at: 0, written: {}, cover: undefined, painted: undefined};
-let frame = 0;
+const TURN_MS = 40;
+/* The animations of nowplaying-views.css that the page moves on. */
+const TIMED = /^fs(Drift[123]|Breathe|Glow|Bar)$/;
+let running = false;
 
 export function backgroundHtml() {
  const copy = k => '<div class="fs-copy c' + k + '"></div>';
@@ -120,10 +127,11 @@ export function startMotion(root) {
  M.breath = 0; M.bars = M.bars.map(() => WAVE_MIN); M.peaks = [];
  levels = null;
  watch(!pageHidden());
+ wake();
 }
 export function stopMotion() {
- if (frame) cancelAnimationFrame(frame);
- frame = 0; M.root = null; M.cover = M.painted = undefined; M.live = false;
+ halt();
+ M.root = null; M.cover = M.painted = undefined; M.live = false;
  levels = null;
  watch(false);
 }
@@ -131,8 +139,7 @@ export function stopMotion() {
 export function onPageVisibility(hidden) {
  if (!M.root) return;
  if (hidden) {
-  if (frame) cancelAnimationFrame(frame);
-  frame = 0; levels = null;
+  halt(); levels = null;
   watch(false);
  } else {
   watch(true);
@@ -150,9 +157,8 @@ export function syncMotion(s) {
  else if (M.painted === coverKey) for (const c of copiesOf(r)) for (const held of c.querySelectorAll ? c.querySelectorAll(':scope > .fs-held') : []) held.remove();
  const live = liveSong(s);
  if (M.live && !live) {
-  // Back to the board's timing: what the song drove is let go, and the CSS animations take over from rest.
-  if (frame) cancelAnimationFrame(frame);
-  frame = 0; M.written = {}; M.breath = 0; M.bars = M.bars.map(() => WAVE_MIN);
+  // Back to the board's timing: what the song drove is let go, and the timed animations take over from rest.
+  M.written = {}; M.breath = 0; M.bars = M.bars.map(() => WAVE_MIN);
   if (r.style && r.style.removeProperty) r.style.removeProperty('--fs-b');
   for (const el of typeof r.querySelectorAll === 'function' ? r.querySelectorAll('.fs-wave i') : []) if (el.style) el.style.transform = '';
  }
@@ -209,18 +215,33 @@ function paintCopies(r, src, art, key) {
  img.src = art;
 }
 
-/* The frame loop runs only for a local song, while the view is open and motion is allowed, and rests once everything has settled
-   on a paused song. */
+/* Turns come while the view is open and motion is allowed. */
 function wake() {
- if (frame || !M.root || !M.live || motionReduced() || typeof requestAnimationFrame !== 'function') return;
+ if (running || !M.root || pageHidden() || motionReduced()) return;
+ running = true;
  M.at = performance.now();
- frame = requestAnimationFrame(tick);
+ move(tick);
+}
+function halt() { rest(tick); running = false; }
+whenMotionChanges(() => { if (motionReduced()) halt(); else wake(); });
+/* The timed animations, by as much as has passed. One that has just begun is taken over from the browser here. All of them are
+   read before the first is moved, or the browser would work out the whole view's styles once for each. */
+function moveOn(r, dt) {
+ const timed = (typeof r.getAnimations === 'function' ? r.getAnimations({subtree: true}) : []).filter(a => TIMED.test(a.animationName));
+ const turns = timed.map(a => [a, a.playState === 'running', a.currentTime]);
+ for (const [a, runs, at] of turns) { if (runs) a.pause(); a.currentTime = at + dt; }
 }
 function write(name, value, apply) { if (Math.abs((M.written[name] ?? -1) - value) < 0.002) return; M.written[name] = value; apply(value); }
 function tick(now) {
- frame = 0;
- const r = M.root; if (!r || !M.live || motionReduced()) return;
+ const r = M.root;
+ if (!r || motionReduced()) { running = false; return 0; }
  const dt = now - M.at; M.at = now;
+ moveOn(r, dt);
+ if (M.live) follow(r, dt);
+ return TURN_MS;
+}
+/* What a local song moves: the breath, the glow and the wave mark. */
+function follow(r, dt) {
  const playing = !!(S.playing || S.playPending) && !!levels;
  M.breath = stepBreath(M.breath, playing ? breathTarget(levels.rms) : 0, dt);
  const targets = playing ? bandTargets(levels.bands, M.peaks, dt) : M.bars.map(() => WAVE_MIN);
@@ -228,6 +249,4 @@ function tick(now) {
  write('b', M.breath, v => r.style && r.style.setProperty('--fs-b', v.toFixed(3)));
  const bars = typeof r.querySelectorAll === 'function' ? r.querySelectorAll('.fs-wave i') : [];
  M.bars.forEach((v, k) => write('w' + k, v, x => { const el = bars[k]; if (el && el.style) el.style.transform = 'scaleY(' + x.toFixed(3) + ')'; }));
- const settled = !playing && M.breath < 0.002 && M.bars.every(v => v <= WAVE_MIN + 0.002);
- if (!settled) frame = requestAnimationFrame(tick);
 }
