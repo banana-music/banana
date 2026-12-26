@@ -58,8 +58,8 @@ export const loads = (code) => [...code.matchAll(/^(?:import|export)\b[^;'"]*?\b
 
 /** Runs `esbuild` on the page files in `ui`. A warning is about code that may not do what it says, so it stops the build too. */
 export const joiner = (esbuild, ui) => (args, input) => {
-  // Without the setting for tsconfig, a file of that name in any folder above would count.
-  const done = spawnSync(esbuild, ['--bundle', '--format=esm', '--log-level=warning', '--tsconfig-raw={}', ...WRITTEN.map((file) => `--external:*/${path.posix.basename(file)}`), ...args], { cwd: path.join(ui, 'js'), input, encoding: 'utf8', maxBuffer: 1 << 28 });
+  // Without these two settings, a tsconfig.json or a "browser" list in a package.json of any folder above would count.
+  const done = spawnSync(esbuild, ['--bundle', '--format=esm', '--log-level=warning', '--tsconfig-raw={}', '--platform=neutral', ...WRITTEN.map((file) => `--external:*/${path.posix.basename(file)}`), ...args], { cwd: path.join(ui, 'js'), input, encoding: 'utf8', maxBuffer: 1 << 28 });
   if (done.error) throw done.error;
   if (done.status !== 0 || done.stderr.trim()) throw new Error(`esbuild: ${done.stderr.trim() || done.status}`);
   return done.stdout;

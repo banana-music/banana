@@ -140,20 +140,19 @@ fn mime_for(rel: &str) -> &'static str {
 fn ui_assets() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={JOINED_UI_ENV}");
-    let ui_dir = std::env::var(JOINED_UI_ENV).map_or_else(
-        |_| Path::new(env!("CARGO_MANIFEST_DIR")).join(UI_DIR),
-        PathBuf::from,
-    );
+    let joined = std::env::var(JOINED_UI_ENV).ok();
+    let ui_dir = joined.as_deref().unwrap_or(UI_DIR);
     assert!(
-        ui_dir.is_absolute(),
+        joined.is_none() || Path::new(ui_dir).is_absolute(),
         "banana-desktop: {JOINED_UI_ENV} must be a full path"
     );
-    println!("cargo:rerun-if-changed={}", ui_dir.display());
+    println!("cargo:rerun-if-changed={ui_dir}");
 
+    let ui = Path::new(ui_dir);
     let mut files = Vec::new();
-    walk(&ui_dir, "", &mut files);
+    walk(ui, "", &mut files);
     for rel in &files {
-        println!("cargo:rerun-if-changed={}", ui_dir.join(rel).display());
+        println!("cargo:rerun-if-changed={ui_dir}/{rel}");
     }
     assert!(
         files.iter().any(|f| f == ROOT_FILE),
@@ -188,7 +187,7 @@ fn ui_assets() {
     }
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by Cargo"));
-    let root = fs::read_to_string(ui_dir.join(ROOT_FILE)).expect("read UI index");
+    let root = fs::read_to_string(ui.join(ROOT_FILE)).expect("read UI index");
     let marker = "data-app-version=\"\"";
     assert_eq!(
         root.matches(marker).count(),
@@ -213,13 +212,12 @@ fn ui_assets() {
             .expect("writing to a String cannot fail");
             continue;
         }
-        let file = ui_dir.join(rel);
-        writeln!(
-            code,
-            "    (\"{url}\", \"{mime}\", include_bytes!({:?})),",
-            file.to_str().expect("the path of ui/ is UTF-8")
-        )
-        .expect("writing to a String cannot fail");
+        let file = match &joined {
+            Some(folder) => format!("{:?}", format!("{folder}/{rel}")),
+            None => format!("concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{UI_DIR}/{rel}\")"),
+        };
+        writeln!(code, "    (\"{url}\", \"{mime}\", include_bytes!({file})),")
+            .expect("writing to a String cannot fail");
     }
     code.push_str("];\n");
 
