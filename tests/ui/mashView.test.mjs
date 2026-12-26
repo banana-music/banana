@@ -71,6 +71,32 @@ test('the split cover is only for a guest with a song of their own, and only on 
   assert.match(split, /filter\(\(t\) => !t\.closest\("\.lt-split"\)\)/, 'a half is never split again');
 });
 
+test("the host's half keeps the cover heard with the host, and never shows the guest's own", () => {
+  const code = panel.slice(panel.indexOf('let hostCover = null;'), panel.indexOf("// The host's song, while the guest plays"));
+  let cur = { id: 'a', title: 'Hosts (feat. Ana)', artist: 'Band & Ana' };
+  const files = { a: { art: '/art/a' }, 'l.b': { art: '/art/b' } };
+  const m = {
+    state: { curSong: () => cur, artistName: (s) => s.artist },
+    art: { songCover: (id) => files[id] || { cover: ['blank'] } },
+    color: { fallbackCover: (key) => ['drawn', key] },
+  };
+  const make = new Function('M', `let status = {}; ${code} return { tick: keepCover, say(next) { status = next; keepCover(); }, art: () => hostArt(M) };`);
+  const page = make(m);
+  const hosts = { title: 'Hosts', artist: 'Band' };
+  page.say({ state: 'together', role: 'guest', ...hosts });
+  // The guest starts a song of another artist whose title begins the same, before the core has said so.
+  cur = { id: 'mine', title: 'Hosts of Heaven', artist: 'Me' };
+  files.mine = { art: '/art/mine' };
+  page.tick();
+  page.say({ state: 'together', role: 'guest', own: true, title: 'Mine', artist: 'Me', hostSong: hosts });
+  assert.equal(page.art().art, '/art/a');
+  // The host's next song was never heard here: a file of this PC has its cover, any other song gets a drawn one.
+  page.say({ state: 'together', role: 'guest', own: true, title: 'Mine', artist: 'Me', hostSong: { title: 'Next', artist: 'Band', id: 'l.b' } });
+  assert.equal(page.art().art, '/art/b');
+  page.say({ state: 'together', role: 'guest', own: true, title: 'Mine', artist: 'Me', hostSong: { title: 'Later', artist: 'Band' } });
+  assert.deepEqual(page.art(), { cover: ['drawn', 'Later\u0000Band'] });
+});
+
 test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {
   const fs = await import('../../ui/js/player/fullscreen.js');
   mq.setMashQueue([{ id: 'q1', title: 'Host Song', artist: 'Nate' }, { id: 'q2', title: 'Guest Pick', artist: 'Ana', by: 'p1' }], people);

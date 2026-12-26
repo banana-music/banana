@@ -491,12 +491,31 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return row;
     }
 
+    // The cover of the song heard with the host, kept for when the guest plays another one: the page shows only its own song then.
+    let hostCover = null;
+    const hostKey = (s) => String(s.title || "") + "\u0000" + String(s.artist || "");
+    function keepCover() {
+        const cur = M && M.state.curSong();
+        if (!cur || status.state !== "together" || status.role === "host" || status.own === true || status.missing || !status.title) return;
+        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        // "Love Story" is not the host's "Love": the artist has to match as well.
+        const same = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+        if (same(fold(cur.title), fold(status.title)) && same(fold(M.state.artistName(cur)), fold(status.artist))) hostCover = { key: hostKey(status), src: M.art.songCover(cur.id) };
+    }
+    // What `artHtml` draws for the host's song: this side's file, else the cover kept above, else Banana's drawn one.
+    function hostArt(m) {
+        const hs = status.hostSong || {};
+        const drawn = { cover: m.color.fallbackCover(hostKey(hs)) };
+        const src = typeof hs.id === "string" ? m.art.songCover(hs.id) : null;
+        if (src && (src.art || src.token)) return src;
+        return hostCover && hostCover.key === hostKey(hs) ? hostCover.src : drawn;
+    }
+
     // The host's song, while the guest plays one of their own: its cover, title and artist, and Sync, which goes back to it.
     function hostRow(m) {
         const hs = status.hostSong || {};
         const row = el("div", "uprow lt-hostrow");
-        const fallback = m ? m.color.fallbackCover(String(hs.title || "") + "\u0000" + String(hs.artist || "")) : null;
-        row.insertAdjacentHTML("afterbegin", m ? m.art.artHtml(hs.art && typeof hs.art === "object" ? Object.assign({ cover: fallback }, hs.art) : { art: typeof hs.art === "string" ? hs.art : undefined, cover: fallback }) : '<span class="art"></span>');
+        row.insertAdjacentHTML("afterbegin", m ? m.art.artHtml(hostArt(m)) : '<span class="art"></span>');
         const tx = el("span", "tx");
         tx.append(el("span", "tl db", hs.title || ""), el("span", "ar ellipsis db", hs.artist || ""));
         row.append(tx, btn("Sync", "primary lt-sync", () => send({ do: "sync" })));
@@ -711,7 +730,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         const me = people.find((p) => p.me) || { id: "me", name: "You" };
         const host = people.find((p) => p.host) || { id: "host", name: "Host" };
         const hs = status.hostSong;
-        const key = JSON.stringify([cur.id, hs, me, host]);
+        const theirs = hostArt(m);
+        const key = JSON.stringify([cur.id, hs, theirs, me, host]);
         for (const t of targets) {
             const had = t.querySelector(":scope > .lt-split");
             if (had && had.dataset.key === key) continue;
@@ -722,8 +742,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             const top = el("span", "lt-half top"), bot = el("span", "lt-half bot");
             bot.title = [hs.title, hs.artist].filter(Boolean).join(" \u00b7 ");
             top.innerHTML = m.art.artHtml(m.art.songCover(cur.id), "", { tint: false });
-            const fallback = m.color.fallbackCover(String(hs.title || "") + "\u0000" + String(hs.artist || ""));
-            bot.innerHTML = m.art.artHtml(hs.art && typeof hs.art === "object" ? Object.assign({ cover: fallback }, hs.art) : { art: typeof hs.art === "string" ? hs.art : undefined, cover: fallback }, "", { tint: false });
+            bot.innerHTML = m.art.artHtml(theirs, "", { tint: false });
             split.append(top, bot, personPic(me, "lt-av me"), personPic(host, "lt-av host"));
             t.classList.add("lt-splitbox");
             t.append(split);
@@ -743,6 +762,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             if (next && typeof next === "object" && typeof next.state === "string") {
                 before = status;
                 status = next;
+                keepCover();
                 heard = true;
                 const offer = next.offer;
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
@@ -837,7 +857,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         new MutationObserver(() => { if (isOpen() && document.documentElement.classList.contains("mini-mode")) close(false); })
             .observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
         // The song in the panel follows the player while it is open.
-        setInterval(() => { if (isOpen() && status.state === "together") draw(false); }, 1000);
+        setInterval(() => { keepCover(); if (isOpen() && status.state === "together") draw(false); }, 1000);
         // The bar is drawn by the page after load and may be drawn again; the button goes back each time.
         new MutationObserver((records) => {
             seat();

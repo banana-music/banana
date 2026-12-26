@@ -214,6 +214,8 @@ pub enum PageRequest {
     Status,
     /// A code for one more person while the Mash runs: the host's own, or a guest's when the host lets everybody.
     More,
+    /// The guest leaves its own song and goes back to the host's.
+    Sync,
     /// The host's rules: who may add songs, who may ask for a code. Either may be left as it is.
     Rules {
         add: Option<Who>,
@@ -308,6 +310,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
     }
     match (what.as_str(), code, over.as_deref()) {
         ("more", None, None) => Some(PageRequest::More),
+        ("sync", None, None) => Some(PageRequest::Sync),
         ("host", None, None) => Some(PageRequest::Host { internet: false }),
         ("host", None, Some("internet")) => Some(PageRequest::Host { internet: true }),
         ("join", Some(code), None) => Some(PageRequest::Join(code)),
@@ -457,6 +460,22 @@ struct Status {
     /// The guest: the answer to its last song for the host's queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     added: Option<AddAnswer>,
+    /// The guest plays a song of its own: `title` and `artist` are that song's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
+    /// The song the host plays meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_song: Option<HostSong>,
+}
+
+/// The host's song beside the guest's own one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct HostSong {
+    title: String,
+    artist: String,
+    /// This side's copy, when it is a file on this PC: the page finds the cover by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -782,6 +801,69 @@ struct Following {
     add_all: bool,
     /// The code this guest asked for.
     more: Option<String>,
+    /// The entry this side played when last looked at. A new one that `follow` did not load is the listener's choice.
+    seen: Option<Option<EntryId>>,
+    /// Title and artist of the song the listener plays instead of the host's. Only Sync goes back.
+    own: Option<(String, String)>,
+}
+
+impl Following {
+    /// Notes the song there now. A song the listener started is its own, unless it is the one the host plays. A song that
+    /// only came back paused, as the saved queue does, was not started by anybody.
+    fn look(&mut self, now: &Now) {
+        let entry = now.entry.as_ref();
+        let paused = now.head.is_some_and(|head| !head.playing);
+        let id = entry.map(|(id, _)| *id);
+        let changed = self.seen.is_some_and(|seen| seen != id);
+        self.seen = Some(id);
+        let Some((_, track)) = entry else {
+            return;
+        };
+        let hosts = self
+            .matched
+            .as_ref()
+            .is_some_and(|matched| matched.identity == track.identity);
+        if self.own.is_some() || (changed && !hosts && !paused) {
+            self.own = Some((
+                track.title.as_str().to_owned(),
+                track.artist.as_str().to_owned(),
+            ));
+            self.off_ms = None;
+        }
+    }
+}
+
+/// A guest that has not joined yet.
+fn following(guest: net::Guest) -> Following {
+    Following {
+        guest,
+        over_internet: false,
+        joined: false,
+        offset: Offset::default(),
+        pings: Vec::new(),
+        next_ping: 1,
+        ping_at: Instant::now(),
+        song: None,
+        matched: None,
+        told: None,
+        state: None,
+        follower: Follower::default(),
+        off_ms: None,
+        last_off_sent: None,
+        hushed: None,
+        matched_n: None,
+        song_at: Instant::now(),
+        last_match: None,
+        lookups: Lookups::default(),
+        heard: Heard::default(),
+        seen: None,
+        own: None,
+        people: Vec::new(),
+        pics: party::Pics::default(),
+        invite_all: false,
+        add_all: false,
+        more: None,
+    }
 }
 
 /// Why the guest can't play the host's song, for the guest's own screen.
@@ -1459,6 +1541,7 @@ impl Listen {
     /// A page request or a network event. Returns what the router answered, for the page.
     pub fn handle(&mut self, message: ListenMsg, router: &mut Router) -> Vec<Outbound> {
         match message {
+            ListenMsg::Page(PageRequest::Sync) => return self.sync(router),
             ListenMsg::Page(request) => self.page(request),
             ListenMsg::Host(session, room, event) if session == self.session => {
                 return self.host_event(room, event, router);
@@ -1478,6 +1561,21 @@ impl Listen {
             Role::Following(following) => following.guest.link.close(Some(&ToHost::Bye)),
             Role::Off | Role::Ended(..) => {}
         }
+    }
+
+    /// Back from the guest's own song to the host's song and place.
+    fn sync(&mut self, router: &mut Router) -> Vec<Outbound> {
+        let Role::Following(following) = &mut self.role else {
+            return Vec::new();
+        };
+        if following.own.take().is_none() {
+            return Vec::new();
+        }
+        // The song playing now is the one to leave, and nothing the follower did before it counts.
+        following.seen = None;
+        following.follower = Follower::default();
+        following.hushed = None;
+        self.step(router, Instant::now())
     }
 
     /// A link from a website: only its code, and only while no session runs, so a link can't end or change one.
@@ -1538,6 +1636,8 @@ impl Listen {
                     }
                 }
             }
+            // Needs the player: see `handle`.
+            PageRequest::Sync => {}
             PageRequest::Leave => self.close(),
             PageRequest::Host { internet } => {
                 self.close();
@@ -1594,31 +1694,8 @@ impl Listen {
                 };
                 self.role = match joined {
                     Ok(guest) => Role::Following(Box::new(Following {
-                        guest,
                         over_internet,
-                        joined: false,
-                        offset: Offset::default(),
-                        pings: Vec::new(),
-                        next_ping: 1,
-                        ping_at: Instant::now(),
-                        song: None,
-                        matched: None,
-                        told: None,
-                        state: None,
-                        follower: Follower::default(),
-                        off_ms: None,
-                        last_off_sent: None,
-                        hushed: None,
-                        matched_n: None,
-                        song_at: Instant::now(),
-                        last_match: None,
-                        lookups: Lookups::default(),
-                        heard: Heard::default(),
-                        people: Vec::new(),
-                        pics: party::Pics::default(),
-                        invite_all: false,
-                        add_all: false,
-                        more: None,
+                        ..following(guest)
                     })),
                     Err(end) => Role::Ended("guest", end),
                 };
@@ -1901,7 +1978,8 @@ impl Listen {
         };
         // While the guest follows, its own queue stands still: the host's song stops at its end instead of moving on to a
         // song the guest had queued, and the queue is the guest's again once the session is over, however it ends.
-        let hold = matches!(&self.role, Role::Following(following) if following.joined);
+        // A song of its own is not the host's: there the guest's queue goes on.
+        let hold = matches!(&self.role, Role::Following(following) if following.joined && following.own.is_none());
         if hold != self.held {
             self.held = hold;
             out.extend(router.relay(Inbound::Command(Command::HoldQueue { on: hold })));
@@ -2061,6 +2139,7 @@ impl Listen {
         if !following.joined {
             return Vec::new();
         }
+        following.look(&current);
         // Pings, to read the host's clock.
         let every = if following.next_ping <= FIRST_PINGS {
             PING_FIRST
@@ -2080,6 +2159,7 @@ impl Listen {
         let Some((n, _)) = &following.song else {
             // The host plays nothing it shares: the guest's own song does not play on alone.
             if let Some(state) = following.state
+                && following.own.is_none()
                 && following.hushed != Some(state.n)
                 && current.head.is_some_and(|head| head.playing)
             {
@@ -2132,6 +2212,10 @@ impl Listen {
             &mut self.next_lookup,
         ) {
             self.asks.push(ask);
+        }
+        // The listener chose another song: it plays on until Sync, and until then the host hears nothing about its songs.
+        if following.own.is_some() {
+            return Vec::new();
         }
         // The host hears whether the guest has the song once that is known, never why not.
         let settled =
@@ -2249,7 +2333,10 @@ impl Listen {
             Some(Action::Toggle) => Command::TogglePlay,
             Some(Action::Seek(position_ms)) => Command::SeekCommit { position_ms },
         };
-        router.relay(Inbound::Command(command))
+        let out = router.relay(Inbound::Command(command));
+        // What this just loaded is the host's song, not the listener's.
+        following.seen = Some(now_of(router, now).entry.map(|(id, _)| id));
+        out
     }
 
     /// The lookups for the add-on supervisor since the last call: number, add-on source, the song's reference there.
@@ -2423,9 +2510,18 @@ impl Listen {
                 let looked = following.song.as_ref().is_some_and(|(n, song)| {
                     song.service.is_none() || following.lookups.settled(*n)
                 });
-                Status {
+                let title = found
+                    .map(|track| track.title.as_str().to_owned())
+                    .or_else(|| song.map(|song| song.title.clone()));
+                let artist = found
+                    .map(|track| track.artist.as_str().to_owned())
+                    .or_else(|| song.map(|song| song.artist.clone()));
+                let status = Status {
                     state: "together",
                     role: Some("guest"),
+                    unshared: following.song.is_none() && following.state.is_some(),
+                    queue: following.heard.rev.map(|_| following.heard.items()),
+                    host_repeat: following.heard.repeat.map(repeat_name),
                     more: following.more.clone(),
                     can: Some(Can {
                         invite: following.over_internet && following.invite_all,
@@ -2445,27 +2541,45 @@ impl Listen {
                             })
                             .collect()
                     }),
-                    title: found
-                        .map(|track| track.title.as_str().to_owned())
-                        .or_else(|| song.map(|song| song.title.clone())),
-                    artist: found
-                        .map(|track| track.artist.as_str().to_owned())
-                        .or_else(|| song.map(|song| song.artist.clone())),
-                    missing: song.is_some()
-                        && following.matched.is_none()
-                        && (looked || following.lookups.why().is_some()),
-                    why: following.lookups.why().map(missing_name),
-                    service: song.and_then(service_name),
-                    unshared: following.song.is_none() && following.state.is_some(),
-                    off_ms: following.off_ms,
-                    queue: following.heard.rev.map(|_| following.heard.items()),
-                    host_repeat: following.heard.repeat.map(repeat_name),
                     added: following.heard.answer.map(|(n, refused)| AddAnswer {
                         n,
                         ok: refused.is_none(),
                         why: refused.map(refused_name),
                     }),
                     ..Status::default()
+                };
+                if let Some((own_title, own_artist)) = &following.own {
+                    // What is said about the host's song (missing, why, its service) would read as the guest's own.
+                    return Status {
+                        title: Some(own_title.clone()),
+                        artist: Some(own_artist.clone()),
+                        own: true,
+                        // Up next is what this side plays next: its own queue.
+                        queue: None,
+                        host_repeat: None,
+                        host_song: title.zip(artist).map(|(title, artist)| HostSong {
+                            title,
+                            artist,
+                            id: following.matched.as_ref().and_then(|track| {
+                                match &track.identity {
+                                    TrackIdentity::Local(id) => Some(id.as_str().to_owned()),
+                                    _ => None,
+                                }
+                            }),
+                        }),
+                        ..status
+                    };
+                }
+                Status {
+                    title,
+                    artist,
+                    missing: song.is_some()
+                        && following.matched.is_none()
+                        && (looked || following.lookups.why().is_some()),
+                    why: following.lookups.why().map(missing_name),
+                    service: song.and_then(service_name),
+                    off_ms: following.off_ms,
+                    ..status
                 }
             }
         }
@@ -3399,6 +3513,233 @@ mod tests {
         assert!(status.more.is_some_and(|code| !code.is_empty()));
     }
 
+    /// A guest in a Mash whose host plays song `n`, which this side has as `matched`, one minute in.
+    fn joined_guest(listen: &mut Listen, router: &mut Router, n: u32, matched: &TrackMeta) {
+        let sockets = vec![std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            9,
+        )];
+        let guest = net::join_on(Code::parse("ABC-DEF").expect("a code"), sockets, |_| {})
+            .expect("a guest");
+        let mut following = following(guest);
+        following.joined = true;
+        listen.role = Role::Following(Box::new(following));
+        host_plays(listen, n, matched);
+        listen.step(router, Instant::now());
+    }
+
+    /// The host moved on to song `n`, found here as `matched`.
+    fn host_plays(listen: &mut Listen, n: u32, matched: &TrackMeta) {
+        let at = listen.micros(Instant::now());
+        let following = guest_side(listen);
+        let song = Song::bounded(
+            matched.title.as_str(),
+            matched.artist.as_str(),
+            None,
+            Some(200_000),
+        );
+        following.song = Some((n, song));
+        following.matched = Some(matched.clone());
+        following.matched_n = Some(n);
+        following.offset.add(at, at, at);
+        following.state = Some(HostState {
+            n,
+            playing: true,
+            pos_ms: 60_000,
+            at_us: at,
+        });
+    }
+
+    fn guest_side(listen: &mut Listen) -> &mut Following {
+        match &mut listen.role {
+            Role::Following(following) => following,
+            _ => panic!("not a guest"),
+        }
+    }
+
+    fn playing_title(router: &Router) -> Option<String> {
+        now_of(router, Instant::now())
+            .entry
+            .map(|(_, track)| track.title.as_str().to_owned())
+    }
+
+    fn click(router: &mut Router, track: &TrackMeta) {
+        router.allow_addon_track(track);
+        router.relay(Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: Origin::Pick,
+        }));
+    }
+
+    fn guest_with(first: &TrackMeta) -> (Listen, Router) {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        router.allow_addon_track(first);
+        joined_guest(&mut listen, &mut router, 1, first);
+        (listen, router)
+    }
+
+    #[test]
+    fn a_guest_plays_its_own_song_until_sync_brings_the_hosts_back() {
+        let (hosts, mine, later) = (
+            spotify_track(1, "Hosts"),
+            spotify_track(2, "Mine"),
+            spotify_track(3, "Later"),
+        );
+        let (mut listen, mut router) = guest_with(&hosts);
+        assert_eq!(
+            playing_title(&router).as_deref(),
+            Some("Hosts"),
+            "the guest follows"
+        );
+        assert!(
+            !listen.status().own,
+            "what the Mash loads is not the listener's choice"
+        );
+        guest_side(&mut listen).heard.part(1, 0, 0, Vec::new());
+        assert!(listen.status().queue.is_some());
+        assert!(listen.held);
+
+        click(&mut router, &mine);
+        listen.step(&mut router, Instant::now());
+        assert_eq!(
+            playing_title(&router).as_deref(),
+            Some("Mine"),
+            "it isn't taken away"
+        );
+        let status = listen.status();
+        assert!(status.own);
+        assert!(
+            status.queue.is_none(),
+            "Up next shows the guest's own songs"
+        );
+        assert_eq!(status.title.as_deref(), Some("Mine"));
+        assert_eq!(
+            status.host_song.map(|song| song.title).as_deref(),
+            Some("Hosts")
+        );
+        assert!(!listen.held, "the guest's own queue goes on");
+
+        // The host's next song changes only what the pop-up says.
+        router.allow_addon_track(&later);
+        host_plays(&mut listen, 2, &later);
+        listen.step(&mut router, Instant::now() + Duration::from_secs(5));
+        assert_eq!(playing_title(&router).as_deref(), Some("Mine"));
+        assert_eq!(
+            listen.status().host_song.map(|song| song.title).as_deref(),
+            Some("Later")
+        );
+
+        assert_ne!(
+            guest_side(&mut listen).told.map(|(n, _)| n),
+            Some(2),
+            "the host hears nothing about its songs meanwhile"
+        );
+
+        listen.handle(ListenMsg::Page(PageRequest::Sync), &mut router);
+        assert_eq!(playing_title(&router).as_deref(), Some("Later"));
+        let status = listen.status();
+        assert!(!status.own && status.host_song.is_none());
+        assert_eq!(status.title.as_deref(), Some("Later"));
+        assert!(listen.held);
+        listen.step(&mut router, Instant::now());
+        listen.step(&mut router, Instant::now() + Duration::from_secs(5));
+        assert_eq!(
+            guest_side(&mut listen).told,
+            Some((2, true)),
+            "and hears it after Sync"
+        );
+        assert!(!listen.status().own, "the song Sync loaded is the host's");
+    }
+
+    #[test]
+    fn the_hosts_song_clicked_by_the_guest_and_the_song_from_before_are_not_its_own() {
+        let hosts = spotify_track(1, "Hosts");
+        let (mut listen, mut router) = guest_with(&hosts);
+        click(&mut router, &hosts);
+        listen.step(&mut router, Instant::now());
+        assert!(!listen.status().own);
+
+        // A song that played before the join gives way to the host's.
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        click(&mut router, &spotify_track(4, "Before"));
+        router.allow_addon_track(&hosts);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        joined_guest(&mut listen, &mut router, 1, &hosts);
+        assert_eq!(playing_title(&router).as_deref(), Some("Hosts"));
+        assert!(!listen.status().own);
+    }
+
+    /// The host's song fails on the guest's side while the guest has songs waiting: its queue stands still, so none of
+    /// them starts and counts as the listener's choice.
+    #[test]
+    fn a_hosts_song_that_fails_here_is_no_choice_of_the_listener() {
+        use banana_core::player::PlayerReport;
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Hosts"));
+        let waiting = spotify_track(2, "Waiting");
+        router.allow_addon_track(&waiting);
+        router.relay(Inbound::Command(Command::AddToEnd { track: waiting }));
+        listen.step(&mut router, Instant::now());
+        let entry = now_of(&router, Instant::now()).entry.expect("a song").0;
+        router.report_addon(PlayerReport::Started { entry });
+        router.report_addon(PlayerReport::Failed {
+            entry,
+            reason: banana_core::player::UnavailableReason::Unknown,
+        });
+        listen.step(&mut router, Instant::now());
+        assert_ne!(playing_title(&router).as_deref(), Some("Waiting"));
+        assert!(!listen.status().own);
+    }
+
+    #[test]
+    fn a_song_that_only_came_back_paused_is_not_the_listeners_choice() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        joined_guest(&mut listen, &mut router, 1, &spotify_track(1, "Hosts"));
+        let side = guest_side(&mut listen);
+        side.seen = Some(None);
+        side.own = None;
+        let song = |playing| Now {
+            entry: Some((EntryId::from_raw(77), spotify_track(3, "Saved"))),
+            head: Some(Head {
+                heard_ms: 5_000,
+                since: Duration::ZERO,
+                playing,
+                now_ms: 5_000,
+            }),
+        };
+        side.look(&song(false));
+        assert!(side.own.is_none());
+        side.seen = Some(None);
+        side.look(&song(true));
+        assert!(side.own.is_some());
+    }
+
+    #[test]
+    fn a_host_that_stops_leaves_the_guests_own_song_alone() {
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Hosts"));
+        click(&mut router, &spotify_track(2, "Mine"));
+        listen.step(&mut router, Instant::now());
+        listen.guest_event(Event::Message(ToGuest::Nothing { n: 2 }), &mut router);
+        let status = listen.status();
+        assert!(status.own && status.host_song.is_none() && status.unshared);
+        assert_eq!(playing_title(&router).as_deref(), Some("Mine"));
+        assert_eq!(guest_side(&mut listen).hushed, None, "it was not paused");
+    }
+
+    #[test]
+    fn the_page_hears_nothing_of_an_own_song_while_the_guest_follows() {
+        let (listen, _router) = guest_with(&spotify_track(1, "Hosts"));
+        let json = serde_json::to_string(&listen.status()).unwrap();
+        assert!(
+            !json.contains("own") && !json.contains("hostSong"),
+            "{json}"
+        );
+    }
+
     /// A Spotify song with its title, artist, length and ISRC, as the host sends it.
     fn wire_song(n: u32) -> Song {
         Song::bounded(
@@ -4013,6 +4354,10 @@ mod tests {
         assert!(matches!(
             page_request(&frame(r#"{"do":"join","code":"ABC-DEF"}"#)),
             Some(PageRequest::Join(code)) if code == "ABC-DEF"
+        ));
+        assert!(matches!(
+            page_request(&frame(r#"{"do":"sync"}"#)),
+            Some(PageRequest::Sync)
         ));
         assert!(matches!(
             page_request(&frame(r#"{"do":"leave"}"#)),
