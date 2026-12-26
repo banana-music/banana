@@ -3334,7 +3334,7 @@ mod tests {
         }
     }
 
-    fn named(identity: TrackIdentity, title: &str) -> Looked {
+    fn found_as(identity: TrackIdentity, title: &str) -> Looked {
         Looked::Found(TrackMeta {
             identity,
             library_id: None,
@@ -3374,12 +3374,12 @@ mod tests {
             "no song goes in before its service named it"
         );
         let asked = services_say(&mut listen, &mut router, |source, id| match source {
-            "spotify" => named(spotify_id(id), "Real Spotify"),
-            "soundcloud" => named(
+            "spotify" => found_as(spotify_id(id), "Real Spotify"),
+            "soundcloud" => found_as(
                 TrackIdentity::SoundCloud(banana_core::soundcloud::Permalink::parse(id).unwrap()),
                 "Real SoundCloud",
             ),
-            _ => named(
+            _ => found_as(
                 TrackIdentity::Catalog(CatalogId::new(id).unwrap()),
                 "Real Apple",
             ),
@@ -3417,7 +3417,8 @@ mod tests {
         hosting(&mut listen);
         listen.host_event(0, Event::Joined, &mut router);
         // The host's own search named this one.
-        let Looked::Found(known) = named(spotify_id(&format!("spotify:track:{:0>22}", 1)), "Known")
+        let Looked::Found(known) =
+            found_as(spotify_id(&format!("spotify:track:{:0>22}", 1)), "Known")
         else {
             unreachable!()
         };
@@ -3452,7 +3453,7 @@ mod tests {
             invite: None,
         });
         services_say(&mut listen, &mut router, |_, id| {
-            named(spotify_id(id), "Too Late")
+            found_as(spotify_id(id), "Too Late")
         });
         assert!(tail_titles(&router).is_empty(), "only the host adds now");
         // The Mash ended while a lookup was out: its answer adds nothing to the next one.
@@ -3466,7 +3467,7 @@ mod tests {
             panic!("a lookup");
         };
         hosting(&mut listen);
-        listen.looked(lookup, named(spotify_id(&id), "Old"), &mut router);
+        listen.looked(lookup, found_as(spotify_id(&id), "Old"), &mut router);
         assert!(tail_titles(&router).is_empty());
     }
 
