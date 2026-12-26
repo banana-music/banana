@@ -205,6 +205,7 @@ fn signed_in() -> (Account, mpsc::Receiver<net::Job>) {
     account.phase = Phase::SignedIn;
     account.token = Some(Zeroizing::new("key".to_owned()));
     account.saved.sync = true;
+    account.sync_told = true;
     (account, rx)
 }
 
@@ -1584,26 +1585,10 @@ fn a_like_is_on_disk_at_once() {
 }
 
 #[test]
-fn the_sync_switch_is_on_disk_at_once_and_owed_to_the_site_until_it_answers() {
-    let (mut account, jobs, on_disk) = with_file("sync-at-once");
-    let mut router = router();
-    account.page(PageRequest::Sync(false), &mut router);
-    let saved = on_disk();
-    assert!(!saved.sync && saved.sync_owed);
-    // Banana crashed there: the next start tells the site once.
-    let (mut next, next_jobs) = signed_in();
-    next.saved = saved;
-    next.step(&mut router, Instant::now());
-    let (kind, _, _, body) = call_of(&next_jobs).expect("a call");
-    assert_eq!(
-        (kind, body.as_deref()),
-        (Kind::SetSync, Some(r#"{"sync":"off"}"#))
-    );
-    answer(&mut next, &mut router, Kind::SetSync, 200, "{}");
-    assert!(!next.saved.sync_owed);
-    next.step(&mut router, Instant::now());
-    assert!(call_of(&next_jobs).is_none());
-    drop(jobs);
+fn the_sync_switch_is_on_disk_at_once() {
+    let (mut account, _jobs, on_disk) = with_file("sync-at-once");
+    account.page(PageRequest::Sync(false), &mut router());
+    assert!(!on_disk().sync);
 }
 
 #[test]
@@ -1651,7 +1636,7 @@ fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() 
         let (mut account, _jobs) = signed_in();
         let mut router = router();
         account.saved.keep = true;
-        account.saved.sync_owed = true;
+        account.sync_told = false;
         account.now_shared = Some(1);
         playing(&mut account, 0);
         let play = account.following.as_mut().unwrap().play.hear(200_000);
