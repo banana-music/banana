@@ -498,8 +498,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         const cur = M && M.state.curSong();
         if (!cur || status.state !== "together" || status.role === "host" || status.own === true || status.missing || !status.title) return;
         const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-        const a = fold(cur.title), b = fold(status.title);
-        if (a && b && (a.startsWith(b) || b.startsWith(a))) hostCover = { key: hostKey(status), src: M.art.songCover(cur.id) };
+        // "Love Story" is not the host's "Love": the artist has to match as well.
+        const same = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
+        if (same(fold(cur.title), fold(status.title)) && same(fold(M.state.artistName(cur)), fold(status.artist))) hostCover = { key: hostKey(status), src: M.art.songCover(cur.id) };
     }
     // What `artHtml` draws for the host's song: this side's file, else the cover kept above, else Banana's drawn one.
     function hostArt(m) {
@@ -759,9 +760,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         writable: false,
         value(next) {
             if (next && typeof next === "object" && typeof next.state === "string") {
-                keepCover();
                 before = status;
                 status = next;
+                keepCover();
                 heard = true;
                 const offer = next.offer;
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {

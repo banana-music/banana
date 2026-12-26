@@ -73,19 +73,21 @@ test('the split cover is only for a guest with a song of their own, and only on 
 
 test("the host's half keeps the cover heard with the host, and never shows the guest's own", () => {
   const code = panel.slice(panel.indexOf('let hostCover = null;'), panel.indexOf("// The host's song, while the guest plays"));
-  let cur = { id: 'a', title: 'Hosts (feat. Ana)' };
+  let cur = { id: 'a', title: 'Hosts (feat. Ana)', artist: 'Band & Ana' };
   const files = { a: { art: '/art/a' }, 'l.b': { art: '/art/b' } };
   const m = {
-    state: { curSong: () => cur },
+    state: { curSong: () => cur, artistName: (s) => s.artist },
     art: { songCover: (id) => files[id] || { cover: ['blank'] } },
     color: { fallbackCover: (key) => ['drawn', key] },
   };
-  const make = new Function('M', `let status = {}; ${code} return { say(next) { keepCover(); status = next; keepCover(); }, art: () => hostArt(M) };`);
+  const make = new Function('M', `let status = {}; ${code} return { tick: keepCover, say(next) { status = next; keepCover(); }, art: () => hostArt(M) };`);
   const page = make(m);
   const hosts = { title: 'Hosts', artist: 'Band' };
   page.say({ state: 'together', role: 'guest', ...hosts });
-  cur = { id: 'mine', title: 'Mine' };
+  // The guest starts a song of another artist whose title begins the same, before the core has said so.
+  cur = { id: 'mine', title: 'Hosts of Heaven', artist: 'Me' };
   files.mine = { art: '/art/mine' };
+  page.tick();
   page.say({ state: 'together', role: 'guest', own: true, title: 'Mine', artist: 'Me', hostSong: hosts });
   assert.equal(page.art().art, '/art/a');
   // The host's next song was never heard here: a file of this PC has its cover, any other song gets a drawn one.

@@ -808,8 +808,11 @@ struct Following {
 }
 
 impl Following {
-    /// Notes the song playing now. A song the listener started is its own, unless it is the one the host plays.
-    fn look(&mut self, entry: Option<&(EntryId, TrackMeta)>) {
+    /// Notes the song there now. A song the listener started is its own, unless it is the one the host plays. A song that
+    /// only came back paused, as the saved queue does, was not started by anybody.
+    fn look(&mut self, now: &Now) {
+        let entry = now.entry.as_ref();
+        let paused = now.head.is_some_and(|head| !head.playing);
         let id = entry.map(|(id, _)| *id);
         let changed = self.seen.is_some_and(|seen| seen != id);
         self.seen = Some(id);
@@ -820,7 +823,7 @@ impl Following {
             .matched
             .as_ref()
             .is_some_and(|matched| matched.identity == track.identity);
-        if self.own.is_some() || (changed && !hosts) {
+        if self.own.is_some() || (changed && !hosts && !paused) {
             self.own = Some((
                 track.title.as_str().to_owned(),
                 track.artist.as_str().to_owned(),
@@ -2136,7 +2139,7 @@ impl Listen {
         if !following.joined {
             return Vec::new();
         }
-        following.look(current.entry.as_ref());
+        following.look(&current);
         // Pings, to read the host's clock.
         let every = if following.next_ping <= FIRST_PINGS {
             PING_FIRST
@@ -3667,6 +3670,52 @@ mod tests {
         joined_guest(&mut listen, &mut router, 1, &hosts);
         assert_eq!(playing_title(&router).as_deref(), Some("Hosts"));
         assert!(!listen.status().own);
+    }
+
+    /// The host's song fails on the guest's side while the guest has songs waiting: its queue stands still, so none of
+    /// them starts and counts as the listener's choice.
+    #[test]
+    fn a_hosts_song_that_fails_here_is_no_choice_of_the_listener() {
+        use banana_core::player::PlayerReport;
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Hosts"));
+        let waiting = spotify_track(2, "Waiting");
+        router.allow_addon_track(&waiting);
+        router.relay(Inbound::Command(Command::AddToEnd { track: waiting }));
+        listen.step(&mut router, Instant::now());
+        let entry = now_of(&router, Instant::now()).entry.expect("a song").0;
+        router.report_addon(PlayerReport::Started { entry });
+        router.report_addon(PlayerReport::Failed {
+            entry,
+            reason: banana_core::player::UnavailableReason::Unknown,
+        });
+        listen.step(&mut router, Instant::now());
+        assert_ne!(playing_title(&router).as_deref(), Some("Waiting"));
+        assert!(!listen.status().own);
+    }
+
+    #[test]
+    fn a_song_that_only_came_back_paused_is_not_the_listeners_choice() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        joined_guest(&mut listen, &mut router, 1, &spotify_track(1, "Hosts"));
+        let side = guest_side(&mut listen);
+        side.seen = Some(None);
+        side.own = None;
+        let song = |playing| Now {
+            entry: Some((EntryId::from_raw(77), spotify_track(3, "Saved"))),
+            head: Some(Head {
+                heard_ms: 5_000,
+                since: Duration::ZERO,
+                playing,
+                now_ms: 5_000,
+            }),
+        };
+        side.look(&song(false));
+        assert!(side.own.is_none());
+        side.seen = Some(None);
+        side.look(&song(true));
+        assert!(side.own.is_some());
     }
 
     #[test]

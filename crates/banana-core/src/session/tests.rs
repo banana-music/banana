@@ -681,6 +681,24 @@ fn natural_end_stays_at_end_and_play_restarts_only_when_requested() {
 }
 
 #[test]
+fn a_held_queue_stays_where_it_is_when_the_song_fails() {
+    for held in [true, false] {
+        let mut s = session();
+        start(&mut s, "list", &["A", "B", "C"], 0);
+        command(&mut s, Command::Next);
+        let current = s.queue.current.as_ref().unwrap().id;
+        s.handle(Input::Player(PlayerReport::Started { entry: current }));
+        command(&mut s, Command::HoldQueue { on: held });
+        s.handle(Input::Player(PlayerReport::Failed {
+            entry: current,
+            reason: UnavailableReason::Unknown,
+        }));
+        let stayed = s.queue.current.as_ref().unwrap().id == current;
+        assert_eq!(stayed, held, "held: {held}");
+    }
+}
+
+#[test]
 fn a_held_queue_stops_at_the_song_s_end_and_moves_again_once_let_go() {
     let mut s = session();
     start(&mut s, "list", &["A", "B", "C"], 0);
