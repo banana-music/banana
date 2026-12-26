@@ -321,8 +321,12 @@ impl Worker {
     /// Test only: says how far ahead of the sink the queue is (see [`output::Feed`]).
     #[cfg(test)]
     fn report_feed(&self) {
+        // What a seek threw away was never rendered, but it no longer waits either.
         let rendered = self.pipe.as_ref().map_or(self.written, |pipe| {
-            pipe.progress.submitted.load(Ordering::Acquire)
+            pipe.progress
+                .submitted
+                .load(Ordering::Acquire)
+                .max(self.submitted)
         });
         let feed = &self.controls.feed;
         feed.ahead
