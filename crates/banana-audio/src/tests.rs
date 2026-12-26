@@ -2222,7 +2222,8 @@ fn counted(from: usize, to: usize) -> Vec<i16> {
         .collect()
 }
 
-/// Does `act` and waits until the worker has taken `turns` turns since.
+/// Does `act` and waits until the worker has taken `turns` turns since. A worker that rests takes ten a second, so it does
+/// not get to sixty before [`wait`] gives up.
 fn after_turns(engine: &NativeEngine, turns: u64, act: impl FnOnce()) {
     let taken = &engine.controls.feed.turns;
     let before = taken.load(Ordering::Acquire);
@@ -2300,6 +2301,58 @@ fn a_paused_mac_device_rests_and_goes_on_at_the_next_sample() {
     let started = PlayerReport::Started { entry };
     assert_eq!(count(&reports, &started), 1);
     assert!(fake.opened.try_recv().is_err());
+}
+
+/// While nothing plays and the device rests, the worker looks only ten times a second whether there is something to do. A
+/// command still wakes it at once, and it does not rest while Play waits for another output to open.
+#[test]
+fn the_worker_rests_with_a_mac_device_until_a_command_comes() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    let release = hold_chosen_outputs(&engine);
+    play_window(&mut engine, &[1]);
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    after_turns(&engine, 60, || {});
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, IDLE / 2);
+    after_turns(&engine, 60, || {});
+
+    idle(&engine, IDLE);
+    if MAC {
+        let turns = &engine.controls.feed.turns;
+        let (started, before) = (Instant::now(), turns.load(Ordering::Acquire));
+        thread::sleep(Duration::from_millis(400));
+        let taken = turns.load(Ordering::Acquire) - before;
+        let elapsed = started.elapsed();
+        assert!(
+            u128::from(taken) <= elapsed.as_millis() / 100 + 1,
+            "{taken} turns in {elapsed:?}"
+        );
+    } else {
+        after_turns(&engine, 60, || {});
+    }
+    after_turns(&engine, 60, || {
+        for _ in 0..60 {
+            engine
+                .commands
+                .send(EngineCmd::Idle(Duration::ZERO))
+                .unwrap();
+        }
+    });
+
+    engine.select_output_device(Some("headphones".into()));
+    engine.apply(&PlayerCommand::Play).unwrap();
+    idle(&engine, Duration::ZERO);
+    after_turns(&engine, 20, || {});
+    // After a second it would go on with the old one.
+    assert_eq!(stops_and_starts(&device), (usize::from(MAC), 0));
+    release.send(()).unwrap();
+    wait(|| {
+        fake.alive.load(Ordering::Acquire) == 1 && engine.controls.playing.load(Ordering::Acquire)
+    });
 }
 
 /// A queue that comes back paused, as when Banana opens, leaves the device alone. Play starts it, at the right sample.

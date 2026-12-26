@@ -26,6 +26,8 @@ use banana_playback::{OutputMode, OutputPath};
 const RESUME_SWITCH_WAIT: Duration = Duration::from_secs(1);
 const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(2);
+/// The same while nothing plays and a Mac's device rests. There is nothing to feed then, and a command ends the wait at once.
+const REST_POLL: Duration = Duration::from_millis(100);
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 /// A song that ended earlier than its length said lets the next song reach full level over this long, so it does not jump.
 const FADE_RELEASE: Duration = Duration::from_millis(5);
@@ -252,7 +254,8 @@ impl Worker {
         for event in events.try_iter() {
             self.device(event);
         }
-        match commands.recv_timeout(POLL) {
+        let wait = if self.rests() { REST_POLL } else { POLL };
+        match commands.recv_timeout(wait) {
             Ok(EngineCmd::Player(cmd)) => self.command(*cmd),
             Ok(EngineCmd::RefreshOutputDevices) => {
                 if let Some(settings) = &self.output_settings {
