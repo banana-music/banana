@@ -329,16 +329,12 @@ test('reduced motion stops hover lifts, fades, pop-ins and the moving bars, and 
 test('the playing indicator is the supplied now-playing mark, bounces only while playing and holds still when paused or reduced', () => {
   const mark = css['now-playing-mark.css'];
   assert.ok(mark, 'now-playing-mark.css is linked and shipped');
-  const rawMark = readFileSync(join(ROOT, 'ui/styles/now-playing-mark.css'), 'utf8');
-  assert.match(rawMark, /\/\* Banana now playing mark: Equalizer\. Generated from the design board's own numbers\. Do not hand edit\. \*\//);
-  assert.match(mark, /\.bn-np\.is-playing > svg \{ visibility: hidden; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--s > \.bn-eq \.b0 \{ animation: bn-eq-s0a 1\.6s linear infinite; \}/);
-  assert.match(mark, /\.bn-np\.is-playing\.bn-np--m > \.bn-eq \.b6 > b \{ animation: bn-eq-m6b 1\.6s linear infinite; \}/);
-  assert.match(mark, /@media \(prefers-reduced-motion: reduce\) \{\n  \.bn-np\.is-playing > \.bn-eq \{ display: none; \}\n  \.bn-np\.is-playing > svg \{ visibility: visible; \}\n\}/);
-  // The graphics card can move the bars by itself only while the keyframes touch nothing but transform.
-  const steps = rawMark.match(/^ +[\d.]+% \{.*\}$/gm);
-  assert.equal(steps.length, 12 * 2 * 25);
-  for (const step of steps) assert.match(step, /\{ transform: translateY\(-?[\d.]+%\); \}$/);
+  // The canvas lies exactly over the still mark, which hides only while the canvas is there (playingMark.test.mjs has the rest).
+  assert.match(mark, /\.bn-np > canvas \{ position: absolute; left: 0; top: 0; width: 100%; height: 100%; \}/);
+  assert.match(mark, /\.bn-np\.is-moving > svg \{ visibility: hidden; \}/);
+  // An endless animation in the stylesheet would have the screen show every frame it can, up to 180 a second.
+  assert.doesNotMatch(mark, /animation|@keyframes/);
+  assert.doesNotMatch(readFileSync(join(ROOT, 'ui/js/ui/playingMark.js'), 'utf8'), /\.animate\(/);
   // The bars are spans too: a row rule that hides the number must not reach inside the mark.
   assert.doesNotMatch(css['search.css'], /\.findNum span/);
   assert.match(css['tracks.css'], /\.bn-np\{overflow:visible\}/);
