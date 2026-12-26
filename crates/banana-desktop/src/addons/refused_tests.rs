@@ -165,6 +165,42 @@ fn a_song_that_is_refused_settles_the_account_too() {
     );
 }
 
+/// Refuses a play, says it is signed in when asked, and then refuses the same play once more, every time.
+fn refuses_an_old_play_again(message: &Value) -> Vec<Value> {
+    thread_local! {
+        static PLAY: std::cell::RefCell<Value> = const { std::cell::RefCell::new(Value::Null) };
+    }
+    let refusal = |id: &Value| json!({"type": "error", "id": id, "code": "signedOut"});
+    if message["type"] == "play" {
+        PLAY.set(message["id"].clone());
+        return vec![refusal(&message["id"])];
+    }
+    let mut answers = keeps_it(message);
+    let play = PLAY.with_borrow(Value::clone);
+    if message["type"] == "account" && !play.is_null() {
+        answers.push(refusal(&play));
+    }
+    answers
+}
+
+#[test]
+fn an_add_on_that_refuses_an_old_song_after_every_answer_is_asked_once_in_a_while() {
+    let (mut harness, window) = loaded("refused-round", refuses_an_old_play_again, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    for asked in [2, 3] {
+        let out = rest(&mut harness);
+        assert_eq!(accounts(&out), [AccountState::SignedIn], "said once");
+        assert_eq!(questions(&harness), asked);
+        // Not before the pause is over.
+        harness.now += DOUBT_PAUSE - Duration::from_millis(1);
+        harness.addons.tick(harness.now);
+        assert_eq!(accounts(&rest(&mut harness)), []);
+        assert_eq!(questions(&harness), asked);
+        harness.now += Duration::from_millis(1);
+        harness.addons.tick(harness.now);
+    }
+}
+
 #[test]
 fn a_hiccup_or_a_slow_down_says_nothing_about_the_sign_in() {
     let (mut harness, _) = loaded("refused-hiccup", forgets_it, true);
@@ -187,6 +223,12 @@ fn an_add_on_that_is_still_signed_in_or_does_not_say_stays_signed_in() {
     let (mut harness, _) = loaded("refused-kept", keeps_it, true);
     for query_id in [2, 3] {
         search(&mut harness, query_id, "refused");
+        if query_id == 3 {
+            // Refused again at once: the next question waits its turn.
+            assert_eq!(accounts(&rest(&mut harness)), []);
+            harness.now += DOUBT_PAUSE;
+            assert_eq!(accounts(&harness.addons.tick(harness.now)), []);
+        }
         // The page hears it although nothing changed: its line for the search depends on it.
         let out = harness.until(|out| !accounts(out).is_empty());
         assert_eq!(accounts(&out), [AccountState::SignedIn]);

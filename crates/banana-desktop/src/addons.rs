@@ -430,6 +430,10 @@ struct Running {
 /// How long Banana's own reads of a service wait after it asked to slow down: as long as Home waits.
 const LIMIT_REST: Duration = Duration::from_secs(5 * 60);
 
+/// How soon after one question about a refused sign-in the next may go out. An add-on that refuses and then says it is
+/// signed in would otherwise keep Banana and the page going round.
+const DOUBT_PAUSE: Duration = Duration::from_secs(10);
+
 struct Pending {
     request: Request,
     until: Instant,
@@ -501,6 +505,8 @@ struct Account {
     retries: usize,
     /// The add-on answered a request with `signedOut` while its account shows signed in, and was asked which it is.
     doubted: bool,
+    /// When it was last asked for that reason.
+    doubt_asked: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -762,9 +768,22 @@ impl Running {
             }
             _ => return false,
         }
-        if !asking {
-            self.ask_account(AccountAction::Status, now);
-        }
+        !asking && self.ask_in_doubt(now)
+    }
+
+    /// Asks about an account in doubt, at most once in [`DOUBT_PAUSE`]; [`Addons::tick`] asks when that is over. True when
+    /// it could not be asked.
+    fn ask_in_doubt(&mut self, now: Instant) -> bool {
+        let Some(account) = self.account.as_mut().filter(|account| {
+            account.doubted
+                && account
+                    .doubt_asked
+                    .is_none_or(|at| now.saturating_duration_since(at) >= DOUBT_PAUSE)
+        }) else {
+            return false;
+        };
+        account.doubt_asked = Some(now);
+        self.ask_account(AccountAction::Status, now);
         !self.asking_account() && self.take_doubt()
     }
 
@@ -2027,6 +2046,9 @@ impl Addons {
             }
             out.extend(Self::send_waiting(running, now));
             out.extend(Self::send_waiting_catalog(running, now));
+            if !running.asking_account() {
+                changed |= running.ask_in_doubt(now);
+            }
             let asking = running.asking_account();
             if let Some(account) = &mut running.account
                 && let Some(wait) = account.wait
