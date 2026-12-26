@@ -39,7 +39,7 @@ Download `Banana-Setup-<version>.exe` from the [latest release](https://github.c
 To check the file, run this in PowerShell and compare the result with `SHA256SUMS.txt` in the release. Capital and small letters make no difference:
 
 ```powershell
-Get-FileHash .\Banana-Setup-0.2.2.exe
+Get-FileHash .\Banana-Setup-*.exe
 ```
 
 By installing or using Banana, you agree to the [Terms of Service](TERMS.md). The [Privacy Policy](PRIVACY.md) says what Banana stores and which services it contacts.
