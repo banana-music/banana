@@ -411,14 +411,36 @@ fn same_song(wanted: &[Reading], found: &[Reading]) -> bool {
     wanted.iter().any(|reading| found.contains(reading))
 }
 
+/// Whether `uploader` is the account of `artist`, a folded lead artist, by its name: "Queen", "Queen & Guest",
+/// "QueenOfficial", "Official Queen" and "QueenVEVO" are Queen's, "Queen Fan" is not.
+fn is_own_account(uploader: &str, artist: &str) -> bool {
+    if first_artist(uploader) == artist {
+        return true;
+    }
+    let joined = |text: &str| text.replace(' ', "");
+    let (account, artist) = (joined(&fold(uploader)), joined(artist));
+    !artist.is_empty()
+        && (account
+            .strip_prefix(&artist)
+            .is_some_and(|rest| matches!(rest, "official" | "vevo"))
+            || account.strip_suffix(&artist) == Some("official"))
+}
+
+/// The code of a SoundCloud upload for [`Found::isrc`]: only the host's own counts. Whoever uploads a song types its code
+/// in, so another one is no sign of another recording.
+pub fn upload_isrc<'a>(wanted: &Song, code: Option<&'a str>) -> Option<&'a str> {
+    code.filter(|code| wanted.isrc.as_deref() == Some(*code))
+}
+
 /// Which of `found` is the host's recording, or `None` when none surely is.
 ///
 /// - The same ISRC is the recording, unless both lengths are known and more than [`LENGTH_SLACK_MS`] apart.
 /// - Otherwise the song's name, its versions (live, remix, acoustic and the like) and the first artist must agree, read
 ///   as the songs name themselves or as "Artist - Title" or "Title - Artist". Both lengths must be known and agree within
 ///   [`LENGTH_SLACK_MS`], or within [`TWICE_SLACK_MS`] when both have an ISRC and the two differ.
-/// - Among several that pass: the same ISRC first, then the host's album, then the same "explicit" or "clean" when both
-///   titles name one, then the closest length. On a tie the first one the service gave wins.
+/// - Among several that pass: the same ISRC first, then one from the artist's own account, then the host's album, then
+///   the same "explicit" or "clean" when both titles name one, then the closest length. On a tie the first one the
+///   service gave wins.
 pub fn pick_recording<'a, T>(
     wanted: &Song,
     found: impl IntoIterator<Item = (T, Found<'a>)>,
@@ -430,7 +452,7 @@ pub fn pick_recording<'a, T>(
         .map(album_name)
         .filter(|album| !album.is_empty());
     let wanted_rating = rating(&wanted.title);
-    let mut best: Option<((bool, bool, bool, u32), T)> = None;
+    let mut best: Option<((bool, bool, bool, bool, u32), T)> = None;
     for (item, song) in found {
         let same_code = wanted.isrc.as_deref().zip(song.isrc).map(|(a, b)| a == b);
         let gap = wanted
@@ -456,6 +478,9 @@ pub fn pick_recording<'a, T>(
         let song_rating = rating(song.title);
         let rank = (
             same_code == Some(true),
+            names
+                .iter()
+                .any(|(_, artist)| is_own_account(song.artist, artist)),
             album.is_some() && song.album.map(album_name) == album,
             wanted_rating.is_some() && song_rating == wanted_rating,
             u32::MAX - gap.unwrap_or(LENGTH_SLACK_MS),
@@ -877,6 +902,63 @@ mod tests {
         assert_eq!(pick_recording(&explicit, rated), Some(2));
         let clean = song("Tone - Clean", "Test Artist", None, Some(200_000));
         assert_eq!(pick_recording(&clean, rated), Some(1));
+    }
+
+    #[test]
+    fn of_soundclouds_uploads_the_same_code_then_the_artists_own_account_wins() {
+        const CODE: &str = "GBUM71029604";
+        let mut wanted = song(
+            "Bohemian Rhapsody - Remastered 2011",
+            "Queen",
+            Some("A Night At The Opera"),
+            Some(354_320),
+        );
+        wanted.isrc = Some(CODE.into());
+        let named = "Queen - Bohemian Rhapsody (Official Video)";
+        let mut fan = found(named, "Rock Classics", 354_300, None);
+        fan.album = Some("A Night At The Opera");
+        // The fan's album and length are closer, and SoundCloud names it first.
+        for own in [
+            "Queen",
+            "queen official",
+            "QueenOfficial",
+            "Official Queen",
+            "QueenVEVO",
+        ] {
+            let uploads = [(1, fan), (2, found(named, own, 356_000, None))];
+            assert_eq!(pick_recording(&wanted, uploads), Some(2), "{own}");
+        }
+        for other in ["Queen Fan", "Queens", "Unofficial Queen", "Queen Tribute"] {
+            let uploads = [(1, fan), (2, found(named, other, 356_000, None))];
+            assert_eq!(pick_recording(&wanted, uploads), Some(1), "{other}");
+        }
+        let own = found("Bohemian Rhapsody", "Queen", 356_000, None);
+        let coded = found("Bohemian Rhapsody", "A Label", 356_500, Some(CODE));
+        assert_eq!(
+            pick_recording(&wanted, [(1, fan), (2, own), (3, coded)]),
+            Some(3)
+        );
+        // With no upload of the artist's own, a fan's is still taken.
+        assert_eq!(pick_recording(&wanted, [(1, fan)]), Some(1));
+        // The account of the artist doesn't make another version the recording.
+        let live = found("Bohemian Rhapsody (Live)", "Queen", 354_320, None);
+        assert_eq!(pick_recording(&wanted, [(1, live), (2, fan)]), Some(2));
+    }
+
+    #[test]
+    fn another_code_on_an_upload_takes_no_match_away() {
+        let mut wanted = song("Tone", "Test Artist", None, Some(200_000));
+        wanted.isrc = Some("USRC11700001".into());
+        let pick = |code| {
+            let upload = found("Tone", "Test Artist", 202_500, upload_isrc(&wanted, code));
+            pick_recording(&wanted, [(1, upload)])
+        };
+        for code in [None, Some("USRC11700001"), Some("USRC11700002")] {
+            assert_eq!(pick(code), Some(1), "{code:?}");
+        }
+        assert_eq!(upload_isrc(&wanted, Some("USRC11700002")), None);
+        wanted.isrc = None;
+        assert_eq!(upload_isrc(&wanted, Some("USRC11700001")), None);
     }
 
     #[test]
