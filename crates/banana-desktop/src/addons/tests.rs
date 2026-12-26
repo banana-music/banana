@@ -1769,6 +1769,52 @@ fn a_sign_in_shows_its_link_opens_it_only_when_asked_and_is_followed_until_signe
     assert_eq!(open_link(&mut harness), None);
 }
 
+/// The covers of an add-on that is off, uninstalled or signed out are not downloaded again (PRIVACY.md).
+#[test]
+fn an_add_on_that_goes_or_signs_out_lets_go_of_its_resting_covers() {
+    let (mut harness, _) = signed_out("covers-go", signs_in);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let never = |_: &str| Err(banana_api::ApiError::Offline);
+    harness.addons.covers = Some(Covers::with_fetch(Arc::clone(&art), Arc::new(never)));
+    let rested = |name: &str| {
+        let source = format!("https://i1.sndcdn.com/{name}.jpg");
+        let kind = crate::art::ArtKind::Jpeg;
+        let path = art.insert_from("soundcloud", &source, kind, vec![1]);
+        art.rest(Instant::now() + crate::art::ART_REST_AFTER * 2);
+        assert!(art.holds(&path) && !art.has_bytes(&path));
+        path
+    };
+    // Signed out all along, as most listeners are: its covers rest and come back.
+    let before = rested("before");
+    harness.addons.tick(harness.now);
+    assert!(art.holds(&before));
+
+    ask(&mut harness, true);
+    harness.until(has_account(AccountState::SigningIn));
+    harness.addons.tick(harness.now + SIGN_IN_POLL);
+    harness.until(has_account(AccountState::SignedIn));
+    harness.addons.tick(harness.now);
+    assert!(art.holds(&before));
+    ask(&mut harness, false);
+    harness.until(has_account(AccountState::SignedOut));
+    harness.addons.tick(harness.now);
+    assert!(!art.holds(&before));
+
+    let off = rested("off");
+    harness.switch("soundcloud-web", false);
+    harness.addons.tick(harness.now);
+    assert!(!art.holds(&off));
+    harness.settled();
+
+    harness.switch("soundcloud-web", true);
+    harness.until(has_state("soundcloud-web", AddonState::On));
+    harness.addons.tick(harness.now);
+    let removed = rested("removed");
+    harness.uninstall("soundcloud-web");
+    harness.addons.tick(harness.now);
+    assert!(!art.holds(&removed));
+}
+
 #[test]
 fn a_sign_in_nobody_finishes_is_given_up_and_can_be_cancelled() {
     let (mut harness, _) = signed_out("sign-in-late", never_finishes);

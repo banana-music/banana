@@ -275,6 +275,8 @@ struct MemoryArtState {
     leases: HashMap<String, u32>,
     /// The motion header of the artist page on screen.
     motion: MotionSlot,
+    /// The services of add-ons that are off or removed. A picture of theirs that still arrives is not downloaded again.
+    addons_off: std::collections::HashSet<String>,
 }
 
 /// One artist page's motion header: its still frame and its clip. Only the page on screen has one; a new request, leaving
@@ -386,6 +388,10 @@ struct MemoryArtEntry {
     origin: Option<String>,
     /// Whether the image was fetched for the Apple account. Those go when the account does; a SoundCloud image stays.
     apple: bool,
+    /// The service of the add-on that named it.
+    addon: Option<String>,
+    /// That add-on was turned off, removed or signed out since: the image is not downloaded again.
+    let_go: bool,
 }
 
 impl MemoryArtEntry {
@@ -394,8 +400,12 @@ impl MemoryArtEntry {
         self.bytes.as_ref().map_or(0, |bytes| bytes.len())
     }
 
-    /// Its web address. A friend's picture has none here: the website gives it to signed-in listeners only.
+    /// The web address to download it from again. A friend's picture has none here: the website gives it to signed-in
+    /// listeners only.
     fn address(&self) -> Option<&str> {
+        if self.let_go {
+            return None;
+        }
         self.origin
             .as_deref()
             .or(Some(&self.source))
@@ -467,8 +477,48 @@ impl MemoryArt {
         self.insert_thumb_locked(&mut state, source, kind, bytes, true)
     }
 
-    /// Like [`MemoryArt::insert_thumb`] for a cover that is not Apple's, such as one of an add-on's search result: it
-    /// stays when the Apple account goes.
+    /// Like [`MemoryArt::insert_cover`] for a picture an add-on of `addon` named.
+    pub fn insert_from(&self, addon: &str, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
+        let path = self.insert_cover(source, kind, bytes);
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let new = state.thumbs.back_mut();
+        if let Some(entry) = new.filter(|e| e.source == source && e.kind == kind) {
+            entry.addon = Some(addon.to_owned());
+            entry.let_go = state.addons_off.contains(addon);
+        }
+        path
+    }
+
+    /// The add-on of `addon` was turned off, removed or signed out: Banana asks for none of its pictures any more. The
+    /// ones in memory stay until others push them out, and the ones that rest are gone.
+    ///
+    /// While it is `off`, that also counts for a picture that still arrives.
+    pub fn let_go(&self, addon: &str, off: bool) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        if off {
+            state.addons_off.insert(addon.to_owned());
+        }
+        for list in [&mut state.entries, &mut state.thumbs] {
+            list.retain(|e| e.bytes.is_some() || e.addon.as_deref() != Some(addon));
+            for entry in list
+                .iter_mut()
+                .filter(|e| e.addon.as_deref() == Some(addon))
+            {
+                entry.let_go = true;
+            }
+        }
+    }
+
+    /// An add-on of `addon` runs: the pictures it names from now on can rest and come back.
+    pub fn welcome(&self, addon: &str) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.addons_off.remove(addon);
+    }
+
+    /// Like [`MemoryArt::insert_thumb`] for a cover that is not Apple's, such as one of a liked song: it stays when the
+    /// Apple account goes.
     pub fn insert_cover(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         self.insert_thumb_locked(&mut state, source, kind, bytes, false)
@@ -517,6 +567,8 @@ impl MemoryArt {
             used: now.into(),
             origin: None,
             apple,
+            addon: None,
+            let_go: false,
         });
         route_path(&key, kind)
     }
@@ -611,6 +663,8 @@ impl MemoryArt {
             used: now.into(),
             origin: None,
             apple: true,
+            addon: None,
+            let_go: false,
         });
         Some(route_path(&key, kind))
     }
@@ -859,7 +913,13 @@ impl MemoryArt {
                     entry.apple,
                 )
             })?;
-        Some(self.insert_main(&mut state, source, kind, (bytes, len), origin, apple))
+        let from = state.thumbs.iter().find(|entry| entry.source == source);
+        let (addon, let_go) = from.map(|entry| (entry.addon.clone(), entry.let_go))?;
+        let path = self.insert_main(&mut state, source, kind, (bytes, len), origin, apple);
+        if let Some(copy) = state.entries.back_mut() {
+            (copy.addon, copy.let_go) = (addon, let_go);
+        }
+        Some(path)
     }
 
     fn find<'a>(
@@ -923,6 +983,8 @@ impl MemoryArt {
             used: now.into(),
             origin,
             apple,
+            addon: None,
+            let_go: false,
         });
         route_path(&key, kind)
     }
@@ -1360,9 +1422,9 @@ impl ArtReader {
                             due = due.or_else(|| Some(Instant::now() + ART_REST_AFTER));
                             if served.is_none()
                                 && let Some((key, kind)) = match_art_request(&method, &uri)
-                                && let Some(rested) = source.rested(&key, kind)
+                                && source.rested(&key, kind).is_some()
                             {
-                                again.get(key, kind, rested, reply);
+                                again.get(key, kind, reply);
                                 continue;
                             }
                             let no_copy = served.as_mut().and_then(|art| art.no_copy.take());

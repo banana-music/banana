@@ -113,6 +113,16 @@ impl Covers {
             .store(query_id.into(), Ordering::SeqCst);
     }
 
+    /// The add-on of `source` was turned off, removed or signed out: none of its pictures is downloaded again.
+    pub fn let_go(&self, source: &str, off: bool) {
+        self.art.let_go(source, off);
+    }
+
+    /// An add-on of `source` runs.
+    pub fn welcome(&self, source: &str) {
+        self.art.welcome(source);
+    }
+
     /// The same as [`Self::expect`] for a request for artists, albums and playlists. The tracks' covers go on.
     pub fn expect_catalog(&self, source: &str, query_id: u32) {
         self.latest(source, Page::Catalog)
@@ -219,7 +229,8 @@ impl Covers {
                             }
                             _ => continue,
                         };
-                        let art_url = art.insert_cover(&url, picture.kind.into(), picture.bytes);
+                        let art_url =
+                            art.insert_from(&source, &url, picture.kind.into(), picture.bytes);
                         let told = sink(AddonEvent {
                             id: String::new(),
                             run: 0,

@@ -764,6 +764,57 @@ fn a_cover_that_is_needed_again_stays_and_one_shown_as_playing_too() {
 }
 
 #[test]
+fn the_covers_of_an_add_on_that_went_are_never_downloaded_again() {
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    fn counting() -> Download {
+        Box::new(|_| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Some((ArtKind::Jpeg, b"again".to_vec()))
+        })
+    }
+    let memory = Arc::new(MemoryArt::default());
+    let add = |addon: &str, name: &str| {
+        let source = format!("https://i1.sndcdn.com/{name}.jpg");
+        memory.insert_from(addon, &source, ArtKind::Jpeg, b"first".to_vec())
+    };
+    let (resting, other) = (add("spotify", "resting"), add("soundcloud", "other"));
+    memory.rest(Instant::now() + ART_REST_AFTER * 2);
+    let held = add("spotify", "held");
+    let playing = memory.adopt("https://i1.sndcdn.com/held.jpg").unwrap();
+    memory.let_go("spotify", true);
+    assert!(!memory.holds(&resting) && memory.holds(&other));
+    let late = add("spotify", "late");
+    // What is in memory stays there, as nothing could bring it back.
+    memory.rest(Instant::now() + ART_REST_AFTER * 4);
+    assert!(
+        [&held, &playing, &late]
+            .iter()
+            .all(|path| memory.has_bytes(path))
+    );
+    // On again, its new covers rest and come back like any other.
+    memory.welcome("spotify");
+    let new = add("spotify", "new");
+    memory.rest(Instant::now() + ART_REST_AFTER * 6);
+    assert!(memory.holds(&new) && !memory.has_bytes(&new));
+
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let reader =
+        ArtReader::spawn_with(Arc::new(sources), |_| None, Duration::ZERO, counting).unwrap();
+    let ask = |path: &str| {
+        let (tx, rx) = mpsc::channel();
+        reader.submit("GET", &url(hex_of(path), "jpg"), move |served| {
+            let _ = tx.send(served.map(|art| art.bytes));
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    };
+    assert_eq!(ask(&resting), None);
+    assert_eq!(ask(&held), Some(b"first".to_vec()));
+    assert_eq!(ASKED.load(Ordering::SeqCst), 0);
+    assert_eq!(ask(&other), Some(b"again".to_vec()));
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn nothing_rests_at_once_when_the_pc_wakes_up() {
     let memory = Arc::new(MemoryArt::default());
     let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));

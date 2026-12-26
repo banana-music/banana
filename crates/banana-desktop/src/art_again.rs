@@ -25,7 +25,6 @@ pub type Connect = fn() -> Download;
 struct Job {
     key: ArtKey,
     kind: ArtKind,
-    rested: Rested,
     reply: Reply,
 }
 
@@ -52,14 +51,9 @@ impl Again {
     }
 
     /// Answers `reply` with the cover, or with nothing when it can't be downloaded now.
-    pub fn get(self: &Arc<Self>, key: ArtKey, kind: ArtKind, rested: Rested, reply: Reply) {
+    pub fn get(self: &Arc<Self>, key: ArtKey, kind: ArtKind, reply: Reply) {
         let mut queue = self.lock();
-        queue.jobs.push_back(Job {
-            key,
-            kind,
-            rested,
-            reply,
-        });
+        queue.jobs.push_back(Job { key, kind, reply });
         if queue.threads == THREADS {
             return;
         }
@@ -90,13 +84,15 @@ impl Again {
             // Another request for the same cover may have brought it meanwhile.
             let bytes = self.source.bytes(&job.key, job.kind).map_or_else(
                 || {
-                    let download = if job.rested.apple {
-                        apple.as_mut()?
-                    } else {
-                        &mut web
-                    };
+                    // Asked right before each try: its account or add-on may have gone while it waited.
                     let mut once = || {
-                        let got = catch_unwind(AssertUnwindSafe(|| download(&job.rested)));
+                        let rested = self.source.rested(&job.key, job.kind)?;
+                        let download = if rested.apple {
+                            apple.as_mut()?
+                        } else {
+                            &mut web
+                        };
+                        let got = catch_unwind(AssertUnwindSafe(|| download(&rested)));
                         got.ok().flatten()
                     };
                     let (kind, bytes) = once().or_else(|| {
