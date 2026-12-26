@@ -98,7 +98,7 @@
         const last = list.pop() || [];
         for (let i = 0; i < list.length; i++) {
             if (i && i % 50 === 0) await new Promise((r) => setTimeout(r, 500));
-            send({ do: "likes", changes: list[i] });
+            send({ do: "oldPart", changes: list[i] });
         }
         send({ do: "old", on: true, changes: last });
     }

@@ -30,6 +30,9 @@ fn the_page_can_ask_only_what_it_may() {
     assert!(
         matches!(page_request(&frame(&format!(r#"{{"do":"likes","changes":[{like}]}}"#))), Some(PageRequest::Likes(l)) if l.len() == 1)
     );
+    assert!(
+        matches!(page_request(&frame(&format!(r#"{{"do":"oldPart","changes":[{like}]}}"#))), Some(PageRequest::OldPart(l)) if l.len() == 1)
+    );
     for bad in [
         r#"{"do":"signIn","on":true}"#,
         r#"{"do":"keep","on":true}"#,
@@ -1574,7 +1577,7 @@ fn a_like_is_on_disk_at_once() {
     };
     let (mut account, _jobs, on_disk) = with_file("like-at-once");
     let mut router = router();
-    // Many old likes at once: only the last batch is written, with all of them.
+    // Many likes at once: only the last batch is written, with all of them.
     account.page(
         PageRequest::Likes((0..MAX_PAGE_CHANGES).map(like).collect()),
         &mut router,
@@ -1582,6 +1585,13 @@ fn a_like_is_on_disk_at_once() {
     assert_eq!(on_disk().outbox.waiting_likes(), 0);
     account.page(PageRequest::Likes(vec![like(99)]), &mut router);
     assert_eq!(on_disk().outbox.waiting_likes(), MAX_PAGE_CHANGES + 1);
+    // A part of the old likes writes nothing by itself (reading takes the file away). The last one brings the answer.
+    account.page(PageRequest::OldPart(vec![like(100)]), &mut router);
+    assert_eq!(on_disk().outbox.waiting_likes(), 0);
+    account.page(PageRequest::Old(true, vec![like(101)]), &mut router);
+    let saved = on_disk();
+    assert_eq!(saved.outbox.waiting_likes(), MAX_PAGE_CHANGES + 3);
+    assert!(saved.asked_old);
 }
 
 #[test]

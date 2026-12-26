@@ -423,7 +423,7 @@ test('"Add them" sends every like, in parts the app takes, and the answer goes l
  }));
  p.status({ askOld: true });
  await p.watch();
- const messages = () => p.sent.filter(m => m.do === 'likes' || m.do === 'old');
+ const messages = () => p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
  await p.clickInSettings('addOld');
  assert.equal(messages().length, 50, 'then it waits');
  await p.clickInSettings('addOld');

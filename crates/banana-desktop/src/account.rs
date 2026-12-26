@@ -176,6 +176,8 @@ pub enum PageRequest {
     Keep,
     /// The answer to "Also add the songs you already like?", with those likes when the answer is yes.
     Old(bool, Vec<PageLike>),
+    /// Some of those likes, when they don't fit one message. The last of them come with [`PageRequest::Old`].
+    OldPart(Vec<PageLike>),
     Likes(Vec<PageLike>),
     /// Site likes the page is done with, by the site's song id: put in Banana's own lists, or with no place on this PC.
     Applied(Vec<String>),
@@ -331,6 +333,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         ("old", Some(add), changes, None, None) => {
             Some(PageRequest::Old(add, changes.unwrap_or_default()))
         }
+        ("oldPart", None, Some(changes), None, None) => Some(PageRequest::OldPart(changes)),
         ("likes", None, Some(changes), None, None) => Some(PageRequest::Likes(changes)),
         ("applied", None, None, Some(ids), None)
             if ids.len() <= INCOMING_PER_STATUS && ids.iter().all(|id| site_id(id)) =>
@@ -874,9 +877,12 @@ impl Account {
                 self.save(now, true);
             }
             PageRequest::Old(..) => {}
+            // Not written at once: that would be the whole file for every part. `step` writes it every few seconds, and
+            // until the last part is saved with the answer, the question comes again.
+            PageRequest::OldPart(likes) => self.likes(likes, now),
             PageRequest::Likes(likes) => {
-                // On disk before the like itself is. A full batch comes from the many old likes added at once: the last
-                // batch saves them all.
+                // On disk before the like itself is. A full batch comes from many likes at once: the last batch saves them
+                // all.
                 let last = likes.len() < MAX_PAGE_CHANGES;
                 self.likes(likes, now);
                 if last {
