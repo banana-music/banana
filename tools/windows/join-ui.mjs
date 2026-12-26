@@ -49,7 +49,7 @@ export function plainLetters(code) {
 /** The page without the lines that load its code files ahead: there is one left, and its script tag loads it. */
 export function pageFor(html) {
   const page = html.replace(/<link rel="modulepreload"[^>]*>\n?/g, '');
-  if (page.match(/<script\b[^>]*>/g)?.join() !== `<script type="module" src="/${START}">`) throw new Error('index.html must have one script, the page\'s start.');
+  if (page.toLowerCase().split('<script').length !== 2 || !page.includes(`<script type="module" src="/${START}"></script>`)) throw new Error('index.html must have one script, the page\'s start.');
   return page;
 }
 

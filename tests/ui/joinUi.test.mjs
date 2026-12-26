@@ -35,7 +35,8 @@ test('the joined page asks for one code file, and for everything else as before'
   assert.ok(!page.includes('modulepreload'));
   assert.equal(page.replaceAll('\n', ''), html.replace(/<link rel="modulepreload"[^>]*>/g, '').replaceAll('\n', ''), 'nothing else changes');
   assert.equal(page.match(/rel="stylesheet"/g).length, html.match(/rel="stylesheet"/g).length);
-  assert.throws(() => pageFor(html.replace('</body>', '<script src="/js/x.js"></script></body>')), /one script/);
+  for (const more of ['<script src="/js/x.js"></script>', '<SCRIPT>x()</SCRIPT>']) assert.throws(() => pageFor(html.replace('</body>', `${more}</body>`)), /one script/);
+  assert.throws(() => pageFor(html.replace('/js/main.js"></script>', '/js/x.js"></script>')), /one script/);
 });
 
 test('what a joined file still loads is found in every form', () => {
