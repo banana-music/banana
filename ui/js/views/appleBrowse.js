@@ -1,15 +1,17 @@
 import {appleReorderable} from '../appleReorder.js';
 import {AP} from '../apple.js';
 import {bigArtHtml} from '../appleHiRes.js';
-import {HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, regOf, viewOn} from '../appleBrowse.js';
+import {AB, HOME_FEEDS, announceLoading, cardArt, cardToken, colOf, ensureCol, homeOn, itemKey, reg, regOf, viewOn} from '../appleBrowse.js';
 import {playlistGenreChip} from '../ui/playlistGenre.js';
 import {detailCover, detailMeta} from '../logic/appleLibrary.js';
 import {BROWSE_LINES as W, LIBRARY_LINES as L, browseError, browseWhy} from '../logic/appleText.js';
 import {genreFromSubtitle, refKey} from '../logic/appleWire.js';
-import {appleItemFields, appleItemText} from '../logic/listTools.js';
+import {growRows} from '../listRows.js';
+import {appleItemFields, appleItemText, normalizeListValue} from '../logic/listTools.js';
+import {LONG, holdRows, listOf, rowElement} from '../logic/rowWindow.js';
 import {fallbackCover} from '../logic/color.js';
 import {fmt, plural} from '../logic/util.js';
-import {S, isCurrentSong, song} from '../state.js';
+import {S, artistName, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
@@ -355,6 +357,8 @@ function rowAlbum(it, playable) {
 /* The host names the artists and albums of songs after their page. Their rows on Library and Liked songs get the links in
    place. */
 export function linkRowArtists(ids) {
+ // Typing a letter reads the names again.
+ for (const table of $('#view').querySelectorAll?.('.atable[data-long]') || []) if (listOf(table)) listOf(table).names = null;
  for (const row of $('#view').querySelectorAll?.('.atable tr[data-ai]') || []) {
   const item = ids.has(row.dataset.song) ? regOf(row)?.item : null, line = item && row.querySelector('.ar');
   if (line && !line.contains(document.activeElement)) line.innerHTML = rowArtist(item, item.availability === 'playable');
@@ -362,15 +366,24 @@ export function linkRowArtists(ids) {
   if (cell && !cell.contains(document.activeElement)) cell.innerHTML = rowAlbum(item, item.availability === 'playable');
  }
 }
-export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) {
+/* The registry token of a row. A row of a long table that comes back keeps the one it had. */
+const rowTokens = new WeakMap();
+function rowToken(it, entry, title) {
+ const known = rowTokens.get(it), x = AB.reg.get(known);
+ if (x && x.item === it && x.entry === entry && x.title === title) return known;
+ const token = reg({item: it, entry, title});
+ rowTokens.set(it, token);
+ return token;
+}
+export function appleRowHtml(it, i, entry, title, hearts = true, moves = false, long = false) {
  const t = esc(it.track.title), playable = it.availability === 'playable';
  const playing = playable && isCurrentSong(it.sid);
- const x = reg({item: it, entry, title});
+ const x = rowToken(it, entry, title);
  const id = 'arn' + i;
  const note = playable ? '' : '<div class="ar note" id="' + id + '">' + esc(W.cantPlay) + '</div>';
  const heart = hearts ? songHeart(it) : '';
  const more = playable ? '<button class="iconbtn" data-act="appleMore" data-ai="' + x + '" data-fk="i' + i + ':m" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + t + '">' + icon('more') + '</button>' : '';
- return '<tr tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
+ return '<tr' + (long ? ' aria-rowindex="' + (i + 2) + '"' : '') + ' tabindex="0" data-song="' + esc(it.sid) + '" data-ai="' + x + '" data-fk="i' + i + '"' + (long ? ' data-i="' + i + '"' : '') + (moves ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (playing ? ' class="playing"' : playable ? '' : ' class="off"') + '>' +
   '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="applePlayRow" data-ai="' + x + '" aria-label="Play ' + t + '"' + (playable ? '' : ' disabled aria-describedby="' + id + '"') + '>' + icon('play') + '</button>' + (it.popular ? '<span class="popdot" role="img" aria-label="Popular" title="Popular"></span>' : '') + '</td>' +
   '<td><div class="ti">' + artHtml(songCover(it.sid)) + '<div class="tx"><div class="tl ellipsis">' + t + '</div><div class="ar ellipsis">' + rowArtist(it, playable) + '</div>' + note + '</div></div></td>' +
   '<td class="al"><div class="ellipsis">' + rowAlbum(it, playable) + '</div></td>' +
@@ -382,28 +395,44 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false) 
    unavailable row stays visible with its Play disabled and the reason beside it. The read-only Apple Favorites feed
    passes hearts: false so its provider rows never look like local like controls. */
 const isPartial = entry => !!entry.cursor || entry.total > entry.items.length;
+/* What a long table lists (logic/rowWindow.js). Only the favorites and the library songs get that long. */
+const longRows = (items, entry, title, hearts) => ({
+ total: items.length, height: 64, html: (from, to) => items.slice(from, to).map((it, k) => appleRowHtml(it, from + k, entry, title, hearts, false, true)).join(''),
+ row: i => ({song: String(items[i].sid), ai: rowToken(items[i], entry, title), fk: 'i' + i, i: String(i)}),
+ off: i => items[i].availability !== 'playable',
+ // The same text as in the row's title and artist line, which typing a letter jumps by.
+ label: i => { const it = items[i], s = it.availability === 'playable' && it.sid ? song(it.sid) : null; return normalizeListValue(it.track.title + ' ' + (s && appleCredits(s).length ? artistName(s) : it.track.artist)); }
+});
+/* The rows a screen reader is told the whole table has, with the header: -1 says that nobody knows. While songs are still to
+   come that is Apple's own count, if there is one and the table leaves nothing out. */
+const rowCount = (entry, info, whole = true) => !isPartial(entry) ? info.items.length + 1 : whole && !info.filtered && entry.total ? Math.max(entry.total, info.items.length) + 1 : -1;
 export function appleTableHtml(entry, title, label, opts = {}) {
  const hearts = opts.hearts !== false;
  const key = entry.key;
  const songs = entry.items.filter(it => it.kind === 'song' && !(opts.skip && opts.skip(it)));
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
  const toolbar = listToolbarHtml(key, label || title, info, isPartial(entry), opts.counted), moves = appleReorderable(entry);
- const body = info.items.length
-  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More') + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts, moves)).join('') + '</tbody></table>'
+ const name = 'apple:' + key, list = holdRows(name, key, longRows(info.items, entry, title, hearts));
+ const head = listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More');
+ const body = list
+  ? '<table class="tt covers atable" data-long="' + esc(name) + '" aria-rowcount="' + rowCount(entry, info, !opts.skip) + '" aria-label="' + esc(label || title) + '">' + head.replace('<tr>', '<tr aria-rowindex="1">') + list.drawn.map(b => list.blockHtml(b)).join('') + '</table>'
+  : info.items.length
+  ? '<table class="tt covers atable" aria-label="' + esc(label || title) + '">' + head + '<tbody>' + info.items.map((it, i) => appleRowHtml(it, i, entry, title, hearts, moves)).join('') + '</tbody></table>'
   : listEmptyHtml(key, info.query, label || title);
  return toolbar + body;
 }
 /* Adds the rows from `from` on to the table on screen, which is much less work than drawing a list of many hundreds again. False
    when the table does not show the list in its own order, or not up to there: the caller then draws the page. */
 export function appendAppleRows(entry, from, title) {
- const v = $('#view'), body = v.querySelector?.('.atable tbody'), more = v.querySelector?.('.amore');
+ const v = $('#view'), body = v.querySelector?.('.atable tbody'), more = v.querySelector?.('.amore'), table = v.querySelector?.('.atable[data-long]'), list = listOf(table);
  const info = arrangeListFor(entry.key, entry.items, {textOf: appleItemText, fieldsOf: appleItemFields});
- if (!body?.insertAdjacentHTML || !more || body.rows.length !== from || info.filtered || info.sort.key || entry.items.some(it => it.kind !== 'song')) return false;
- body.insertAdjacentHTML('beforeend', entry.items.slice(from).map((it, i) => appleRowHtml(it, from + i, entry, title)).join(''));
+ if (!body?.insertAdjacentHTML || !more || (list ? list.total : body.rows.length) !== from || (!list && entry.items.length > LONG) || info.filtered || info.sort.key || entry.items.some(it => it.kind !== 'song')) return false;
+ if (list) { growRows(table, longRows(entry.items, entry, title, true)); table.setAttribute('aria-rowcount', rowCount(entry, info)); }
+ else body.insertAdjacentHTML('beforeend', entry.items.slice(from).map((it, i) => appleRowHtml(it, from + i, entry, title)).join(''));
  v.querySelector('.listcount').textContent = listCountText(info, isPartial(entry));
  const focused = more.contains(document.activeElement);
  more.outerHTML = appleMoreHtml(entry, title);
- if (focused) (v.querySelector('[data-fk="lm"]') || body.rows[from]).focus({preventScroll: true});
+ if (focused) (v.querySelector('[data-fk="lm"]') || (list ? rowElement(list.rows[from]) : body.rows[from])).focus({preventScroll: true});
  return true;
 }
 export function appleGridHtml(entry, keyPrefix = 'i') {

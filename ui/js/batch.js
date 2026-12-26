@@ -22,7 +22,7 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 /* The selected songs in screen order, and which of them each button can act on. */
 export function selectionInfo() {
  const picked = sel.queue ? selectedEntries() : selectedRows().map(row => ({
-  song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || !!row.classList?.contains('off'),
+  song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || !!row.off || !!row.classList?.contains('off'),
   favorite: route.name === 'liked' && !showsLikedLibrary(route) && row.dataset.ai !== undefined
  }));
  const ids = picked.map(e => e.song);
