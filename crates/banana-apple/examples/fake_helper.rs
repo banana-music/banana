@@ -234,12 +234,27 @@ fn main() {
                 if mode == "slow-configure" {
                     std::thread::sleep(std::time::Duration::from_millis(u64::from(number.max(1))));
                 }
-                emit(
-                    &mut out,
-                    "authStatus",
-                    json!({"configured": true, "state": "signedOut"}),
-                    id,
-                );
+                if let Some(source) = mode.strip_prefix("token-") {
+                    emit(
+                        &mut out,
+                        "token",
+                        json!({"source": source, "expiresInS": 86400}),
+                        None,
+                    );
+                    emit(
+                        &mut out,
+                        "authStatus",
+                        json!({"configured": true, "state": "signedIn"}),
+                        None,
+                    );
+                } else {
+                    emit(
+                        &mut out,
+                        "authStatus",
+                        json!({"configured": true, "state": "signedOut"}),
+                        id,
+                    );
+                }
                 if mode == "restart-once" && runs <= number {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                     exit(1);

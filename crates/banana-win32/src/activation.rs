@@ -20,8 +20,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetClassNameW, MSG, PBT_APMRESUMEAUTOMATIC, RegisterWindowMessageW,
-    WM_CLOSE, WM_NCDESTROY, WM_POWERBROADCAST,
+    EnumThreadWindows, GetClassNameW, MSG, RegisterWindowMessageW, WM_CLOSE, WM_NCDESTROY,
 };
 #[cfg(windows)]
 use windows::core::BOOL;
@@ -252,58 +251,6 @@ unsafe extern "system" fn loop_window_proc(
         let _ = unsafe { RemoveWindowSubclass(window, Some(loop_window_proc), LOOP_GUARD_ID) };
     }
     // SAFETY: forward the original message in the active subclass chain.
-    unsafe { DefSubclassProc(window, message, wparam, lparam) }
-}
-
-#[cfg(windows)]
-struct ResumeCallback(Box<dyn Fn()>);
-
-/// Runs on the window's thread when Windows resumes. The callback belongs to the window.
-#[cfg(windows)]
-#[allow(unsafe_code)]
-pub fn watch_resume(window: &tao::window::Window, resumed: impl Fn() + 'static) -> bool {
-    use tao::platform::windows::WindowExtWindows as _;
-
-    let callback = std::rc::Rc::new(ResumeCallback(Box::new(resumed)));
-    let id = std::rc::Rc::into_raw(callback) as usize;
-    let hwnd = HWND(window.hwnd() as *mut std::ffi::c_void);
-    // SAFETY: the window belongs to this thread. The subclass owns this reference until removal.
-    if unsafe { SetWindowSubclass(hwnd, Some(resume_window_proc), id, id) }.as_bool() {
-        true
-    } else {
-        // SAFETY: installation failed and the pointer belongs to this call.
-        unsafe { drop(std::rc::Rc::from_raw(id as *const ResumeCallback)) };
-        false
-    }
-}
-
-#[cfg(windows)]
-#[allow(unsafe_code)]
-unsafe extern "system" fn resume_window_proc(
-    window: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    id: usize,
-    data: usize,
-) -> LRESULT {
-    let callback = data as *const ResumeCallback;
-    if message == WM_POWERBROADCAST && wparam.0 == PBT_APMRESUMEAUTOMATIC as usize {
-        // SAFETY: the subclass owns a live reference. Keep it through any nested dispatch.
-        let callback = unsafe {
-            std::rc::Rc::increment_strong_count(callback);
-            std::rc::Rc::from_raw(callback)
-        };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (callback.0)()));
-    }
-    if message == WM_NCDESTROY {
-        // SAFETY: this is the installed procedure and id. A successful removal returns ownership.
-        if unsafe { RemoveWindowSubclass(window, Some(resume_window_proc), id) }.as_bool() {
-            // SAFETY: the procedure will no longer receive messages with this reference.
-            unsafe { drop(std::rc::Rc::from_raw(callback)) };
-        }
-    }
-    // SAFETY: the message is forwarded unchanged down the active subclass chain.
     unsafe { DefSubclassProc(window, message, wparam, lparam) }
 }
 

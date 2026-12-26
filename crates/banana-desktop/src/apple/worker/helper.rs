@@ -149,6 +149,9 @@ impl<P: HelperPort> Worker<P> {
     }
 
     pub(super) fn notice(&mut self, notice: Notice, out: &mut Vec<WorkerOut>) {
+        if let Notice::Status(status) = &notice {
+            self.rest.awaiting_auth = *status == Status::Resting;
+        }
         match &notice {
             Notice::Status(Status::Recovering | Status::Unavailable(_)) => {
                 self.drain_diagnostics(out);
@@ -163,10 +166,12 @@ impl<P: HelperPort> Worker<P> {
             Notice::Event(received) => match &received.event {
                 Event::SignInWindow(window) => self.refresh.window(*window),
                 Event::AuthStatus(auth) => {
-                    // The answer to the supervisor's own question that only repeats the sign-in is no news about the account.
-                    // Everything else is, also while a sign out is owed. A helper back from its rest answers its configure this
-                    // way: it opened the profile that the one before it closed, so the account and its lists stay.
-                    let repeats = received.reply_to.is_some_and(is_supervisor_id)
+                    // The first configure report after a rest is unsolicited. Recovery on a
+                    // token-source change has already cleared the old account and this flag.
+                    let resumed = auth.configured
+                        && received.reply_to.is_none()
+                        && std::mem::take(&mut self.rest.awaiting_auth);
+                    let repeats = (resumed || received.reply_to.is_some_and(is_supervisor_id))
                         && auth.state == AuthState::SignedIn
                         && self.signed_in;
                     if !repeats {

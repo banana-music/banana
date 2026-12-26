@@ -13,11 +13,12 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 pub(super) struct Rest {
     /// What the supervisor was told last.
     told: Option<Duration>,
+    pub(super) awaiting_auth: bool,
 }
 
 impl<P: HelperPort> Worker<P> {
     pub(super) fn listener_active(&mut self) {
-        if self.rest.told.take().is_some() {
+        if self.engine.signed_in() != Some(false) && self.rest.told.take().is_some() {
             self.port.rest_after(None);
         }
     }

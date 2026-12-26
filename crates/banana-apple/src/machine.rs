@@ -36,7 +36,7 @@
 
 use crate::protocol::{
     AuthState, Cdm, CdmReason, Command, ErrorCode, Event, MusicKitState, NowPlaying, Playback,
-    RestoreTarget, SignInWindow,
+    RestoreTarget, SignInWindow, TokenOrigin,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -291,6 +291,7 @@ pub struct Machine {
     window_open: bool,
     /// The helper starts again after a rest, or has to as soon as it has closed.
     waking: bool,
+    token_origin: Option<TokenOrigin>,
     /// How many starts were tried without the user since the helper last ran well, and when the next one is due.
     auto_retries: usize,
     retry_at: Option<Duration>,
@@ -364,6 +365,7 @@ impl Machine {
             restart_at: None,
             window_open: false,
             waking: false,
+            token_origin: None,
             auto_retries: 0,
             retry_at: None,
             trial: false,
@@ -1100,6 +1102,13 @@ impl Machine {
                 }
             }
             (Phase::Configuring { .. }, Event::Token(token)) => {
+                // MusicKit can have a different sign-in under another issuer. Recover before
+                // forwarding the new account report or releasing any commands parked on wake.
+                if self.token_origin.replace(token.origin) != Some(token.origin) && self.waking {
+                    self.waking = false;
+                    self.forget_resume();
+                    self.target = None;
+                }
                 // The helper's own find replaces the token that was sent, and with it the expiry.
                 if let Some(expires_in) = token.expires_in {
                     self.token_expires = Some(now + expires_in);

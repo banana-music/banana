@@ -4748,6 +4748,43 @@ fn a_resting_helper_process_is_gone_and_comes_back_for_a_command() {
 }
 
 #[test]
+fn a_different_token_source_after_rest_drops_a_waiting_command() {
+    let sb = Sandbox::new("token-web");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle.sender().rest_after(Some(Duration::from_millis(200)));
+    wait_status(&handle, Status::Resting);
+    sb.mode("token-server");
+
+    let id = handle.send(&Command::Play).expect("sent");
+    let seen = wait_for(&handle, |notice| {
+        matches!(notice, Notice::Status(Status::Ready))
+    });
+    let recovering = seen
+        .iter()
+        .position(|notice| matches!(notice, Notice::Status(Status::Recovering)))
+        .expect("token change resets the account");
+    let dropped = seen
+        .iter()
+        .position(|notice| {
+            matches!(notice, Notice::Dropped { id: dropped, reason: DropReason::NotReady } if *dropped == id)
+        })
+        .expect("the previous account's command was dropped");
+    let signed_in = seen
+        .iter()
+        .position(|notice| {
+            matches!(
+                notice,
+                Notice::Event(received)
+                    if matches!(&received.event, Event::AuthStatus(auth) if auth.state == AuthState::SignedIn)
+            )
+        })
+        .expect("the new player reported its sign-in");
+    assert!(recovering < dropped && dropped < signed_in, "{seen:?}");
+    handle.shutdown();
+}
+
+#[test]
 fn a_command_for_a_resting_helper_that_never_comes_back_is_dropped() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");

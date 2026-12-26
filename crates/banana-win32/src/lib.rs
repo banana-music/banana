@@ -85,11 +85,11 @@ mod startup_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
+#[cfg(windows)]
+pub use activation::is_message_ref;
 pub use activation::{
     activate_message_id, guard_loop_window, install_activation_hook, is_message, is_message_id,
 };
-#[cfg(windows)]
-pub use activation::{is_message_ref, watch_resume};
 pub use browser::{open_folder, open_https_url};
 pub use credential::{
     MAX_CREDENTIAL_BYTES, MAX_TARGET_CHARS, delete_generic_credential, random_bytes,

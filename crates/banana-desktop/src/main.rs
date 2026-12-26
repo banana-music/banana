@@ -106,7 +106,7 @@ mod desktop {
             let last = -Infinity;
             const activity = event => {
                 const now = performance.now();
-                if (!event.isTrusted || now - last < 1000) return;
+                if (!event.isTrusted || now - last < 60_000) return;
                 last = now;
                 window.ipc.postMessage("banana:listener-active");
             };
@@ -511,7 +511,7 @@ mod desktop {
                             let now = Instant::now();
                             if is_ui_page(&uri)
                                 && last_activity.get().is_none_or(|last| {
-                                    now.duration_since(last) >= Duration::from_secs(1)
+                                    now.duration_since(last) >= Duration::from_secs(60)
                                 })
                             {
                                 last_activity.set(Some(now));
@@ -1196,12 +1196,7 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
-        let resume_core = core.clone();
-        if !banana_win32::watch_resume(&window, move || {
-            let _ = resume_core.send(CoreMsg::ListenerActive);
-        }) {
-            log("Windows resume notifications unavailable");
-        }
+
         // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.

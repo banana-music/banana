@@ -52,7 +52,10 @@ test('only trusted input in the top-level Banana page reports listener activity'
   assert.deepEqual(local.messages, []);
   local.events.get('pointermove')({isTrusted: true});
   local.events.get('pointerdown')({isTrusted: true});
-  local.at(1000);
+  local.at(59_999);
+  local.events.get('keydown')({isTrusted: true});
+  assert.deepEqual(local.messages, ['banana:listener-active']);
+  local.at(60_000);
   local.events.get('keydown')({isTrusted: true});
   assert.deepEqual(local.messages, ['banana:listener-active', 'banana:listener-active']);
 });

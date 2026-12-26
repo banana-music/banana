@@ -12,18 +12,6 @@ fn told(rig: &mut Rig) -> Vec<String> {
     std::mem::take(&mut *rig.port.1.lock().unwrap())
 }
 
-/// The helper's answer to its configure, which is the supervisor's own command.
-fn configured_again(state: AuthState) -> WorkerMsg {
-    WorkerMsg::Notice(Notice::Event(Received {
-        event: Event::AuthStatus(AuthStatus {
-            configured: true,
-            state,
-            reason: None,
-        }),
-        reply_to: Some(0x8000_0001),
-    }))
-}
-
 fn status(status: Status) -> WorkerMsg {
     WorkerMsg::Notice(Notice::Status(status))
 }
@@ -63,6 +51,9 @@ fn the_player_of_a_signed_out_listener_uses_the_same_idle_limit() {
     );
     rig.send(auth(AuthState::SignedOut));
     assert_eq!(told(&mut rig), ["rest after 600"]);
+    rig.send(status(Status::Resting));
+    rig.send(WorkerMsg::ListenerActive);
+    assert!(told(&mut rig).is_empty());
     rig.send(WorkerMsg::Requests(vec![AppleRequest::SignIn]));
     assert_eq!(told(&mut rig), ["no rest"], "the sign-in is under way");
 }
@@ -83,7 +74,7 @@ fn a_rest_keeps_the_account_and_says_nothing_to_the_page() {
     settle(&mut rig);
     let account = rig.worker.account_gen;
     let mut out = rig.send(status(Status::Resting));
-    out.extend(rig.send(configured_again(AuthState::SignedIn)));
+    out.extend(rig.send(auth(AuthState::SignedIn)));
     out.extend(rig.send(status(Status::Ready)));
     out.extend(settle(&mut rig));
     assert!(events(&out).is_empty(), "{:?}", events(&out));
@@ -98,7 +89,7 @@ fn a_sign_in_that_is_gone_after_the_rest_ends_the_account() {
     rig.send(status(Status::Ready));
     sign_in_browse(&mut rig);
     rig.send(status(Status::Resting));
-    let out = rig.send(configured_again(AuthState::SignedOut));
+    let out = rig.send(auth(AuthState::SignedOut));
     assert!(
         events(&out)
             .iter()
