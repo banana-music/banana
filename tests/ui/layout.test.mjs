@@ -157,7 +157,7 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   // bar tier (720-860, 961-1100 and 1181-1268px windows all land under 300px).
   assert.match(find('.now.un', 'container'), /^barnow\s*\/\s*inline-size$/);
   assert.equal(find('.nowfix', 'display'), 'contents', 'one row with the buttons while it fits, as shipped');
-  const stack = 'barnow:299', bare = 'barnow:169';
+  const stack = 'barnow:299', bare = 'barnow:229';
   assert.equal(find('.nowin', 'display', stack), 'grid');
   assert.equal(find('.nowin', 'grid-template-areas', stack), '"art tx" "art fix"');
   assert.equal(find('.nowin', 'grid-template-columns', stack), '56px minmax(0,1fr)');
@@ -174,7 +174,7 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   // With the big cover in the sidebar the small cover leaves the bar, so the text takes the full row.
   assert.equal(find('.nowin.no-cover', 'grid-template-areas', stack), '"tx" "fix"');
   assert.equal(find('.nowin.no-cover', 'grid-template-columns', stack), 'minmax(0,1fr)');
-  // Under 170px the cover leaves so Skip and Retry (about 98px together) never overrun the centre.
+  // Under 230px the cover leaves: Skip and Retry are 98px together and lay on the heart while it stayed.
   assert.equal(find('.nowin>.barcover', 'display', bare), 'none');
   assert.equal(find('.nowin', 'grid-template-areas', bare), '"tx" "fix"');
   // The small-window tier reaches the unavailable cover too.
@@ -182,6 +182,25 @@ test('an unavailable song keeps its title and reason beside Skip and Retry at ev
   for (const s of ['.nowin>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // Nothing in these tiers touches the available bar or the centre and right controls.
   for (const [m, sels] of all) if (typeof m === 'string' && m.startsWith('barnow:')) for (const s of sels) assert.match(s, /^\.nowin(?:[.> ]|$)/, s + ' in ' + m);
+});
+
+test('zoom counts: the bars follow the width of the page, not of the window', () => {
+  // @media sees the unzoomed window, so at 720px and 120% zoom the 600px page got the wide rules and buttons lay
+  // on each other, the cover and the title.
+  assert.match(find('.bar', 'container'), /^playbar\s*\/\s*inline-size$/);
+  assert.equal(find('.bar', 'grid-template-columns'), 'minmax(0,1fr) min(640px,calc(100% - 492px)) minmax(0,1fr)');
+  assert.equal(find('.bar', 'grid-template-columns', 1180), 'minmax(0,1fr) min(480px,calc(100% - 420px)) minmax(0,1fr)');
+  assert.equal(find('.now', 'min-width', 'playbar:712'), '176px', 'the song keeps room');
+  assert.equal(find('.center', 'min-width', 'playbar:712'), '0');
+  assert.equal(find('.right .vol', 'display', 'playbar:612'), 'none');
+  assert.equal(find('.topbar .help', 'display', 'main:480'), 'none');
+  assert.equal(find('.topbar #qk', 'display', 'main:580'), 'none');
+  // Play, the neighbours and mute never hide.
+  for (const [m, sels, b] of all) if (typeof m === 'string' && m.startsWith('playbar:') && decl(b, 'display') === 'none') assert.deepEqual(sels, ['.right .vol']);
+  // A wide sidebar or panel is drawn narrower while the page is tight, down to their own minimums. The saved widths stay.
+  assert.equal(find('#app', '--sidebar'), 'var(--side)');
+  assert.match(find('body', '--side'), /^min\(var\(--sidebar\),max\(200px,/);
+  assert.match(find('body', '--panel'), /^min\(var\(--np\),max\(300px,/);
 });
 
 test('the Now playing header buttons sit in one row, so the mini player button is never pushed off the top', () => {

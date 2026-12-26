@@ -1,7 +1,7 @@
 /* Smaller windows: the panels keep their roles, the main area adapts to its own width */
 .main{container-type:inline-size;container-name:main}
 @media (max-width:1440px){:root{--np:300px}}
-@media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.rz-handle.right{display:none}.bar{grid-template-columns:minmax(0,1fr) 480px minmax(0,1fr)}}
+@media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.rz-handle.right{display:none}.bar{grid-template-columns:minmax(0,1fr) min(480px,calc(100% - 420px)) minmax(0,1fr)}}
 /* Below 1180px the Now playing panel is hidden, so its bar button has nothing to show: the Full screen button (nowplaying-views.css)
    takes its place and the bar keeps the width it had. */
 @media (max-width:1180px){#npBtn{display:none}}
@@ -102,4 +102,48 @@
   .banner{height:244px}
   .banner .over{inset:auto 16px 20px}
  }
+}
+
+/* Zoom makes the page narrower than the window, and the width rules above look at the window. The rules below look at the
+   page, so a zoomed window counts as the narrow window it is. */
+
+/* A wide sidebar or panel gives way while the column between them would be under 400px. The saved widths stay. */
+body{--panel:min(var(--np),max(300px,calc(var(--ui-view-w) - 600px)));--panel-shown:var(--panel);--side:min(var(--sidebar),max(200px,calc(var(--ui-view-w) - var(--panel-shown) - 400px)))}
+body:has(>.app.no-np){--panel-shown:0px}
+@media (max-width:1180px){body{--panel-shown:0px}}
+#app,body>.toast{--sidebar:var(--side)}
+#app{--np:var(--panel)}
+
+/* The search field had no room for typing in a narrow column. Its icon, the divider and the "/" hint are decoration. */
+@container main (max-width:580px){
+ .topbar .search>svg,.topbar .qdiv,.topbar #qk{display:none}
+ .topbar .search input:placeholder-shown{padding-right:8px}
+}
+/* The source badges are wider than what is left for typing: draw them smaller. */
+@container main (max-width:500px){
+ .srcdot{width:18px;height:18px}
+ .srcdot svg{width:11px;height:11px}
+}
+/* Narrower still: the shortcuts sheet is also in Settings and on "?", and typed words take the source badges' room. */
+@container main (max-width:480px){
+ .topbar .help{display:none}
+ .topbar .help+.gear{margin-left:auto}
+ .search:has(input:not(:placeholder-shown)) .srcdots{display:none}
+}
+
+/* The player bar by its own width. The numbers are its inside, 48px less than the page: under 760px the song title had no
+   room, under 660px the buttons still did not fit. The full screen view has the volume slider too. */
+.bar{container:playbar/inline-size}
+@container playbar (max-width:712px){
+ .now{min-width:176px}
+ .center{min-width:0}
+ .ctrls{gap:6px}
+ .ctl:not(.big){width:34px;height:34px}
+ .right{gap:8px}
+ .right .vol{width:64px}
+}
+@container playbar (max-width:612px){
+ .right .vol{display:none}
+ .ctl:not(.big){width:32px;height:32px}
+ .ctl.big{width:44px;height:44px}
 }

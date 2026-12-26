@@ -1,5 +1,5 @@
 // Collects the licence texts of everything built into Banana (BananaMusic.exe), for the installer.
-//   cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > <json>
+//   cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc --features <those in package.ps1> > <json>
 //   node tools/windows/licenses.mjs <json> <output>
 // Electron brings its own texts (apple-player/LICENSE and LICENSES.chromium.html).
 import fs from 'node:fs';
