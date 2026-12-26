@@ -10,7 +10,7 @@ import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {artistLinkHtml} from '../ui/links.js';
 import {icon} from '../ui/icons.js';
-import {addHomeService, serviceLineHtml} from './homeServices.js';
+import {addHomeService, serviceLineHtml, serviceRows} from './homeServices.js';
 import {registerBrowseTrack, trackRowsHtml} from './scCollection.js';
 import {overflowBtn, setTint, shelfCols} from './shared.js';
 import {renderView} from './index.js';
@@ -248,7 +248,7 @@ function followingShelf() {
 /* SoundCloud's own rows of playlists, under its titles. */
 function pickShelves() {
  const entry = shelf('picks');
- if (entry?.state !== 'done') return '';
+ if (entry?.state !== 'done') return [];
  let place = 0;
  return entry.rows.map((row, n) => {
   const cards = (Array.isArray(row?.collections) ? row.collections.slice(0, MAX_CARDS) : []).map(c => {
@@ -256,8 +256,9 @@ function pickShelves() {
    const ref = scSetLink(c?.permalink), title = String(c?.title || '');
    return ref && title ? setCardHtml({title, sub: setSub(c), ref, art: entry.art[place], id: c.id}, 'picks' + n) : '';
   }).filter(Boolean);
-  return shelfSection('picks' + n, String(row?.title || ''), cards);
- }).join('');
+  const title = String(row?.title || '');
+  return {key: 'picks' + n, title, html: shelfSection('picks' + n, title, cards)};
+ });
 }
 
 function offerHtml() {
@@ -273,12 +274,15 @@ export function scHomeDraw() {
  if (addon.account?.state === 'checking') return {body: loading, busy: true};
  syncScHome();
  moreFrom();
- const body = songShelf('recent') + songShelf('feed') + songShelf('forYou') + songShelf('likes') + (SCL.key ? songShelf('more') : '') +
-  ownPlaylistsShelf() + followingShelf() + songShelf('trending') + pickShelves() + (SCL.key ? '' : songShelf('more'));
+ const songs = key => ({key, title: titleOf(key), html: songShelf(key)}), more = songs('more');
+ const drawn = serviceRows('soundcloud', [songs('recent'), songs('feed'), songs('forYou'), songs('likes'), ...(SCL.key ? [more] : []),
+  {key: 'playlists', title: 'Your playlists', html: ownPlaylistsShelf()}, {key: 'following', title: 'Artists you follow', html: followingShelf()},
+  songs('trending'), ...pickShelves(), ...(SCL.key ? [] : [more])]);
+ const body = drawn.body;
  pumpSoon();
  const waiting = !!SCH.busy || (!SCH.stopped && !SCH.shelves.size);
  const again = text => serviceLineHtml(text, 'scHomeRetry', 'Try again', 'sch:retry');
- if (body) return {body: body + (SCH.stopped || retryable() ? again('Could not load the rest of SoundCloud.') : ''), busy: waiting};
+ if (body) return {...drawn, body: body + (SCH.stopped || retryable() ? again('Could not load the rest of SoundCloud.') : ''), busy: waiting};
  if (waiting) return {body: loading, busy: true};
  return [...SCH.shelves.values()].some(e => e.state === 'failed') || retryable() ? {body: again('Could not load SoundCloud.')} : null;
 }

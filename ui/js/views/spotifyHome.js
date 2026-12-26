@@ -26,7 +26,7 @@ import {artistLinkHtml, spotifyCredits} from '../ui/links.js';
 import {renderView} from './index.js';
 import {spotifyLikesCtx} from './library.js';
 import {HOME_SHELF_ITEMS, skeletonShelf} from './appleBrowse.js';
-import {artistShelfHead, serviceLineHtml, serviceShelfHtml} from './homeServices.js';
+import {artistShelfHead, serviceLineHtml, serviceRows, serviceShelfHtml} from './homeServices.js';
 import {ctxs, overflowBtn, shelfCols} from './shared.js';
 import {spotifyArtistFace, spotifyReleaseCard, spotifyReleases} from './spotify.js';
 
@@ -184,13 +184,15 @@ export function spotifyHomeDraw() {
  SPOTIFY_BROWSE.home = artists.map(a => refOf(a.id));
  if (!waiting) pump(artists);
  wantSpotifyCovers();
- const shelves = [waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf(), playlistsShelf(), ...artists.map(shelfOf)].filter(Boolean);
- let body = shelves.join('');
- body += failedLine(shelves.length > 0, artists);
+ // The artists change with what is played, so their shelves keep their places by number and not by artist.
+ const shelves = [{key: 'likes', title: 'Liked songs', html: waiting ? skeletonShelf('spshl', 'Liked songs') : likedShelf()}, {key: 'playlists', title: 'Your playlists', html: playlistsShelf()},
+  ...artists.map((a, n) => ({key: 'more' + n, title: 'More from ' + a.name, html: shelfOf(a, n)}))].filter(s => s.html);
+ const drawn = serviceRows('spotify', shelves, {tail: failedLine(shelves.length > 0, artists)});
+ let body = drawn.body;
  // An add-on that lists no library: Home's own line points to Search then (home.js).
  // The same while a followed session holds the shelves back and nothing else is there.
  if (!body && (!spotifyLikesOn() || (SPOTIFY_BROWSE.following && artists.length))) return null;
  // Nothing liked and nothing played: the way in is Search.
  if (!body) body = serviceLineHtml('Nothing from Spotify here yet. Play a song and its artist shows here.', 'focusSearch', 'Search', 'spsh:search');
- return {body, busy: waiting || (!halted() && artists.some(a => providerArtistState('spotify', refOf(a.id))?.state === 'loading'))};
+ return {...drawn, body, busy: waiting || (!halted() && artists.some(a => providerArtistState('spotify', refOf(a.id))?.state === 'loading'))};
 }

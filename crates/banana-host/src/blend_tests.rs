@@ -559,7 +559,7 @@ fn a_pause_during_a_blend_ends_it_on_the_page_too() {
 }
 
 #[test]
-fn the_sleep_timer_and_a_change_of_the_queue_during_a_blend() {
+fn a_change_of_the_queue_and_a_pause_during_a_blend() {
     let mut t = Test::new(&["sc1", "sc2", "sc3"]);
     t.blend();
     t.says(|entry| PlayerReport::Started { entry });
@@ -570,7 +570,7 @@ fn the_sleep_timer_and_a_change_of_the_queue_during_a_blend() {
     t.wait(200);
     let steps = t.router.take_soundcloud_fade();
     assert!(!steps.contains(&SoundCloudFade::TailEnd), "{steps:?}");
-    let _ = t.router.relay(Inbound::SleepAt { at: Some(1) });
+    t.input(Command::TogglePlay);
     let _ = t.router.tick(t.now);
     t.step();
     let commands = t.router.take_soundcloud_commands();

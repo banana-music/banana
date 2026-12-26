@@ -8,6 +8,7 @@ const GONE: &str = "spotify:track:0000000000000000000000";
 const BLOCKED: &str = "spotify:track:1111111111111111111111";
 const SLOW: &str = "spotify:track:2222222222222222222222";
 const BUSY: &str = "spotify:track:3333333333333333333333";
+const COVER: &str = "https://i.scdn.co/image/ab67616d0000b273aaaaaaaaaaaaaaaaaaaaaaaa";
 /// An artist page the stand-in never answers, and one it answers `rateLimited`.
 const HELD: &str = "spotify:artist:4444444444444444444444";
 const LIMITED: &str = "spotify:artist:5555555555555555555555";
@@ -24,7 +25,8 @@ fn looking(message: &Value) -> Vec<Value> {
         }
         Some("resolve") => match message["url"].as_str() {
             Some(SONG) => vec![json!({"type": "results", "id": id, "tracks": [
-                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000}]})],
+                {"id": SONG, "title": "Song", "artist": "Band", "durationMs": 200000,
+                 "artworkUrl": COVER}]})],
             Some(GONE) => vec![json!({"type": "results", "id": id, "tracks": []})],
             Some(BLOCKED) => vec![json!({"type": "error", "id": id, "code": "notFound"})],
             Some(BUSY) => vec![json!({"type": "error", "id": id, "code": "rateLimited"})],
@@ -348,6 +350,31 @@ fn a_kept_song_the_listener_pressed_is_looked_up_and_the_answer_goes_to_the_page
         target: SC_SONG.into(),
     });
     assert_eq!(kept_answer(&out, 8), Some((None, Some(BrowseProblem::Off))));
+}
+
+/// Recently played keeps no cover, so a song from an earlier run, or one a Mash brought, gets its picture with its lookup.
+#[test]
+fn a_kept_song_that_is_looked_up_brings_its_cover() {
+    let mut harness = ready();
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::default(),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    kept(&mut harness, 1, SONG);
+    let cover = |out: &[Outbound]| {
+        out.iter().find_map(|message| match message {
+            Outbound::ProviderBrowseArt {
+                source,
+                query_id: 1,
+                covers,
+            } if source == "spotify" => Some((covers[0].index, covers[0].art_url.clone())),
+            _ => None,
+        })
+    };
+    let out = harness.until(|out| cover(out).is_some());
+    let (index, path) = cover(&out).unwrap();
+    assert_eq!(index, 1);
+    assert!(path.starts_with("/art/"), "{path}");
 }
 
 #[test]

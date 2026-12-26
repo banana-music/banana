@@ -30,6 +30,7 @@ import {onSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {onSpotifyLikesPage} from './spotifyRun.js';
 import {onLinkError, onPlaylistResult} from './soundcloud.js';
 import {onScLikeCover} from './scLikeCovers.js';
+import {onRecentCoverArt} from './recentCovers.js';
 import {onProviderLookup} from './keptSongs.js';
 import {P, PROVIDER_ACCOUNTS_LIMITS, applyProviderAccounts} from './providers.js';
 import {appleOn, onAppleError, onAppleResults, onAppleSearchFailed, onAppleStatus} from './apple.js';
@@ -65,12 +66,6 @@ const SONG_STARTS = new Set(['playNow', 'startCollection', 'startList', 'jump', 
 // `chosen` leaves out moving about the queue (a jump, Next, Previous): it counts only a new song or list.
 const NEW_CHOICES = new Set(['playNow', 'startCollection', 'startList']);
 export const songStarts = {n: 0, chosen: 0};
-/* The host pauses at the sleep timer's time. False when this host cannot, so the page does it. */
-export function holdSleepPause(at) {
- if (!hasOp('sleepAt')) return false;
- send('sleepAt', {at});
- return true;
-}
 export function send(op, payload) {
  const instead = op === 'resolveKeepQueue' && payload && payload.choice === 'startInstead';
  if (SONG_STARTS.has(op) || instead) songStarts.n++;
@@ -248,7 +243,7 @@ export function onBridge(m) {
    case 'providerSearchCatalog': onProviderSearchCatalog(m.payload); break;
    case 'providerSearchArt': onProviderSearchArt(m.payload); break;
    case 'providerArtist': onProviderArtist(m.payload); scHomeMoved(); break;
-   case 'providerBrowseArt': onProviderBrowseArt(m.payload); break;
+   case 'providerBrowseArt': if (!onRecentCoverArt(m.payload)) onProviderBrowseArt(m.payload); break;
    case 'providerCollection': onProviderCollection(m.payload); break;
    case 'providerArtistTracks': onProviderArtistTracks(m.payload); break;
    case 'providerRelated': onProviderRelated(m.payload); break;
