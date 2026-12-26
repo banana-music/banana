@@ -34,13 +34,13 @@ const FOLDERS = "Banana couldn't read the list of your music folders, so your so
 const SETTINGS = "Your settings couldn't be read, so they were reset.";
 const LIKES = 'The file with your likes and playlists was damaged. Banana put back the last good copy.';
 
-test('a lost folder list says what happened, what to do and that likes and playlists are safe', async () => {
+test('a lost folder list says what happened and what to do', async () => {
  assert.equal(await said('loaded'), '');
- assert.equal(await said('loaded', 'foldersReset'), '<span>' + FOLDERS + ' Your likes and playlists are safe.</span>');
+ assert.equal(await said('loaded', 'foldersReset'), '<span>' + FOLDERS + '</span>');
 });
 
-test('several damaged files share one message, and none is called safe when it was not', async () => {
- assert.equal(await said('loaded', 'foldersReset', 'settingsReset'), '<span>' + FOLDERS + ' Your likes and playlists are safe. ' + SETTINGS + '</span>');
+test('several damaged files share one message', async () => {
+ assert.equal(await said('loaded', 'foldersReset', 'settingsReset'), '<span>' + FOLDERS + ' ' + SETTINGS + '</span>');
  assert.equal(await said('recovered', 'foldersReset'), '<span>' + LIKES + ' ' + FOLDERS + '</span>');
  assert.equal(await said('loaded', 'settingsReset'), '<span>' + SETTINGS + '</span>');
 });

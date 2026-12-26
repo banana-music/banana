@@ -287,7 +287,7 @@ export function onBridge(m) {
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
    case 'settingsReset': tellAtStart('Your settings couldn\'t be read, so they were reset.'); break;
-   case 'foldersReset': tellAtStart(FOLDERS_RESET + (START_PROBLEMS[SAVED?.state] ? '' : ' Your likes and playlists are safe.')); break;
+   case 'foldersReset': tellAtStart(FOLDERS_RESET); break;
    case 'folderRefused': { const why = m.payload && m.payload.reason; toast(Object.hasOwn(FOLDER_REFUSED, why) ? FOLDER_REFUSED[why] : FOLDER_REFUSED.badPath); break; }
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;
