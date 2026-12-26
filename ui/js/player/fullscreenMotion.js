@@ -106,8 +106,8 @@ export const motionState = () => ({levels, heard, running: moves(tick), breath: 
 /* ---------- The open view ---------- */
 const M = {root: null, live: false, breath: 0, bars: [WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN], peaks: [], at: 0, written: {}, cover: undefined, painted: undefined};
 const TURN_MS = 40;
-/* The animations of nowplaying-views.css that the page moves on. */
-const TIMED = /^fs(Drift[123]|Breathe|Glow|Bar)$/;
+/* The animations of nowplaying-views.css that the page moves on, and those of the Christmas theme's snow (christmas.css). */
+const TIMED = /^(fs(Drift[123]|Breathe|Glow|Bar)|xmas-fall-\d+)$/;
 
 export function backgroundHtml() {
  const copy = k => '<div class="fs-copy c' + k + '"></div>';
