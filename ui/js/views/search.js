@@ -6,7 +6,7 @@ import {PILLS, emptyPills, offersPill, pillTags, pillValues} from '../logic/sear
 import {sources} from '../logic/searchSources.js';
 import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
 import {go, route, setRoute} from '../router.js';
-import {isMacPlatform} from '../shortcuts.js';
+import {isMacPlatform, pcOrMac} from '../shortcuts.js';
 import {Lib, addonSong, albumTitle, artist, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -167,7 +167,7 @@ function lyricStatus(q) {
  if (!want || !live || !allowsLocal()) return '';
  const answer = L.lyricsAnswers?.get(clipBytes(want));
  const waiting = answer ? !answer.done : parseSearchQuery(q).lyrics;
- return waiting ? '<p class="scmsg" role="status">Searching lyrics on this PC…</p>' : '';
+ return waiting ? '<p class="scmsg" role="status">Searching lyrics on this ' + pcOrMac() + '…</p>' : '';
 }
 /* The text whose lyric search the typing timer is about to send. */
 let lyricsDue = '';
@@ -602,7 +602,7 @@ export function artistPage(src, s, canBrowse = canProviderBrowse) {
 function artistButton(src, page, body, cls) {
  const name = esc(page.name), id = esc(page.id);
  const menu = src === 'soundcloud' ? ` data-artist-name="${name}" data-artist-ref="${id}" data-artist-source="soundcloud"` : src === 'spotify' ? ` data-artist-name="${name}"` : '';
- const service = src === 'local' ? 'This PC' : sourceName(src);
+ const service = src === 'local' ? 'This ' + pcOrMac() : sourceName(src);
  return `<button class="${cls}" data-act="go" data-route="${page.route}" data-id="${id}"${menu} aria-label="${name}, ${esc(service)} artist page">${body}</button>`;
 }
 
@@ -819,7 +819,7 @@ function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
  if (!genres.length) return '';
  const chips = genres.map(g => '<button class="genrechip" data-act="findGenre" data-id="' + esc(g.name) + '" data-fk="genre-search-' + esc(g.key) + '" aria-label="Browse ' + esc(g.name) + ' in search">' + esc(g.name) + '<span>' + g.count + '</span></button>').join('');
- return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this PC</h2></div><div class="genrechips" role="group" aria-label="Browse on this PC genres">' + chips + '</div></section>';
+ return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this ' + pcOrMac() + '</h2></div><div class="genrechips" role="group" aria-label="Browse on this ' + pcOrMac() + ' genres">' + chips + '</div></section>';
 }
 /* Spotify and SoundCloud are searched through their add-on (a SoundCloud link can still be pasted), and Apple Music search
    needs the connected account. Picking one of them says so instead of looking like a search that found nothing. */

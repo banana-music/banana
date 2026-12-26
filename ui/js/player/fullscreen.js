@@ -2,6 +2,7 @@ import {onLeavingForPage, routeValid} from '../router.js';
 import {canProviderBrowse} from '../addons.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {pcOrMac} from '../shortcuts.js';
 import {S, album, albumTitle, artist, artistName, curSong, currentLikeId, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
@@ -92,7 +93,7 @@ export function updateNowPlayingActions() {
 }
 function redrawHooks() { if (open) { cache.slots = cache.tools = undefined; renderFullscreen(); } }
 
-const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This PC';
+const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This ' + pcOrMac();
 /* The built-in card: what Banana itself knows about the song. Only rows with a value are drawn. */
 export function creditsHtml(s) {
  const rows = [['Artist', artistLinkHtml(s)],

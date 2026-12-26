@@ -3,6 +3,7 @@ import {BROWSE_LINES as W, LIBRARY_LINES as L} from '../logic/appleText.js';
 import {PER_PAGE, chartAlbums, clampPage, fanSlots, localGenreTiles, mergeCovers, pageCount, pageOf, pageRange, rankAlbums, songsText, zwsp} from '../logic/genreTiles.js';
 import {fold} from '../logic/searchDiscovery.js';
 import {go, route} from '../router.js';
+import {pcOrMac} from '../shortcuts.js';
 import {Lib, song, store} from '../state.js';
 import {artHtml, fileCover} from '../ui/art.js';
 import {demandSources, pageHooks, scheduleDemand} from '../ui/artRegistry.js';
@@ -401,7 +402,7 @@ export function localGenreRowHtml(tag = 'h3') {
   return model;
  });
  if (!tiles.length) return '';
- return rowHtml({id: 'local', kind: 'local', tag, headId: 'localGenreHeading', title: 'Genres on this PC', label: 'Browse local albums by genre', tiles, seeAll: false});
+ return rowHtml({id: 'local', kind: 'local', tag, headId: 'localGenreHeading', title: 'Genres on this ' + pcOrMac(), label: 'Browse local albums by genre', tiles, seeAll: false});
 }
 
 /* See all: every Apple genre as a tile, on a page of its own. */

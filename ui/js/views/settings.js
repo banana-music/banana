@@ -9,7 +9,7 @@ import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSS
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
-import {isMacPlatform} from '../shortcuts.js';
+import {isMacPlatform, pcOrMac} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -190,7 +190,7 @@ function playbackHtml() {
  ]) + card('Don\'t recommend', [
   segRow('blockFor', 'noPick', 'Don\'t recommend for', [infoMark('blockFor', 'Only for new choices.')], [
    {v: '1w', text: '1 wk', name: '1 week'}, {v: '1m', text: '1 mo', name: '1 month'}, {v: '3m', text: '3 mo', name: '3 months'}, {v: 'forever', icon: 'infinity', name: 'Until I undo'}]),
-  switchRow('blockSimilar', 'copy-minus', 'Fewer similar songs', [infoMark('blockSimilar', 'Also picks fewer songs by these artists, and in the same genre for songs on this PC.')]),
+  switchRow('blockSimilar', 'copy-minus', 'Fewer similar songs', [infoMark('blockSimilar', 'Also picks fewer songs by these artists, and in the same genre for songs on this ' + pcOrMac() + '.')]),
   ...blocked,
   recent
  ]) + card('Volume and lyrics', [
@@ -309,14 +309,15 @@ export function sectionHtml(id) {
  return '';
 }
 const WEB_PLAYERS = {appleMusic: 'Apple Music', soundcloud: 'SoundCloud'};
+const defaultOutput = () => isMacPlatform() ? 'the system default' : 'the Windows default';
 /* What the Output device row says: where the sound goes when the chosen device cannot be used. */
 export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
- if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on the Windows default.';
+ if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
  const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
  if (!names.length) return '';
- return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on the Windows default. Another program may be holding it.';
+ return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;

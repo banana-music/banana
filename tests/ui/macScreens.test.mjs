@@ -1,5 +1,5 @@
 // What Banana for Mac does not do yet (NOT_ON_MAC in ui/js/host.js). On a Mac a control that needs it is gone or says "Not
-// available on Mac yet.", and nothing is sent for it. Windows keeps every control and every word.
+// available on Mac yet.", nothing is sent for it, and no sentence is about Windows. Windows keeps every control and every word.
 // The mini player's buttons are in nowPlayingViews.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,16 +14,19 @@ const { A, hasOp, onBridge } = await import('../../ui/js/host.js');
 const { H, Lib, S, store } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
+const { connectMusicHtml, noServiceSearchHtml } = await import('../../ui/js/views/connectMusic.js');
+const { emptyLine } = await import('../../ui/js/logic/connectText.js');
 const { viewLibrary, viewLiked } = await import('../../ui/js/views/library.js');
 const { searchAction, searchSource, viewSearch } = await import('../../ui/js/views/search.js');
 const { SECTIONS, lockOf, sectionHtml, settingControl } = await import('../../ui/js/views/settings.js');
 const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { SC, addLink, resetLink } = await import('../../ui/js/soundcloud.js');
 const { galleryButton, galleryHtml, openGallery } = await import('../../ui/js/themeGallery.js');
+const { openThemesFolder } = await import('../../ui/js/themes.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { creditsHtml, headHtml, slotsHtml, toolsHtml } = await import('../../ui/js/player/fullscreen.js');
 const { installNowPlayingExtras } = await import('../../ui/js/player/nowPlayingExtras.js');
-const { runSongPick } = await import('../../ui/js/actions.js');
+const { runSongPick, toggleLike } = await import('../../ui/js/actions.js');
 const { curSong } = await import('../../ui/js/state.js');
 // As main.js does: the Credits card with the real credits takes the place of the plain one.
 installNowPlayingExtras();
@@ -53,6 +56,7 @@ const pickSource = id => {
 /** The controls that only work with something a Mac does not have yet. */
 const MISSING = /data-a(?:ct|sk)="(openMini|scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|themeGallery|installTheme|removeTheme|checkForUpdate|installUpdate|openReleasePage)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
+const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 /** The rows of a page of Settings as a person meets them: the words on the tile, the name, the words of the marks, the lines
     under the name, and the buttons by their names, with the ones that are off, at work or wait for the listener. */
@@ -255,7 +259,81 @@ test('a Mac has no switch for artist art before it has a page to show it on', ()
   }
 });
 
-test('no screen on a Mac has a working control for what is missing', () => {
+test('the sentences about the computer fit the one Banana runs on', () => {
+  const audio = extra => settings({ ...MAC_APP, audioOutput: { selected: '', devices: [{ id: 'usb', name: 'USB' }], webFallback: [], ...extra } });
+  const both = (extra, section, windows, mac) => {
+    audio(extra);
+    const [w, m] = [sectionHtml(section), onMac(() => sectionHtml(section))];
+    assert.ok(w.includes(windows), windows);
+    assert.ok(m.includes(mac), mac);
+    assert.equal(w.includes(mac) || m.includes(windows), false, 'one sentence each');
+  };
+  both({}, 'system', '>Open Banana when Windows starts<', '>Open Banana when you log in<');
+  // The folder for the listener's own themes opens from its button on both, and neither names where it is.
+  for (const system of [fn => fn(), onMac]) {
+    const html = system(() => sectionHtml('appearance'));
+    assert.deepEqual(rowNamed(html, 'Color theme')[0].buttons.slice(0, 1), ['Open your themes folder']);
+    assert.doesNotMatch(html, /LOCALAPPDATA|Application Support/);
+    env.take();
+    assert.equal(system(openThemesFolder), true);
+    assert.deepEqual(env.take(), [['openThemesFolder', undefined]]);
+  }
+  both({ selected: 'gone' }, 'audio', 'so Banana plays on the Windows default.', 'so Banana plays on the system default.');
+  both({ selected: 'usb', webFallback: ['appleMusic'] }, 'audio', 'and plays on the Windows default. Another program may be holding it.', 'and plays on the system default. Another program may be holding it.');
+});
+
+test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothing else in it changes', () => {
+  onBridge({ op: 'library', payload: MUSIC });
+  settings(MAC_APP);
+  onBridge({ op: 'addons', payload: { addons: ADDONS } });
+  const accounts = '<button class="btn ghost" data-act="appleSettings" data-fk="set">Open Accounts</button>';
+  // Second in each line: the words that offer the music services. Only Windows has them, as a Mac has no service to connect yet.
+  for (const [draw, services, ...sentences] of [
+    [viewHome, [connectMusicHtml()], '>Genres on this PC<'],
+    [emptyHome, [', or install an add-on for Spotify or SoundCloud', accounts], '<p>Choose a folder on this PC'],
+    [() => viewSearch(''), [], '>Browse by genre on this PC<', ' aria-label="Browse on this PC genres"'],
+    [() => viewSearch('song'), [noServiceSearchHtml()], ' aria-label="Artist One, This PC artist page"'],
+    [() => viewSearch('lyrics:love'), [noServiceSearchHtml()], '>Searching lyrics on this PC…<'],
+    [() => sectionHtml('playback'), [], 'in the same genre for songs on this PC.<'],
+    [() => creditsHtml(Lib.songs.get(localId(1))), [], '<dt>From</dt><dd>This PC</dd>']
+  ]) {
+    const windows = draw(), mac = onMac(draw);
+    for (const sentence of sentences) {
+      assert.ok(windows.includes(sentence), sentence);
+      assert.ok(mac.includes(sentence.replace('PC', 'Mac')), sentence);
+    }
+    assert.equal(windows.includes('>Open Accounts</button>'), services.length > 0, sentences[0]);
+    assert.doesNotMatch(mac, /Open Accounts/, sentences[0]);
+    let rest = windows;
+    for (const part of services) {
+      assert.equal(rest.split(part).length, 2, part);
+      rest = rest.replace(part, '');
+    }
+    assert.equal(mac.replace(/([Tt]his) Mac\b/g, '$1 PC'), rest, sentences[0]);
+  }
+  // Every line about the folder, also the ones a Mac shows only once it has the services.
+  for (const ways of [{}, { installed: true }, { apple: true }, { addons: true }, { apple: true, addons: true }]) {
+    const [pc, mac] = ['PC', 'Mac'].map(computer => emptyLine({ ...ways, computer }));
+    assert.match(pc, /^Choose a folder on this PC[,.]/);
+    assert.equal(mac, pc.replace('this PC', 'this Mac'));
+  }
+  // Likes come along when the listener brings Banana's folder from a computer that had Apple Music. Without it the heart still
+  // works, and the message says where the like is kept.
+  store.appleLikes['42'] = { catalog: '42', title: 'Kept', artist: 'Someone', album: '', durationMs: 1000, likedAt: 1 };
+  const likeAgain = () => {
+    assert.match(viewLiked({ name: 'liked' }), />Kept</);
+    toggleLike('appleLike:42');
+    toggleLike('appleLike:42');
+    return toast();
+  };
+  assert.equal(likeAgain(), '<span>Added to Liked songs on this PC</span>');
+  assert.equal(onMac(likeAgain), '<span>Added to Liked songs on this Mac</span>');
+  clearTimeout(toaster.toastTimer);
+  delete store.appleLikes['42'];
+  env.take();
+});
+
+test('no screen on a Mac speaks of Windows or has a working control for what is missing', () => {
   onBridge({ op: 'library', payload: MUSIC });
   settings({ ...MAC_APP, watchFolders: true, audioOutput: { selected: '', devices: [], webFallback: [], quality: { exclusive: false, sampleRate: 'source', bitDepth: 'source', resampler: 'balanced' }, path: { sourceRate: 44100, streamRate: 48000, mode: 'shared' } } });
   onBridge({ op: 'addons', payload: { addons: ADDONS } });
@@ -274,6 +352,7 @@ test('no screen on a Mac has a working control for what is missing', () => {
   assert.deepEqual(env.take().filter(([op]) => op !== 'lyricsSearch'), [], 'looking at the screens asks the app for nothing else');
   for (const [name, html] of Object.entries(mac)) {
     assert.ok(html.length > 100, name + ' is drawn');
+    assert.doesNotMatch(html, ABOUT_WINDOWS, name);
     assert.deepEqual(working(html), [], name);
   }
   // The same page on Windows has them, so the lists above look at the right things.
