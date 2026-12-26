@@ -15,6 +15,7 @@ const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
 const {viewSpotifyPlaylist} = await import('../../ui/js/views/spotify.js');
 const {renderPlaylists} = await import('../../ui/js/views/sidebar.js');
 const {setRoute} = await import('../../ui/js/router.js');
+const {artArrived, markArtBroken} = await import('../../ui/js/ui/art.js');
 const {ctxs, measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
 measureCols();
@@ -342,6 +343,35 @@ test('a followed playlist names its owner, and one without a picture shows four 
  html = viewSpotifyPlaylist(id22(2));
  assert.match(html, /class="art quad cover"/);
  assert.equal(rows()[0].quad.length, 4, 'the sidebar row shows them too');
+ setRoute({name: 'search'});
+});
+
+test('a playlist\'s own picture that comes after its songs\' covers fills the whole place, and so does the first of fewer than four', () => {
+ start();
+ list(nextRequest, [playlist(2)]);
+ env.take();
+ setRoute({name: 'spotifyPlaylist', id: id22(2)});
+ viewSpotifyPlaylist(id22(2));
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: playlist(2), tracks: [1, 2, 3, 4].map(track), failed: false}});
+ const path = n => '/art/' + String(n).repeat(32) + '.jpg';
+ const art = (...covers) => onBridge({op: 'providerBrowseArt', payload: {source: 'spotify', query_id: nextRequest, covers: covers.map(index => ({index, art_url: path(index)}))}});
+ const cover = html => /data-scart="0">(<span class="art.*?<\/span>)/.exec(html)[1];
+ art(1, 2, 3, 4);
+ assert.equal(cover(viewSpotifyPlaylist(id22(2))).match(/<img /g).length, 4);
+ // A cover of the four that can't be drawn: the first one that can is not left alone in a corner.
+ markArtBroken(path(1));
+ assert.equal(cover(viewSpotifyPlaylist(id22(2))), '<span class="art cover"><img alt="" src="' + path(2) + '" data-tint-src></span>');
+ artArrived(path(1));
+ // The page keeps what it drew and only the picture changes in it.
+ const classes = new Set(['art', 'quad', 'cover']);
+ const drawn = {classList: {remove: name => classes.delete(name)}, innerHTML: 'four covers', querySelector: () => null};
+ const all = document.querySelectorAll;
+ document.querySelectorAll = s => s === '#view [data-scart="0"] > .art' ? [drawn] : [];
+ art(0);
+ document.querySelectorAll = all;
+ assert.equal(drawn.innerHTML, '<img alt="" src="' + path(0) + '" data-tint-src>');
+ assert.deepEqual([...classes], ['art', 'cover'], 'not in one of four places');
+ assert.equal(cover(viewSpotifyPlaylist(id22(2))), '<span class="art cover">' + drawn.innerHTML + '</span>', 'as it is drawn anew');
  setRoute({name: 'search'});
 });
 
