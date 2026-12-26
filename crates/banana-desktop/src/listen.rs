@@ -495,6 +495,8 @@ struct Share {
     /// Parts still to go, and when the last one went.
     out: VecDeque<ToGuest>,
     part_at: Option<Instant>,
+    /// Parts for one guest each, who came in after the queue had gone to the others.
+    welcome: VecDeque<(u8, ToGuest)>,
     rules: Option<ToGuest>,
     /// No changed queue goes before this: see [`QUEUE_BYTES_A_SECOND`].
     quiet_until: Option<Instant>,
@@ -562,13 +564,22 @@ fn added_track(router: &Router, song: &Song) -> Option<TrackMeta> {
 }
 
 impl Share {
-    /// Everything is news to a guest who just came in.
-    fn again(&mut self) {
-        self.sent = None;
+    /// Everything is news to the guest of `room`, who just came in. With `others` there, only this guest gets the queue
+    /// they have: each guest's connection has its own part of the server's limit, and people who come and go must not use
+    /// up the part of those who stay.
+    fn welcome(&mut self, room: u8, others: bool) {
         self.looked = None;
         self.rules = None;
-        self.quiet_until = None;
-        self.out.clear();
+        if !others {
+            self.sent = None;
+            self.quiet_until = None;
+            self.out.clear();
+            self.welcome.clear();
+        } else if let Some(queue) = &self.sent {
+            let parts = wire::queue_parts(self.rev, queue);
+            self.welcome
+                .extend(parts.into_iter().map(|part| (room, part)));
+        }
     }
 
     /// The queue `queue` as it is now: queued in parts when it changed. After a long one the next change waits, and the
@@ -591,15 +602,19 @@ impl Share {
         self.sent = Some(queue);
     }
 
-    /// The next part, when its time has come.
-    fn next_part(&mut self, now: Instant) -> Option<ToGuest> {
+    /// The next part, when its time has come, and the room it is for, or `None` for everybody. A new guest's parts go
+    /// first, so that an older queue never follows a newer one.
+    fn next_part(&mut self, now: Instant) -> Option<(Option<u8>, ToGuest)> {
         if self
             .part_at
             .is_some_and(|at| now.saturating_duration_since(at) < QUEUE_PART_GAP)
         {
             return None;
         }
-        let part = self.out.pop_front()?;
+        let part = match self.welcome.pop_front() {
+            Some((room, part)) => (Some(room), part),
+            None => (None, self.out.pop_front()?),
+        };
         self.part_at = Some(now);
         Some(part)
     }
@@ -1672,10 +1687,11 @@ impl Listen {
         }
         match event {
             Event::Joined => {
+                let others = leading.party.any_joined();
                 leading.party.joined(room);
                 leading.wrong_left = None;
-                // The new guest hears the queue and the rules; the others hear them again, which changes nothing there.
-                leading.share.again();
+                // The new guest hears the queue and the rules; the others hear the rules again, which changes nothing there.
+                leading.share.welcome(room, others);
                 if leading.joined && leading.announced {
                     // A guest more: only it hears the song. The same song again would make the others look it up
                     // anew and pause meanwhile. A fresh state goes to all, which only confirms where it is.
@@ -2019,8 +2035,10 @@ impl Listen {
                     leading.share.rules = Some(rules);
                 }
             }
-            if let Some(part) = leading.share.next_part(now) {
-                leading.party.send_all(&part);
+            match leading.share.next_part(now) {
+                Some((Some(room), part)) => leading.party.send_to(room, &part),
+                Some((None, part)) => leading.party.send_all(&part),
+                None => {}
             }
             // Everybody's names, each guest with itself marked, when somebody came, left or changed.
             let host = host_person(me);
@@ -2907,7 +2925,7 @@ mod tests {
         let mut share = Share::default();
         let start = Instant::now();
         share.queue(vec![song(1, "Next"), song(2, "Later")], start);
-        let first = share.next_part(start).expect("a part goes at once");
+        let (_, first) = share.next_part(start).expect("a part goes at once");
         assert_eq!(share.next_part(start + Duration::from_millis(10)), None);
         // The same queue again: nothing new goes.
         share.queue(
@@ -2946,24 +2964,30 @@ mod tests {
         // A shorter, newer queue replaces it; an emptied one leaves nothing.
         let later = start + Duration::from_secs(2);
         share.queue(vec![song(2, "Later")], later);
-        let Some(ToGuest::Queue {
-            rev,
-            from,
-            total,
-            songs,
-        }) = share.next_part(later)
+        let Some((
+            _,
+            ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            },
+        )) = share.next_part(later)
         else {
             panic!("the new queue");
         };
         heard.part(rev, from, total, songs);
         assert_eq!(heard.items().len(), 1);
         share.queue(Vec::new(), later + Duration::from_secs(2));
-        let Some(ToGuest::Queue {
-            rev,
-            from,
-            total,
-            songs,
-        }) = share.next_part(later + Duration::from_secs(2))
+        let Some((
+            _,
+            ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            },
+        )) = share.next_part(later + Duration::from_secs(2))
         else {
             panic!("the empty queue");
         };
@@ -2996,7 +3020,7 @@ mod tests {
             let now = start + Duration::from_secs(change.into());
             share.queue(queue(change), now);
             for turn in 0..4 {
-                if let Some(part) = share.next_part(now + QUEUE_PART_GAP * turn) {
+                if let Some((_, part)) = share.next_part(now + QUEUE_PART_GAP * turn) {
                     bytes += serde_json::to_vec(&part).unwrap().len();
                     let ToGuest::Queue { rev, .. } = part else {
                         panic!("a queue part");
@@ -3010,10 +3034,152 @@ mod tests {
         // Once it is calm, the newest queue goes.
         share.queue(queue(59), start + Duration::from_secs(120));
         assert_eq!(share.sent.as_ref(), Some(&queue(59)));
-        // A new guest doesn't wait.
-        share.again();
-        share.queue(queue(59), start + Duration::from_secs(121));
-        assert!(share.next_part(start + Duration::from_secs(121)).is_some());
+    }
+
+    /// Fifty songs with the longest names the wire takes: the biggest queue there is.
+    fn biggest_queue(id: u32) -> Vec<QueueSong> {
+        let long = "\u{4e2d}".repeat(200);
+        let song = Song::bounded(&long, &long, Some(&long), Some(200_000));
+        (0..50)
+            .map(|n| QueueSong {
+                id: id + n,
+                song: song.clone(),
+                by: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_new_guest_gets_the_queue_alone_and_at_once_and_a_change_still_goes_to_everybody() {
+        let (mut share, start) = (Share::default(), Instant::now());
+        // Everything `share` has to send by `until`, from `from` on.
+        fn drain(share: &mut Share, from: Instant, parts: u32) -> Vec<(Option<u8>, ToGuest)> {
+            (0..parts)
+                .filter_map(|n| share.next_part(from + QUEUE_PART_GAP * n))
+                .collect()
+        }
+        share.welcome(0, false);
+        share.queue(biggest_queue(1), start);
+        let all = share.out.len() as u32;
+        assert!(all > 4, "{all} parts");
+        // The second guest comes while the first still gets its parts.
+        assert_eq!(drain(&mut share, start, 3).len(), 3);
+        share.welcome(1, true);
+        let now = start + QUEUE_PART_GAP * 3;
+        share.queue(biggest_queue(1), now);
+        let went = drain(&mut share, now, 2 * all);
+        let (alone, everybody): (Vec<_>, Vec<_>) =
+            went.into_iter().partition(|(room, _)| room.is_some());
+        assert!(alone.iter().all(|(room, _)| *room == Some(1)));
+        assert_eq!(alone.len() as u32, all, "the whole queue for the new guest");
+        assert_eq!(everybody.len() as u32, all - 3, "the first guest's rest");
+        let mut heard = Heard::default();
+        for (_, part) in alone.into_iter().chain(everybody) {
+            let ToGuest::Queue {
+                rev,
+                from,
+                total,
+                songs,
+            } = part
+            else {
+                panic!("a queue part");
+            };
+            heard.part(rev, from, total, songs);
+        }
+        assert_eq!(heard.items().len(), 50);
+        // The queue changes in the quiet time after such a long one: a third guest gets what the others have at once,
+        // and the change goes to all of them when its time has come.
+        let now = start + Duration::from_secs(20);
+        share.queue(biggest_queue(100), now);
+        share.welcome(2, true);
+        let went = drain(&mut share, now, 2 * all);
+        assert_eq!(went.len() as u32, all);
+        assert!(
+            went.iter()
+                .all(|(room, part)| *room == Some(2)
+                    && matches!(part, ToGuest::Queue { rev: 1, .. }))
+        );
+        let quiet = share.quiet_until.expect("a long queue went");
+        share.queue(biggest_queue(100), quiet);
+        let went = drain(&mut share, quiet, 2 * all);
+        assert_eq!(went.len() as u32, all);
+        assert!(went.iter().all(|(room, part)| room.is_none()
+            && matches!(part, ToGuest::Queue { rev: 2, .. })));
+        // Nobody there but the new guest: the queue as it is now, without the wait.
+        share.welcome(3, false);
+        share.queue(biggest_queue(200), quiet);
+        assert!(matches!(
+            share.next_part(quiet + Duration::from_secs(60)),
+            Some((None, ToGuest::Queue { rev: 3, .. }))
+        ));
+    }
+
+    /// The server counts 8 MiB an hour for each guest's room, and lets a host open 30 rooms in ten minutes.
+    #[test]
+    fn people_who_come_and_go_don_t_use_up_the_limit_of_the_guest_who_stays() {
+        let (mut share, start) = (Share::default(), Instant::now());
+        share.welcome(0, false);
+        let mut stays = 0;
+        for step in 0..4 * 3600_u32 {
+            let now = start + QUEUE_PART_GAP * step;
+            // Every 20 seconds somebody else comes in, and the host's queue changes every second.
+            if step % 80 == 79 {
+                share.welcome(u8::try_from(step / 80 % 200 + 1).unwrap(), true);
+            }
+            if step % 4 == 0 {
+                share.queue(biggest_queue(step), now);
+            }
+            if let Some((None, part)) = share.next_part(now) {
+                // Sealed and written as text, in the server's message.
+                stays += (serde_json::to_vec(&part).unwrap().len() + 16).div_ceil(3) * 4 + 64;
+            }
+        }
+        assert!(stays > 1024 * 1024, "changes still arrive: {stays} bytes");
+        assert!(stays < 5 * 1024 * 1024, "{stays} bytes in an hour");
+    }
+
+    #[test]
+    fn a_guest_who_joins_or_comes_back_gets_the_hosts_queue_and_the_others_don_t_again() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        let queues = |listen: &mut Listen| -> Vec<u8> {
+            party(listen)
+                .heard
+                .drain(..)
+                .filter(|(_, kind)| *kind == "queue")
+                .map(|(room, _)| room)
+                .collect()
+        };
+        let mut now = Instant::now();
+        listen.host_event(0, Event::Joined, &mut router);
+        assert_eq!(queues(&mut listen), [0], "the first guest");
+        add(&mut listen, &mut router, 0, 1, spotify_wire(1, "Next"));
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        assert_eq!(queues(&mut listen), [0], "a change");
+        // A second guest, who leaves and comes back in a new room, as after a lost connection.
+        for _ in 0..2 {
+            let next = party(&mut listen).next_id();
+            party(&mut listen).add(party::tests::room());
+            listen.host_event(next, Event::Joined, &mut router);
+            now += Duration::from_secs(30);
+            listen.lead(&router, now);
+            assert_eq!(queues(&mut listen), [next], "only the guest who came in");
+            assert_eq!(party(&mut listen).ended(next), party::Gone::One);
+        }
+        // Two there: a change goes to both.
+        let next = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(next, Event::Joined, &mut router);
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        queues(&mut listen);
+        add(&mut listen, &mut router, 0, 2, spotify_wire(2, "Later"));
+        now += Duration::from_secs(30);
+        listen.lead(&router, now);
+        assert_eq!(queues(&mut listen), [0, next]);
     }
 
     fn hosting(listen: &mut Listen) {
