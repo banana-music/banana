@@ -26,9 +26,9 @@ export function entryOf(v) {
  const was = knownSongOf(v.movedFrom);
  return {key: e.id, song, was: was && was !== song ? was : null, movedFrom: v.movedFrom && typeof v.movedFrom === 'object' ? v.movedFrom : null, unavailable, checking: state === 'checking', auto: e.origin === 'auto', related: e.origin === 'related'};
 }
-/* Last position sample the core reported for the current Apple item, to tell a real clock correction from a
-   metadata-only snapshot that repeats the core's last position. */
-let appleSample = {key: null, ms: null};
+/* The last place the core named for the current queue entry, to tell news of the clock from a snapshot that came for something
+   else, such as a like, and only repeats that place. */
+let sample = {key: null, ms: null};
 /* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
    Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
 function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
@@ -40,27 +40,20 @@ function collectionSourceZone(v) {
 function laneZone(v) { const src = collectionSourceZone(v); return src ? 'l:' + src : 'l'; }
 /* A Keep your queue Add all can put collection rows after the Add to queue tail; their own source is their zone there too. */
 function tailZone(v) { const src = collectionSourceZone(v); return src ? 't:' + src : 't'; }
-/* The host names a new place in the song. `was` is what the page showed before: whether it was the same Apple item, playing or
-   still starting, and where its clock stood. */
-function setClock(snapMs, was, now) {
- // A different position for the same Apple item is a new sample from the core (a seek or a clock correction); an equal one is a
- // metadata-only snapshot repeating the core's last known position.
- const freshSample = !(was.apple && appleSample.key === S.cur.key) || appleSample.ms !== snapMs;
- if (was.apple && S.playing && !S.playPending) {
-  if (was.playing && !was.pending) {
-   // Already running: a new sample moves the clock either way (buffer recovery can correct it down); a repeated
-   // metadata snapshot never rewinds it.
-   if (freshSample) { S.posMs = snapMs; S.at = now; }
-  } else {
-   // First confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
-   S.posMs = Math.max(snapMs, was.pos); S.at = now;
-  }
- } else {
-  // While Apple Music starts, the clock does not rise before confirmation, and a new occurrence of the same item may start
-  // again from zero.
-  S.posMs = snapMs; S.at = now;
- }
- appleSample = S.cur && curSong() && curSong().apple ? {key: S.cur.key, ms: snapMs} : {key: null, ms: null};
+/* The host names a place in the song. `was` is what the page showed before: whether it was the same Apple item, playing or
+   still starting, and where its clock stood. `snapshot`: the place came with the whole queue. */
+function setClock(ms, was, now, snapshot = false) {
+ const fresh = sample.key !== (S.cur && S.cur.key) || sample.ms !== ms;
+ const plays = S.playing && !S.playPending, ran = was.playing && !was.pending;
+ sample = {key: S.cur ? S.cur.key : null, ms};
+ // The clock ran on since the page heard this very place, and the place is as old as that by now. A new place, back or forward,
+ // always counts. So does the same place in a `position`, when the sound stands still; Apple's player says that with `held`.
+ if (plays && ran && !fresh && (snapshot || was.apple)) return;
+ // Apple's first confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
+ // While Apple Music starts, the clock does not rise before confirmation, and a new occurrence of the same item may start
+ // again from zero.
+ S.posMs = was.apple && plays && !ran ? Math.max(ms, was.pos) : ms;
+ S.at = now;
 }
 /* Only the place in the song that plays moved: a few times a second while it plays, and as the seek bar is dragged. A message
    about another song is out of date, since a new song always comes in a snapshot. */
@@ -123,7 +116,7 @@ export function applySnapshot(p) {
   const snapMs = open ? +field(p, 'positionMs', 'position_ms') || 0 : 0;
   const sameApple = !!(open && prevSong && prevSong.apple && S.cur && S.cur.key === prevKey && curSong() && curSong().apple);
   const posBefore = S.posMs, atBefore = S.at;
-  setClock(snapMs, {apple: sameApple, playing: prevPlaying, pending: prevPending, pos: heldPos}, now);
+  setClock(snapMs, {apple: sameApple, playing: prevPlaying, pending: prevPending, pos: heldPos}, now, true);
   const moved = S.posMs !== posBefore || S.at !== atBefore;
   // The sound of the same song started to wait: the clock stops where it stood, with no jump back to the last sample. When
   // the sound goes on, the clock goes on from there, not from where it stopped plus the wait.
