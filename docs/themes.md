@@ -73,10 +73,11 @@ Full screen stays dark in every theme and shows the current cover. It takes only
 Settings names the folder and the reason. The usual ones:
 
 - **Hard to read.** `--text`, `--text2`, `--text-soft` and `--nav-text` need a contrast of 4.5 to 1 on every background, and so does `--on-accent` on `--accent`. `--faint`, `--placeholder` and `--accent-text` need 3 to 1. The message names the color to change.
+- **Hides the outline or a switch.** `--ring` needs 3 to 1 on every background, and so does `--knob-on` on `--accent`. `--knob-off` needs 1.5 to 1 on `--track-off`, and `--hover2` 1.1 to 1 on every background. `--accent` has to be a clearly different color from every background; hue counts, so yellow on beige is fine. Banana says "text would be too hard to read" for these too, and names the color.
 - **Wrong name.** The folder name and `id` have to be the same.
 - **A color it can't use.** Check the `#` and the number of digits.
 - **Not a valid theme file.** Look for a missing comma or quote, or a field that is not in the table above.
 
-The file can be 16 KB at most, and Banana reads the first 24 folders. If the theme you chose is removed or breaks, Banana shows its own colors until the theme is back.
+The file can be 16 KB at most, and Banana reads the first 24 folders. If the theme you chose is removed or breaks, Banana shows its own colors until the theme is back. When the reason is a color that is too hard to see, it also says so in a message.
 
 The checks are in `crates/banana-desktop/src/themes.rs`.

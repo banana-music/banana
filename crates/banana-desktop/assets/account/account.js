@@ -320,7 +320,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .frtop{flex:none;display:flex;gap:8px;padding:0 0 16px;margin:0}
 .frview .frtop[hidden]{display:none}
 .frview .frtop input{flex:1;min-width:0;height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--b3);background:transparent;color:var(--text);font:400 14px/1 var(--ui)}
-.frview .frtop input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.frview .frtop input:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 .frview .frbody{flex:1;min-height:0;display:flex;flex-direction:column}
 .frview .frscroll{flex:1;min-height:0;overflow-y:auto;margin:0 -12px 0 -10px;padding-right:8px;display:flex;flex-direction:column;gap:4px}
 .frview .frscroll::-webkit-scrollbar{width:4px}
