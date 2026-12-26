@@ -1168,6 +1168,29 @@ mod wave5_local {
     }
 
     #[test]
+    fn dragging_the_volume_or_the_seek_bar_sends_no_queue() {
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        let step = ui(
+            &mut router,
+            "setVolume",
+            json!({"percent": 44, "muted": false}),
+        );
+        assert!(matches!(&step[..], [Outbound::Settings(s)] if s.volume == 44));
+        let step = ui(&mut router, "seekPreview", json!({"position_ms": 5_000}));
+        assert!(matches!(
+            step[..],
+            [Outbound::Position { entry: told, position_ms: 5_000, .. }] if told == entry
+        ));
+        // Letting go is a seek, and that has a snapshot.
+        let end = ui(&mut router, "seekCommit", json!({"position_ms": 5_000}));
+        assert!(
+            end.iter()
+                .any(|message| matches!(message, Outbound::Snapshot(_)))
+        );
+    }
+
+    #[test]
     fn volume_is_saved_and_replayed_to_each_newly_active_engine() {
         let local = Arc::new(Mutex::new(EngineState::default()));
         let mut router = Router::with_engines(Box::new(RecordingEngine(local.clone())));
