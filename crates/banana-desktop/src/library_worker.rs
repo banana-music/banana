@@ -421,12 +421,38 @@ impl Drop for LibraryWorker {
 
 // ---- Runtime --------------------------------------------------------------
 
+/// The scan cache of the last run. With a big library reading it takes a good part of a second, so it is read beside
+/// the start of the window, and only the core thread waits for it.
+#[derive(Debug)]
+pub enum SavedCache {
+    Read(ScanCache),
+    Reading(thread::JoinHandle<ScanCache>),
+}
+
+impl SavedCache {
+    pub fn load(data_dir: &Path) -> Self {
+        let dir = data_dir.to_path_buf();
+        thread::Builder::new()
+            .name("banana-library-load".into())
+            .spawn(move || ScanCache::load(&dir))
+            .map_or_else(|_| Self::Read(ScanCache::load(data_dir)), Self::Reading)
+    }
+
+    /// The cache, once it is read. One that cannot be read counts as empty, and the scan then reads every file.
+    fn take(self) -> ScanCache {
+        match self {
+            Self::Read(cache) => cache,
+            Self::Reading(reading) => reading.join().unwrap_or_default(),
+        }
+    }
+}
+
 /// Everything the core thread needs to run the local library.
 pub struct LibrarySetup {
     pub roots: LibraryRoots,
     /// Where `library.json` is written.
     pub roots_store: Box<dyn PrefsBackend + Send>,
-    pub cache: ScanCache,
+    pub cache: SavedCache,
     /// The data directory: the scan cache lives here.
     pub data_dir: PathBuf,
     /// The art cache: always `data_dir/art`.
@@ -567,6 +593,7 @@ impl LibraryRuntime {
             scan_options,
             engine,
         } = setup;
+        let cache = cache.take();
         let paths: Vec<PathBuf> = roots.roots.iter().map(PathBuf::from).collect();
         // No saved folders: there is no library to install, only Demo.
         let mut idle = (0, Skipped::default());
