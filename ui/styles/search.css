@@ -144,7 +144,6 @@
 .findNum .bn-np{display:none}
 .playing:not(:hover) .findNum .bn-np{display:block}
 :root.light .findNum .bn-np g{fill:var(--accent-text)}
-:root.light .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 .playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}
