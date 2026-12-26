@@ -1557,6 +1557,8 @@ impl Listen {
     }
 
     fn close(&mut self) {
+        // The next Mash has its own pictures: those of earlier ones don't take their place.
+        self.pictures.clear();
         match std::mem::replace(&mut self.role, Role::Off) {
             Role::Leading(leading) => leading.party.close(),
             Role::Following(following) => following.guest.link.close(Some(&ToHost::Bye)),
@@ -1867,7 +1869,7 @@ impl Listen {
             }
             Event::Message(ToGuest::People { mut people }) => {
                 for person in &mut people {
-                    person.pic = following.pics.keep(person.pic.take());
+                    person.pic = following.pics.keep(&person.id, person.pic.take());
                 }
                 // Somebody came: the code this guest showed is used, and the next one is asked for anew.
                 let came = people
@@ -3367,6 +3369,93 @@ mod tests {
             Some(page)
         );
         assert!(listen.wanted_pictures().is_empty());
+    }
+
+    /// Without room of its own, the page's list of fetched pictures would fill up after a few Mashes and stay full.
+    #[test]
+    fn every_mash_has_place_for_its_pictures() {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        for mash in 0..5 {
+            listen.close();
+            assert!(listen.pictures.is_empty());
+            hosting(&mut listen);
+            listen.host_event(0, Event::Joined, &mut router);
+            while party(&mut listen).room_for_more() {
+                let id = party(&mut listen).next_id();
+                party(&mut listen).add(party::tests::room());
+                listen.host_event(id, Event::Joined, &mut router);
+            }
+            for change in 0..3 {
+                for id in party(&mut listen).guest_ids() {
+                    let pic = party::tests::upload(1000 * mash + 100 * change + usize::from(id));
+                    let me = ToHost::Me {
+                        name: "Ana".into(),
+                        handle: None,
+                        pic,
+                    };
+                    listen.host_event(id, Event::Message(me), &mut router);
+                }
+                for site in listen.wanted_pictures() {
+                    listen.set_picture(&site, format!("/art/{site}"));
+                }
+                let people = listen.status().people.unwrap();
+                let drawn = people.iter().filter(|person| person.pic.is_some()).count();
+                assert_eq!(
+                    drawn,
+                    if change < 2 { 7 } else { 0 },
+                    "Mash {mash}, change {change}"
+                );
+                assert!(
+                    listen.wanted_pictures().is_empty(),
+                    "nothing is asked for again"
+                );
+            }
+            assert_eq!(listen.pictures.len(), 14);
+        }
+    }
+
+    /// The host of 0.2.2 passes on up to 16 pictures of one guest: the guest's own count keeps the others' places.
+    #[test]
+    fn a_guest_counts_the_pictures_of_each_person_itself() {
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.place = Some(internet::Place::ThisPc(1));
+        listen.page(PageRequest::Join("K7MQ4-XP2RT9".into()));
+        let now = listen.session;
+        listen.handle(ListenMsg::Guest(now, Event::Joined), &mut router);
+        let mut hear = |list: &[(u16, usize)]| -> Vec<bool> {
+            let people = list
+                .iter()
+                .map(|(place, n)| {
+                    let pic = party::tests::upload(*n);
+                    Person::bounded(*place, "Ana", None, pic.as_deref(), *place == 0).unwrap()
+                })
+                .collect();
+            let event = Event::Message(ToGuest::People { people });
+            listen.handle(ListenMsg::Guest(now, event), &mut router);
+            for site in listen.wanted_pictures() {
+                listen.set_picture(&site, format!("/art/{site}"));
+            }
+            let people = listen.status().people.unwrap();
+            people.iter().map(|person| person.pic.is_some()).collect()
+        };
+        assert_eq!(hear(&[(0, 500), (1, 0)]), [true, true]);
+        for n in 1..20 {
+            assert_eq!(hear(&[(0, 500), (1, n)]), [true, n < 2], "picture {n}");
+        }
+        // Six more people come, each with a picture and one change; then the first one comes back under a new number.
+        let six = |from: usize| (2..8).map(move |place| (place, from + usize::from(place)));
+        let list = |from| -> Vec<_> { [(0, 500), (1, 0)].into_iter().chain(six(from)).collect() };
+        assert_eq!(hear(&list(600)), [true; 8]);
+        assert_eq!(hear(&list(700)), [true; 8]);
+        assert_eq!(hear(&[(0, 500), (8, 1)]), [true, true]);
+        // A host that makes up new people for every list still ends at the limit of the Mash.
+        for n in 0..40 {
+            hear(&[(0, 500), (9 + n, 800 + usize::from(n))]);
+        }
+        assert_eq!(hear(&[(0, 500), (60, 999)]), [true, false]);
+        assert_eq!(listen.pictures.len(), party::MAX_PICS);
     }
 
     #[test]
