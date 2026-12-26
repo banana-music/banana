@@ -19,9 +19,9 @@
     const applied = new Set();
 
     const load = () => mods || (mods = Promise.all([
-        import("/js/state.js"), import("/js/actions.js"),
-    ]).then(([state, actions]) => {
-        const m = { state, actions };
+        import("/js/state.js"), import("/js/actions.js"), import("/js/host.js"),
+    ]).then(([state, actions, host]) => {
+        const m = { state, actions, host };
         if (!heard || syncing()) atStart = likesNow(m);
         // Before each save of the lists, so Banana can end or crash right after a like.
         state.beforeWrite?.add(() => look(m));
@@ -93,7 +93,26 @@
     // The likes from before. The app takes 240 messages at once and then 120 a second, and drops the rest without a word,
     // so they go 50 messages at a time. The answer goes last: should Banana end on the way, the question comes again. So
     // does it after a sign-out or Sync off on the way: `stops` counts those, and the rest belongs to nobody then.
-    let adding = false, stops = 0;
+    let adding = false, stops = 0, waitingForLibrary = null;
+    async function tryAddOld(m, run) {
+        waitingForLibrary = null;
+        if (adding || stops !== run || !syncing() || !status.askOld) return;
+        // A saved PC like can be missing until the first library or a scan's replacement has arrived.
+        if (m.host.libraryPending()) {
+            for (const id of m.state.store.likes) {
+                if (m.state.Lib.songs.has(id)) continue;
+                waitingForLibrary = run;
+                return;
+            }
+        }
+        adding = true;
+        try {
+            const old = [...likesNow(m)].filter(([, s]) => s).map(([key, s]) => [key, { ...s, liked: true, at: s.at || Date.now() }]);
+            await addOld(m, new Map(old), run);
+        } finally {
+            adding = false;
+        }
+    }
     async function addOld(m, old, run) {
         const list = parts([...old.values()]);
         const last = list.pop() || [];
@@ -127,7 +146,9 @@
     // finishes loading sends nothing.
     async function watchLikes() {
         const m = await load().catch(() => null);
-        if (m) look(m);
+        if (!m) return;
+        look(m);
+        if (waitingForLibrary !== null) await tryAddOld(m, waitingForLibrary);
     }
     function look(m) {
         if (!syncing()) { snap = null; return; }
@@ -363,16 +384,9 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         // Also while they go: the app drops the parts it holds, and the rest is not sent.
         else if (what === "notOld") { stops += 1; send({ do: "old", on: false }); }
         else if (what === "addOld" && !adding) {
-            adding = true;
             const run = stops;
-            try {
-                const m = await load().catch(() => null);
-                if (!m || stops !== run || !syncing() || !status.askOld) return;
-                const old = [...likesNow(m)].filter(([, s]) => s).map(([key, s]) => [key, { ...s, liked: true, at: s.at || Date.now() }]);
-                await addOld(m, new Map(old), run);
-            } finally {
-                adding = false;
-            }
+            const m = await load().catch(() => null);
+            if (m) await tryAddOld(m, run);
         }
     }
 

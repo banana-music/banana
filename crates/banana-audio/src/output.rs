@@ -27,6 +27,8 @@ const LOUDNESS_RAMP_SECONDS: f64 = 0.01;
 const LATE_LOUDNESS_RAMP_SECONDS: f64 = 0.4;
 pub(crate) const MAX_CHANNELS: usize = 32;
 const IDLE: Duration = Duration::from_millis(2);
+/// How long a Mac's device runs on with nothing to play, so a short pause does not switch it off and on.
+const REST_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Format {
@@ -762,6 +764,39 @@ pub(crate) fn exclusive_candidates(
         .collect()
 }
 
+/// Whether the device of a stream that has had nothing to play for `idle` (None: since it opened) stops until the next
+/// sound. `mac` is true on a Mac. There a running device keeps the computer from going to sleep, even while all it gets is
+/// silence. Elsewhere it runs for as long as the stream is open.
+pub(crate) fn rests(mac: bool, idle: Option<Duration>) -> bool {
+    mac && idle.is_none_or(|idle| idle >= REST_AFTER)
+}
+
+/// Test only: the device behind a fake stream. It counts how often it was stopped and started after the stream opened.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FakeDevice {
+    pub(crate) stops: std::sync::atomic::AtomicUsize,
+    pub(crate) starts: std::sync::atomic::AtomicUsize,
+    pub(crate) runs: AtomicBool,
+    /// It answers every stop and start with an error.
+    pub(crate) gone: AtomicBool,
+    /// Set by the driver of a real device when it fails.
+    pub(crate) failed: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+impl FakeDevice {
+    fn run(&self, run: bool) -> bool {
+        let count = if run { &self.starts } else { &self.stops };
+        count.fetch_add(1, Ordering::AcqRel);
+        let done = !self.gone.load(Ordering::Acquire);
+        if done {
+            self.runs.store(run, Ordering::Release);
+        }
+        done
+    }
+}
+
 #[cfg(test)]
 struct Alive(Arc<std::sync::atomic::AtomicUsize>);
 
@@ -773,12 +808,16 @@ impl Drop for Alive {
 }
 
 pub(crate) struct LiveStream {
-    _stream: Option<Stream>,
+    stream: Option<Stream>,
     #[cfg(windows)]
     _exclusive: Option<banana_win32::exclusive_audio::ExclusiveOutput>,
     #[cfg(test)]
     _alive: Option<Alive>,
+    #[cfg(test)]
+    device: Option<Arc<FakeDevice>>,
     failed: Arc<AtomicBool>,
+    /// The device is stopped until the next sound (see [`rests`]).
+    resting: bool,
     pub(crate) fallback: bool,
     /// Set when the device was opened in exclusive mode, with what it took.
     pub(crate) exclusive: Option<ExclusiveSamples>,
@@ -792,11 +831,13 @@ impl LiveStream {
         let format = Format::shared(cfg!(target_os = "macos"), rate, 1).unwrap();
         let (render, pipe) = Render::new(format, controls.clone());
         let stream = Self {
-            _stream: None,
+            stream: None,
             #[cfg(windows)]
             _exclusive: None,
             _alive: None,
+            device: None,
             failed: Arc::new(AtomicBool::new(false)),
+            resting: false,
             fallback: false,
             exclusive: None,
             refused: None,
@@ -812,8 +853,46 @@ impl LiveStream {
         self
     }
 
+    /// Puts this fake stream on `device`.
+    #[cfg(test)]
+    pub(crate) fn on(mut self, device: &Arc<FakeDevice>) -> Self {
+        self.failed = device.failed.clone();
+        self.device = Some(device.clone());
+        self
+    }
+
+    /// Test only: what [`open_on`] does with `rest` for a real stream.
+    #[cfg(test)]
+    pub(crate) fn opened(mut self, rest: bool) -> Self {
+        self.resting = rest;
+        if let Some(device) = &self.device {
+            device.runs.store(!rest, Ordering::Release);
+        }
+        self
+    }
+
     pub(crate) fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+
+    /// Stops the device or, with `rest` false, starts it again. What is queued stays queued, because the callback that takes
+    /// it runs only while the device does. A device that does not start again counts as failed.
+    pub(crate) fn rest(&mut self, rest: bool) {
+        if self.resting == rest {
+            return;
+        }
+        self.resting = rest;
+        let done = match &self.stream {
+            Some(stream) if rest => stream.pause().is_ok(),
+            Some(stream) => stream.play().is_ok(),
+            #[cfg(test)]
+            None => self.device.as_ref().is_none_or(|device| device.run(!rest)),
+            #[cfg(not(test))]
+            None => true,
+        };
+        if !done && !rest {
+            self.failed.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn is_exclusive(&self) -> bool {
@@ -863,13 +942,14 @@ fn prefer<T>(
 
 /// Opens the stream `request` asks for, on the selected device or, when `allow_fallback`, on the system default if the
 /// selected one cannot be opened. Exclusive mode is tried first when chosen; a refusal falls back to shared mode on the
-/// same device and is recorded on the stream.
+/// same device and is recorded on the stream. With `rest` a shared device does not start yet (see [`LiveStream::rest`]).
 pub(crate) fn open_output(
     request: &OutputRequest,
     allow_fallback: bool,
+    rest: bool,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
-    let open = |id: Option<&str>| open_on(id, request, controls);
+    let open = |id: Option<&str>| open_on(id, request, rest, controls);
     let ((mut stream, pipe), fallback) = if allow_fallback {
         prefer(request.device.as_deref(), open)
     } else {
@@ -882,6 +962,7 @@ pub(crate) fn open_output(
 fn open_on(
     id: Option<&str>,
     request: &OutputRequest,
+    rest: bool,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
     let rate = request.stream_rate();
@@ -898,15 +979,18 @@ fn open_on(
             Err(refusal) => refused = Some(refusal),
         }
     }
-    let (stream, pipe, failed) = open_shared(id, rate, controls)?;
+    let (stream, pipe, failed) = open_shared(id, rate, rest, controls)?;
     Some((
         LiveStream {
-            _stream: Some(stream),
+            stream: Some(stream),
             #[cfg(windows)]
             _exclusive: None,
             #[cfg(test)]
             _alive: None,
+            #[cfg(test)]
+            device: None,
             failed,
+            resting: rest,
             fallback: false,
             exclusive: None,
             refused,
@@ -952,6 +1036,7 @@ fn open_configured<T>(
 fn open_shared(
     id: Option<&str>,
     rate: u32,
+    rest: bool,
     controls: &Arc<Controls>,
 ) -> Option<(Stream, Pipe, Arc<AtomicBool>)> {
     let host = cpal::default_host();
@@ -965,7 +1050,7 @@ fn open_shared(
         .flatten()
         .flatten();
     open_configured(default, supported, rate, |config, format| {
-        open_stream(&device, config, format, controls).ok()
+        open_stream(&device, config, format, rest, controls).ok()
     })
 }
 
@@ -998,7 +1083,7 @@ pub(crate) fn default_output_busy() -> bool {
 /// stream. The stream opened here is dropped at once and carries only silence.
 pub(crate) fn takes_shared_stream(id: &str) -> bool {
     takes_shared_stream_on(cfg!(target_os = "macos"), || {
-        open_shared(Some(id), 0, &Arc::new(Controls::default())).is_some()
+        open_shared(Some(id), 0, false, &Arc::new(Controls::default())).is_some()
     })
 }
 
@@ -1126,11 +1211,14 @@ mod exclusive {
         let format = output.format();
         Ok((
             LiveStream {
-                _stream: None,
+                stream: None,
                 _exclusive: Some(output),
                 #[cfg(test)]
                 _alive: None,
+                #[cfg(test)]
+                device: None,
                 failed,
+                resting: false,
                 fallback: false,
                 exclusive: Some(ExclusiveSamples {
                     bits: format.valid_bits,
@@ -1182,6 +1270,7 @@ fn open_stream(
     device: &Device,
     config: cpal::SupportedStreamConfig,
     format: Format,
+    rest: bool,
     controls: &Arc<Controls>,
 ) -> Result<(Stream, Pipe, Arc<AtomicBool>), ()> {
     let sample_format = config.sample_format();
@@ -1204,7 +1293,9 @@ fn open_stream(
         _ => return Err(()),
     }
     .map_err(|_| ())?;
-    stream.play().map_err(|_| ())?;
+    if !rest {
+        stream.play().map_err(|_| ())?;
+    }
     Ok((stream, pipe, failed))
 }
 
@@ -1383,6 +1474,17 @@ mod tests {
             stream.carries(&active, 96_000, Some(24)),
             cfg!(target_os = "macos")
         );
+    }
+
+    #[test]
+    fn a_device_rests_after_five_seconds_with_nothing_to_play_and_only_on_a_mac() {
+        for (ms, on_a_mac) in [(0, false), (4_999, false), (5_000, true), (60_000, true)] {
+            let idle = Some(Duration::from_millis(ms));
+            assert_eq!(rests(true, idle), on_a_mac, "{ms} ms");
+            assert!(!rests(false, idle), "{ms} ms");
+        }
+        assert!(rests(true, None), "nothing to play since it opened");
+        assert!(!rests(false, None));
     }
 
     #[test]
