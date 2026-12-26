@@ -40,8 +40,10 @@ impl Outbox {
     /// A newer change for the same song replaces the one still waiting: only where the song ends up matters.
     pub fn push_like(&mut self, change: LikeChange) {
         let key = change.song.key();
-        if !self.queued.insert(key.clone()) {
-            self.likes.retain(|c| c.song.key() != key);
+        if !self.queued.insert(key.clone())
+            && let Some(i) = self.likes.iter().position(|c| c.song.key() == key)
+        {
+            self.likes.remove(i);
         }
         if self.likes.len() == MAX_LIKES_WAITING {
             if let Some(oldest) = self.likes.pop_front() {

@@ -256,6 +256,39 @@ fn twenty_thousand_likes_all_wait_and_still_one_per_song() {
 }
 
 #[test]
+fn repeating_twenty_thousand_likes_keeps_only_the_new_changes() {
+    let mut outbox = Outbox::default();
+    for round in 0..2 {
+        for n in 0..MAX_LIKES_WAITING {
+            outbox.push_like(change(
+                &format!("round-{round}-{n}"),
+                apple(&n.to_string()),
+                round == 0,
+                round + 1,
+            ));
+        }
+        assert_eq!(outbox.waiting_likes(), MAX_LIKES_WAITING);
+    }
+
+    for start in (0..MAX_LIKES_WAITING).step_by(BATCH) {
+        let batch = outbox.likes_batch();
+        let end = (start + BATCH).min(MAX_LIKES_WAITING);
+        assert_eq!(batch.len(), end - start);
+        let ids: Vec<_> = batch
+            .into_iter()
+            .zip(start..end)
+            .map(|(change, n)| {
+                assert_eq!(change.op_id, format!("round-1-{n}"));
+                assert!(!change.liked);
+                change.op_id
+            })
+            .collect();
+        outbox.confirm_likes(&ids);
+    }
+    assert_eq!(outbox.waiting_likes(), 0);
+}
+
+#[test]
 fn only_the_last_like_change_per_song_waits() {
     let mut outbox = Outbox::default();
     outbox.push_like(change("a", apple("1"), true, 1));

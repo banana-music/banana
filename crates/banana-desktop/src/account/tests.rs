@@ -1566,15 +1566,17 @@ fn with_file(name: &str) -> (Account, mpsc::Receiver<net::Job>, impl Fn() -> Sav
     (account, jobs, read)
 }
 
+fn page_like(n: usize) -> PageLike {
+    serde_json::from_value(serde_json::json!({
+        "title": format!("Song {n}"), "artist": "Band", "album": "", "source": "apple",
+        "ref": (1000 + n).to_string(), "liked": true, "at": 5
+    }))
+    .unwrap()
+}
+
 #[test]
 fn a_like_is_on_disk_at_once() {
-    let like = |n: usize| {
-        serde_json::from_value::<PageLike>(serde_json::json!({
-            "title": format!("Song {n}"), "artist": "Band", "album": "", "source": "apple",
-            "ref": (1000 + n).to_string(), "liked": true, "at": 5
-        }))
-        .unwrap()
-    };
+    let like = page_like;
     let (mut account, _jobs, on_disk) = with_file("like-at-once");
     let mut router = router();
     // Many likes at once: only the last batch is written, with all of them.
@@ -1592,6 +1594,88 @@ fn a_like_is_on_disk_at_once() {
     let saved = on_disk();
     assert_eq!(saved.outbox.waiting_likes(), MAX_PAGE_CHANGES + 3);
     assert!(saved.asked_old);
+}
+
+#[test]
+fn turning_sync_off_discards_old_parts_and_allows_a_fresh_answer() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    account.page(PageRequest::OldPart(vec![page_like(0)]), &mut router);
+    assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    account.page(PageRequest::Sync(false), &mut router);
+    account.page(PageRequest::OldPart(vec![page_like(1)]), &mut router);
+    account.page(PageRequest::Old(true, vec![page_like(2)]), &mut router);
+    assert!(!account.saved.asked_old);
+
+    account.page(PageRequest::Sync(true), &mut router);
+    account.page(PageRequest::OldPart(vec![page_like(3)]), &mut router);
+    account.page(PageRequest::Old(true, vec![page_like(4)]), &mut router);
+    assert!(account.saved.asked_old);
+    assert_eq!(account.saved.outbox.waiting_likes(), 2);
+}
+
+#[test]
+fn signing_out_discards_old_parts_before_another_account_signs_in() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    account.page(PageRequest::OldPart(vec![page_like(0)]), &mut router);
+    assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    account.page(PageRequest::SignOut, &mut router);
+    account.page(PageRequest::OldPart(vec![page_like(1)]), &mut router);
+    account.page(PageRequest::Old(true, vec![page_like(2)]), &mut router);
+    assert!(!account.saved.asked_old);
+
+    account.token = Some(Zeroizing::new("other key".to_owned()));
+    account.phase = Phase::SignedIn;
+    account.saved.sync = true;
+    account.page(PageRequest::OldPart(vec![page_like(3)]), &mut router);
+    account.page(PageRequest::Old(true, vec![page_like(4)]), &mut router);
+    assert!(account.saved.asked_old);
+    assert_eq!(account.saved.outbox.waiting_likes(), 2);
+}
+
+#[test]
+fn declining_old_likes_discards_both_earlier_and_later_parts() {
+    let (mut account, _jobs, on_disk) = with_file("old-likes-declined");
+    let mut router = router();
+    account.page(PageRequest::OldPart(vec![page_like(0)]), &mut router);
+    account.page(PageRequest::Old(false, Vec::new()), &mut router);
+    account.page(PageRequest::OldPart(vec![page_like(1)]), &mut router);
+    account.page(PageRequest::Old(true, vec![page_like(2)]), &mut router);
+
+    let saved = on_disk();
+    assert!(saved.asked_old);
+    assert_eq!(saved.outbox.waiting_likes(), 0);
+    assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    assert!(account.old_parts.is_empty());
+}
+
+#[test]
+fn the_last_old_likes_message_saves_all_twenty_thousand_with_the_answer() {
+    let (mut account, _jobs, on_disk) = with_file("all-old-likes");
+    let mut router = router();
+    let total = banana_account::MAX_LIKES_WAITING;
+    let last = total - MAX_PAGE_CHANGES;
+    for start in (0..last).step_by(MAX_PAGE_CHANGES) {
+        account.page(
+            PageRequest::OldPart((start..start + MAX_PAGE_CHANGES).map(page_like).collect()),
+            &mut router,
+        );
+    }
+    assert!(!account.saved.asked_old);
+    assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    assert!(account.saved.book.is_empty());
+    assert!(account.next_likes_up.is_none());
+
+    account.page(
+        PageRequest::Old(true, (last..total).map(page_like).collect()),
+        &mut router,
+    );
+    let saved = on_disk();
+    assert!(saved.asked_old);
+    assert_eq!(saved.outbox.waiting_likes(), total);
+    assert_eq!(saved.book.len(), total);
+    assert!(account.old_parts.is_empty());
 }
 
 #[test]

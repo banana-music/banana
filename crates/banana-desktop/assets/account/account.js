@@ -91,16 +91,22 @@
     }
 
     // The likes from before. The app takes 240 messages at once and then 120 a second, and drops the rest without a word,
-    // so they go 50 messages at a time. The answer goes last: should Banana end on the way, the question comes again.
-    let adding = false;
-    async function addOld(changes) {
-        const list = parts(changes);
+    // so they go 50 messages at a time. The answer goes last: should Banana end on the way, the question comes again. So
+    // does it after a sign-out or Sync off on the way: `stops` counts those, and the rest belongs to nobody then.
+    let adding = false, stops = 0;
+    async function addOld(m, old, run) {
+        const list = parts([...old.values()]);
         const last = list.pop() || [];
         for (let i = 0; i < list.length; i++) {
             if (i && i % 50 === 0) await new Promise((r) => setTimeout(r, 500));
+            if (stops !== run) return;
             send({ do: "oldPart", changes: list[i] });
         }
         send({ do: "old", on: true, changes: last });
+        // Unliked while they went: the app hears that last, or the older like would win.
+        const now = likesNow(m), cap = Number(m.state.APPLE_LIKES_MAX) || 500;
+        const gone = [...old].filter(([key, song]) => !now.has(key) && !trimmed(key, song, now, cap));
+        sendChanges(gone.map(([, change]) => ({ ...change, liked: false, at: Date.now() })));
     }
 
     // The Apple Music and SoundCloud like lists keep their newest likes only: a full list drops its oldest one by
@@ -330,17 +336,26 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         // A press on the word of a question goes on to Settings, which closes the question.
         if (!b.closest(".kask")) event.stopPropagation();
         const what = b.dataset.acct;
-        if (what === "signIn" || what === "cancel" || what === "signOut") send({ do: what });
+        if (what === "signIn" || what === "cancel" || what === "signOut") {
+            if (what === "signOut") stops += 1;
+            send({ do: what });
+        }
         else if (what === "keep") { card.hidden = ""; send({ do: "keep" }); drawLeaving(); }
         else if (what === "notNow") { card.hidden = today(leaving()); drawLeaving(); }
-        else if (what === "sync") send({ do: "sync", on: b.getAttribute("aria-checked") !== "true" });
+        else if (what === "sync") {
+            const on = b.getAttribute("aria-checked") !== "true";
+            if (!on) stops += 1;
+            send({ do: "sync", on });
+        }
         else if (what === "notOld" && !adding) send({ do: "old", on: false });
         else if (what === "addOld" && !adding) {
             adding = true;
+            const run = stops;
             try {
                 const m = await load().catch(() => null);
-                const all = m ? [...likesNow(m).values()].filter(Boolean).map((s) => ({ ...s, liked: true, at: s.at || Date.now() })) : [];
-                await addOld(all);
+                if (!m || stops !== run || !syncing() || !status.askOld) return;
+                const old = [...likesNow(m)].filter(([, s]) => s).map(([key, s]) => [key, { ...s, liked: true, at: s.at || Date.now() }]);
+                await addOld(m, new Map(old), run);
             } finally {
                 adding = false;
             }
@@ -925,7 +940,7 @@ second. Without steps the screen shows every frame it can for them. Under the fu
             if (!next || typeof next !== "object" || typeof next.state !== "string") return;
             status = next;
             heard = true;
-            if (!syncing()) { snap = null; atStart = null; }
+            if (!syncing()) { snap = null; atStart = null; stops += 1; }
             // Only test builds send it.
             if (Array.isArray(next.testHeard)) document.documentElement.dataset.accountHeard = next.testHeard.join(",");
             if (typeof next.testNow === "boolean") document.documentElement.dataset.accountNow = String(next.testNow);
