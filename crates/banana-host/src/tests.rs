@@ -773,6 +773,31 @@ mod wave5_local {
     }
 
     #[test]
+    fn a_big_library_asks_for_a_turn_until_its_last_page_is_out() {
+        let now = std::time::Instant::now();
+        let mut router = Router::with_local(fake(), catalog(1_000, &"x".repeat(1024)));
+        assert_eq!(router.library_wake(now), None);
+        let mut pages = ui(&mut router, "requestLibrary", json!({})).split_off(1);
+        while let Some(at) = router.library_wake(now) {
+            assert!(at > now);
+            let next = router.library_pages();
+            assert!((1..=8).contains(&page_count(&next)));
+            pages.extend(next);
+        }
+        assert!(pages.len() > 16);
+        for (i, page) in pages.iter().enumerate() {
+            assert!(
+                matches!(page, Outbound::LibraryPage { seq, last, .. } if (*seq as usize, *last) == (i, i + 1 == pages.len()))
+            );
+        }
+        assert!(router.library_pages().is_empty());
+        // A small one needs no turn of its own.
+        router.set_library(catalog(3, "Tide"));
+        ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(router.library_wake(now), None);
+    }
+
+    #[test]
     fn requests_and_library_changes_abandon_old_pages() {
         let mut router = Router::with_local(fake(), catalog(530, &"x".repeat(1024)));
         let first = ui(&mut router, "requestLibrary", json!({}));

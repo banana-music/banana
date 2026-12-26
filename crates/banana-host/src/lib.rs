@@ -21,6 +21,10 @@ use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+/// The shortest wait before more pages of a big library go out, so that clicks and other messages pass between them.
+const LIBRARY_PAGE_PACE: Duration = Duration::from_millis(15);
 
 /// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
 const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
@@ -1028,6 +1032,19 @@ impl Router {
 
     pub fn relay_with_id(&mut self, id: u32, message: Inbound) -> Vec<Outbound> {
         let mut outbound = self.route(id, message);
+        self.local.drain_pages(&mut outbound);
+        outbound
+    }
+
+    /// When to call [`Router::library_pages`], while pages of the library the page asked for still wait. Every answer and
+    /// tick takes some along too, but a big library would need seconds that way.
+    pub fn library_wake(&self, now: Instant) -> Option<Instant> {
+        self.local.has_pages().then(|| now + LIBRARY_PAGE_PACE)
+    }
+
+    /// The next pages of the library, in order.
+    pub fn library_pages(&mut self) -> Vec<Outbound> {
+        let mut outbound = Vec::new();
         self.local.drain_pages(&mut outbound);
         outbound
     }

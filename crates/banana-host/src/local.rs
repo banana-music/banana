@@ -257,6 +257,10 @@ impl Local {
         })
     }
 
+    pub(crate) fn has_pages(&self) -> bool {
+        !self.pages.is_empty()
+    }
+
     pub(crate) fn drain_pages(&mut self, outbound: &mut Vec<Outbound>) {
         let count = self.pages.len().min(PAGES_PER_CALL);
         outbound.extend(self.pages.drain(..count));
