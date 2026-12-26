@@ -56,11 +56,12 @@ export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one
 /* One choice of service for songs that search finds on more than one. It is the page's own setting, saved with the others, and
    search follows it at once. */
 function playFromRow() {
- // Apple Music is listed only while Banana has it, as everywhere else. Without it the choice sits on the service songs
- // really play from: the next one down the list.
+ // Apple Music is listed only while Banana has it and its player's files are there. Without it the choice sits on the
+ // service songs really play from: the next one down the list.
  // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
  // choice is never rewritten for that; the choice just sits on the first service left.
- const shown = PLAY_FROM.filter(id => (id !== 'apple' || appleOn()) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
+ const apple = appleOn() && appleSays().state !== 'notInstalled';
+ const shown = PLAY_FROM.filter(id => (id !== 'apple' || apple) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
  // With one choice left (this computer) there is nothing to pick, so the row is not drawn.
  if (shown.length < 2) return '';

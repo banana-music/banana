@@ -343,6 +343,18 @@ test('a player whose files are gone has the warning triangle, and no other statu
   assert.match(card(), /class="kmark w" aria-label="The Apple Music player isn&#39;t installed\. Install Banana again\."/);
 });
 
+test('Play songs from leaves Apple Music out while its player is missing, and keeps the saved choice', () => {
+  const playFrom = () => sectionHtml('accounts').split('<div class="krow').find(row => row.includes('id="lbl-playFrom"')) || '';
+  const saved = store.settings.playFrom;
+  store.settings.playFrom = 'apple';
+  status('notInstalled');
+  assert.doesNotMatch(playFrom(), /Apple Music/);
+  assert.equal(store.settings.playFrom, 'apple');
+  status('signedOut', { click: 1 });
+  assert.match(playFrom(), /Apple Music/, 'installed but signed out keeps the choice');
+  store.settings.playFrom = saved;
+});
+
 // ---------- the search section ----------
 
 test('without a connected account the search shows one line that opens Settings, no results and no spinner', () => {
