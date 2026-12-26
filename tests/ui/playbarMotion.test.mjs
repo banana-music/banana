@@ -407,6 +407,7 @@ test('the shared heart: one markup for every heart, the handoff pop and a six-do
   assert.equal(decl(body, '--dx'), dx + 'px'); assert.equal(decl(body, '--dy'), dy + 'px');
  });
  assert.equal(decl(rule(tracks, '.hburst i'), 'width'), '5px');
+ assert.deepEqual([decl(rule(tracks, '.hburst'), 'display'), decl(rule(tracks, '.heart.burst .hburst'), 'display')], ['none', 'block'], 'laid out only while they burst');
  assert.equal(decl(rule(tracks, '.heart.pop svg'), 'animation'), 'pbPop .42s cubic-bezier(.3,.7,.2,1)');
  assert.equal(decl(rule(tracks, '.heart.burst .hburst i'), 'animation'), 'pbBurst .5s .08s ease-out both');
  // Every place that draws a heart goes through heartBtn: no other file writes a heart button.
