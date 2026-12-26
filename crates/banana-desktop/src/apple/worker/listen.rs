@@ -171,10 +171,11 @@ impl<P: HelperPort> Worker<P> {
             )),
             // The answer of an earlier account names nothing; the router has answered this lookup already.
             Some(_) if generation != self.account_gen => {}
-            Some(Ok(list)) => {
+            // A 404 is an answer too: Apple has no such song.
+            Some(answer @ (Ok(_) | Err(CatalogError::NotFound))) => {
                 // Only songs that play here come back; Apple may give one under another id than the one asked.
-                let found = list
-                    .songs
+                let found = answer
+                    .map_or_else(|_| Vec::new(), |list| list.songs)
                     .into_iter()
                     .find(|found| matches!(found.track.identity, TrackIdentity::Catalog(_)));
                 match (found, read) {

@@ -555,20 +555,21 @@ fn added_identity(service: &ServiceSong) -> Option<TrackIdentity> {
 }
 
 /// A guest's service song when the host's service gave no words for it now: as that service named it before, or else in the
-/// guest's words.
-fn added_track(router: &Router, song: &Song) -> Option<TrackMeta> {
+/// guest's words, and then true.
+fn added_track(router: &Router, song: &Song) -> Option<(TrackMeta, bool)> {
     let identity = added_identity(song.service.as_ref()?)?;
     if let Some(named) = router.named_song(&identity) {
-        return Some(named.clone());
+        return Some((named.clone(), false));
     }
-    Some(TrackMeta {
+    let asked = TrackMeta {
         identity,
         library_id: None,
         title: song.title.clone().into(),
         artist: song.artist.clone().into(),
         album: song.album.clone().map(Into::into),
         duration_ms: song.duration_ms,
-    })
+    };
+    Some((asked, true))
 }
 
 impl Share {
@@ -1802,14 +1803,15 @@ impl Listen {
                 // The host may have changed its rule while the song waited for its name.
                 _ if leading.add == Who::Host => Err(Refused::HostOnly),
                 Outcome::Refused(refused) => Err(refused),
-                Outcome::Track(track) => Ok(track),
+                Outcome::Track(track) => Ok((track, false)),
                 Outcome::AsAsked => added_track(router, &adding.song).ok_or(Refused::NotFound),
             };
             let refused = match track {
-                Ok(track) => {
+                Ok((track, as_asked)) => {
                     match track.identity {
-                        TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
                         TrackIdentity::Local(_) => {}
+                        _ if as_asked => router.allow_song_as_asked(&track),
+                        TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
                         _ => router.allow_addon_track(&track),
                     }
                     out.extend(router.relay(Inbound::Command(Command::AddToEnd { track })));
@@ -1833,6 +1835,10 @@ impl Listen {
         let Role::Leading(leading) = &mut self.role else {
             return Vec::new();
         };
+        if leading.add == Who::Host {
+            // The host turned adding off: nothing more is asked for the songs that wait.
+            leading.adds.refuse_waiting(Refused::HostOnly);
+        }
         if let Some(ask) = leading.adds.step(now, &mut self.next_lookup) {
             self.asks.push(ask);
         }
@@ -3438,6 +3444,19 @@ mod tests {
             Some(&known),
             "a guest's words never replace what the service said"
         );
+        // Nor do they stand for the service's: the next guest's song goes in under its own words, until the service answers.
+        add(&mut listen, &mut router, 0, 3, spotify_wire(2, "Right"));
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
+        add(&mut listen, &mut router, 0, 4, spotify_wire(2, "x"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Real")
+        });
+        add(&mut listen, &mut router, 0, 5, spotify_wire(2, "x"));
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
+        assert_eq!(
+            tail_titles(&router),
+            ["Known", "Guest's Words", "Right", "Real", "Real"]
+        );
     }
 
     #[test]
@@ -3452,9 +3471,10 @@ mod tests {
             add: Some(Who::Host),
             invite: None,
         });
-        services_say(&mut listen, &mut router, |_, id| {
+        let asked = services_say(&mut listen, &mut router, |_, id| {
             found_as(spotify_id(id), "Too Late")
         });
+        assert_eq!(asked, 0, "nothing is looked up for a song that can't go in");
         assert!(tail_titles(&router).is_empty(), "only the host adds now");
         // The Mash ended while a lookup was out: its answer adds nothing to the next one.
         listen.page(PageRequest::Rules {

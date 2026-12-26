@@ -582,8 +582,8 @@ impl Router {
     /// A song of a service as its own answers named it to this Banana, when one did. Nothing is asked for it.
     pub fn named_song(&self, song: &TrackIdentity) -> Option<&TrackMeta> {
         match song {
-            TrackIdentity::Catalog(_) => self.allowed_apple_track(song),
-            _ => self.addons.allowed_track(song),
+            TrackIdentity::Catalog(_) => self.named_apple_track(song),
+            _ => self.addons.named_track(song),
         }
     }
 

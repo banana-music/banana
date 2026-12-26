@@ -14,7 +14,7 @@ use banana_listen::wire::{Refused, Service, Song};
 
 use super::{
     ADDS_PER_GUEST, Ask, LOOKUP_AGAIN, LOOKUP_REST, LOOKUP_REST_MAX, LOOKUP_TRIES, LOOKUP_WAIT,
-    LOOKUP_WINDOW, Lookups, lookup_cost,
+    LOOKUP_WINDOW, Lookups, lookup_cost, service_cap,
 };
 use crate::addons::Looked;
 
@@ -62,6 +62,10 @@ pub(super) struct Adds {
     resting: BTreeMap<Service, Instant>,
     /// Slow-downs of each service in this session, for the length of the next rest.
     rests: BTreeMap<Service, u32>,
+    /// When each guest last had a lookup, as a count: guests take turns, so one with many songs doesn't use up the lookups
+    /// of the others.
+    turns: BTreeMap<u8, u64>,
+    turn: u64,
 }
 
 impl Adds {
@@ -92,6 +96,40 @@ impl Adds {
         true
     }
 
+    /// The host lets nobody add now: the songs that wait are refused. A lookup that is out names nothing any more.
+    pub(super) fn refuse_waiting(&mut self, why: Refused) {
+        for adding in self
+            .songs
+            .iter_mut()
+            .filter(|adding| adding.outcome.is_none())
+        {
+            adding.out = None;
+            adding.outcome = Some(Outcome::Refused(why));
+        }
+    }
+
+    /// The songs that still wait for an answer, by place: the guest whose last lookup is longest ago first, and each
+    /// guest's oldest song first.
+    fn in_turn(&self) -> Vec<usize> {
+        let mut waiting: Vec<usize> = (0..self.songs.len())
+            .filter(|at| self.songs[*at].outcome.is_none())
+            .collect();
+        waiting.sort_by_key(|at| self.turns.get(&self.songs[*at].room).copied());
+        waiting
+    }
+
+    /// Whether `source` itself still has requests left in this minute, so that only the total is used up.
+    fn own_room(&self, source: Service, cost: u32) -> bool {
+        let own: u32 = self
+            .budget
+            .spent
+            .iter()
+            .filter(|(_, spent_on, _)| *spent_on == source)
+            .map(|(_, _, cost)| cost)
+            .sum();
+        own + cost <= service_cap(source)
+    }
+
     /// The lookup to send now, if any. One is out at a time, as an add-on takes only one.
     pub(super) fn step(&mut self, now: Instant, next_id: &mut u32) -> Option<Ask> {
         if let Some((lookup, sent)) = self.songs.iter().find_map(|song| song.out) {
@@ -100,32 +138,50 @@ impl Adds {
             }
             self.answer(lookup, Looked::Failed, now);
         }
+        // Songs that no lookup can help don't wait for a turn.
         for adding in self
             .songs
             .iter_mut()
             .filter(|adding| adding.outcome.is_none())
         {
-            let Some(service) = &adding.song.service else {
+            match &adding.song.service {
                 // Only a service's song waits for an answer.
-                adding.outcome = Some(Outcome::Refused(Refused::NotFound));
+                None => adding.outcome = Some(Outcome::Refused(Refused::NotFound)),
+                Some(service)
+                    if self
+                        .resting
+                        .get(&service.source)
+                        .is_some_and(|until| now < *until) =>
+                {
+                    adding.outcome = Some(Outcome::AsAsked);
+                }
+                Some(_) => {}
+            }
+        }
+        // Set once a song waits only for the total of a minute. No song behind it goes first then, or cheaper lookups would
+        // take every free request before an Apple Music song gets its two.
+        let mut held = false;
+        for at in self.in_turn() {
+            let adding = &mut self.songs[at];
+            let Some(service) = &adding.song.service else {
                 continue;
             };
             let source = service.source;
-            if self.resting.get(&source).is_some_and(|until| now < *until) {
-                adding.outcome = Some(Outcome::AsAsked);
-                continue;
-            }
             if adding.again_at.is_some_and(|at| now < at) {
                 continue;
             }
             let cost = lookup_cost(source);
-            if !self.budget.room(now, source, cost) {
+            if held || !self.budget.room(now, source, cost) {
                 if now.saturating_duration_since(adding.since) >= ASK_WITHIN {
                     adding.outcome = Some(Outcome::Refused(Refused::TooMany));
+                } else {
+                    held = held || self.own_room(source, cost);
                 }
                 continue;
             }
             self.budget.spent.push_back((now, source, cost));
+            self.turn += 1;
+            self.turns.insert(adding.room, self.turn);
             let lookup = *next_id;
             *next_id = lookup.wrapping_add(1);
             adding.tries += 1;
@@ -425,6 +481,83 @@ mod tests {
             adds.settled()
                 .iter()
                 .all(|(_, outcome)| *outcome == Outcome::Refused(Refused::TooMany))
+        );
+    }
+
+    /// A guest who adds `press` songs at once every minute, from second `from` on.
+    struct Guest {
+        press: u32,
+        from: u32,
+        song: fn(u32) -> Song,
+    }
+
+    /// An hour of `guests` with one lookup a second: for each the songs that were named, those that were refused, and the
+    /// longest wait in seconds.
+    fn an_hour(guests: &[Guest]) -> Vec<(u32, u32, u64)> {
+        let (mut adds, mut id, start) = (Adds::default(), 1, Instant::now());
+        let mut seen = vec![(0, 0, 0); guests.len()];
+        for second in 0..3_600 {
+            let now = start + SECOND * second;
+            for (room, guest) in guests.iter().enumerate() {
+                if second % 60 == guest.from {
+                    for n in 0..guest.press {
+                        let room = u8::try_from(room).unwrap();
+                        assert!(adds.push(room, n, (guest.song)(n), None, now));
+                    }
+                }
+            }
+            if let Some(ask) = adds.step(now, &mut id) {
+                adds.answer(lookup(Some(ask)), Looked::Found(real(1)), now);
+            }
+            for (adding, outcome) in adds.settled() {
+                let seen = &mut seen[usize::from(adding.room)];
+                match outcome {
+                    Outcome::Track(_) => seen.0 += 1,
+                    _ => seen.1 += 1,
+                }
+                seen.2 = seen.2.max((now - adding.since).as_secs());
+            }
+        }
+        seen
+    }
+
+    #[test]
+    fn a_guest_with_many_songs_leaves_room_for_the_others() {
+        fn on_spotify(n: u32) -> Song {
+            spotify(n, "x")
+        }
+        let guest = |press, from, song| Guest { press, from, song };
+        // One guest adds as many as the limit allows, another one song a minute.
+        let seen = an_hour(&[guest(10, 0, on_spotify), guest(1, 30, on_spotify)]);
+        // Two guests who fill Spotify and SoundCloud, and a third whose Apple Music songs need two free requests each.
+        let three = an_hour(&[
+            guest(10, 0, on_spotify),
+            guest(10, 5, soundcloud),
+            guest(1, 30, apple),
+        ]);
+        for (named, refused, longest) in [seen[1], three[2]] {
+            // The song of the last minute may still wait when the hour is over.
+            assert!(named >= 59, "{seen:?} {three:?}");
+            assert_eq!(refused, 0, "{seen:?} {three:?}");
+            assert!(longest <= LOOKUP_WINDOW.as_secs(), "{seen:?} {three:?}");
+        }
+    }
+
+    #[test]
+    fn when_only_the_host_adds_the_waiting_songs_are_refused_and_a_late_answer_is_dropped() {
+        let (mut adds, mut id, now) = (Adds::default(), 1, Instant::now());
+        adds.push(0, 1, spotify(1, "x"), None, now);
+        adds.push(1, 1, soundcloud(1), None, now);
+        let out = lookup(adds.step(now, &mut id));
+        adds.refuse_waiting(Refused::HostOnly);
+        adds.answer(out, Looked::Found(real(1)), now);
+        assert_eq!(adds.step(now, &mut id), None);
+        let settled = adds.settled();
+        assert_eq!(settled.len(), 2);
+        assert!(
+            settled
+                .iter()
+                .all(|(_, outcome)| *outcome == Outcome::Refused(Refused::HostOnly))
         );
     }
 
