@@ -120,7 +120,7 @@ impl<P: HelperPort> Worker<P> {
         refresh: bool,
         out: &mut Vec<WorkerOut>,
     ) {
-        let limit = browse_limit(&key);
+        let limit = self.read_limit(&key, offset);
         let scope = self.browse.scope();
         self.browse.active_ids.insert(id);
         let detail = request.detail.clone();
@@ -143,6 +143,30 @@ impl<P: HelperPort> Worker<P> {
             not_before: self.now(),
         });
         self.drive_browse(out);
+    }
+
+    /// How many rows to ask for. The first page of an album or a playlist is small, so it shows soon. Whoever goes on gets the
+    /// next pages in one answer, as many as the collection has room for: more would push the rows on screen out.
+    fn read_limit(&self, key: &BrowseCollectionKey, offset: u32) -> u8 {
+        let limit = browse_limit(key);
+        let songs = matches!(
+            key,
+            BrowseCollectionKey::Tracks(
+                DetailTarget::LibraryPlaylist(_)
+                    | DetailTarget::CatalogPlaylist(_)
+                    | DetailTarget::LibraryAlbum(_)
+                    | DetailTarget::CatalogAlbum(_)
+            )
+        );
+        if offset == 0 || !songs || self.browse.small_reads {
+            return limit;
+        }
+        let held = (self.browse.collections.get(key)).map_or(0, |held| held.pages.len());
+        let room = browse_pages::page_limit(key).saturating_sub(held) * BROWSE_PAGE_ROWS;
+        room.clamp(
+            usize::from(limit),
+            usize::from(apple_json::TRACKS_MAX_LIMIT),
+        ) as u8
     }
 
     /// Starts queued browse jobs while fewer than two are in flight and the shared catalog has at least two of its four
@@ -431,7 +455,7 @@ impl<P: HelperPort> Worker<P> {
                 Ok(BrowseOutcome::Recommendations(page, _)) => {
                     let Some(pending) = self.read_shelf_artists(&page) else {
                         let outcome = BrowseOutcome::Recommendations(page, Vec::new());
-                        self.browse_commit(job, outcome, out, now);
+                        self.browse_commit(job, outcome, &[], out, now);
                         return;
                     };
                     job.pending = Some(BrowsePending::Headings(pending));
@@ -466,10 +490,13 @@ impl<P: HelperPort> Worker<P> {
         };
         match result {
             Err(error) => self.browse_retry_or_fail(job, &error, out),
-            Ok(BrowseOutcome::Tracks(page)) if job.key == BrowseCollectionKey::Favorites => {
-                self.commit_favorites(job, page, out, now);
+            Ok(BrowseOutcome::Tracks(page))
+                if job.key == BrowseCollectionKey::Favorites
+                    || page.tracks.len() > BROWSE_PAGE_ROWS =>
+            {
+                self.commit_tracks(job, page, out, now);
             }
-            Ok(outcome) => self.browse_commit(job, outcome, out, now),
+            Ok(outcome) => self.browse_commit(job, outcome, &[], out, now),
         }
     }
 
@@ -500,6 +527,8 @@ impl<P: HelperPort> Worker<P> {
             CatalogError::ResponseTooLarge | CatalogError::ResponseFiltered
         ) && job.limit > BROWSE_MIN_LIMIT
         {
+            // The next pages of the other lists are then asked for in small ones from the start.
+            self.browse.small_reads |= usize::from(job.limit) > BROWSE_PAGE_ROWS;
             job.limit = smaller_browse_limit(job.limit);
             job.in_flight = false;
             job.pending = None;
@@ -620,7 +649,7 @@ pub(super) fn browse_limit(key: &BrowseCollectionKey) -> u8 {
         BrowseCollectionKey::LibraryAlbums => apple_json::LIBRARY_ALBUMS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryArtists => apple_json::LIBRARY_ARTISTS_LIMIT.min(rows),
         BrowseCollectionKey::LibraryPlaylists => apple_json::LIBRARY_PLAYLISTS_LIMIT.min(rows),
-        // Read whole, so in Apple's largest pages; `commit_favorites` cuts them to the page's size.
+        // Read whole, so in Apple's largest pages; `commit_tracks` cuts them to the page's size.
         BrowseCollectionKey::Favorites => apple_json::TRACKS_MAX_LIMIT,
         BrowseCollectionKey::Tracks(_) => apple_json::TRACKS_DEFAULT_LIMIT.min(rows),
         BrowseCollectionKey::Search(_) => apple_json::SEARCH_LIMIT,

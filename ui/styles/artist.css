@@ -108,7 +108,7 @@
 .bighit:focus-visible{outline-offset:-2px}
 .bigrow.linked>:not(.bighit){position:relative;pointer-events:none}
 .bigrow.linked .textlink{pointer-events:auto;vertical-align:top}
-.bigrow.linked:has(.bighit:focus-visible) .bplay{opacity:1}
+.bigrow.linked>.bighit:focus-visible~.bcov>.bplay{opacity:1}
 .bigrow .tx{flex:1;min-width:0}
 .bigrow .tl{font-size:16px;font-weight:500}
 .bigrow .ar{font-size:14px;color:var(--text2);margin-top:2px}
@@ -145,7 +145,7 @@ body:has(>.updnote:not([hidden])) .np :is(.uplist,.frscroll){padding-bottom:248p
 .updacts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
 .updacts .btn{height:36px;padding:0 16px;font-size:14px}
 /* The mini player and the full screen player have no room for it. */
-.app:has(#mini:not([hidden])) ~ .updnote,.app:has(#fs:not([hidden])) ~ .updnote{display:none}
+.app:has(>#mini:not([hidden])) ~ .updnote,.app:has(>#fs:not([hidden])) ~ .updnote{display:none}
 /* Inside a dialog the toast sits at the bottom centre of the window, clear of the sidebar measurements. */
 dialog > .toast{left:0;right:0;bottom:20px;width:max-content;max-width:min(520px,calc(100% - 32px));margin-inline:auto}
 #settings:has(#zoomRange) > .toast{zoom:var(--ui-zoom)}

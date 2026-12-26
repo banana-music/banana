@@ -817,6 +817,8 @@ pub(crate) struct PlaybackFile {
     delete_pending: bool,
     last_attempt: Option<Instant>,
     observed: Option<u64>,
+    /// The queue and the shown state at the last full look, see [`Router::state_revision`].
+    looked_at: Option<u64>,
     was_playing: bool,
     dirty: bool,
 }
@@ -830,6 +832,7 @@ impl PlaybackFile {
             delete_pending: !enabled,
             last_attempt: None,
             observed: None,
+            looked_at: None,
             was_playing: false,
             dirty: false,
         }
@@ -871,6 +874,17 @@ impl PlaybackFile {
             return;
         }
         self.observed = Some(revision);
+        // Only the place in the playing song moved, and that is not due yet: the queue is not copied to find that out.
+        let state_revision = router.state_revision();
+        if !quitting
+            && !self.dirty
+            && self.was_playing
+            && self.looked_at == Some(state_revision)
+            && elapsed < RESUME_POSITION_INTERVAL
+        {
+            return;
+        }
+        self.looked_at = None;
         let Some((entry, playing, state)) = router.resume_state() else {
             return;
         };
@@ -881,6 +895,7 @@ impl PlaybackFile {
             return;
         }
         self.cleared_current = None;
+        self.looked_at = Some(state_revision);
         let paused = self.was_playing && !playing;
         self.was_playing = playing;
         let changed = self.saved.as_ref() != Some(&state);
@@ -1439,6 +1454,9 @@ fn run(
         let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
         #[cfg(all(feature = "accounts", windows))]
         let wake = account.wake(Instant::now()).map_or(wake, |at| at.min(wake));
+        let wake = router
+            .library_wake(Instant::now())
+            .map_or(wake, |at| at.min(wake));
         #[cfg(feature = "listen-together")]
         let wake = listen
             .wake(Instant::now())
@@ -1851,7 +1869,11 @@ fn run(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if !deliver(&mut sink, router.library_pages()) {
+                    break;
+                }
+            }
         }
         // Before anything below asks the add-ons to do something: the switch counts at once.
         if let Some(supervisor) = addons.as_mut() {
@@ -2405,7 +2427,7 @@ fn run(
 }
 
 #[cfg(test)]
-mod pace_tests {
+mod place_tests {
     use super::*;
     use banana_core::queue::RepeatMode;
 
