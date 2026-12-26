@@ -38,6 +38,7 @@ use crate::diag_log::DiagLog;
 
 mod internet;
 mod party;
+mod titles;
 
 use party::{Gone, Party};
 
