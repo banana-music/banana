@@ -5,6 +5,7 @@
 //! add-on. The supervisor then moves it into place on the core thread ([`swap_in`]), after stopping the old process.
 
 use crate::diag_log::DiagLog;
+use crate::soloist::runner::real_folders;
 use banana_addon::{
     INDEX_ASSET, IndexError, MANIFEST_FILE, MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, Official,
     PackageFile, PackageIndex, Release as Record, SIGNATURE_ASSET, SIGNATURE_BYTES, SignatureCheck,
@@ -732,28 +733,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
             result => return result,
         }
     }
-}
-
-/// Only a Mac looks for links in the place of Banana's folders.
-#[cfg(not(target_os = "macos"))]
-fn real_folders(_folders: &[&Path]) -> io::Result<()> {
-    Ok(())
-}
-
-/// Whether each of `folders` is a folder or not there yet, a folder before those in it. Anything else in the place of one,
-/// such as a link, is an error: what a link leads to is not Banana's to close, to write in or to delete.
-#[cfg(target_os = "macos")]
-fn real_folders(folders: &[&Path]) -> io::Result<()> {
-    for folder in folders {
-        let there = match fs::symlink_metadata(folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            found => found?,
-        };
-        if !there.is_dir() {
-            return Err(io::ErrorKind::NotADirectory.into());
-        }
-    }
-    Ok(())
 }
 
 /// Deletes a staged folder that is not moved in. With a link in the place of `addons_dir` it stays: then `staged` leads

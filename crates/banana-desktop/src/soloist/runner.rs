@@ -386,6 +386,13 @@ impl Soloist {
         self.dir.join("cache")
     }
 
+    /// An error when something else is in the place of one of Soloist's folders. Every start of the program asks this, and
+    /// so does whatever Banana makes, writes or deletes in them before one.
+    fn check_folders(&self) -> io::Result<()> {
+        let (program, data, cache) = (self.program_dir(), self.data_dir(), self.cache_dir());
+        real_folders(&[&self.dir, &program, &data, &cache])
+    }
+
     /// The state when nothing runs.
     fn resting(&self) -> State {
         if !self.settings.program || !self.settings.key_saved {
@@ -397,12 +404,16 @@ impl Soloist {
         }
     }
 
+    /// Writes `soloist.json`. With a link in the place of the folder it writes nothing.
     fn save(&self) {
+        if real_folders(&[&self.dir]).is_err() {
+            return;
+        }
         let _ = fs::create_dir_all(&self.dir);
         let path = self.dir.join(SETTINGS_FILE);
         let temp = self.dir.join("soloist.json.tmp");
         if let Ok(bytes) = serde_json::to_vec(&self.settings)
-            && fs::write(&temp, bytes).is_ok()
+            && write_new(&temp, &bytes, 0o600).is_ok()
         {
             let _ = fs::rename(&temp, &path);
         }
@@ -450,6 +461,7 @@ impl Soloist {
             return Err(Problem::NotSoloist);
         }
         let exe = program_in(bytes).map_err(|_| Problem::NotSoloist)?;
+        self.check_folders().map_err(|_| Problem::StartFailed)?;
         let folder = self.program_dir();
         own_folders([&self.dir, &folder]).map_err(|_| Problem::StartFailed)?;
         let fresh = folder.join(format!("{PROGRAM}.new"));
@@ -482,6 +494,9 @@ impl Soloist {
             return Err(Problem::NotFound);
         }
         self.stop();
+        if let Err(error) = self.check_folders() {
+            return Err(self.not_started(LaunchError::Failed(error)));
+        }
         let args = [
             OsString::from("setup-api-key"),
             "--data-dir".into(),
@@ -538,6 +553,9 @@ impl Soloist {
             self.state = self.resting();
             return Ok(());
         }
+        if let Err(error) = self.check_folders() {
+            return Err(self.not_started(LaunchError::Failed(error)));
+        }
         // Left behind when Soloist did not end by itself.
         let _ = fs::remove_file(self.data_dir().join("ws.port"));
         let _ = fs::remove_file(self.data_dir().join("ws.addr"));
@@ -582,8 +600,13 @@ impl Soloist {
     /// Keeps the "Use Soloist" choice.
     pub fn remove(&mut self) -> io::Result<()> {
         self.stop();
-        // The data folder first: it holds the key.
-        if let Err(error) = delete(&self.data_dir()).and_then(|()| delete(&self.dir)) {
+        // The data folder first: it holds the key. With a link in the place of Banana's folder there is none of Banana's
+        // behind it, and only the link goes.
+        let data = match real_folders(&[&self.dir]) {
+            Ok(()) => delete(&self.data_dir()),
+            Err(_) => Ok(()),
+        };
+        if let Err(error) = data.and_then(|()| delete(&self.dir)) {
             // Settings goes on saying that there is something to remove.
             self.save();
             self.problem = Some(Problem::RemoveFailed);
@@ -853,20 +876,22 @@ impl Soloist {
         args: &[OsString],
         keep_output: bool,
     ) -> Result<Box<dyn Process>, Problem> {
-        match self.launcher.launch(exe, args, keep_output) {
-            Ok(process) => Ok(process),
-            Err(error) => {
-                let problem = match error {
-                    LaunchError::NotFound => Problem::NotFound,
-                    LaunchError::NotSpotify => Problem::NotSpotify,
-                    LaunchError::Slow => Problem::CheckSlow,
-                    LaunchError::Failed(_) => Problem::StartFailed,
-                };
-                self.problem = Some(problem);
-                self.state = self.resting();
-                Err(problem)
-            }
-        }
+        self.check_folders()
+            .map_err(LaunchError::Failed)
+            .and_then(|()| self.launcher.launch(exe, args, keep_output))
+            .map_err(|error| self.not_started(error))
+    }
+
+    fn not_started(&mut self, error: LaunchError) -> Problem {
+        let problem = match error {
+            LaunchError::NotFound => Problem::NotFound,
+            LaunchError::NotSpotify => Problem::NotSpotify,
+            LaunchError::Slow => Problem::CheckSlow,
+            LaunchError::Failed(_) => Problem::StartFailed,
+        };
+        self.problem = Some(problem);
+        self.state = self.resting();
+        problem
     }
 }
 
@@ -909,18 +934,16 @@ fn program_in(download: Vec<u8>) -> io::Result<Vec<u8>> {
     unpack::mac_program(download)
 }
 
-/// Makes the two folders of Banana's for Soloist, one in the other. Banana's data folder is only the user's on Windows.
+/// Only a Mac looks for links in the place of Soloist's folders.
 #[cfg(not(target_os = "macos"))]
-fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
-    folders.into_iter().try_for_each(fs::create_dir_all)
+pub(crate) fn real_folders(_folders: &[&Path]) -> io::Result<()> {
+    Ok(())
 }
 
-/// Makes the two folders of Banana's for Soloist, one in the other. Nobody else on this Mac can look into them, also when
-/// they were there already. With anything else in the place of one, such as a link, it is an error and nothing changes:
-/// what a link leads to is not Banana's to close or to write in.
+/// Whether each of `folders` is a folder or not there yet, a folder before those in it. Anything else in the place of one,
+/// such as a link, is an error: what a link leads to is not Banana's to close, to write in or to delete.
 #[cfg(target_os = "macos")]
-fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+pub(crate) fn real_folders(folders: &[&Path]) -> io::Result<()> {
     for folder in folders {
         let there = match fs::symlink_metadata(folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -930,6 +953,21 @@ fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
             return Err(io::ErrorKind::NotADirectory.into());
         }
     }
+    Ok(())
+}
+
+/// Makes the two folders of Banana's for the program, one in the other. Banana's data folder is only the user's on
+/// Windows.
+#[cfg(not(target_os = "macos"))]
+fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
+    folders.into_iter().try_for_each(fs::create_dir_all)
+}
+
+/// Makes the two folders of Banana's for the program, one in the other, after [`real_folders`]. Nobody else on this Mac
+/// can look into them, also when they were there already.
+#[cfg(target_os = "macos")]
+fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     for folder in folders {
         fs::create_dir_all(folder)?;
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
@@ -960,6 +998,7 @@ pub(crate) fn write_new(to: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
 }
 
 /// Deletes `dir`, trying again for a moment: a program that just ended, or a virus scanner, can still hold a file.
+/// Of a link, there or in it, only the link goes.
 fn delete(dir: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {

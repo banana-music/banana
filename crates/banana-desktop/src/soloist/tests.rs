@@ -634,6 +634,142 @@ mod mac_folders {
         assert_eq!(fs::read(folder.join("program")).unwrap(), b"a file");
         assert_eq!(mode(&folder), 0o755);
     }
+
+    /// The four folders, each of which somebody can put a link in the place of.
+    const PLACES: [&str; 4] = [
+        "Soloist",
+        "Soloist/program",
+        "Soloist/data",
+        "Soloist/cache",
+    ];
+
+    /// Puts a link at `place`, also when something is there, and gives the folder of somebody else that it leads to. That
+    /// one has a program that would start, and the names that Banana would write or delete, one level down as well.
+    fn linked(setup: &Setup, place: &Path) -> PathBuf {
+        let theirs = setup.dir.join("theirs");
+        let inner = theirs.join("program");
+        fs::create_dir_all(&inner).unwrap();
+        for folder in [&theirs, &inner] {
+            fs::write(folder.join(PROGRAM), SIGNED).unwrap();
+            for name in ["soloist.json", "soloist.json.tmp", "ws.port", "ws.addr"] {
+                fs::write(folder.join(name), "theirs").unwrap();
+            }
+            open_to_all(folder);
+        }
+        if place.exists() {
+            fs::rename(place, setup.dir.join("before")).unwrap();
+        }
+        symlink(&theirs, place).unwrap();
+        theirs
+    }
+
+    /// Everything in `folder`, with its permissions and what each file holds.
+    fn all_of(folder: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+        let mut all = vec![(folder.to_owned(), mode(folder), Vec::new())];
+        for name in names(folder) {
+            let path = folder.join(name);
+            if path.is_dir() {
+                all.extend(all_of(&path));
+            } else {
+                all.push((path.clone(), mode(&path), fs::read(&path).unwrap()));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_new_settings_goes_and_what_it_leads_to_stays() {
+        let setup = setup("link-settings");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        let theirs = setup.dir.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        let link = || symlink(&theirs, folder.join("soloist.json.tmp")).unwrap();
+        let saved = |what: &str| {
+            assert_eq!(fs::read(&theirs).unwrap(), b"theirs", "{what}");
+            assert_eq!(names(&folder), ["program", "soloist.json"], "{what}");
+            let file = folder.join("soloist.json");
+            assert!(fs::symlink_metadata(&file).unwrap().is_file(), "{what}");
+            assert_eq!(mode(&file), 0o600, "{what}");
+            super::soloist(&setup).view()
+        };
+        let mut soloist = soloist(&setup);
+
+        link();
+        soloist
+            .take_download(&setup.download, Instant::now())
+            .unwrap();
+        assert!(saved("a download").program);
+
+        link();
+        soloist.set_use(false);
+        assert!(!saved("the choice").use_soloist);
+    }
+
+    #[test]
+    fn with_a_link_in_place_of_a_folder_nothing_starts_and_what_it_leads_to_stays() {
+        for place in PLACES {
+            let setup = setup(&format!("links-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let link = setup.dir.join(place);
+            let theirs = linked(&setup, &link);
+            let (before, runs) = (all_of(&theirs), setup.runs.count());
+            let stays = |what: &str| {
+                assert_eq!(all_of(&theirs), before, "{place}: {what}");
+                assert_eq!(fs::read_link(&link).unwrap(), theirs, "{place}: {what}");
+                assert_eq!(setup.runs.count(), runs, "{place}: {what}");
+            };
+            let refused = Err(Problem::StartFailed);
+            let now = Instant::now();
+
+            assert_eq!(soloist.start(now), refused, "{place}");
+            stays("a start");
+            assert_eq!(soloist.state(), State::Stopped, "{place}");
+            assert_eq!(soloist.pair(now), refused, "{place}");
+            stays("a pairing");
+            let key = Zeroizing::new(KEY.into());
+            assert_eq!(soloist.save_key(key, now), refused, "{place}");
+            stays("a key");
+            let download = soloist.take_download(&setup.download, now);
+            assert_eq!(download, refused, "{place}");
+            stays("a download");
+            soloist.set_use(false);
+            stays("the choice");
+            assert!(!soloist.wanted(), "{place}");
+        }
+    }
+
+    #[test]
+    fn remove_deletes_a_link_in_place_of_a_folder_and_not_what_it_leads_to() {
+        for place in PLACES {
+            let setup = setup(&format!("unlink-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let theirs = linked(&setup, &setup.dir.join(place));
+            fs::create_dir(theirs.join("data")).unwrap();
+            fs::write(theirs.join("data").join("key"), "theirs").unwrap();
+            let before = all_of(&theirs);
+            soloist.remove().unwrap();
+            assert_eq!(all_of(&theirs), before, "{place}");
+            let left = fs::symlink_metadata(setup.dir.join("Soloist"));
+            assert_eq!(left.unwrap_err().kind(), io::ErrorKind::NotFound, "{place}");
+            assert_eq!(soloist.state(), State::NotSetUp, "{place}");
+        }
+    }
+
+    #[test]
+    fn remove_keeps_the_choice_in_a_folder_of_its_own_where_a_link_was() {
+        let setup = setup("unlink-choice");
+        let mut soloist = paired(&setup);
+        soloist.set_use(false);
+        let folder = setup.dir.join("Soloist");
+        let theirs = linked(&setup, &folder);
+        let before = all_of(&theirs);
+        soloist.remove().unwrap();
+        assert_eq!(all_of(&theirs), before);
+        assert!(fs::symlink_metadata(&folder).unwrap().is_dir());
+        assert_eq!(names(&folder), ["soloist.json"]);
+        assert!(!super::soloist(&setup).view().use_soloist);
+    }
 }
 
 #[test]
