@@ -19,7 +19,11 @@ use banana_core::ids::{AddonTrackRef, EntryId, TrackIdentity};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev, WindowSlot,
 };
+use banana_core::queue::Origin;
+use banana_core::session::{Command as QueueCommand, QueueSnapshot};
 use banana_core::track::{PlainText, TrackMeta};
+use banana_host::{HostMode, Router};
+use banana_ipc::Inbound;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1602,7 +1606,17 @@ fn soloist_going_away_under_a_playing_song_starts_once_more_and_the_song_goes_on
     let ran = setup.runs.count();
     setup.runs.end_last(1);
     pass(&mut route, &mut addons, Instant::now());
-    assert_eq!(route.take_reports(), [], "the song waits, it did not fail");
+    let reports = route.take_reports();
+    assert!(
+        matches!(
+            reports[..],
+            [
+                PlayerReport::Position { entry: at, position_ms: 42_000..43_000 },
+                PlayerReport::Loading { entry: starts },
+            ] if at == entry(1) && starts == entry(1)
+        ),
+        "the song waits where it was, it did not fail: {reports:?}"
+    );
     assert_eq!(setup.runs.count(), ran + 1);
     assert_eq!(route.view().soloist.state, State::Starting);
     let fake = playing_soloist(Login::Done);
@@ -1618,6 +1632,90 @@ fn soloist_going_away_under_a_playing_song_starts_once_more_and_the_song_goes_on
     pass(&mut route, &mut addons, Instant::now());
     assert_eq!(route.take_reports(), [failed(1)]);
     assert_eq!(setup.runs.count(), ran + 1);
+}
+
+/// What the listener sees of the song: whether it plays, whether it starts, and where it is.
+fn shown(router: &Router) -> (bool, bool, u32) {
+    match router.snapshot() {
+        QueueSnapshot::Open {
+            playing,
+            play_pending,
+            position_ms,
+            ..
+        } => (playing, play_pending, position_ms),
+        QueueSnapshot::Locked { .. } => panic!("locked"),
+    }
+}
+
+/// One pass of the core loop with the queue: commands to the route, reports back.
+fn turn(router: &mut Router, route: &mut SpotifyRoute, addons: &mut AddonSide) {
+    let now = Instant::now();
+    route.poll(addons, now);
+    for command in router.take_addon_commands() {
+        route.player(&command, addons, now);
+    }
+    for report in route.take_reports() {
+        router.report_addon(report);
+    }
+}
+
+/// Takes turns until the song plays.
+fn plays(router: &mut Router, route: &mut SpotifyRoute, addons: &mut AddonSide) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !shown(router).0 {
+        assert!(Instant::now() < until, "still {:?}", shown(router));
+        turn(router, route, addons);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_songs_time_stands_still_while_soloist_starts_again() {
+    let setup = setup("route-still");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let track = window(1, 1, A, true).current.unwrap().track;
+    router.allow_addon_track(&track);
+    router.relay(Inbound::Command(QueueCommand::PlayNow {
+        track,
+        origin: Origin::Pick,
+    }));
+    turn(&mut router, &mut route, &mut addons);
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    plays(&mut router, &mut route, &mut addons);
+    let seek = |router: &mut Router, position_ms| {
+        router.relay(Inbound::Command(QueueCommand::SeekCommit { position_ms }));
+    };
+    seek(&mut router, 42_000);
+    turn(&mut router, &mut route, &mut addons);
+
+    setup.runs.end_last(1);
+    turn(&mut router, &mut route, &mut addons);
+    let (playing, starting, at) = shown(&router);
+    assert!(!playing && starting, "it starts again");
+    assert!((42_000..43_000).contains(&at), "stands at {at}");
+    assert!(router.playhead().is_none(), "nothing is heard");
+    thread::sleep(Duration::from_millis(300));
+    turn(&mut router, &mut route, &mut addons);
+    assert_eq!(shown(&router), (false, true, at));
+    // A seek, a pause and Play while it starts.
+    seek(&mut router, 90_000);
+    turn(&mut router, &mut route, &mut addons);
+    assert_eq!(shown(&router), (false, true, 90_000));
+    for starting in [false, true] {
+        router.relay(Inbound::Command(QueueCommand::TogglePlay));
+        turn(&mut router, &mut route, &mut addons);
+        assert_eq!(shown(&router), (false, starting, 90_000));
+    }
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    plays(&mut router, &mut route, &mut addons);
+    let (.., at) = shown(&router);
+    assert!((90_000..91_000).contains(&at), "goes on at {at}");
 }
 
 #[test]
