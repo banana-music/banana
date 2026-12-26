@@ -115,7 +115,8 @@ pub enum PlayerReport {
     Started {
         entry: EntryId,
     },
-    /// The Apple song that was playing or starting is loaded again by its engine. A new `Started` follows once it plays.
+    /// The Apple song that was playing or starting is loaded again by its engine, the player of an add-on's song starts again
+    /// under it, or a SoundCloud song stopped by itself. Its place stands still, and a new `Started` follows once it plays.
     Loading {
         entry: EntryId,
     },
