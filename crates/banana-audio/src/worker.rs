@@ -1048,7 +1048,7 @@ impl Worker {
                     norm,
                 )
                 .exact16(exact16);
-                if pipe.ring.push(frame).is_err() {
+                if !pipe.ring.push(&frame) {
                     break;
                 }
                 measure(
@@ -1287,7 +1287,7 @@ impl Worker {
             };
             let frame = Frame::new(self.generation, self.written + 1, &mixed[..channels], gains)
                 .exact16(false);
-            if pipe.ring.push(frame).is_err() {
+            if !pipe.ring.push(&frame) {
                 break;
             }
             measure(

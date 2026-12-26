@@ -1330,7 +1330,7 @@ mod tests {
                 Norm::UNITY,
             )
             .exact16(true);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let mut fill = ExclusiveRender::new(render, PcmKind::I16);
         let mut bytes = vec![0_u8; 2_000 * 2];
@@ -1389,14 +1389,14 @@ mod tests {
                 Norm::UNITY,
             )
             .exact16(true);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let deeper: Vec<f32> = (0..2_000)
             .map(|n| (n as f32 * 13.0 + 0.5 - 13_000.0) / 32_768.0)
             .collect();
         for (index, value) in deeper.iter().enumerate() {
             let frame = Frame::new(0, 2_001 + index as u64, &[*value], Norm::UNITY);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let mut fill = ExclusiveRender::new(render, PcmKind::I16);
         let mut bytes = vec![0_u8; 2_000 * 2];

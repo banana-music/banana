@@ -57,14 +57,14 @@ impl FrameWriter {
         self.about.buffer().capacity()
     }
 
-    /// Adds one frame, or gives it back when there is no room.
-    pub(crate) fn push(&mut self, frame: Frame) -> Result<(), Frame> {
+    /// Adds one frame and says whether there was room for it.
+    pub(crate) fn push(&mut self, frame: &Frame) -> bool {
         if self.about.is_full() {
-            return Err(frame);
+            return false;
         }
         // The samples go first: once the output sees the frame, they are there.
         let Ok(mut room) = self.samples.write_chunk(self.channels) else {
-            return Err(frame);
+            return false;
         };
         // The ring's length is a multiple of the channels, so a frame never lies around its end.
         room.as_mut_slices()
@@ -78,8 +78,7 @@ impl FrameWriter {
             exact16: frame.exact16,
         };
         // Only this side fills the ring, so the room seen above is still there.
-        let _ = self.about.push(about);
-        Ok(())
+        self.about.push(about).is_ok()
     }
 }
 
@@ -114,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn frames_come_out_as_they_went_in_and_a_full_queue_gives_the_frame_back() {
+    fn frames_come_out_as_they_went_in_and_a_full_queue_takes_none() {
         for channels in [1, 2, 6, MAX_CHANNELS] {
             let samples = |index: u64| -> Vec<f32> {
                 (0..channels)
@@ -127,12 +126,11 @@ mod tests {
             let (mut put, mut got) = (0, 0);
             // Many times round both rings, always filled to the brim.
             for take in [5, 1, 3, 2, 4, 5, 1, 1, 5] {
-                while writer.push(frame(put, &samples(put))).is_ok() {
+                while writer.push(&frame(put, &samples(put))) {
                     put += 1;
                 }
                 assert_eq!((writer.slots(), put - got), (0, 5));
-                let back = writer.push(frame(99, &samples(99))).err();
-                assert_eq!(back.map(|frame| frame.index), Some(99));
+                assert!(!writer.push(&frame(99, &samples(99))));
                 for _ in 0..take {
                     assert_eq!(reader.next_generation(), Some(got / 10));
                     let out = reader.pop().expect("a frame waits");
@@ -152,9 +150,8 @@ mod tests {
         let (mut writer, mut reader) = queue(64, 2);
         let feeding = std::thread::spawn(move || {
             for index in 0..FRAMES {
-                let mut next = frame(index, &[index as f32, -(index as f32)]);
-                while let Err(back) = writer.push(next) {
-                    next = back;
+                let next = frame(index, &[index as f32, -(index as f32)]);
+                while !writer.push(&next) {
                     std::thread::yield_now();
                 }
             }
