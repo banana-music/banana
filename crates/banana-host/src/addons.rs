@@ -500,7 +500,6 @@ impl Router {
         let entry = match report {
             PlayerReport::Accepted { entry, .. }
             | PlayerReport::Started { entry }
-            | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::PausedElsewhere { entry, .. }
             | PlayerReport::Duration { entry, .. }

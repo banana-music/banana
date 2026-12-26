@@ -156,11 +156,6 @@ impl SoloistPlayer {
         self.play.as_ref().map_or(0, |play| play.position_ms)
     }
 
-    /// Where the song is at `now_ms`, also between two reports of a playing one.
-    pub fn place_ms(&self, now_ms: i64) -> u32 {
-        self.position_now(now_ms)
-    }
-
     /// The volume Banana wants, 0 to 100.
     pub fn volume(&self) -> u8 {
         self.volume
