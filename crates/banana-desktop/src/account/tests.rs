@@ -1581,6 +1581,8 @@ fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() 
             told.recv_timeout(Duration::from_secs(10)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+        // The account's thread ends with it and closes its connection, so the site can take the next one.
+        account.jobs = None;
         std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
             .unwrap()
             .write_all(b"STOP\n")
