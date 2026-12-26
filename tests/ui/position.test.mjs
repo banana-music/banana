@@ -124,7 +124,33 @@ test('a snapshot that only repeats the last place leaves the clock alone, and on
   snapshot({current: entry(id + 2, identity), positionMs: 380});
   assert.equal(position(), 380, what + ', Play');
   now += 200;
-  assert.equal(position(), 580, what);
+  snapshot({current: entry(id + 2, identity), positionMs: 380, shuffle: true});
+  assert.equal(position(), 580, what + ', a queue message right after Play');
+ }
+});
+
+test('a repeated place counts when it is old: the song began anew while the page was minimized, or its sound stalled', () => {
+ for (const identity of [{local: 'l.' + '9'.padStart(32, '0')}, {soundCloud: 'https://soundcloud.com/artist/fourth'}]) {
+  const current = entry(60, identity);
+  // Minimized, the page hears no places: the start of the song is the last one it knows.
+  snapshot({current: null, playing: false});
+  snapshot({current, positionMs: 0});
+  now += 199800;
+  snapshot({current, positionMs: 0});
+  assert.equal(position(), 0, 'Repeat one');
+  at(60, 30000);
+  now += 1900;
+  snapshot({current, positionMs: 30000});
+  assert.equal(position(), 31900, 'heard lately');
+  now += 200;
+  snapshot({current, positionMs: 30000});
+  assert.equal(position(), 30000, 'the queue message before did not make the place newer');
+  // The sound waits as long as it likes: its clock stands where it stood.
+  now += 200;
+  snapshot({current, positionMs: 30150, held: true});
+  now += 5000;
+  snapshot({current, positionMs: 30150, held: true, shuffle: true});
+  assert.equal(position(), 30150);
  }
 });
 
