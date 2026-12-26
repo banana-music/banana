@@ -1933,6 +1933,13 @@ impl Account {
             .and_then(|site| pictures::Pictures::start(site, art, back));
     }
 
+    /// This person's name and handle while signed in: what a Mash shows of them.
+    #[cfg(feature = "listen-together")]
+    pub fn own_name(&self) -> Option<(&str, &str)> {
+        (self.signed_in() && !self.saved.name.is_empty())
+            .then_some((self.saved.name.as_str(), self.saved.handle.as_str()))
+    }
+
     /// This person's own picture, as the site names it: the form that may cross to another Banana.
     #[cfg(feature = "listen-together")]
     pub fn own_picture(&self) -> Option<&str> {
