@@ -30,7 +30,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
     let mut paths = PathIndex::default();
     let mut art = ArtIndex::open(art_dir);
     let mut groups = BTreeMap::<String, BTreeMap<String, Vec<Song<'_>>>>::new();
-    for (path, entry) in &cache.records {
+    for (path, entry) in cache.records.iter() {
         if let Ok(track) = &entry.track
             && let Some(id) = local_id(path)
         {
