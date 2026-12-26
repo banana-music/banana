@@ -69,6 +69,7 @@ fn kind(message: &ToGuest) -> &'static str {
         ToGuest::State { .. } => "state",
         ToGuest::People { .. } => "people",
         ToGuest::Code { .. } => "code",
+        ToGuest::Queue { .. } => "queue",
         _ => "other",
     }
 }
