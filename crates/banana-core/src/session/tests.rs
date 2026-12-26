@@ -1282,6 +1282,7 @@ fn an_add_on_song_whose_player_starts_again_stands_still_until_it_plays() {
         identity: TrackIdentity::Addon(
             crate::ids::AddonTrackRef::new("spotify", &format!("made-up-{n}")).unwrap(),
         ),
+        duration_ms: Some(200_000),
         ..track("A")
     };
     command(
