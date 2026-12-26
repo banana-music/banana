@@ -433,7 +433,7 @@ fn setup(
             roots: roots.iter().map(|root| (*root).to_owned()).collect(),
         },
         roots_store: Box::new(roots_backend(scratch.0.join("library.json"))),
-        cache,
+        cache: SavedCache::Read(cache),
         data_dir: scratch.0.clone(),
         art_dir: scratch.art_dir(),
         indexes: Arc::clone(&indexes),
@@ -460,7 +460,10 @@ fn start_up_installs_the_cached_library_then_rescans_the_saved_folders() {
     let root = fixtures_good().to_str().unwrap().to_owned();
 
     let (scanner, started) = FakeScanner::new(vec![], ScanOutput::default());
-    let (setup, indexes) = setup(&scratch, &[&root], first.cache.clone(), scanner.clone());
+    let (mut setup, indexes) = setup(&scratch, &[&root], ScanCache::default(), scanner.clone());
+    // As the app starts: read from its file on a thread of its own.
+    first.cache.save(&scratch.0).unwrap();
+    setup.cache = SavedCache::load(&scratch.0);
     let (tx, events) = mpsc::channel();
     let mut runtime = LibraryRuntime::start(setup, move |event| tx.send(event).is_ok()).unwrap();
 
