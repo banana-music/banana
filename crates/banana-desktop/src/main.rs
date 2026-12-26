@@ -101,6 +101,10 @@ mod desktop {
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
     /// How long the last save may take. Windows gives a program about five seconds at sign out.
     const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
+    /// How long the website and a Mash may take after that to hear that Banana ends. The window is gone by then.
+    const LAST_WORD_LIMIT: Duration = Duration::from_secs(2);
+    /// The same while Windows signs out or an update closes Banana: neither is held up for long.
+    const LAST_WORD_LIMIT_WINDOWS: Duration = Duration::from_secs(1);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;
 
@@ -1264,7 +1268,11 @@ mod desktop {
                 Box::new(banana_desktop::soloist::JobLauncher),
             )),
         ));
+        let core = view.core.clone();
+        let mut last_word_until = Instant::now();
         let status = event_loop.run_return(|event, target, control_flow| {
+            // Banana's own Quit, or a closed window. Windows ends the loop without it.
+            let leaving = matches!(control_flow, ControlFlow::ExitWithCode(_));
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
@@ -1804,8 +1812,17 @@ mod desktop {
                     if view.modes.is_mini() {
                         view.modes.remember();
                     }
-                    if !view.core.save_and_stop(LAST_SAVE_LIMIT) {
+                    // Before the window goes: Banana opened again from here on waits for this one to end.
+                    guard.ending(&instance);
+                    view.active_window().set_visible(false);
+                    drop(view.tray.take());
+                    if !core.save_and_stop(LAST_SAVE_LIMIT) {
                         log("the last save did not finish in time");
+                    }
+                    if leaving {
+                        last_word_until = Instant::now() + LAST_WORD_LIMIT;
+                    } else {
+                        core.wait_told(LAST_WORD_LIMIT_WINDOWS);
                     }
                 }
                 _ => {}
@@ -1819,6 +1836,8 @@ mod desktop {
         if let Some(opened) = sign_in_window.take() {
             let _ = opened.close_and_clear_profile();
         }
+        // Its song ends now, as the others do with the core thread.
+        drop(soundcloud);
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and
         // window, and the instance mutex last.
@@ -1828,6 +1847,7 @@ mod desktop {
         drop(view.mini_taskbar.take());
         drop(view.webview.take());
         drop(view);
+        core.wait_told(last_word_until.saturating_duration_since(Instant::now()));
         drop(guard);
 
         if status == i32::from(EXIT_FATAL) {

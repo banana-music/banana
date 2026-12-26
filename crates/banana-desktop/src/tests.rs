@@ -1216,7 +1216,18 @@ mod settings_wiring {
         assert_eq!(load_prefs(&store).0.volume, 53);
         worker.join().unwrap();
         assert!(core.save_and_stop(TIMEOUT), "nothing left to wait for");
+        assert!(core.wait_told(TIMEOUT));
         assert_eq!(store.writes(), 1);
+
+        // After Quit the core thread ends by itself, and the wait is for the same save.
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(59)).unwrap();
+        core.quit().unwrap();
+        assert!(core.save_and_stop(TIMEOUT));
+        assert_eq!(store.writes(), 1);
+        assert!(core.wait_told(TIMEOUT));
+        worker.join().unwrap();
 
         // A disk that hangs must not hold Windows up.
         struct Stuck(mpsc::Receiver<()>);

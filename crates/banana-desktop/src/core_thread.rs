@@ -23,7 +23,7 @@ use banana_store::{
 use std::{
     io::{self, Write},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -362,8 +362,8 @@ pub enum CoreMsg {
     SignInWindowClosed,
     /// The file picked for Soloist, or `None` when the dialog was closed.
     SoloistPicked(Option<std::path::PathBuf>),
-    /// Save and end. The sender is dropped as soon as the last save is done.
-    Stop(Option<mpsc::Sender<()>>),
+    /// Save and end.
+    Stop,
     /// The Banana account: a page request or a call's answer.
     #[cfg(all(feature = "accounts", windows))]
     Account(crate::account::AccountMsg),
@@ -428,6 +428,25 @@ pub struct SignInWindowInfo {
 pub struct CoreHandle {
     tx: mpsc::Sender<CoreMsg>,
     ids: Arc<ShellIds>,
+    ending: Arc<Ending>,
+}
+
+/// How far the core thread is with ending. Nothing is sent on either: each answers once its last sender is gone, so also
+/// when the thread failed.
+#[derive(Debug)]
+struct Ending {
+    /// Everything is on disk.
+    saved: Mutex<mpsc::Receiver<()>>,
+    /// The website and the other side of a Mash heard of it.
+    told: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Ending {
+    /// False when it isn't done within `limit`.
+    fn wait(step: &Mutex<mpsc::Receiver<()>>, limit: Duration) -> bool {
+        let step = step.lock().unwrap_or_else(PoisonError::into_inner);
+        step.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+    }
 }
 
 impl CoreHandle {
@@ -523,6 +542,8 @@ impl CoreHandle {
         let soundcloud = soundcloud_art
             .filter(|_| soundcloud_route(library.is_some(), true))
             .zip(scan_tx.clone());
+        let (saving, saved) = mpsc::channel();
+        let (telling, told) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("banana-core".into())
             .spawn(move || {
@@ -538,6 +559,8 @@ impl CoreHandle {
                     account_back: account_tx,
                     #[cfg(feature = "listen-together")]
                     back: listen_tx,
+                    saving,
+                    telling,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -545,6 +568,10 @@ impl CoreHandle {
             Self {
                 tx,
                 ids: Arc::default(),
+                ending: Arc::new(Ending {
+                    saved: Mutex::new(saved),
+                    told: Mutex::new(told),
+                }),
             },
             worker,
         ))
@@ -589,16 +616,21 @@ impl CoreHandle {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.send(CoreMsg::Stop(None))
+        self.send(CoreMsg::Stop)
     }
 
     /// Asks the core thread to save and end, and waits at most `limit` for the save. Join the thread to wait for the
     /// rest, such as closing the add-ons. False when the save was still running at the limit.
     pub fn save_and_stop(&self, limit: Duration) -> bool {
-        let (saving, saved) = mpsc::channel();
-        // A thread that is gone has saved already.
-        self.send(CoreMsg::Stop(Some(saving))).is_err()
-            || saved.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+        // A thread that ends already, after Quit, doesn't need it.
+        let _ = self.shutdown();
+        Ending::wait(&self.ending.saved, limit)
+    }
+
+    /// After [`CoreHandle::save_and_stop`]: waits at most `limit` until the website and the other side of a Mash heard
+    /// that Banana ends. No wait when there was nothing to tell. False when it wasn't done by then.
+    pub fn wait_told(&self, limit: Duration) -> bool {
+        Ending::wait(&self.ending.told, limit)
     }
 
     /// The way an add-on's reader thread hands its events to this core thread.
@@ -952,6 +984,9 @@ struct Startup {
     /// Listen together's way back into this thread's queue.
     #[cfg(feature = "listen-together")]
     back: mpsc::Sender<CoreMsg>,
+    /// The two steps of [`Ending`], each dropped when it is done.
+    saving: mpsc::Sender<()>,
+    telling: mpsc::Sender<()>,
 }
 
 /// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
@@ -1242,6 +1277,8 @@ fn run(
         account_back,
         #[cfg(feature = "listen-together")]
         back,
+        saving,
+        telling,
     } = start;
     let resume_store = library
         .as_ref()
@@ -1378,7 +1415,6 @@ fn run(
     let mut gallery: Option<(Gallery, GallerySource)> = None;
     // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
     let mut next_app_check: Option<Instant> = None;
-    let mut saving = None;
     #[cfg(all(feature = "accounts", windows))]
     let pictures = soundcloud
         .as_ref()
@@ -1483,20 +1519,7 @@ fn run(
                     }
                 }
                 if router.quit_requested() {
-                    let _ = flush_prefs(
-                        &mut router,
-                        &mut *store,
-                        &mut sink,
-                        &mut prefs_save,
-                        Instant::now(),
-                        true,
-                    );
-                    if let Some(file) = &mut playback_file {
-                        file.flush(&mut router, Instant::now(), true);
-                    }
-                    flush_listener(&mut router, &mut listener, Instant::now(), true);
-                    let _ = sink(CoreEvent::Quit);
-                    return;
+                    break;
                 }
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
@@ -1820,10 +1843,7 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Stop(waiting)) => {
-                saving = waiting;
-                break;
-            }
+            Ok(CoreMsg::Stop) => break,
             #[cfg(all(feature = "accounts", windows))]
             Ok(CoreMsg::Account(message)) => account.handle(message, &mut router),
             #[cfg(feature = "listen-together")]
@@ -2027,20 +2047,7 @@ fn run(
                 break;
             }
             if router.quit_requested() {
-                let _ = flush_prefs(
-                    &mut router,
-                    &mut *store,
-                    &mut sink,
-                    &mut prefs_save,
-                    Instant::now(),
-                    true,
-                );
-                if let Some(file) = &mut playback_file {
-                    file.flush(&mut router, Instant::now(), true);
-                }
-                flush_listener(&mut router, &mut listener, Instant::now(), true);
-                let _ = sink(CoreEvent::Quit);
-                return;
+                break;
             }
         }
         if let Some(file) = &mut playback_file {
@@ -2374,6 +2381,8 @@ fn run(
             side.send(requests);
         }
     }
+    // The one ending, for every way out: Quit, a closed window, an update and Windows signing out. First everything goes
+    // to disk.
     let _ = flush_prefs(
         &mut router,
         &mut *store,
@@ -2386,14 +2395,20 @@ fn run(
         file.flush(&mut router, Instant::now(), true);
     }
     flush_listener(&mut router, &mut listener, Instant::now(), true);
-    // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
-    drop(saving);
-    // What waits to be sent goes to disk, with one short try to send it.
     #[cfg(all(feature = "accounts", windows))]
-    account.shut(&mut router);
+    account.save_last(&mut router);
+    drop(saving);
+    // The window and the tray icon go now. The add-ons and the Apple helper close while the website is told: they can take
+    // longer than Windows waits.
+    if router.quit_requested() {
+        let _ = sink(CoreEvent::Quit);
+    }
+    #[cfg(all(feature = "accounts", windows))]
+    account.tell_last(telling.clone());
     // The other side hears that the session ended, and the ports close.
     #[cfg(feature = "listen-together")]
     listen.shut();
+    drop(telling);
 }
 
 #[cfg(test)]

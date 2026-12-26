@@ -427,6 +427,20 @@ pub enum Kind {
     MashTakeBack,
 }
 
+impl Kind {
+    /// The call tells the site something, so Banana doesn't end in the middle of it. The others only read.
+    fn tells(self) -> bool {
+        !matches!(
+            self,
+            Self::State
+                | Self::LikesDown
+                | Self::FriendsNow
+                | Self::FriendsAll
+                | Self::FriendRequests
+        )
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
@@ -1668,13 +1682,11 @@ impl Account {
             ));
         }
         if !self.sync_told {
-            let body =
-                serde_json::json!({"sync": if self.saved.sync { "on" } else { "off" }}).to_string();
             return self.send(net::Job::call(
                 Kind::SetSync,
                 "PUT",
                 "/api/v1/device/state",
-                Some(body),
+                Some(self.sync_body()),
                 token,
             ));
         }
@@ -2054,27 +2066,58 @@ impl Account {
         Some(text)
     }
 
-    /// At quit: the last state goes to disk, the song playing now is cleared on the site, and one short try sends what
-    /// waits.
-    pub fn shut(&mut self, router: &mut Router) {
+    /// When Banana ends: the last state goes to disk.
+    pub fn save_last(&mut self, router: &mut Router) {
         self.follow(router);
         self.save(Instant::now(), true);
-        if let (Some(token), true) = (self.token.clone(), self.saved.keep) {
-            net::send_now(self.site.as_ref(), "POST", "/api/v1/me/keep", None, &token);
+    }
+
+    /// After [`Account::save_last`]: what the site still has to hear goes out. The account's own thread sends it, after the
+    /// call it is on, so a song sent a moment ago can't come after the word that nothing plays. `telling` is dropped when
+    /// it is done, or at once when there is nothing to say.
+    pub fn tell_last(&mut self, telling: mpsc::Sender<()>) {
+        // A sign-in that waits for the browser would hold the thread.
+        self.stop_sign_in();
+        let calls = self.last_calls();
+        if (!calls.is_empty() || self.busy.is_some_and(Kind::tells))
+            && let Some(jobs) = &self.jobs
+        {
+            let _ = jobs.send(net::Job::Last { calls, telling });
         }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
-            net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
-        }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.mash.close_call()) {
-            net::send_now(
-                self.site.as_ref(),
-                "DELETE",
-                "/api/v1/me/open",
+    }
+
+    /// What the site hears when Banana ends, the most important first. The site forgets the song and that this Banana is
+    /// open by itself, and the rest stays on disk until the site has it, so a call left out is made up for later.
+    fn last_calls(&mut self) -> Vec<net::LastCall> {
+        let mut calls = Vec::new();
+        // A sign-out clears the song playing now too.
+        if let Some(token) = self.revoke.clone().filter(|_| !self.sending(Kind::Revoke)) {
+            calls.push(net::LastCall::new(
+                "POST",
+                "/api/v1/device/revoke",
                 None,
-                &token,
-            );
+                token,
+            ));
         }
-        if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
+        let Some(token) = self.token.clone() else {
+            return calls;
+        };
+        let mut add = |method, path, body| {
+            calls.push(net::LastCall::new(method, path, body, token.clone()));
+        };
+        if self.now_shared.take().is_some() {
+            add("DELETE", "/api/v1/me/now", None);
+        }
+        if !self.sync_told && !self.sending(Kind::SetSync) {
+            add("PUT", "/api/v1/device/state", Some(self.sync_body()));
+        }
+        if self.mash.close_call().is_some() || self.sending(Kind::MashOpen) {
+            add("DELETE", "/api/v1/me/open", None);
+        }
+        if self.saved.keep && !self.sending(Kind::Keep) {
+            add("POST", "/api/v1/me/keep", None);
+        }
+        if self.saved.sync && !self.history_paused && !self.sending(Kind::Plays) {
             let plays: Vec<serde_json::Value> = self
                 .saved
                 .outbox
@@ -2082,16 +2125,20 @@ impl Account {
                 .iter()
                 .map(play_json)
                 .collect();
-            if !plays.is_empty() && !self.history_paused {
-                net::send_now(
-                    self.site.as_ref(),
-                    "POST",
-                    "/api/v1/me/plays",
-                    Some(&serde_json::Value::Array(plays).to_string()),
-                    &token,
-                );
+            if !plays.is_empty() {
+                let body = serde_json::Value::Array(plays).to_string();
+                add("POST", "/api/v1/me/plays", Some(body));
             }
         }
+        calls
+    }
+
+    fn sending(&self, kind: Kind) -> bool {
+        self.busy == Some(kind)
+    }
+
+    fn sync_body(&self) -> String {
+        serde_json::json!({"sync": if self.saved.sync { "on" } else { "off" }}).to_string()
     }
 }
 
