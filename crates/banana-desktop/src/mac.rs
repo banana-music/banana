@@ -29,11 +29,12 @@ use banana_desktop::{
     themes::{self, InstalledThemes},
 };
 use banana_host::HostMode;
-use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
+use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, PROTOCOL_VERSION, Sender};
 use banana_library::ScanOptions;
 use banana_os::{Frame, MediaControls, OsError};
 use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
 use serde::Deserialize;
+use serde_json::json;
 use std::{
     cell::Cell,
     fmt::Display,
@@ -209,11 +210,24 @@ fn attach_media<C: MediaControls>(
     }
 }
 
-/// Shows the core's song in Control Center, and hands the core the media keys.
+/// What the page sends when the listener moves the bar under the song. It is the one way to tell the core of a new place.
+fn seek_message(position_ms: u32) -> String {
+    let message = json!({
+        "v": PROTOCOL_VERSION,
+        "id": 1,
+        "sender": Sender::Ui,
+        "op": OpName::SeekCommit,
+        "payload": {"position_ms": position_ms}
+    });
+    message.to_string()
+}
+
+/// Shows the core's song in Control Center, and hands the core the media keys and the place that the bar there is moved to.
 fn follow_media<C: MediaControls>(
     media: &mut MediaPipeline<C>,
     event: &UserEvent,
     core: &CoreHandle,
+    ipc: &IpcBridge,
     now_ms: u64,
 ) {
     match event {
@@ -230,6 +244,15 @@ fn follow_media<C: MediaControls>(
                 let _ = core.tray_action(action);
             }
         }
+        // Either way the core answers with the song, and Control Center puts its bar where that is.
+        UserEvent::MediaSeek(position_ms) => match media.on_seek(*position_ms) {
+            Some(position_ms) => {
+                ipc.receive(config::INITIAL_URL, &seek_message(position_ms), core);
+            }
+            None => {
+                let _ = core.activate();
+            }
+        },
         _ => {}
     }
 }
@@ -360,9 +383,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         cfg!(feature = "cdp-test"),
         std::env::var_os("BANANA_TEST_MEDIA_KEYS").is_some(),
     ) {
-        let key_proxy = proxy.clone();
+        let (key_proxy, seek_proxy) = (proxy.clone(), proxy.clone());
         media = attach_media(
-            SystemMediaControls::new(),
+            SystemMediaControls::new(
+                move |position_ms| {
+                    let _ = seek_proxy.send_event(UserEvent::MediaSeek(position_ms));
+                },
+                |line| log_both(&diag, line),
+            ),
             prefs.media_keys,
             move |event| {
                 let _ = key_proxy.send_event(event);
@@ -402,12 +430,13 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let themes = InstalledThemes::new(&themes::read(data_dir), false);
     let files = PageFiles::new(saved, themes, art);
 
+    let ipc = Rc::new(IpcBridge::default());
     let screen = Screen {
         window,
         links: LinkOpener::default(),
         data_dir: data_dir.to_owned(),
         files: Arc::new(files),
-        ipc: Rc::new(IpcBridge::default()),
+        ipc: Rc::clone(&ipc),
         core: core.clone(),
         proxy: proxy.clone(),
     };
@@ -435,7 +464,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         }
         // Whatever the page and the window do: the music goes on while the page loads and while the window is closed.
         if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) {
-            follow_media(media, event, &core, elapsed_ms(clock));
+            follow_media(media, event, &core, &ipc, elapsed_ms(clock));
         }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
@@ -618,13 +647,14 @@ fn elapsed_ms(clock: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use banana_core::session::QueueSnapshot;
     use banana_desktop::{addons::SignInWindowCommand, bridge::WindowMode};
     use banana_host::ListRequest;
     use banana_ipc::{Outbound, SoloistPage};
     use banana_os::{MediaKey, MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
     use banana_store::{MemoryPrefsBackend, PrefsBackend};
-    use serde_json::{Value, json};
+    use serde_json::Value;
     use std::{
         cell::RefCell,
         fs,
@@ -927,6 +957,8 @@ mod tests {
         ipc: IpcBridge,
         now_ms: u64,
         last_id: u32,
+        /// Where the core said last that the song is.
+        place_ms: Option<u32>,
     }
 
     impl Music {
@@ -956,6 +988,7 @@ mod tests {
                 ipc: IpcBridge::new(),
                 now_ms: 0,
                 last_id: 0,
+                place_ms: None,
             };
             music.page("playNow", json!({"track": track(1), "origin": "pick"}));
             music.page("playNext", json!({"track": track(2)}));
@@ -987,7 +1020,32 @@ mod tests {
 
         /// One turn of the loop.
         fn turn(&mut self, event: &UserEvent) {
-            follow_media(&mut self.media, event, &self.core, self.now_ms);
+            if let UserEvent::Deliver(messages) = event {
+                for message in messages {
+                    if let Outbound::Snapshot(QueueSnapshot::Open { position_ms, .. }) = message {
+                        self.place_ms = Some(*position_ms);
+                    }
+                }
+            }
+            follow_media(&mut self.media, event, &self.core, &self.ipc, self.now_ms);
+        }
+
+        /// The bar in Control Center goes to `position_ms`, and the song may follow. Returns where the panel is told that
+        /// the song is.
+        fn move_bar(&mut self, position_ms: u32) -> Option<MediaPlayback> {
+            self.panel.shown().playback = None;
+            self.turn(&UserEvent::MediaSeek(position_ms));
+            self.settle();
+            self.panel.shown().playback
+        }
+
+        /// Where the song itself is. The core also shows places that the listener only looks at, as with a hand on the
+        /// page's bar. They are gone once that is cancelled.
+        fn place(&mut self) -> u32 {
+            self.page("seekCancel", json!({}));
+            self.core.activate().unwrap();
+            self.settle();
+            self.place_ms.unwrap()
         }
 
         /// Runs the loop until the core has answered everything.
@@ -1095,6 +1153,39 @@ mod tests {
         music.press(MediaKey::Play);
         assert!(music.panel.is_paused());
         assert_eq!(music.song().as_deref(), Some("Song 1"), "it still shows");
+        music.end();
+    }
+
+    #[test]
+    fn the_song_follows_the_bar_in_control_center() {
+        let mut music = Music::new(true);
+        // The song goes on for a moment before the answer.
+        let around = |place: u32| place..place + 1_500;
+        let Some(MediaPlayback::Playing { position_ms }) = music.move_bar(90_000) else {
+            panic!("the panel is told nothing");
+        };
+        assert!(around(90_000).contains(&position_ms), "{position_ms}");
+        let place = music.place();
+        assert!(around(90_000).contains(&place), "{place}");
+        // Past the end it is the end.
+        music.press(MediaKey::Toggle);
+        for (moved, place) in [(30_000, 30_000), (0, 0), (u32::MAX, 200_000)] {
+            assert_eq!(
+                music.move_bar(moved),
+                Some(MediaPlayback::Paused { position_ms: place })
+            );
+            assert_eq!(music.place(), place);
+        }
+        // While the keys are off the song stays, and the bar goes back to it.
+        assert!(music.move_bar(30_000).is_some());
+        music.media.set_keys_enabled(false);
+        assert_eq!(
+            music.move_bar(90_000),
+            Some(MediaPlayback::Paused {
+                position_ms: 30_000
+            })
+        );
+        assert_eq!(music.place(), 30_000);
         music.end();
     }
 
@@ -1341,16 +1432,16 @@ mod tests {
             (
                 "and the song to macOS, whatever the page and the window do",
                 "if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) { \
-                 follow_media(media, event, &core, elapsed_ms(clock)); }",
+                 follow_media(media, event, &core, &ipc, elapsed_ms(clock)); }",
             ),
         ] {
             assert!(source.contains(code), "{what}: {code}");
         }
-        // The media controls say why they are not there.
-        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 1);
-        // The late start, the media keys, the core, the window itself, and four from the page: a link, its messages, that it has
-        // loaded and that it is gone.
-        assert!(source.matches(".send_event(").count() >= 8);
+        // The media controls say what they miss and why they are not there at all.
+        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 2);
+        // The late start, the bar, the media keys, the core, the window itself, and four from the page: a link, its messages, that
+        // it has loaded and that it is gone.
+        assert!(source.matches(".send_event(").count() >= 9);
     }
 
     /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the

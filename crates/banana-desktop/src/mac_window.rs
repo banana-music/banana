@@ -73,6 +73,8 @@ pub enum UserEvent {
     MediaKey(MediaKey),
     /// The "Use keyboard media keys" setting, on or off.
     MediaKeys(bool),
+    /// The bar in Control Center was moved to this place in the song, in milliseconds.
+    MediaSeek(u32),
     /// Banana was opened again, by a click in the Dock for example.
     Show,
     Quit,

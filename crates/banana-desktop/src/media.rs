@@ -25,14 +25,17 @@
 //!    (see [`AttachOnce`]).
 //!
 //! macOS has one Now Playing entry for each app, so no window belongs to it, and
-//! souvlaki reports no errors there. It does not hear how long the song is: with
-//! that Control Center has a bar to move, and nothing follows it yet.
+//! souvlaki reports no errors there. It also stops Banana when it can not read
+//! where the bar in Control Center was moved to, so there is a bar only where it
+//! can (see [`MOVED_BAR`]).
 
 use banana_core::session::QueueSnapshot;
 use banana_os::{
     KeyDeduper, MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, snapshot_to_media,
 };
 use souvlaki::{MediaControlEvent, MediaPosition, PlatformConfig};
+#[cfg(target_os = "macos")]
+use std::ffi::CStr;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -110,7 +113,8 @@ impl KeyGate {
 pub const POSITION_TOLERANCE_MS: i64 = 1_500;
 
 /// Maps an operating system media event to a Banana media key.
-/// Seek, volume, open and raise events are ignored.
+/// Volume, open and raise events are ignored, and so is every kind of seek but
+/// the one of [`event_to_position`].
 pub fn event_to_key(event: &MediaControlEvent) -> Option<MediaKey> {
     match event {
         MediaControlEvent::Play => Some(MediaKey::Play),
@@ -119,6 +123,17 @@ pub fn event_to_key(event: &MediaControlEvent) -> Option<MediaKey> {
         MediaControlEvent::Next => Some(MediaKey::Next),
         MediaControlEvent::Previous => Some(MediaKey::Previous),
         MediaControlEvent::Stop => Some(MediaKey::Stop),
+        _ => None,
+    }
+}
+
+/// The place in the song, in milliseconds, that the listener moved the bar of
+/// the system panel to.
+pub fn event_to_position(event: &MediaControlEvent) -> Option<u32> {
+    match event {
+        MediaControlEvent::SetPosition(MediaPosition(position)) => {
+            Some(u32::try_from(position.as_millis()).unwrap_or(u32::MAX))
+        }
         _ => None,
     }
 }
@@ -199,6 +214,12 @@ pub struct MediaSync {
 }
 
 impl MediaSync {
+    /// The panel moved its bar by itself, so it no longer shows what was pushed
+    /// last. The next snapshot or position tells it again.
+    pub fn bar_was_moved(&mut self) {
+        self.playback = None;
+    }
+
     /// Like [`apply_snapshot`], but only pushes what changed.
     ///
     /// Metadata is pushed when title, artist, album or duration changed, or
@@ -273,6 +294,40 @@ fn playback_needs_push(
 pub struct SystemMediaControls {
     inner: souvlaki::MediaControls,
     attached: bool,
+    /// Gets the place from [`event_to_position`]. Without one, as on Windows, a
+    /// moved bar does nothing.
+    on_position: Option<PositionHandler>,
+    /// Whether the panel hears how long the song is. Without that it has no bar.
+    has_bar: bool,
+}
+
+type PositionHandler = Box<dyn FnMut(u32) + Send>;
+
+/// Hands an event of the system to the handler that it is for.
+fn dispatch(
+    event: &MediaControlEvent,
+    on_key: &mut dyn FnMut(MediaKey),
+    on_position: Option<&mut PositionHandler>,
+) {
+    if let Some(key) = event_to_key(event) {
+        on_key(key);
+    } else if let (Some(position_ms), Some(on_position)) = (event_to_position(event), on_position) {
+        on_position(position_ms);
+    }
+}
+
+/// The class of the event for a moved bar, and the field in it that souvlaki
+/// reads the place from. Apple does not document the field.
+#[cfg(target_os = "macos")]
+const MOVED_BAR: (&CStr, &CStr) = (c"MPChangePlaybackPositionCommandEvent", c"_positionTime");
+
+/// Whether this macOS has the field in the class, and as an `f64`. souvlaki
+/// panics on anything else, which ends Banana.
+#[cfg(target_os = "macos")]
+fn has_f64((class, field): (&CStr, &CStr)) -> bool {
+    objc2::runtime::AnyClass::get(class)
+        .and_then(|class| class.instance_variable(field))
+        .is_some_and(|field| field.type_encoding() == c"d")
 }
 
 impl std::fmt::Debug for SystemMediaControls {
@@ -288,16 +343,39 @@ impl SystemMediaControls {
     /// cast to `*mut c_void`). Call it on the main thread after the window exists.
     #[cfg(windows)]
     pub fn new(hwnd: *mut c_void) -> Result<Self, OsError> {
-        Self::with_config(Some(hwnd))
+        Self::with_config(Some(hwnd), None, true)
     }
 
     /// Creates the controls of this app. Call it on the main thread.
+    /// `on_position` gets the place in the song, in milliseconds, when the
+    /// listener moves the bar in Control Center. The rules for the `attach`
+    /// handler are its rules too. `log` hears of a macOS that gets no bar.
     #[cfg(target_os = "macos")]
-    pub fn new() -> Result<Self, OsError> {
-        Self::with_config(None)
+    pub fn new(
+        on_position: impl FnMut(u32) + Send + 'static,
+        log: impl FnOnce(&str),
+    ) -> Result<Self, OsError> {
+        Self::for_event(MOVED_BAR, on_position, log)
     }
 
-    fn with_config(hwnd: Option<*mut c_void>) -> Result<Self, OsError> {
+    #[cfg(target_os = "macos")]
+    fn for_event(
+        moved_bar: (&CStr, &CStr),
+        on_position: impl FnMut(u32) + Send + 'static,
+        log: impl FnOnce(&str),
+    ) -> Result<Self, OsError> {
+        let has_bar = has_f64(moved_bar);
+        if !has_bar {
+            log("media bar left out: this macOS does not say where it is moved to");
+        }
+        Self::with_config(None, Some(Box::new(on_position)), has_bar)
+    }
+
+    fn with_config(
+        hwnd: Option<*mut c_void>,
+        on_position: Option<PositionHandler>,
+        has_bar: bool,
+    ) -> Result<Self, OsError> {
         let inner = souvlaki::MediaControls::new(PlatformConfig {
             dbus_name: "banana",
             display_name: "Banana",
@@ -307,18 +385,20 @@ impl SystemMediaControls {
         Ok(Self {
             inner,
             attached: false,
+            on_position,
+            has_bar,
         })
     }
 
     /// The song as souvlaki gets it.
-    fn metadata(meta: Option<&NowPlayingMeta>) -> souvlaki::MediaMetadata<'_> {
+    fn metadata<'a>(&self, meta: Option<&'a NowPlayingMeta>) -> souvlaki::MediaMetadata<'a> {
         let fields = metadata_fields(meta);
         souvlaki::MediaMetadata {
             title: text_field(fields.title),
             album: text_field(fields.album),
             artist: text_field(fields.artist),
             cover_url: None,
-            duration: fields.duration.filter(|_| cfg!(windows)),
+            duration: fields.duration.filter(|_| self.has_bar),
         }
     }
 }
@@ -331,12 +411,11 @@ impl MediaControls for SystemMediaControls {
     /// process: a second call, also after `detach`, returns `DuplicateHandler`.
     fn attach(&mut self, handler: Box<dyn FnMut(MediaKey) + Send>) -> Result<(), OsError> {
         HANDLER_ATTACHED.claim()?;
-        let handler = Mutex::new(handler);
+        let handlers = Mutex::new((handler, self.on_position.take()));
         let result = self.inner.attach(move |event| {
-            if let Some(key) = event_to_key(&event)
-                && let Ok(mut handler) = handler.lock()
-            {
-                (*handler)(key);
+            if let Ok(mut handlers) = handlers.lock() {
+                let (on_key, on_position) = &mut *handlers;
+                dispatch(&event, on_key, on_position.as_mut());
             }
         });
         match result {
@@ -352,8 +431,9 @@ impl MediaControls for SystemMediaControls {
     }
 
     fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
+        let metadata = self.metadata(meta);
         self.inner
-            .set_metadata(Self::metadata(meta))
+            .set_metadata(metadata)
             .map_err(|_| OsError::Unavailable)
     }
 
@@ -395,6 +475,8 @@ mod tests {
     use banana_os::TrayAction;
     use banana_os::{DEMO_ALBUM_TITLE, KeyDeduper, MockMediaControls, accept_media_key_action};
     use souvlaki::{MediaControlEvent as Event, SeekDirection};
+    #[cfg(target_os = "macos")]
+    use std::mem::ManuallyDrop;
     use std::sync::{Arc, Mutex as StdMutex};
 
     /// Recording fake. Never touches SMTC.
@@ -488,6 +570,34 @@ mod tests {
     }
 
     #[test]
+    fn t_a_moved_bar_gives_a_place_and_only_to_a_handler_for_it() {
+        let moved = |ms| Event::SetPosition(MediaPosition(Duration::from_millis(ms)));
+        assert_eq!(event_to_position(&moved(0)), Some(0));
+        assert_eq!(event_to_position(&moved(61_250)), Some(61_250));
+        assert_eq!(event_to_position(&moved(u64::MAX)), Some(u32::MAX));
+        for other in [
+            Event::Toggle,
+            Event::Seek(SeekDirection::Forward),
+            Event::SeekBy(SeekDirection::Forward, Duration::from_secs(5)),
+        ] {
+            assert_eq!(event_to_position(&other), None, "{other:?}");
+        }
+
+        let places = Arc::new(StdMutex::new(Vec::new()));
+        let sink = Arc::clone(&places);
+        let mut on_position: PositionHandler =
+            Box::new(move |place| sink.lock().expect("sink lock").push(place));
+        let mut keys = Vec::new();
+        for event in [moved(61_250), Event::Next, Event::Raise] {
+            dispatch(&event, &mut |key| keys.push(key), Some(&mut on_position));
+            // As on Windows.
+            dispatch(&event, &mut |key| keys.push(key), None);
+        }
+        assert_eq!(keys, [MediaKey::Next, MediaKey::Next]);
+        assert_eq!(*places.lock().expect("sink lock"), [61_250]);
+    }
+
+    #[test]
     fn t_metadata_fields_cover_present_and_cleared_metadata() {
         let meta = NowPlayingMeta {
             title: PlainText::sanitize("Harbor"),
@@ -521,23 +631,48 @@ mod tests {
         assert_eq!(text_field(""), cfg!(windows).then_some(""));
     }
 
+    /// Nothing here reaches macOS: souvlaki's part does nothing there before
+    /// `attach`, and `ManuallyDrop` keeps it from its end.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn t_the_song_goes_to_macos_without_its_length() {
+    fn t_the_length_goes_to_macos_only_where_a_moved_bar_can_be_read() {
         let meta = NowPlayingMeta {
             title: PlainText::sanitize("Harbor"),
             artist: PlainText::sanitize("North Hall"),
             album: Some(PlainText::sanitize("Shoreline")),
             duration_ms: Some(312_000),
         };
-        let song = SystemMediaControls::metadata(Some(&meta));
-        assert_eq!(
-            (song.title, song.artist, song.album),
-            (Some("Harbor"), Some("North Hall"), Some("Shoreline"))
-        );
-        assert_eq!(
-            song.duration,
-            cfg!(windows).then_some(Duration::from_secs(312))
-        );
+        let shown = |controls: Result<SystemMediaControls, OsError>| {
+            let controls = ManuallyDrop::new(controls.expect("controls"));
+            assert!(controls.on_position.is_some());
+            let song = controls.metadata(Some(&meta));
+            assert_eq!(
+                (song.title, song.artist, song.album),
+                (Some("Harbor"), Some("North Hall"), Some("Shoreline"))
+            );
+            song.duration
+        };
+
+        // The names that Banana runs with, on the macOS that runs this test.
+        let controls = SystemMediaControls::new(|_| {}, |line| panic!("{line}"));
+        assert_eq!(shown(controls), Some(Duration::from_secs(312)));
+
+        let (class, field) = MOVED_BAR;
+        for other in [
+            (c"MPNoSuchCommandEvent", field),
+            (class, c"_noSuchField"),
+            // Every object has this one, and it is not an `f64`.
+            (class, c"isa"),
+        ] {
+            let mut lines = Vec::new();
+            let log = |line: &str| lines.push(line.to_owned());
+            let controls = SystemMediaControls::for_event(other, |_| {}, log);
+            assert_eq!(shown(controls), None, "{other:?}");
+            assert_eq!(
+                lines,
+                ["media bar left out: this macOS does not say where it is moved to"]
+            );
+        }
     }
 
     #[test]
@@ -787,6 +922,25 @@ mod tests {
                 position_ms: 90_000
             }
         );
+    }
+
+    #[test]
+    fn t_sync_tells_the_panel_the_place_again_after_its_bar_was_moved() {
+        for playing in [true, false] {
+            let (mut sync, mut recorder) = (MediaSync::default(), Recorder::default());
+            let snapshot = open(true, playing, 10_000);
+            for now_ms in [0, 10] {
+                sync.apply(&mut recorder, &snapshot, true, now_ms)
+                    .expect("apply");
+            }
+            assert_eq!(pushes(&recorder), (1, 1));
+            sync.bar_was_moved();
+            for now_ms in [20, 30] {
+                sync.apply(&mut recorder, &snapshot, true, now_ms)
+                    .expect("apply");
+            }
+            assert_eq!(pushes(&recorder), (1, 2), "once, and not the song");
+        }
     }
 
     #[test]

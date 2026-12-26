@@ -247,7 +247,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 ### Different on a Mac
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
-- See the song that plays in Control Center, and pause it or skip it there.
+- See the song that plays in Control Center, and pause it, skip it or move through it there.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
 
 ### Not on a Mac yet

@@ -266,6 +266,14 @@ mod controls {
             }
         }
 
+        /// The listener moved the bar of the system panel to `position_ms`. Returns that place when the song shall go
+        /// there. While the keys are off nothing in the panel works, and neither does this. The panel has moved its bar
+        /// already either way, so the next snapshot tells it where the song is.
+        pub fn on_seek(&mut self, position_ms: u32) -> Option<u32> {
+            self.sync.bar_was_moved();
+            self.keys_enabled.then_some(position_ms)
+        }
+
         /// Filters a pressed key and maps it to the tray action for the core.
         pub fn on_key(&mut self, key: MediaKey, now_ms: u64) -> Option<TrayAction> {
             // Off means off: the filter does not even see the key.
@@ -784,6 +792,25 @@ pub(crate) mod tests {
             Some(TrayAction::PlayPause)
         );
         assert_eq!(pipeline.on_key(MediaKey::Pause, 9_000), None);
+    }
+
+    #[test]
+    fn t_pipeline_moves_the_song_with_the_panels_bar_only_while_the_keys_are_on() {
+        let recorder = Recorder::default();
+        let playback = recorder.playback.clone();
+        let mut pipeline = pipeline(recorder);
+        pipeline.on_snapshot(&open(true, 1_000), 0);
+        for (on, place) in [(true, Some(60_000)), (false, None)] {
+            pipeline.set_keys_enabled(on);
+            playback.lock().unwrap().clear();
+            assert_eq!(pipeline.on_seek(60_000), place);
+            // The song is where it would be anyway, and the panel hears of it all the same.
+            pipeline.on_snapshot(&open(true, 1_100), 100);
+            assert_eq!(
+                *playback.lock().unwrap(),
+                [MediaPlayback::Playing { position_ms: 1_100 }]
+            );
+        }
     }
 
     #[test]
