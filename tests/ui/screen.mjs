@@ -1,5 +1,6 @@
 // A made-up screen for what moves on the page's beat (ui/js/beat.js): frames come at the screen's own pace, timers when due.
 // Install it before the module under test asks for its first frame.
+const clock = value => Object.defineProperty(performance, 'now', { configurable: true, writable: true, value });
 export function installScreen() {
  let now = performance.now() + 1e6, frames = new Map(), timers = new Map(), id = 0;
  const real = {now: performance.now, raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame, set: globalThis.setTimeout, clear: globalThis.clearTimeout};
@@ -20,9 +21,9 @@ export function installScreen() {
    }
    now = end;
   },
-  remove() { performance.now = real.now; globalThis.requestAnimationFrame = real.raf; globalThis.cancelAnimationFrame = real.caf; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; }
+  remove() { clock(real.now); globalThis.requestAnimationFrame = real.raf; globalThis.cancelAnimationFrame = real.caf; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; }
  };
- performance.now = () => now;
+ clock(() => now);
  globalThis.requestAnimationFrame = f => { frames.set(++id, f); return id; };
  globalThis.cancelAnimationFrame = k => { frames.delete(k); };
  globalThis.setTimeout = (f, ms) => { timers.set(++id, {f, at: now + Math.max(0, Math.trunc(ms))}); return id; };
