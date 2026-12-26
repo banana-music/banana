@@ -17,7 +17,6 @@ import {plural} from './logic/util.js';
 import {save as saveStore, song, store} from './state.js';
 import {$, $$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
-import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 
@@ -350,21 +349,13 @@ export function confirmApplePrompt() {
    menu opens, so a refresh while it is open cannot turn a pick into another playlist. */
 export function applePlaylistItems() {
  const cards = editableApplePlaylists();
- const items = cards.map((c, i) => ({id: 'apl:' + i, label: c.title, icon: icon('playlist')}));
- items.push({id: 'aplNew', label: 'New Apple Music playlist', icon: icon('plus')});
+ const items = [{id: 'aplNew', label: 'New Apple Music playlist', icon: icon('plus')}, ...cards.map((c, i) => ({id: 'apl:' + i, label: c.title, icon: icon('playlist')}))];
  const pick = (id, songs) => {
   if (id === 'aplNew') return openNewApplePlaylist(songs);
   const card = id.startsWith('apl:') ? cards[Number(id.slice(4))] : null;
   return card ? addToApplePlaylist(card, songs) : false;
  };
  return {items, pick};
-}
-export function openApplePlaylistMenu(ids, {btn = null, at = null, returnTo = null} = {}) {
- const {items, pick} = applePlaylistItems();
- const opts = {title: 'Add to Apple Music playlist', onPick: id => pick(id, ids)};
- if (btn) openMenu(btn, items, {...opts, align: 'right', returnTo: returnTo || btn});
- else openMenu(null, items, {...opts, at, returnTo});
- return true;
 }
 
 /* ---------- A new playlist ----------

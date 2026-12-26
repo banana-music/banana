@@ -152,6 +152,8 @@ mod desktop {
         OpenLink(String),
         /// Open the release page of this version, as the user asked.
         OpenReleasePage(String),
+        /// Open the themes folder, as the listener asked.
+        OpenThemesFolder,
         /// Open the file dialog for Soloist's zip.
         PickSoloist,
         /// Open one of Spotify's two pages for Soloist, as the user asked.
@@ -223,6 +225,24 @@ mod desktop {
         drop(spawn_guard);
         if opened.is_err() {
             log("link open failed");
+        }
+    }
+
+    /// Opens Banana's own themes folder in Explorer, and makes it first when it isn't there. The page names no path.
+    fn open_themes_folder(app_dir: &Path, last: &mut Option<Instant>) {
+        if !link_allowed_now(last) {
+            return;
+        }
+        let Ok(folder) = themes::folder(app_dir) else {
+            log("themes folder not made");
+            return;
+        };
+        // Held for the same reason as in `open_link`.
+        let spawn_guard = banana_win32::spawn_guard();
+        let opened = banana_win32::open_folder(&folder);
+        drop(spawn_guard);
+        if opened.is_err() {
+            log("themes folder open failed");
         }
     }
 
@@ -1027,6 +1047,7 @@ mod desktop {
                         },
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
                         CoreEvent::OpenReleasePage(version) => UserEvent::OpenReleasePage(version),
+                        CoreEvent::OpenThemesFolder => UserEvent::OpenThemesFolder,
                         CoreEvent::PickSoloist => UserEvent::PickSoloist,
                         CoreEvent::OpenSoloistPage(page) => UserEvent::OpenSoloistPage(page),
                         CoreEvent::OpenSignIn(link) => UserEvent::OpenSignIn(link),
@@ -1531,6 +1552,9 @@ mod desktop {
                 Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
                 Event::UserEvent(UserEvent::OpenReleasePage(version)) => {
                     open_release_page(&version, &mut last_link);
+                }
+                Event::UserEvent(UserEvent::OpenThemesFolder) => {
+                    open_themes_folder(&app_dir, &mut last_link);
                 }
                 Event::UserEvent(UserEvent::PickSoloist) => {
                     // Modal over the window, like the folder picker.

@@ -138,7 +138,6 @@ export function applyProviderFixture(name) {
  store.plService = fx.prefs.plService || 'all';
  store.plGroup = fx.prefs.plGroup === true;
  store.plCollapsed = {...(fx.prefs.plCollapsed || {})};
- store.settings.syncPlaylists = fx.prefs.syncPlaylists || 'launch';
  return fx;
 }
 

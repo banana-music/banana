@@ -102,9 +102,10 @@ test('Apple song info lists credited artists, marks missing credits Not provided
  assert.equal(info.providerLink({ ...s, apple: true, identity: { catalog: '7011' }, appleStorefront: 'usa' }), null, 'a malformed storefront is refused');
  assert.deepEqual(info.providerLink({ ...s, apple: true, identity: { catalog: '7011' }, appleStorefront: 'US' }), { service: 'Apple Music', url: 'https://music.apple.com/us/song/7011' });
  const labels = songMenuItems(id).map(x => x && x.label || '');
- for (const wanted of ['Song info and credits', 'Copy song info', 'Copy title', 'Copy artist and title', 'Share']) assert.ok(labels.includes(wanted), wanted);
- assert.equal(labels.some(l => l.startsWith('Copy ') && l.endsWith(' link')), false, 'no Apple link item without a storefront');
+ for (const wanted of ['Song info', 'Share']) assert.ok(labels.includes(wanted), wanted);
+ assert.equal(labels.some(l => l.startsWith('Copy ') || l.startsWith('Open on')), false, 'the copy buttons and the link are in Song info');
  assert.equal(info.openSongInfo(id), true);
+ for (const wanted of ['Copy song info', 'Copy title', 'Copy artist and title', 'Share']) assert.ok(dialog.innerHTML.includes('>' + wanted + '</button>'), wanted);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Artists<\/dt><dd><button class="textlink" data-act="go" data-route="appleArtist" data-id="a1">Singer<\/button>, <button class="textlink" data-act="go" data-route="appleArtist" data-id="a2">Guest<\/button><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<div class="infoRow"><dt>Year<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
  assert.match(dialog.innerHTML, /<h3>Credits<\/h3><dl class="infoRows" aria-label="Credits"><div class="infoRow"><dt>Label<\/dt><dd><span class="notprovided">Not provided<\/span><\/dd><\/div>/);
@@ -121,7 +122,7 @@ test('SoundCloud items expose their real canonical link in menus, the dialog and
  const m = info.songInfo(item.id, item);
  assert.equal(m.source, 'SoundCloud'); assert.equal(m.artists, 'Uploader'); assert.equal(m.year, ''); assert.equal(m.duration, ''); assert.equal(m.link.url, link);
  assert.match(m.copy.info, /Source: SoundCloud\nLink: https:\/\/soundcloud\.com\/artist\/cloud-song$/);
- assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play now', 'Play next', 'Add to queue', 'Like song', 'Don\'t recommend this song', 'Don\'t recommend this artist', 'Song info and credits', 'Copy title', 'Copy artist and title', 'Share', 'Open on SoundCloud']);
+ assert.deepEqual(songMenuItems(item.id).filter(x => x !== '-').map(x => x.label), ['Play next', 'Add to queue', 'Like song', 'Don\'t recommend', 'Song info', 'Share']);
  const row = { dataset: { song: item.id }, classList: { contains: () => false }, closest: sel => sel === '[data-song]' ? row : null };
  assert.equal(openContextMenuFor(row, { x: 20, y: 20 }), true, 'SoundCloud rows can open the info/copy/share menu');
  assert.doesNotMatch(menu.innerHTML, /data-mi="copyLink"/, 'Share is the one way to copy a song link');

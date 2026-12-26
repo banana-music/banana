@@ -3,113 +3,90 @@ import {A} from './host.js';
 import {canProviderBrowse} from './addons.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
-import {Lib, addonSong, albumTitle, curSong, currentLikeId, ensureScLikeSongs, heldScLength, isLikedSong, isLocal, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
+import {Lib, addonSong, albumTitle, curSong, currentLikeId, ensureScLikeSongs, heldScLength, isLikedSong, likeSlot, loadLibrary, nextAppleLikeAt, save, song, store, trimAppleLikes} from './state.js';
 import {openList} from './browse/collections.js';
 import {$, $$} from './ui/dom.js';
 import {popHeart} from './ui/heart.js';
 import {appleCredits, spotifyCredits} from './ui/links.js';
-import {appleSteps, stepAppleRow} from './appleReorder.js';
-import {movePlaylistTrack, removePlaylistTrack} from './playlistEditing.js';
+import {sameRef} from './logic/appleWire.js';
+import {shownWhere} from './menuRule.js';
+import {removePlaylistTrack} from './playlistEditing.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
 import {blockMenuItems, runBlockPick} from './dontRecommend.js';
 import {isFavoriteOnly, isHearted, sendLikes, sendUnlikes} from './appleFavorites.js';
-import {appleRowRemovable, appleWritable, openApplePlaylistMenu, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
-import {copySongField, openProviderLink, openSongInfo, shareSong, songInfo} from './songInfo.js';
-import {canAdd, playLink, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
+import {applePlaylistItems, appleRowRemovable, appleWritable, liveCard, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
+import {openSongInfo, shareSong} from './songInfo.js';
+import {canAdd, playNextLink, queueLink, scArtistFromTrack, scLink} from './soundcloud.js';
 import {renderView} from './views/index.js';
 import {heartLabel, streamedLikeLabel} from './views/shared.js';
 import {renderPlaylists} from './views/sidebar.js';
 
 /* ---------- Row context menus for songs ----------
-   Shared by the table, card and artist-row context menus and reusable by a future search redesign. Every item is a real
-   action: missing album or artist metadata leaves its navigation item out, an unavailable row keeps only the items that
-   do work. A SoundCloud item plays through the host's link path (Play now, Play next, Add to queue), can be liked on this
-   PC, and offers Song info, copy, share and Open on SoundCloud, never library, local playlists or radio. */
+   Shared by the table, card and artist-row context menus. Every item is a real action, and none repeats what the row already
+   shows (menuRule.js): `opts.shown` says what that is. An unavailable row keeps only the items that do work. A SoundCloud item
+   plays through the host's link path and can be liked on this PC, but has no library, playlists or radio. */
 const localPlaylists = () => [...Lib.playlists.values()].filter(p => p.local);
 const addBlock = (items, block) => { if (!block.length) return; if (items.length) items.push('-'); items.push(...block); };
 const likeItem = id => isHearted(id)
  ? {id: 'like', label: isFavoriteOnly(id) ? 'Remove from Apple Music favorites' : 'Unlike song', icon: icon('heart').replace('fill="none"', 'fill="currentColor"')}
  : {id: 'like', label: 'Like song', icon: icon('heart')};
+/* The second list of "Add to playlist": a new playlist, then the listener's own. A Banana playlist holds local songs and an Apple
+   Music playlist holds Apple songs, so several songs of both kinds get both lists, each under its name. */
+const songWords = n => n + (n === 1 ? ' song' : ' songs');
+export function playlistChoices(local, apple, list) {
+ const items = [], both = local > 0 && apple > 0;
+ const add = (name, group, n, own) => { if (both) items.push({heading: name + ', ' + songWords(n), group}, ...own.map(it => ({...it, group}))); else items.push(...own); };
+ if (local) add('Banana', 'banana', local, [{id: 'plNew', label: 'New playlist', icon: icon('plus')}, ...localPlaylists().map(p => ({id: 'pl:' + p.id, label: p.title, icon: icon('playlist')}))]);
+ if (apple) add('Apple Music', 'apple', apple, [...list.items, {id: 'appleSave', label: 'Apple Music library', icon: icon('library')}]);
+ return {title: 'Add to playlist', items};
+}
+export const addToPlaylistItem = (local, apple, list) => ({id: 'addTo', label: 'Add to playlist', icon: icon('playlist'), sub: playlistChoices(local, apple, list)});
+/* A song only Up next knows has an id that ends with this session, so no playlist may keep it. */
+export const keepableSong = id => playlistableSong(id) && !song(id).transient;
+
+/* The artist and album pages of a song, or null where there is none. */
+function artistPage(s) {
+ if (s.artistId) return {name: 'artist', id: s.artistId};
+ if (s.sc) { const ref = canProviderBrowse('soundcloud') ? scArtistFromTrack(scLink(s.sc.link)) : null; return ref ? {name: 'scArtist', id: ref} : null; }
+ const spotify = spotifyCredits(s)[0], apple = appleCredits(s)[0];
+ return spotify ? {name: 'spotifyArtist', id: spotify.id} : apple ? {name: 'appleArtist', id: apple.id} : null;
+}
+const samePage = page => route.name === page.name && route.id === page.id;
+const isAlbumPage = s => s.albumId ? samePage({name: 'album', id: s.albumId}) : route.name === 'appleList' && route.view === 'albumTracks' && sameRef(route.ref, s.appleAlbum);
+
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
  if (!s) return [];
- const playable = opts.playable !== false;
- const apple = !!s.apple;
- const addon = addonSong(s);
- const catalog = apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
+ const shown = opts.shown || {}, playable = opts.playable !== false && (!s.sc || (!!scLink(s.sc.link) && canAdd()));
+ const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
- const scUrl = s.sc ? scLink(s.sc.link) : null;
- if (s.sc) {
-  // A SoundCloud track plays through the host's own link path, so the three play items only show where that path
-  // exists (the desktop app). They need a canonical link. A SoundCloud song is liked on this PC by its link, like a heart
-  // on its row; library, local playlists and radio never apply.
-  if (playable && scUrl && canAdd()) items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
-  if (likeSlot(s)) items.push(likeItem(id));
-  if (scUrl && canProviderBrowse('soundcloud') && scArtistFromTrack(scUrl)) {
-   addBlock(items, [{id: 'artist', label: 'Go to artist', icon: icon('artist')}]);
-  }
- } else {
-  if (playable) {
-   items.push({id: 'play', label: 'Play now', icon: icon('play')}, {id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
-   // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
-   // Similar artists mix. SoundCloud rows skip this whole block, so they never offer radio either.
-   if (addon) {
-    // No radio: there is nothing of the add-on's to draw a mix from.
-   } else if (apple) {
-    if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) items.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
-   } else {
-    items.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
-   }
-  }
-  // A catalog Apple song can be liked, in Banana and on Apple Music while it is connected (appleFavorites.js); an upload or
-  // unresolved Apple row is left without a like item rather than storing a transient id.
-  if (!addon && (!apple || catalog)) {
-   items.push(likeItem(id));
-  }
-  if (!apple && !addon && !isLocal()) {
-   const inLib = store.library.has(id);
-   items.push({id: 'lib', label: inLib ? 'Remove from library' : 'Add to library', icon: icon(inLib ? 'minus' : 'plus')});
-  }
-  // Both change the listener's Apple Music account, so they show only while it is connected.
-  if (appleWritable(id)) addBlock(items, [{id: 'applePl', label: 'Add to Apple Music playlist', icon: icon('playlist')}, {id: 'appleSave', label: 'Save to Apple Music library', icon: icon('plus')}]);
-  const mine = apple || addon ? [] : localPlaylists();
-  if (mine.length) {
-   items.push('-');
-   for (const p of mine) items.push({id: 'pl:' + p.id, label: 'Add to ' + p.title, icon: icon('playlist')});
-  }
-  const nav = [];
-  if (s.albumId || s.appleAlbum) nav.push({id: 'album', label: 'Go to album', icon: icon('album')});
-  if (s.artistId || (apple && appleCredits(s).length > 0) || spotifyCredits(s).length > 0) nav.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
-  if (nav.length) items.push('-', ...nav);
+ // The playing song has its heart and its place in the queue already.
+ if (!opts.now) {
+  if (playable) items.push({id: 'next', label: 'Play next', icon: icon('next')}, {id: 'queue', label: 'Add to queue', icon: icon('queue')});
+  // An upload or an Apple row without a catalog id has no like, rather than one kept under an id that ends.
+  if (likeableSong(id) && !shown.heart) items.push(likeItem(id));
  }
- addBlock(items, blockMenuItems(id, icon));
- const edit = opts.playlistEdit;
- if (edit) {
-  const editItems = [];
-  const canReorder = edit.canReorder !== false;
-  if (canReorder && Number.isInteger(edit.index) && edit.index > 0) editItems.push({id: 'plmoveup', label: 'Move up', icon: icon('up')});
-  if (canReorder && Number.isInteger(edit.index) && edit.index < edit.count - 1) editItems.push({id: 'plmovedown', label: 'Move down', icon: icon('down')});
-  editItems.push({id: 'plremove', label: 'Remove from ' + edit.title, icon: icon('minus')});
-  addBlock(items, editItems);
+ // The Apple half changes the listener's Apple Music account, so it shows only while that is connected.
+ const local = keepableSong(id), apple = appleWritable(id);
+ if (local || apple) items.push(addToPlaylistItem(+local, +apple, apple ? opts.apple || applePlaylistItems() : null));
+ const around = [];
+ // Local songs start a scored local radio; Apple catalog songs with a credited host artist ask for Banana's documented
+ // Similar artists mix. SoundCloud and add-on songs have nothing to draw a mix from.
+ if (playable && !s.sc && !addonSong(s)) {
+  if (!s.apple) around.push({id: 'radio', label: 'Start radio', icon: icon('radio')});
+  else if (catalog && appleCredits(s).some(c => c && typeof c.id === 'string')) around.push({id: 'radio', label: 'Similar artists mix', icon: icon('radio')});
  }
- const steps = appleSteps(opts.appleRow), own = [];
- if (steps.up) own.push({id: 'appleUp', label: 'Move up', icon: icon('up')});
- if (steps.down) own.push({id: 'appleDown', label: 'Move down', icon: icon('down')});
- if (appleRowRemovable(opts.appleRow)) own.push({id: 'appleRemove', label: 'Remove from this playlist', icon: icon('minus')});
- if (own.length) addBlock(items, own);
- const model = songInfo(id, s);
- const extra = [{id: 'info', label: 'Song info and credits', icon: icon('info')}];
- // The info dialog has its own Copy song info button, so a SoundCloud menu keeps to the shorter list.
- if (!s.sc) extra.push({id: 'copyInfo', label: 'Copy song info', icon: icon('copy')});
- extra.push({id: 'copyTitle', label: 'Copy title', icon: icon('copy')}, {id: 'copyArtistTitle', label: 'Copy artist and title', icon: icon('copy')});
- if (model.copy.path) extra.push({id: 'copyPath', label: 'Copy file path', icon: icon('copy')});
- extra.push({id: 'share', label: 'Share', icon: icon('share')});
- addBlock(items, extra);
- // SoundCloud, Apple Music and Spotify songs open their own page in the default browser, never inside Banana.
- if (model.link) addBlock(items, [{id: 'open', label: 'Open on ' + model.link.service, icon: icon('external')}]);
+ const artist = artistPage(s);
+ if (!s.sc && (s.albumId || s.appleAlbum) && !shown.album && !isAlbumPage(s)) around.push({id: 'album', label: 'Go to album', icon: icon('album')});
+ if (artist && !shown.artist && !samePage(artist)) around.push({id: 'artist', label: 'Go to artist', icon: icon('artist')});
+ around.push(...blockMenuItems(id, icon));
+ if (opts.playlistEdit) around.push({id: 'plremove', label: 'Remove from ' + opts.playlistEdit.title, icon: icon('minus')});
+ if (appleRowRemovable(opts.appleRow)) around.push({id: 'appleRemove', label: 'Remove from ' + liveCard(opts.appleRow.entry.detail).title, icon: icon('minus')});
+ addBlock(items, around);
+ addBlock(items, [{id: 'info', label: 'Song info', icon: icon('info')}, {id: 'share', label: 'Share', icon: icon('share')}]);
  return items;
 }
 export function runSongPick(id, pick, opts = {}) {
@@ -117,48 +94,25 @@ export function runSongPick(id, pick, opts = {}) {
  if (!s) return false;
  if (runBlockPick(id, pick)) return true;
  if (pick === 'radio') { if (opts.playable === false) return false; return startRadio(id); }
- if (s.sc && (pick === 'play' || pick === 'next' || pick === 'queue')) {
+ if (s.sc && (pick === 'next' || pick === 'queue')) {
   const link = scLink(s.sc.link);
   if (!link || opts.playable === false) return false;
-  (pick === 'play' ? playLink : pick === 'next' ? playNextLink : queueLink)(link);
+  (pick === 'next' ? playNextLink : queueLink)(link);
   return true;
  }
- if (pick === 'open') return openProviderLink(id);
  if (pick === 'info') return openSongInfo(id);
- if (pick === 'copyInfo' || pick === 'copyTitle' || pick === 'copyArtistTitle' || pick === 'copyPath') { copySongField(id, pick); return true; }
  if (pick === 'share') { shareSong(id); return true; }
- if (pick === 'play') { if (opts.playable !== false) A.playSong(id); return true; }
  if (pick === 'next') { if (opts.playable !== false) A.queueNext([id]); return true; }
  if (pick === 'queue') { if (opts.playable !== false) A.addToQueue([id]); return true; }
- if (opts.playlistEdit && (pick === 'plmoveup' || pick === 'plmovedown' || pick === 'plremove')) {
-  const e = opts.playlistEdit;
-  if (pick === 'plremove') return removePlaylistTrack(e.id, e.index, id).ok;
-  if (e.canReorder === false) return false;
-  return movePlaylistTrack(e.id, e.index, e.index + (pick === 'plmoveup' ? -1 : 1)).ok;
- }
+ if (pick === 'plremove') return !!opts.playlistEdit && removePlaylistTrack(opts.playlistEdit.id, opts.playlistEdit.index, id).ok;
  if (pick === 'like') { toggleLike(id); return true; }
- if (pick === 'applePl') return appleWritable(id) && openApplePlaylistMenu([id], opts);
  if (pick === 'appleSave') return saveToAppleLibrary([id]);
- if (pick === 'appleUp' || pick === 'appleDown') return stepAppleRow(opts.appleRow, pick === 'appleUp' ? -1 : 1);
+ if (pick.startsWith('apl')) return appleWritable(id) && (opts.apple || applePlaylistItems()).pick(pick, [id]);
  if (pick === 'appleRemove') return removeFromApplePlaylist(opts.appleRow);
- if (pick === 'lib' && !s.apple && !isLocal()) {
-  if (store.library.has(id)) store.library.delete(id); else store.library.add(id);
-  save();
-  toast(store.library.has(id) ? 'Added to your library' : 'Removed from your library');
-  if (route.name === 'library') renderView({keepFocus: true});
-  return true;
- }
  if (pick === 'album' && s.albumId) { go({name: 'album', id: s.albumId}); return true; }
  if (pick === 'album' && s.appleAlbum) { openList('albumTracks', s.appleAlbum, albumTitle(s)); return true; }
- if (pick === 'artist') {
-  if (s.artistId) go({name: 'artist', id: s.artistId});
-  else if (s.sc && canProviderBrowse('soundcloud')) {
-   const ref = scArtistFromTrack(scLink(s.sc.link));
-   if (ref) go({name: 'scArtist', id: ref});
-  } else if (addonSong(s)) { const credits = spotifyCredits(s); if (credits.length) go({name: 'spotifyArtist', id: credits[0].id}); }
-  else { const credits = appleCredits(s); if (credits.length) go({name: 'appleArtist', id: credits[0].id}); }
-  return true;
- }
+ if (pick === 'artist') { const page = artistPage(s); if (page) go(page); return !!page; }
+ if (pick === 'plNew') return keepableSong(id) && !!newPlaylist([id]);
  if (pick.startsWith('pl:')) {
   const p = store.playlists.find(x => x.id === pick.slice(3));
   if (!p) return false;
@@ -169,11 +123,13 @@ export function runSongPick(id, pick, opts = {}) {
  }
  return false;
 }
+/* `opts.from` is what was clicked: what its row or card shows stays out of the menu. */
 export function openSongContextMenu(id, at, opts = {}) {
- const items = songMenuItems(id, opts);
+ // The Apple playlists keep the places they had when the menu opened, so a refresh cannot turn a pick into another one.
+ const own = {...opts, shown: opts.shown || shownWhere(opts.from), apple: appleWritable(id) ? applePlaylistItems() : null};
+ const items = songMenuItems(id, own);
  if (!items.length) return false;
- // The playlist list opens where this menu was.
- const choose = pick => runSongPick(id, pick, {...opts, at});
+ const choose = pick => runSongPick(id, pick, own);
  if (opts.btn) openMenu(opts.btn, items, {align: 'right', returnTo: opts.returnTo || opts.btn, onPick: choose});
  else openMenu(null, items, {at, returnTo: opts.returnTo || null, onPick: choose});
  return true;

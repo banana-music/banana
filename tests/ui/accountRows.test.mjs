@@ -58,12 +58,16 @@ function show(addons, flags = {}) {
 function rowOf(html, id) {
  const start = html.indexOf('data-addon-row="' + id + '"');
  assert.ok(start >= 0, 'no row for ' + id);
- const next = html.indexOf('<div class="srow', start);
+ const next = html.indexOf('<div class="krow', start);
  return html.slice(start, next < 0 ? undefined : next);
 }
 
-const buttons = row => [...row.matchAll(/<button class="btn ghost [^"]*" data-act="(\w+)"[^>]*>([^<]*)</g)].map(m => [m[1], m[2]]);
-const statusOf = row => /class="ld addonstate" role="status">([^<]*)</.exec(row)?.[1];
+// Its round buttons in order: what each does (a question by the action it asks about, 'waiting' for one that turns) and its name.
+const buttons = row => [...row.matchAll(/<button type="button" class="kib[^>]*>/g)].map(([b]) => [/data-act="(\w+)"/.exec(b)?.[1] || /data-ask="(\w+)\|/.exec(b)?.[1] || 'waiting', /aria-label="([^"]*)"/.exec(b)[1]]);
+const statusOf = row => /class="ksm addonstate" role="status">([^<]*)</.exec(row)?.[1];
+const MORE_SC = ['addonMore', 'More for SoundCloud'], MORE_SP = ['addonMore', 'More for Spotify'];
+const markOf = row => /<button type="button" class="kmark w" aria-label="([^"]*)"/.exec(row)?.[1];
+const connected = (row, name) => row.includes('aria-label="' + name + ', connected"');
 const sentOps = () => env.take();
 
 test('with nothing installed each service shows one Install button and no Connect', () => {
@@ -74,16 +78,17 @@ test('with nothing installed each service shows one Install button and no Connec
  for (const id of [SC, SP]) {
   const row = rowOf(html, id);
   assert.equal(statusOf(row), 'Not installed');
-  assert.deepEqual(buttons(row), [['installAddon', 'Install']]);
+  assert.deepEqual(buttons(row), [['installAddon', id === SC ? 'Install SoundCloud' : 'Install Spotify']]);
+  assert.match(row, /, not connected" data-tip data-say="Not connected"/);
  }
- assert.match(html, /<div class="lt">SoundCloud<\/div>/);
- assert.match(html, /<div class="lt">Spotify<\/div>/);
- assert.match(rowOf(html, SC), /class="ld addondisc">Unofficial\. Use at your own risk\.</);
- assert.match(rowOf(html, SP), /class="ld addondisc">Unofficial\. Needs Premium\. Use at your own risk\.</);
- assert.doesNotMatch(html, /accountConnect|addonSignIn|Connect</);
+ assert.match(html, /class="kname"[^>]*>SoundCloud</);
+ assert.match(html, /class="kname"[^>]*>Spotify</);
+ assert.equal(markOf(rowOf(html, SC)), RISK_SC);
+ assert.equal(markOf(rowOf(html, SP)), RISK_SP + ' Connecting also shows your Spotify library in Banana.');
+ assert.doesNotMatch(html, /accountConnect|addonSignIn|"Connect /);
  // Nothing technical on the row, and no separate section.
- assert.doesNotMatch(html, /addonver|0\.1\.0|Searches and plays|example\.com|class="switch"|toggleAddon|<h3>Add-ons<\/h3>/);
- assert.doesNotMatch(html, /addonmore/);
+ assert.doesNotMatch(html, /addonver|0\.1\.0|Searches and plays|example\.com|role="switch"|toggleAddon|<h3>Add-ons<\/h3>/);
+ assert.doesNotMatch(html, /addonMore/);
  // Install sends the existing op for that add-on only.
  assert.equal(installAddon(SC), true);
  assert.deepEqual(sentOps(), [['installAddon', {id: SC}]]);
@@ -94,7 +99,7 @@ test('before the add-on list arrives the rows are there, with Install waiting', 
  const html = addonRowsHtml();
  for (const id of [SC, SP]) {
   const row = rowOf(html, id);
-  assert.match(row, /data-act="installAddon" data-addon="[^"]+" disabled>Install</);
+  assert.match(row, /data-act="installAddon" data-addon="[^"]+" aria-label="Install \w+" data-tip disabled>/);
  }
  assert.match(html, /Unofficial\. Use at your own risk\./);
  assert.match(html, /Unofficial\. Needs Premium\. Use at your own risk\./);
@@ -102,12 +107,12 @@ test('before the add-on list arrives the rows are there, with Install waiting', 
  assert.deepEqual(sentOps(), []);
 });
 
-test('installing shows a disabled Installing... button and one line saying what happens', () => {
+test('installing shows a turning button that can not be pressed and one line saying what happens', () => {
  const html = show([soundcloud({state: 'installing'}), spotify({state: 'available'})]);
  const row = rowOf(html, SC);
- assert.match(row, /data-act="installAddon" data-addon="soundcloud-web" disabled aria-busy="true">Installing\.\.\.</);
- assert.equal(statusOf(row), 'Downloading and checking the add-on.');
- assert.deepEqual(buttons(row).length, 1);
+ assert.equal(statusOf(row), 'Installing...');
+ assert.deepEqual(buttons(row), [['waiting', 'Downloading and checking the add-on.']]);
+ assert.match(row, /class="kib working"[^>]* disabled><svg class="spin"/);
  assert.equal(installAddon(SC), false);
  assert.deepEqual(sentOps(), []);
 });
@@ -118,22 +123,23 @@ test('SoundCloud installed without an account says Installed and offers no Conne
  assert.equal(statusOf(row), 'Installed');
  assert.deepEqual(buttons(row).map(b => b[0]), ['addonMore']);
  assert.match(row, /Unofficial\. Use at your own risk\./);
- assert.doesNotMatch(row, /Connect|Sign in|Install</);
+ assert.doesNotMatch(row, /"Connect |Sign in|"Install /);
 });
 
 test('when the add-on later declares an account, Connect appears with no page change', () => {
  const html = show([soundcloud({capabilities: ['search', 'account', 'play'], account: {state: 'signedOut'}})]);
  const row = rowOf(html, SC);
- assert.equal(statusOf(row), 'Not connected');
- assert.deepEqual(buttons(row).map(b => b[0]), ['addonSignIn', 'addonMore']);
- assert.equal(buttons(row)[0][1], 'Connect');
+ assert.equal(statusOf(row), undefined, 'the tile says it');
+ assert.match(row, /aria-label="SoundCloud, not connected"/);
+ assert.deepEqual(buttons(row), [MORE_SC, ['addonSignIn', 'Connect SoundCloud']]);
 });
 
 test('Spotify signed out shows Connect, and Connect works only for a real click', () => {
  const html = show([spotify({account: {state: 'signedOut', needs: 'premium'}}), soundcloud({state: 'available'})]);
  const row = rowOf(html, SP);
- assert.equal(statusOf(row), 'Not connected');
- assert.deepEqual(buttons(row), [['addonSignIn', 'Connect'], ['addonMore', '']]);
+ assert.equal(statusOf(row), undefined);
+ assert.match(row, /aria-label="Spotify, not connected"/);
+ assert.deepEqual(buttons(row), [MORE_SP, ['addonSignIn', 'Connect Spotify']]);
  assert.equal(addonSignIn(SP, false), false);
  assert.equal(addonSignOut(SP), false);
  assert.equal(openAddonSignIn(SP, true), false);
@@ -145,11 +151,10 @@ test('Spotify signed out shows Connect, and Connect works only for a real click'
 test('Spotify checking its account and starting have no Connect yet', () => {
  let row = rowOf(show([spotify({account: {state: 'checking'}})]), SP);
  assert.equal(statusOf(row), 'Checking your account...');
- assert.doesNotMatch(row, /Connect|addonSignIn/);
+ assert.deepEqual(buttons(row), [MORE_SP, ['waiting', 'Checking your account...']]);
  row = rowOf(show([spotify({state: 'starting'})]), SP);
  assert.equal(statusOf(row), 'Starting...');
- assert.match(row, /disabled aria-busy="true">Starting\.\.\.</);
- assert.doesNotMatch(row, /addonSignIn/);
+ assert.deepEqual(buttons(row), [MORE_SP, ['waiting', 'Starting...']]);
 });
 
 test('Spotify signs in through the browser, with the address, code and Open link on show', () => {
@@ -160,7 +165,7 @@ test('Spotify signs in through the browser, with the address, code and Open link
  assert.match(row, /addonurl/);
  assert.match(row, /Your code: <strong class="addoncode">ABCD-1234</);
  assert.doesNotMatch(row, /href=/);
- assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel']]);
  assert.equal(addonSignIn(SP, true), false);
  assert.equal(openAddonSignIn(SP, true), true);
  assert.equal(addonSignOut(SP), true);
@@ -179,7 +184,7 @@ test('a Spotify add-on that Banana did not install says so in every state and si
  assert.equal(statusOf(row), 'Finish in your browser.');
  assert.match(row, /addonurl/);
  assert.match(row, /Your code: <strong class="addoncode">ABCD-1234</);
- assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel']]);
  assert.equal(openAddonSignIn(SP, true), true);
  assert.deepEqual(sentOps(), [['openAddonSignIn', {id: SP}]]);
  // The same for one with an id of its own.
@@ -192,9 +197,9 @@ test('another add-on that signs in through the browser shows the link and code',
  const url = 'https://accounts.example.com/pair?code=ABCD&x=%20';
  const row = rowOf(show([soundcloud({capabilities: ['account'], account: {state: 'signingIn', url, code: 'ABCD-1234'}})]), SC);
  assert.equal(statusOf(row), 'Finish in your browser.');
- assert.match(row, /class="ld addonurl" title="https:\/\/accounts\.example\.com\/pair\?code=ABCD&amp;x=%20">/);
+ assert.match(row, /class="ksm addonurl" title="https:\/\/accounts\.example\.com\/pair\?code=ABCD&amp;x=%20">/);
  assert.match(row, /Your code: <strong class="addoncode">ABCD-1234</);
- assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Open link'], ['addonSignOut', 'Cancel']]);
  assert.doesNotMatch(row, /href=/);
  assert.equal(openAddonSignIn(SC, true), true);
  assert.equal(addonSignOut(SC), true);
@@ -209,7 +214,7 @@ test('a sign-in address that is not plain HTTPS is never shown or opened', () =>
  ]) {
   const row = rowOf(show([spotify({account: {state: 'signingIn', url, code: 'ABCD'}})]), SP);
   assert.doesNotMatch(row, /addonurl|addoncode|Open link/, url);
-  assert.match(row, />Cancel</, url);
+  assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel']], url);
   assert.equal(openAddonSignIn(SP, true), false, url);
  }
 });
@@ -217,7 +222,7 @@ test('a sign-in address that is not plain HTTPS is never shown or opened', () =>
 test('signing in with no address and no code points at the app window and has only Cancel', () => {
  const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn'}})]), SC);
  assert.equal(statusOf(row), 'Finish in the SoundCloud window.');
- assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonSignOut', 'Cancel']]);
  assert.doesNotMatch(row, /Open link|addonurl|addoncode/);
  assert.equal(openAddonSignIn(SC, true), false);
  assert.equal(addonSignOut(SC), true);
@@ -227,7 +232,7 @@ test('signing in with no address and no code points at the app window and has on
 test('a sign-in that waits in the SoundCloud window offers to show it and to cancel, and the page keeps that field', () => {
  const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], account: {state: 'signingIn', window: true}})]), SC);
  assert.equal(statusOf(row), 'Finish in the SoundCloud window.');
- assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Show window'], ['addonSignOut', 'Cancel'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [['addonOpenSignIn', 'Show window'], ['addonSignOut', 'Cancel']]);
  // The window can be behind others: the button asks the host to bring it forward, naming only the add-on.
  assert.equal(openAddonSignIn(SC, false), false);
  assert.equal(openAddonSignIn(SC, true), true);
@@ -249,28 +254,32 @@ test('a sign-in that waits in the SoundCloud window offers to show it and to can
 
 test('signed in shows who, with Disconnect in the same place; a name with markup stays text', () => {
  const row = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate <b>'}})]), SP);
- assert.equal(statusOf(row), 'Connected as Nate &lt;b&gt;');
- assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
+ assert.equal(statusOf(row), 'Nate &lt;b&gt;');
+ assert.ok(connected(row, 'Spotify'));
+ assert.deepEqual(buttons(row), [MORE_SP, ['addonSignOut', 'Disconnect Spotify']]);
+ // It asks first: at rest the button holds the question, not the action.
+ assert.doesNotMatch(row, /data-act="addonSignOut"/);
  assert.equal(addonSignOut(SP), true);
  assert.deepEqual(sentOps(), [['addonAccount', {id: SP, action: 'signOut'}]]);
  const bare = rowOf(show([spotify({account: {state: 'signedIn'}})]), SP);
- assert.equal(statusOf(bare), 'Connected');
+ assert.equal(statusOf(bare), undefined);
+ assert.ok(connected(bare, 'Spotify'));
 });
 
 test('a Disconnect that did not work stays visible on the connected row, with Disconnect to try again', () => {
  const row = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate', problem: 'signOutFailed'}})]), SP);
- assert.equal(statusOf(row), 'Connected as Nate');
+ assert.equal(statusOf(row), 'Nate');
  assert.match(row, /Sign-out did not work\. Try again\./);
- assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [MORE_SP, ['addonSignOut', 'Disconnect Spotify']]);
  const clean = rowOf(show([spotify({account: {state: 'signedIn', display: 'Nate'}})]), SP);
  assert.doesNotMatch(clean, /did not work/);
 });
 
 test('an uninstall that could not delete the saved login says so on the row of the add-on that stays', () => {
  const row = rowOf(show([soundcloud({capabilities: ['search', 'account'], problem: 'sessionNotRemoved', account: {state: 'signedIn', display: 'Nate'}})]), SC);
- assert.equal(statusOf(row), 'Connected as Nate');
+ assert.equal(statusOf(row), 'Nate');
  assert.match(row, /Couldn(?:'|&#39;)t remove your saved login\. Try again\./);
- assert.deepEqual(buttons(row), [['addonSignOut', 'Disconnect'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [MORE_SC, ['addonSignOut', 'Disconnect SoundCloud']]);
  assert.equal(ADDONS.list.find(a => a.id === SC).problem, 'sessionNotRemoved');
  // Uninstall is still in the More menu, to try again.
  assert.ok(menuItems(SC).includes('uninstall'));
@@ -279,7 +288,7 @@ test('an uninstall that could not delete the saved login says so on the row of t
 test('a sign-in that did not work says so and keeps Connect', () => {
  const row = rowOf(show([spotify({account: {state: 'signedOut', problem: 'signInFailed'}})]), SP);
  assert.equal(statusOf(row), 'Sign-in did not work. Try again.');
- assert.equal(buttons(row)[0][1], 'Connect');
+ assert.deepEqual(buttons(row), [MORE_SP, ['addonSignIn', 'Connect Spotify']]);
  // Spotify turns away an account without Premium, so trying again with the same one would not help.
  const premium = rowOf(show([spotify({account: {state: 'signedOut', needs: 'premium', problem: 'signInFailed'}})]), SP);
  assert.equal(statusOf(premium), 'Sign-in did not work. Check that your account has Premium, then try again.');
@@ -288,27 +297,54 @@ test('a sign-in that did not work says so and keeps Connect', () => {
 test('an update shows Update as the main button, and Connect moves to the More menu', () => {
  const html = show([spotify({update: true, account: {state: 'signedOut'}}), soundcloud({update: true})]);
  const row = rowOf(html, SP);
- assert.equal(statusOf(row), 'Not connected \u00b7 Update available');
- assert.deepEqual(buttons(row), [['installAddon', 'Update'], ['addonMore', '']]);
+ assert.equal(statusOf(row), undefined);
+ assert.deepEqual(buttons(row), [MORE_SP, ['installAddon', 'Update available']]);
+ assert.match(row, /class="kdot"/);
  assert.equal(installAddon(SP), true);
  assert.deepEqual(sentOps(), [['installAddon', {id: SP}]]);
  assert.deepEqual(menuItems(SP), ['connect', 'turnOff', 'uninstall']);
  const sc = rowOf(html, SC);
- assert.equal(statusOf(sc), 'Installed \u00b7 Update available');
- assert.deepEqual(buttons(sc).map(b => b[0]), ['installAddon', 'addonMore']);
+ assert.equal(statusOf(sc), 'Installed');
+ assert.deepEqual(buttons(sc), [MORE_SC, ['installAddon', 'Update available']]);
  // Signed in: Disconnect waits in the menu.
  show([spotify({update: true, account: {state: 'signedIn', display: 'Sam'}})]);
  assert.deepEqual(menuItems(SP), ['disconnect', 'turnOff', 'uninstall']);
- // A sign-in in progress comes first, then the update.
+ // A sign-in in progress comes first; the update and the menu are back after it.
  const signing = rowOf(show([spotify({update: true, account: {state: 'signingIn', url: 'https://accounts.spotify.com/x', code: 'A1'}})]), SP);
- assert.deepEqual(buttons(signing).map(b => b[0]), ['addonOpenSignIn', 'addonSignOut', 'addonMore']);
- assert.deepEqual(menuItems(SP), ['update', 'turnOff', 'uninstall']);
+ assert.deepEqual(buttons(signing).map(b => b[0]), ['addonOpenSignIn', 'addonSignOut']);
+ assert.deepEqual(menuItems(SP), []);
+});
+
+test('Disconnect in the ··· menu asks first, and the Spotify library choice stays there during an update', async () => {
+ const {setAsking} = await import('../../ui/js/views/settingsKit.js');
+ const savedSettings = H.settings;
+ H.settings = {...(H.settings || {}), spotifyLibrary: true};
+ try {
+  show([spotify({update: true, capabilities: ['search', 'account', 'play', 'library'], account: {state: 'signedIn', display: 'Sam'}})]);
+  assert.deepEqual(menuItems(SP), ['disconnect', 'spotifyLibrary', 'turnOff', 'uninstall']);
+  assert.equal(pickAddonMore(SP, 'disconnect'), true);
+  assert.deepEqual(sentOps(), [], 'nothing is sent before the word is pressed');
+  const asked = rowOf(sectionHtml('accounts'), SP);
+  assert.match(asked, /<span class="kask" role="group" aria-label="Disconnect Spotify"><button type="button" class="go" data-act="addonSignOut" data-addon="spotify-librespot" data-asked="1">Disconnect<\/button>/);
+  assert.ok(asked.indexOf('class="kask"') < asked.indexOf('Update available'), 'the question stands before Update');
+  setAsking(null);
+  assert.doesNotMatch(rowOf(sectionHtml('accounts'), SP), /class="kask"/);
+  // A SoundCloud sign-in that failed to restore: Forget saved sign-in asks the same way.
+  show([soundcloud({capabilities: ['search', 'play', 'account'], account: {state: 'signedOut', problem: 'sessionRestoreFailed'}})]);
+  assert.equal(pickAddonMore(SC, 'disconnect'), true);
+  assert.deepEqual(sentOps(), []);
+  assert.match(rowOf(sectionHtml('accounts'), SC), /aria-label="Forget saved sign-in for SoundCloud"><button type="button" class="go" data-act="addonSignOut" data-addon="soundcloud-web" data-asked="1">Forget<\/button>/);
+ } finally {
+  setAsking(null);
+  H.settings = savedSettings;
+  resetAddons();
+ }
 });
 
 test('a failed or stopped add-on gets one fixing button and a short reason, before any update', () => {
  let row = rowOf(show([spotify({state: 'failed', problem: 'stopped', update: true})]), SP);
  assert.equal(statusOf(row), 'Stopped unexpectedly.');
- assert.deepEqual(buttons(row), [['turnOnAddon', 'Restart'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [MORE_SP, ['turnOnAddon', 'Restart']]);
  assert.deepEqual(menuItems(SP), ['update', 'reinstall', 'turnOff', 'uninstall']);
  row = rowOf(show([spotify({state: 'failed', problem: 'didNotStart'})]), SP);
  assert.equal(statusOf(row), 'Didn&#39;t start.');
@@ -319,11 +355,11 @@ test('a failed or stopped add-on gets one fixing button and a short reason, befo
 test('an add-on that is off or changed gets Turn on', () => {
  let row = rowOf(show([soundcloud({state: 'off'})]), SC);
  assert.equal(statusOf(row), 'Off');
- assert.deepEqual(buttons(row), [['turnOnAddon', 'Turn on'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [MORE_SC, ['turnOnAddon', 'Turn on']]);
  assert.deepEqual(menuItems(SC), ['reinstall', 'uninstall']);
  row = rowOf(show([soundcloud({state: 'changed'})]), SC);
  assert.equal(statusOf(row), 'Changed since you turned it on.');
- assert.equal(buttons(row)[0][1], 'Turn on');
+ assert.deepEqual(buttons(row), [MORE_SC, ['turnOnAddon', 'Turn on']]);
  assert.equal(toggleAddon(SC, true), true);
  assert.deepEqual(sentOps(), [['setAddonEnabled', {id: SC, enabled: true}]]);
 });
@@ -344,7 +380,7 @@ test('Install that ends with a problem says what happened and can be tried again
  for (const [problem, text] of Object.entries(texts)) {
   const row = rowOf(show([spotify({state: 'available', problem})]), SP);
   assert.equal(statusOf(row), text, problem);
-  assert.deepEqual(buttons(row), [['installAddon', 'Install']], problem);
+  assert.deepEqual(buttons(row), [['installAddon', 'Install Spotify']], problem);
   assert.doesNotMatch(row, /disabled/, problem);
  }
 });
@@ -352,17 +388,17 @@ test('Install that ends with a problem says what happened and can be tried again
 test('a failed update of an add-on that still works is told on its own line', () => {
  const row = rowOf(show([soundcloud({problem: 'downloadFailed'})]), SC);
  assert.equal(statusOf(row), 'Installed');
- assert.match(row, /class="ld addonproblem" role="status">Couldn&#39;t download\./);
+ assert.match(row, /class="ksm addonproblem" role="status">Couldn&#39;t download\./);
  // A republished old release is refused with a plain reason on the add-on that keeps working.
  const old = rowOf(show([soundcloud({problem: 'tooOld'})]), SC);
  assert.equal(statusOf(old), 'Installed');
- assert.match(old, /class="ld addonproblem" role="status">This release is too old to install\. Nothing was installed\./);
+ assert.match(old, /class="ksm addonproblem" role="status">This release is too old to install\. Nothing was installed\./);
 });
 
 test('an add-on that cannot be loaded gets Reinstall when it is official', () => {
  const row = rowOf(show([soundcloud({state: 'invalid', problem: 'executable'})]), SC);
  assert.equal(statusOf(row), 'This add-on is missing a valid executable.');
- assert.deepEqual(buttons(row), [['installAddon', 'Reinstall'], ['addonMore', '']]);
+ assert.deepEqual(buttons(row), [MORE_SC, ['installAddon', 'Reinstall']]);
  const mine = rowOf(show([manual({state: 'invalid', problem: 'manifest'})]), 'my-addon');
  assert.deepEqual(buttons(mine).map(b => b[0]), ['addonMore']);
 });
@@ -370,15 +406,15 @@ test('an add-on that cannot be loaded gets Reinstall when it is official', () =>
 test('a hand-copied add-on gets a plain row marked Not from Banana, with a way to turn off and remove', () => {
  const html = show([soundcloud({state: 'available'}), spotify({state: 'available'}), manual()]);
  const row = rowOf(html, 'my-addon');
- assert.match(row, /<div class="lt">My add-on <span class="addonver">Not from Banana<\/span><\/div>/);
+ assert.match(row, /class="kname"[^>]*>My add-on <span class="addonver">Not from Banana<\/span><\/span>/);
  assert.equal(statusOf(row), 'Installed');
- assert.match(row, /Mine\./);
+ assert.equal(markOf(row), 'Mine.');
  assert.deepEqual(buttons(row).map(b => b[0]), ['addonMore']);
- assert.doesNotMatch(row, /installAddon|Install</);
+ assert.doesNotMatch(row, /installAddon|"Install /);
  assert.deepEqual(menuItems('my-addon'), ['turnOff', 'uninstall']);
  assert.doesNotMatch(show([soundcloud({state: 'available'}), spotify({state: 'available'})]), /Not from Banana/);
  const off = rowOf(show([manual({state: 'off'})]), 'my-addon');
- assert.deepEqual(buttons(off), [['turnOnAddon', 'Turn on'], ['addonMore', '']]);
+ assert.deepEqual(buttons(off), [['addonMore', 'More for My add-on'], ['turnOnAddon', 'Turn on']]);
  // Only an official add-on can be installed or updated from a click.
  show([manual({update: true})]);
  assert.equal(installAddon('my-addon'), false);
@@ -398,7 +434,7 @@ test('an official add-on whose files changed, or that is off or stopped, can be 
  show([soundcloud(), spotify({state: 'invalid', problem: 'executable'})]);
  assert.ok(!menuItems(SC).includes('reinstall'));
  assert.ok(!menuItems(SP).includes('reinstall'));
- assert.deepEqual(buttons(rowOf(sectionHtml('accounts'), SP)).map(b => b[1]), ['Reinstall', '']);
+ assert.deepEqual(buttons(rowOf(sectionHtml('accounts'), SP)).map(b => b[1]), ['More for Spotify', 'Reinstall']);
  show([manual({state: 'changed'})]);
  assert.ok(!menuItems('my-addon').includes('reinstall'));
  assert.equal(pickAddonMore('my-addon', 'reinstall', true), false);
@@ -523,9 +559,9 @@ test('without the add-on ops the rows keep their old Connect', () => {
  window.banana.installAddon = undefined;
  try {
   const html = sectionHtml('accounts');
-  assert.match(html, /data-act="accountConnect" data-service="spotify">Connect</);
-  assert.match(html, /data-act="accountConnect" data-service="soundcloud">Connect</);
-  assert.doesNotMatch(html, /installAddon|addonmore/);
+  assert.match(html, /data-act="accountConnect" data-service="spotify" aria-label="Connect Spotify"/);
+  assert.match(html, /data-act="accountConnect" data-service="soundcloud" aria-label="Connect SoundCloud"/);
+  assert.doesNotMatch(html, /installAddon|addonMore/);
  } finally {
   if (saved === undefined) delete window.banana.installAddon; else window.banana.installAddon = saved;
  }
@@ -533,25 +569,44 @@ test('without the add-on ops the rows keep their old Connect', () => {
 
 test('the manual update check shows only when the host offers it', () => {
  const addons = [soundcloud(), spotify({state: 'available'})];
- assert.doesNotMatch(show(addons), /Check for update|checkAddonUpdates/);
+ assert.doesNotMatch(show(addons), /Check for add-on updates|checkAddonUpdates/);
  assert.equal(checkAddonUpdates(), false);
- assert.doesNotMatch(show(addons, {can_check_updates: false}), /Check for update/);
+ assert.doesNotMatch(show(addons, {can_check_updates: false}), /Check for add-on updates/);
  assert.equal(checkAddonUpdates(), false);
  assert.deepEqual(sentOps(), []);
 
  const html = show(addons, {can_check_updates: true});
- assert.match(html, /<button class="btn ghost acctbtn" data-act="checkAddonUpdates">Check for update<\/button>/);
+ assert.match(html, /data-act="checkAddonUpdates" aria-label="Check for add-on updates" data-tip>/);
  assert.equal(checkAddonUpdates(), true);
  assert.deepEqual(sentOps(), [['checkAddonUpdates', undefined]]);
- assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" aria-disabled="true">Checking\.\.\.<\/button>/);
+ assert.match(show(addons, {can_check_updates: true, checking_updates: true}), /data-act="checkAddonUpdates" aria-label="Checking" data-tip aria-disabled="true"><svg class="spin"/);
  // The flag goes away with the next list that does not carry it.
- assert.doesNotMatch(show(addons), /Check for update/);
+ assert.doesNotMatch(show(addons), /Check for add-on updates/);
+});
+
+test('after a check for all add-ons its button says what came of it, once, and no row repeats it', () => {
+ const list = extra => ({addons: [soundcloud(extra), spotify({state: 'available'})], can_check_updates: true});
+ show(list().addons, {can_check_updates: true, checking_updates: true});
+ onAddons(list({notice: 'upToDate'}));
+ let html = sectionHtml('accounts');
+ assert.match(html, /data-act="checkAddonUpdates" aria-label="Up to date"/);
+ assert.match(html, /class="sr" role="status">Up to date</);
+ assert.doesNotMatch(html, /Already up to date/);
+ onAddons({...list(), checking_updates: true});
+ onAddons(list({update: true}));
+ html = sectionHtml('accounts');
+ assert.match(html, /data-act="checkAddonUpdates" aria-label="Update available"/);
+ // A check that failed says so on the row, never "Up to date".
+ resetAddons();
+ onAddons({...list(), checking_updates: true});
+ onAddons(list({problem: 'unreachable'}));
+ assert.match(sectionHtml('accounts'), /Couldn&#39;t reach GitHub/);
 });
 
 test('a calm up-to-date notice shows after a check and clears on the next action or when Settings changes', () => {
  const html = show([soundcloud({notice: 'upToDate'}), spotify({state: 'available'})]);
  assert.equal(addonNoticeText(ADDONS.list[0]), 'Already up to date.');
- assert.match(rowOf(html, SC), /class="ld addonnotice" role="status">Already up to date\.</);
+ assert.match(rowOf(html, SC), /class="ksm addonnotice" role="status">Already up to date\.</);
  assert.equal(installAddon(SC), true);
  assert.equal(addonNoticeText(ADDONS.list[0]), '');
  assert.doesNotMatch(sectionHtml('accounts'), /addonnotice/);
@@ -638,7 +693,7 @@ test('a row says Loading until the host sends its list, and Removing while an ad
  assert.equal(confirmUninstallAddon(SC), true);
  const going = rowOf(sectionHtml('accounts'), SC);
  assert.equal(statusOf(going), 'Removing...');
- assert.deepEqual(buttons(going), []);
+ assert.deepEqual(buttons(going), [['waiting', 'Removing...']]);
  assert.deepEqual(menuItems(SC), []);
  // One that could not be removed is back with its reason.
  onAddons({addons: [soundcloud({state: 'off', problem: 'notRemoved'})]});
@@ -660,7 +715,7 @@ test('focus follows the row: installing holds it on the row, then it returns to 
    if (sel.includes('data-act="addonMore"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('more')};
    if (sel.includes('data-act="cancelUninstallAddon"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('keep')};
    // A button that is not on the page is not found.
-   if (sel.includes('data-act=')) return null;
+   if (sel.includes('data-act=') || sel.includes('data-ask=')) return null;
    return prevQs.call(globalThis.document, sel);
   };
   assert.equal(installAddon(SC), true);
@@ -750,7 +805,7 @@ test('a list refresh does not pull focus back when the user moved elsewhere, and
   globalThis.document.querySelector = sel => {
    if (sel.includes('data-addon-row="soundcloud-web"')) return {focus: () => focused.push('row')};
    if (sel.includes('data-act="addonMore"') && sel.includes('soundcloud-web')) return {disabled: false, focus: () => focused.push('more')};
-   if (sel.includes('data-act=')) return null;
+   if (sel.includes('data-act=') || sel.includes('data-ask=')) return null;
    if (sel === '#setPanel') return {focus: () => focused.push('panel')};
    return prevQs.call(globalThis.document, sel);
   };

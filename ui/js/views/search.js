@@ -513,7 +513,7 @@ function card(x, top = false) {
  const split = !!(topSong || services || linkedLine);
  const found = !top && x.kind==='playlist' ? '<span class="findMatch '+(yours?'own':'')+'">'+match+'</span>' : '';
  // Cards with a real working menu get the same visible overflow button as rows; local albums/artists have no menu yet.
- const canMore = x.kind === 'song' ? hasMenu(topSong) : !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
+ const canMore = x.kind === 'song' ? hasMenu(topSong) : x.kind !== 'artist' && !!x.ref || (x.kind === 'playlist' && Lib.playlists.has(x.id));
  return `<div class="findCard ${top ? 'findTop' : ''} ${x.kind}"${topSong && scBusy(topSong) ? ' aria-busy="true"' : ''} data-accent="${esc(accent)}"${topSong ? ` data-song="${esc(x.id)}"${versionsAttr(x)}` : ''}${x.scOnly ? ` data-sc-ref="${esc(x.scRef)}"` : ''}>
  <button ${action(x,false)} class="findOpen"><span class="findArt">${picture(x)}${yours && !top ? '<b>Yours</b>' : ''}</span>
  <strong class="ellipsis">${name}</strong>${split ? '' : line + found}${top && x.lyricOnly ? lyricLine(x) : ''}</button>${split ? line + found : ''}

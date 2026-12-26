@@ -13,6 +13,7 @@ const { sectionHtml, lockOf, valueOf, settingControl, setSetting, bandInput, ban
 const sound = await import('../../ui/js/logic/sound.js');
 const { cleanSettings, LATER_NOTE } = await import('../../ui/js/logic/settingsModel.js');
 const { esc } = await import('../../ui/js/ui/dom.js');
+const { dropChoices } = await import('../../ui/js/views/settingsKit.js');
 
 const FLAT = new Array(10).fill(0);
 const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -98,8 +99,10 @@ test('with a host that plays the audio the controls are live and show what the h
   }
   assert.match(control(text, 'eq')[0], /aria-checked="true"/);
   assert.equal(valueOf('eqPreset'), 'rock');
-  assert.match(text, /<option value="rock" selected>Rock<\/option>/);
-  assert.equal((text.match(/<option value=/g) || []).filter((_, i) => i < 9).length, 9);
+  // The preset is Banana's own dropdown: the button shows the chosen one, its menu all nine.
+  assert.match(text, /data-drop="eqPreset" data-value="rock"[^>]*><span class="kddv"[^>]*>Rock</);
+  assert.doesNotMatch(text.match(/<button[^>]*data-drop="eqPreset"[^>]*>/)[0], / disabled/);
+  assert.equal(dropChoices('eqPreset').length, 9);
   const bands = control(text, 'eqBands');
   assert.equal(bands.length, 10);
   ROCK.forEach((v, i) => assert.match(bands[i], new RegExp('value="' + v + '"')));
@@ -339,7 +342,7 @@ test('a host with no sound support keeps the usual note and locked, flat control
   assert.equal(valueOf('eq'), false);
   assert.equal(valueOf('normalization'), 'off');
   assert.deepEqual(valueOf('eqBands'), FLAT);
-  assert.equal(control(html(), 'eqBands').length, 10);
+  assert.equal(control(html(), 'eqBands').length, 0, 'the bands hide while the equalizer is off');
   env.take();
   settingControl(button('eq'));
   assert.deepEqual(sent(), []);
@@ -361,8 +364,7 @@ test('the output device picker and the equalizer share the Audio page and keep t
     audioOutput: { selected: 'headphones', devices: [{ id: 'speakers', name: 'Speakers', systemDefault: true }, { id: 'headphones', name: 'Headphones' }], path: { sourceRate: 44100, streamRate: 44100, usedSystemFallback: false } } });
   onBridge({ op: 'settings', payload: payload(hostSound({ eqOn: true, preset: 'rock', steps: ROCK.slice() })) });
   let page = sectionHtml('audio');
-  assert.match(page, /data-set="outputDevice"[^>]*><option/);
-  assert.match(page, /value="headphones" selected/);
+  assert.match(page, /data-drop="outputDevice" data-value="headphones"/);
   assert.equal(control(page, 'eq').length, 1, 'the equalizer switch is on the same page');
   assert.equal(control(page, 'eqBands').length, 10);
   assert.doesNotMatch(control(page, 'eq')[0], /disabled/);
@@ -370,7 +372,7 @@ test('the output device picker and the equalizer share the Audio page and keep t
   onBridge({ op: 'settings', payload: payload(hostSound({ lock: 'apple', eqOn: true, preset: 'rock', steps: ROCK.slice() })) });
   page = sectionHtml('audio');
   assert.ok(control(page, 'eq').every(tag => /disabled|data-locked/.test(tag)), 'the equalizer switch is locked');
-  assert.match(page, /data-set="outputDevice"/);
+  assert.match(page, /data-drop="outputDevice"/);
   assert.match(page, new RegExp(esc(sound.SOUND_NOTES.apple).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
 
@@ -378,7 +380,7 @@ test('the page wires the sliders, the let go and the lock for a SoundCloud song'
   const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
   assert.match(read('ui/js/main.js'), /input\[type=range\]\[data-band\]'\)\) bandEnd\(\)/);
   assert.match(read('ui/js/main.js'), /\['pointerup', 'pointercancel'\]\) document\.addEventListener\(type, \(\) => bandEnd\(\), true\)/);
-  assert.match(read('ui/js/views/settings.js'), /addEventListener\('close', \(\) => \{ bandEnd\(\);/);
+  assert.match(read('ui/js/views/settings.js'), /addEventListener\('close', \(\) => \{ (setAsking\(null\); )?bandEnd\(\);/);
   assert.match(read('ui/js/host.js'), /eqDragging\(\)\) holdRefresh\(\); else refreshSettings\(\)/);
   assert.match(read('ui/js/player/nowplaying.js'), /s\.apple \|\| s\.sc/);
   assert.match(read('ui/styles/settings.css'), /input\.eqrange\{writing-mode:vertical-lr/);
@@ -395,8 +397,7 @@ test('crossfade is the host\'s choice: off until turned on, one to twelve second
   let text = html();
   assert.match(control(text, 'crossfade')[0], /aria-checked="false"/);
   assert.doesNotMatch(control(text, 'crossfade')[0], / disabled|data-locked/);
-  assert.match(control(text, 'crossfadeSec')[0], / disabled/, 'the length waits for the switch');
-  assert.doesNotMatch(control(text, 'crossfadeSec')[0], /data-locked/);
+  assert.equal(control(text, 'crossfadeSec').length, 0, 'the length shows only while crossfade is on');
 
   env.take();
   settingControl(button('crossfade'));
@@ -437,7 +438,7 @@ test('crossfade stays locked off for a host that does not send it and for the de
   for (const [id, extra] of [['a.9', { apple: { id: '9' } }], ['sc.9', { sc: { link: 'https://soundcloud.com/a/b' } }]]) {
     asSong(id, extra);
     try {
-      for (const key of ['gapless', 'normalization']) assert.ok(said(key).endsWith(esc(sound.NEXT_SONG_NOTE)), key + ' says which songs it is for');
+      for (const key of ['gapless', 'normalization']) assert.ok(said(key).includes(esc(sound.NEXT_SONG_NOTE)), key + ' says which songs it is for');
       assert.equal(said('crossfade'), sound.crossfadeText(false), 'the same words for every song');
       assert.equal(said('crossfadeSec'), '');
       assert.equal(lockOf('crossfade'), null);

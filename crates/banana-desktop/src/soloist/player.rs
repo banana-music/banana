@@ -4,8 +4,11 @@
 //! Soloist has no "song ended" event. A song has ended when Soloist goes idle, or when it moves on to another song.
 //! In the second case it is paused at once, so a song Spotify picked by itself (autoplay) is never heard. When another
 //! device takes over, the song shows as paused and Banana doesn't take it back by itself.
+//!
+//! Soloist has a repeat of its own, which can still be on from another player of the same Spotify account. Banana plays one
+//! song at a time and repeats by itself, so Soloist's goes off while Banana's song plays.
 
-use super::protocol::{Command, Event, Item, Position, Status};
+use super::protocol::{Command, Event, Item, Position, Repeat, Status};
 use crate::addons::PLAY_TIMEOUT;
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -23,6 +26,11 @@ const SAME_LENGTH_MS: u32 = 2_000;
 /// How long a pause that nobody asked for in Banana has to last. At the end of a song Soloist may say `paused` just before
 /// it goes idle or on to the next song, and the queue must go on then.
 pub const PAUSE_SETTLES: Duration = Duration::from_millis(700);
+/// A song back by at least half its length from its last seconds (within [`NEAR_END_MS`] of its end) was started again
+/// by Spotify, not by Banana. Soloist reports the place only now and then, so the first report may come well into the song.
+const NEAR_END_MS: u32 = 5_000;
+/// How long after a seek from Banana a report may still tell the place from before it.
+const SEEK_REPORTS_MS: i64 = 3_000;
 /// Events logged for one song. The first ones tell whether it started.
 const MAX_NOTES: u8 = 30;
 
@@ -83,9 +91,14 @@ struct Play {
     answer_by: Option<Instant>,
     /// Where to seek once the song plays: Soloist starts a song from its beginning.
     seek_on_start: Option<u32>,
+    /// When Banana last sent a seek, in Unix ms: a report from before it may still come.
+    seek_sent_ms: Option<i64>,
     /// Where the song was at a wall-clock moment, for the position between Soloist's rare reports.
     anchor: Option<Position>,
     reported_at: Option<Instant>,
+    /// Soloist's repeat was looked at when the song started, and turned off once more when it came on later.
+    repeat_checked: bool,
+    repeat_again: bool,
 }
 
 /// Banana's player for Soloist.
@@ -99,6 +112,8 @@ pub struct SoloistPlayer {
     active: bool,
     /// The last song Soloist named.
     last_item: Option<String>,
+    /// Soloist's own repeat, as it last said.
+    repeat: Option<Repeat>,
     log: super::Notes,
     reports: Vec<PlayerReport>,
 }
@@ -204,6 +219,7 @@ impl SoloistPlayer {
                                 ..still(u64::from(position_ms), now_ms)
                             });
                             remote.send(&Command::Seek(position_ms));
+                            play.seek_sent_ms = Some(now_ms);
                         } else {
                             play.seek_on_start = Some(position_ms);
                         }
@@ -286,8 +302,11 @@ impl SoloistPlayer {
             pausing: None,
             answer_by: None,
             seek_on_start: None,
+            seek_sent_ms: None,
             anchor: None,
             reported_at: None,
+            repeat_checked: false,
+            repeat_again: false,
         });
         if !taken_over {
             self.reports.push(PlayerReport::Accepted {
@@ -318,6 +337,8 @@ impl SoloistPlayer {
         play.before.clone_from(&self.last_item);
         play.activating = activate;
         play.ask_again_at = None;
+        play.repeat_checked = false;
+        play.repeat_again = false;
         play.seek_on_start = (play.position_ms > 0).then_some(play.position_ms);
         play.answer_by = Some(now + PLAY_TIMEOUT);
         let uri = play.uri.clone();
@@ -351,6 +372,7 @@ impl SoloistPlayer {
                     item,
                     position,
                     is_active,
+                    repeat,
                 } => {
                     // A snapshot can be older than what started the song. Once Soloist has been the active device, or
                     // before the song plays, it says that Soloist is not.
@@ -360,19 +382,22 @@ impl SoloistPlayer {
                         continue;
                     }
                     self.active |= is_active == Some(true);
+                    // Before the status, so that a song that starts knows it.
+                    self.repeat(repeat, remote);
                     if let Some(item) = item {
                         self.item(&item, remote);
                     }
                     if let Some(position) = position {
-                        self.position(position, now_ms);
+                        self.position(position, remote, now_ms);
                     }
                     self.status(status, remote, now, now_ms);
                 }
                 Event::TrackChanged(Some(item)) => self.item(&item, remote),
                 Event::PlaybackChanged(status) => self.status(status, remote, now, now_ms),
-                Event::PositionSync(position) => self.position(position, now_ms),
+                Event::PositionSync(position) => self.position(position, remote, now_ms),
                 Event::DeviceChanged { is_active: false } => self.inactive(remote, now, now_ms),
                 Event::DeviceChanged { is_active: true } => self.active = true,
+                Event::OptionsChanged(repeat) => self.repeat(repeat, remote),
                 Event::Error => self.error(remote, now),
                 _ => {}
             }
@@ -395,11 +420,16 @@ impl SoloistPlayer {
                 status,
                 item,
                 is_active,
+                repeat,
                 ..
             } => format!(
-                "playback_state status={status:?} song={} active={is_active:?}",
-                song(item)
+                "playback_state status={status:?} song={} active={is_active:?} repeat={}",
+                song(item),
+                Repeat::word(*repeat)
             ),
+            Event::OptionsChanged(repeat) => {
+                format!("options_changed repeat={}", Repeat::word(*repeat))
+            }
             Event::TrackChanged(item) => format!("track_changed song={}", song(item)),
             Event::PlaybackChanged(status) => format!("playback_changed status={status:?}"),
             Event::DeviceChanged { is_active } => format!("device_changed active={is_active}"),
@@ -410,6 +440,36 @@ impl SoloistPlayer {
             play.notes += 1;
             self.log.line(&format!("heard {line}"));
         }
+    }
+
+    /// Soloist's own repeat. Turned on while the song plays, it goes off again, once for a song: somebody who turns it on
+    /// again wins until the next one. Not while another device plays, whose repeat is its own.
+    fn repeat(&mut self, repeat: Option<Repeat>, remote: &mut dyn Remote) {
+        let Some(repeat) = repeat else {
+            return;
+        };
+        // The same again is no news.
+        if self.repeat.replace(repeat) != Some(repeat)
+            && repeat != Repeat::Off
+            && let Some(play) = &mut self.play
+            && play.started
+            && !std::mem::replace(&mut play.repeat_again, true)
+        {
+            self.repeat_off(remote);
+        }
+    }
+
+    /// Turns Soloist's repeat off, unless it said that it is. Only once the song plays: an error to a command before that
+    /// would count as a refused song.
+    fn repeat_off(&mut self, remote: &mut dyn Remote) {
+        if self.repeat == Some(Repeat::Off) {
+            return;
+        }
+        let sent = remote.send(&Command::RepeatTrackOff) && remote.send(&Command::RepeatContextOff);
+        self.log.line(&format!(
+            "asked to turn soloist's repeat off sent={sent} was={}",
+            Repeat::word(self.repeat)
+        ));
     }
 
     /// A refused command. Which one is not said, so the song is asked for once more before it fails.
@@ -493,11 +553,15 @@ impl SoloistPlayer {
                     play.reported_at = Some(now);
                     if let Some(from) = from {
                         remote.send(&Command::Seek(from));
+                        play.seek_sent_ms = Some(now_ms);
                     }
                     self.log.line("song started");
                     self.reports.push(PlayerReport::Started { entry });
                     self.reports
                         .push(PlayerReport::Position { entry, position_ms });
+                    if !std::mem::replace(&mut play.repeat_checked, true) {
+                        self.repeat_off(remote);
+                    }
                 }
             }
             Status::Playing => {
@@ -522,11 +586,31 @@ impl SoloistPlayer {
         }
     }
 
-    fn position(&mut self, position: Position, now_ms: i64) {
+    fn position(&mut self, position: Position, remote: &mut dyn Remote, now_ms: i64) {
+        let was = self.position_now(now_ms);
         let Some(play) = &mut self.play else {
             return;
         };
         if !play.current || play.ended {
+            return;
+        }
+        // Spotify started the same song again by itself (its own repeat, which Banana's Repeat doesn't change): the song
+        // has ended, and the queue goes on. A seek Banana asked for moved `was` with it, so it never looks like this.
+        let back_at = position.at(now_ms);
+        if play.started
+            && let Some(duration_ms) = play.duration_ms.or(play.listed_ms)
+            && was.saturating_add(NEAR_END_MS) >= duration_ms
+            // Back by at least half the song: in a song of a few seconds, its last seconds and its first ones overlap.
+            && back_at.saturating_add(u64::from(duration_ms / 2)) < u64::from(was)
+            // Not a report from before a seek Banana sent just now.
+            && play
+                .seek_sent_ms
+                .is_none_or(|sent| now_ms.saturating_sub(sent) >= SEEK_REPORTS_MS)
+        {
+            self.log
+                .line("song ended: spotify started it again by itself");
+            remote.send(&Command::Pause);
+            self.end();
             return;
         }
         play.anchor = Some(position);
@@ -690,6 +774,7 @@ impl SoloistPlayer {
         self.activated = false;
         self.active = false;
         self.last_item = None;
+        self.repeat = None;
     }
 }
 
