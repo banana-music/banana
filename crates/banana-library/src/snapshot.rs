@@ -48,6 +48,13 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 });
         }
     }
+    let songs = groups
+        .values()
+        .flat_map(BTreeMap::values)
+        .map(Vec::len)
+        .sum();
+    library.songs.reserve_exact(songs);
+    library.library_order.reserve_exact(songs);
     let mut art_routes = BTreeSet::new();
     for (artist_key, albums) in groups {
         let artist_id = group_id("ar", &[&artist_key]);
