@@ -720,8 +720,8 @@ test('Albums are cards with the artist and the year, and Fans also like are roun
   const fans = /<section class="sec" aria-label="Fans also like">([^]*?)<\/section>/.exec(html)[1];
   assert.match(fans, /<h2>Fans also like<\/h2>/);
   assert.deepEqual([...fans.matchAll(/data-act="go" data-route="appleArtist" data-id="(\d+)" aria-label="Open ([^"]+)"/g)].map(m => [m[1], m[2]]), [['8001', 'Deftones'], ['8002', 'Frank Ocean'], ['8003', 'Radiohead']]);
-  assert.match(fans, /<span class="t ellipsis" title="Frank Ocean">Frank Ocean<\/span><button class="iconbtn cardmore" data-act="rowMore" aria-haspopup="menu" aria-expanded="false" aria-label="More options for Frank Ocean">/);
-  assert.equal(count(fans, /<button class="iconbtn cardmore" data-act="rowMore"/g), 3, 'each round artist also has a More button');
+  assert.match(fans, /<span class="t ellipsis" title="Frank Ocean">Frank Ocean<\/span><\/div>/);
+  assert.equal(count(fans, /data-act="rowMore"/g), 0, 'a click opens the artist, and a menu had nothing else to offer');
   // A circle opens that artist's page through the route the host already allows.
   for (const id of ['8001', '8002', '8003']) assert.equal(routeValid({ name: 'appleArtist', id }), true);
   assert.ok(html.indexOf('aria-label="Albums"') < html.indexOf('aria-label="Fans also like"'), 'Albums, then Fans also like');

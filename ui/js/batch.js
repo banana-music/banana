@@ -1,13 +1,13 @@
 import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
-import {addSongsToPlaylist, addedText, drawHearts, likeableSong, newPlaylist, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
+import {addSongsToPlaylist, addToPlaylistItem, addedText, drawHearts, likeableSong, newPlaylist, playlistChoices, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
 import {isHearted, likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
-import {applePlaylistItems, appleWritable} from './appleLibraryWrites.js';
+import {applePlaylistItems, appleWritable, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
 import {countLabel} from './logic/selection.js';
 import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {route} from './router.js';
-import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
+import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, inSelection, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, metaOf, save, song, store} from './state.js';
 import {$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -90,6 +90,11 @@ export function queueSelected() {
  const k = selectionInfo();
  if (!k.play.length) return;
  A.addToQueue(k.play);
+}
+export function nextSelected() {
+ const k = selectionInfo();
+ if (!k.play.length) return;
+ A.queueNext(k.play);
 }
 /* All liked: unlike them all; otherwise like the ones that are not. One toast with Undo that puts every like back as it was.
    Undo of a like changes Banana only: Banana does not know which songs were Apple Music favorites before the click, and must
@@ -176,24 +181,39 @@ function finishRemove() {
  renderPlaylists();
  renderView({keepFocus: true});
 }
+/* What a pick from the playlist list does with the selected songs. */
+function pickPlaylist(pick, apple) {
+ if (pick === 'plNew') newPlaylist(selectionInfo().pl);
+ else if (pick === 'appleSave') saveToAppleLibrary(selectionInfo().apple);
+ else if (pick.startsWith('apl')) apple?.pick(pick, selectionInfo().apple);
+ else if (pick.startsWith('pl:')) addSelectedToPlaylist(pick.slice(3));
+}
 export function playlistMenu(button) {
- const k = selectionInfo(), items = [];
+ const k = selectionInfo(), apple = k.apple.length ? applePlaylistItems() : null;
+ openMenu(button, playlistChoices(k.pl.length, k.apple.length, apple).items, {title: 'Add to playlist', onPick: pick => pickPlaylist(pick, apple)});
+}
+/* The menu of several selected songs, for a right-click or More on one of them. False anywhere else. */
+export function openSelectionMenu(el, at, {btn = null, returnTo = null} = {}) {
+ if (!inSelection(el)) return false;
+ const k = selectionInfo(), rm = removeKind(), items = [];
+ // The same few words as on the bar when an action takes only some of the songs.
+ const some = (label, n) => label + (n < count() ? ' (' + plural(n, 'song', 'songs') + ')' : '');
  const apple = k.apple.length ? applePlaylistItems() : null;
- if (k.pl.length) {
-  const mine = [...Lib.playlists.values()].filter(p => p.local);
-  if (apple) items.push({heading: 'Banana, ' + plural(k.pl.length, 'song', 'songs'), group: 'banana'});
-  const group = apple ? {group: 'banana'} : {};
-  items.push(...mine.map(p => ({id: 'pl:' + p.id, label: p.title, ...group})));
-  if (mine.length && !apple) items.push('-');
-  items.push({id: 'new', label: 'New playlist', ...group});
+ if (k.play.length) items.push({id: 'next', label: some('Play next', k.play.length), icon: icon('next')}, {id: 'queue', label: some('Add to queue', k.play.length), icon: icon('queue')});
+ if (k.pl.length || k.apple.length) items.push(addToPlaylistItem(k.pl.length, k.apple.length, apple));
+ if (rm) {
+  if (items.length) items.push('-');
+  items.push({id: 'remove', label: rm === 'queue' ? 'Remove from queue' : rm === 'playlist' ? 'Remove from ' + Lib.playlists.get(route.id).title : REMOVE_TITLE[rm], icon: icon('minus')});
  }
- // A Banana playlist holds local songs and an Apple Music playlist holds Apple songs, so a mixed selection has both lists.
- if (apple) items.push({heading: 'Apple Music, ' + plural(k.apple.length, 'song', 'songs'), group: 'apple'}, ...apple.items.map(it => ({id: it.id, label: it.label, group: 'apple'})));
- openMenu(button, items, {title: 'Add to playlist', onPick: pick => {
-  if (apple && pick.startsWith('apl')) { apple.pick(pick, selectionInfo().apple); return; }
-  if (pick === 'new') { newPlaylist(selectionInfo().pl); return; }
-  if (pick.startsWith('pl:')) addSelectedToPlaylist(pick.slice(3));
- }});
+ if (!items.length) return false;
+ const opts = {title: plural(count(), 'song', 'songs'), returnTo: returnTo || btn, onPick: pick => {
+  if (pick === 'next') nextSelected();
+  else if (pick === 'queue') queueSelected();
+  else if (pick === 'remove') removeSelected();
+  else pickPlaylist(pick, apple);
+ }};
+ if (btn) openMenu(btn, items, {...opts, align: 'right'}); else openMenu(null, items, {...opts, at});
+ return true;
 }
 
 /* ---------- Keys ---------- */

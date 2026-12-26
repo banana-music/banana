@@ -28,6 +28,12 @@ function pageKey(row) {
  return song;
 }
 export const isSelected = row => !sel.queue && sel.ids.has(pageKey(row));
+/* Whether `el` lies in one of several selected rows, on the page or in Up next. */
+export function inSelection(el) {
+ const row = count() > 1 && typeof el?.closest === 'function' ? el.closest(ROW + ', ' + QUEUE_ROW) : null;
+ if (!row) return false;
+ return queueButton(row) ? sel.queue && sel.ids.has(queueKey(row)) : isSelected(row);
+}
 export const selectedRows = () => rows().filter(isSelected);
 const entries = () => S.up.filter(e => keyOk(e.key));
 export const selectedEntries = () => sel.queue ? entries().filter(e => sel.ids.has(e.key)) : [];

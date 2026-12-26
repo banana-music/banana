@@ -87,6 +87,7 @@ Rust tests sit next to the code: `#[cfg(test)] mod tests` in the file, a `<name>
 ## Rules
 
 Always:
+- Before you add or change anything in Settings, read [docs/settings-rules.md](docs/settings-rules.md) and follow it. Its checklist goes in the pull request.
 - If a pull request adds, changes or removes something a listener can see or use, update [FEATURES.md](FEATURES.md) in that pull request. Keep entries alphabetical within each section. When an add-on release changes what listeners can do, update that add-on's subsection too. Skip this for fixes, refactors and tests that leave features unchanged.
 - Keep moves and splits in commits of their own, apart from logic changes.
 - Keep test counts from falling. A removed test needs a reason in the PR, such as its code being deleted.

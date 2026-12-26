@@ -167,6 +167,8 @@ fn the_first_song_activates_soloist_sets_the_volume_and_plays_the_uri() {
     assert_eq!(
         sent.take(),
         [
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff,
             Command::Pause,
             Command::SetVolume(70),
             Command::Play(Some(B.into()))
@@ -217,6 +219,224 @@ fn soloist_moving_on_by_itself_ends_the_song_and_is_paused_at_once() {
         player.take_reports(),
         [PlayerReport::Ended { entry: entry(1) }]
     );
+}
+
+fn at(position_ms: u64, now_ms: i64) -> String {
+    format!(
+        r#"{{"type":"position_sync","position":{{"position_ms":{position_ms},"timestamp_ms":{now_ms},"speed":1}}}}"#
+    )
+}
+
+/// A Mash with a host on Spotify played the same song again and again, with Banana's Repeat off. Spotify can start the
+/// same song again by itself: Soloist then names no other song and never goes idle.
+#[test]
+fn spotify_starting_the_same_song_again_by_itself_ends_it() {
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.take_reports();
+    // A second later Spotify plays A again from its start: same song, still playing.
+    let again = end + 1_500;
+    player.heard(
+        events(&[&at(500, again), &status("playing")]),
+        &mut sent,
+        now,
+        again,
+    );
+    assert_eq!(sent.take(), [Command::Pause]);
+    assert_eq!(
+        player.take_reports(),
+        [PlayerReport::Ended { entry: entry(1) }]
+    );
+}
+
+#[test]
+fn a_first_report_late_in_the_song_or_without_soloist_s_length_still_ends_it() {
+    // Soloist reports the place only now and then: the first one after the restart may come at 12 s.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(12_000, end + 13_000)]),
+        &mut sent,
+        now,
+        end + 13_000,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Soloist named no length: the queue's length counts.
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let mut listed = window(1, 1, A, true);
+    if let Some(slot) = &mut listed.current {
+        slot.track.duration_ms = Some(200_000);
+    }
+    player.player(&load(listed), &mut sent, now, NOW_MS);
+    let unnamed = format!(r#"{{"type":"track_changed","item":{{"uri":"{A}"}}}}"#);
+    player.heard(
+        events(&[&unnamed, &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(500, end + 1_500)]),
+        &mut sent,
+        now,
+        end + 1_500,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+}
+
+#[test]
+fn a_song_resumed_in_its_last_seconds_is_not_ended_by_soloist_starting_it_from_zero() {
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(
+        &load(window_with(1, 1, "spotify", A, true, 198_000)),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    player.heard(
+        events(&[&track(A), &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    // Soloist begins at 0 before the seek to 198 s takes effect.
+    player.heard(
+        events(&[&at(300, NOW_MS + 300)]),
+        &mut sent,
+        now,
+        NOW_MS + 300,
+    );
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+}
+
+#[test]
+fn a_short_song_moving_on_and_a_late_report_after_a_seek_are_no_end() {
+    // A song of 8 s: its last 5 s and its first 5 s overlap, and plain playing on must not read as a restart.
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+    let short = format!(
+        r#"{{"type":"track_changed","item":{{"uri":"{A}","decorations":{{"playback":{{"duration_ms":8000}}}}}}}}"#
+    );
+    player.heard(
+        events(&[&short, &status("playing")]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    for (pos, t) in [(3_000, 3_000), (3_500, 3_500), (4_500, 4_500)] {
+        player.heard(events(&[&at(pos, NOW_MS + t)]), &mut sent, now, NOW_MS + t);
+    }
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Banana jumps back to 10 s in the last seconds; Soloist's report from before the jump comes after it.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_000, end)]), &mut sent, now, end);
+    player.player(
+        &PlayerCommand::Seek {
+            position_ms: 10_000,
+        },
+        &mut sent,
+        now,
+        end + 100,
+    );
+    player.heard(
+        events(&[&at(198_400, end + 400)]),
+        &mut sent,
+        now,
+        end + 400,
+    );
+    player.heard(events(&[&at(500, end + 700)]), &mut sent, now, end + 700);
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+}
+
+#[test]
+fn after_spotify_starts_it_again_banana_s_own_repeat_one_still_plays_it_again() {
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.heard(
+        events(&[&at(500, end + 1_500)]),
+        &mut sent,
+        now,
+        end + 1_500,
+    );
+    assert!(
+        player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    sent.take();
+    // Repeat one: the core loads the same entry again in a newer window.
+    player.player(&load(window(2, 1, A, true)), &mut sent, now, end + 1_600);
+    assert!(
+        sent.take().contains(&Command::Play(Some(A.into()))),
+        "the same song is asked for again"
+    );
+}
+
+#[test]
+fn going_back_that_banana_asked_for_or_in_the_middle_of_a_song_is_no_end() {
+    // Banana's own seek to the start in the last seconds.
+    let (mut player, mut sent, now) = playing_a();
+    let end = NOW_MS + 199_000;
+    player.heard(events(&[&at(198_500, end)]), &mut sent, now, end);
+    player.player(
+        &PlayerCommand::Seek { position_ms: 0 },
+        &mut sent,
+        now,
+        end + 100,
+    );
+    player.take_reports();
+    player.heard(events(&[&at(200, end + 300)]), &mut sent, now, end + 300);
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    // Spotify's place going back in the middle of the song.
+    let (mut player, mut sent, now) = playing_a();
+    let middle = NOW_MS + 90_000;
+    player.heard(events(&[&at(90_000, middle)]), &mut sent, now, middle);
+    player.heard(
+        events(&[&at(1_000, middle + 500)]),
+        &mut sent,
+        now,
+        middle + 500,
+    );
+    assert!(
+        !player
+            .take_reports()
+            .contains(&PlayerReport::Ended { entry: entry(1) })
+    );
+    assert_eq!(sent.take(), []);
 }
 
 #[test]
@@ -411,12 +631,103 @@ fn another_device_taking_over_shows_paused_and_banana_does_not_take_it_back() {
         now,
         later,
     );
-    assert_eq!(sent.take(), [Command::Seek(30_000)]);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Seek(30_000),
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff
+        ]
+    );
     assert!(
         player
             .take_reports()
             .contains(&PlayerReport::Started { entry: entry(1) })
     );
+}
+
+const REPEAT_OFF: [Command; 2] = [Command::RepeatTrackOff, Command::RepeatContextOff];
+
+fn options(repeat: &str) -> String {
+    format!(r#"{{"type":"options_changed","options":{{"shuffle":false,"repeat":"{repeat}"}}}}"#)
+}
+
+/// A snapshot of `A` with Soloist's own repeat.
+fn repeating(status: &str, repeat: &str) -> String {
+    format!(
+        r#"{{"type":"playback_state","status":"{status}","item":{{"uri":"{A}"}},"is_active":true,"options":{{"repeat":"{repeat}"}}}}"#
+    )
+}
+
+#[test]
+fn soloist_s_own_repeat_goes_off_once_the_song_plays() {
+    for (repeat, expected) in [
+        ("track", &REPEAT_OFF[..]),
+        ("context", &REPEAT_OFF[..]),
+        ("off", &[]),
+    ] {
+        let mut player = SoloistPlayer::new(70);
+        let mut sent = Sent::default();
+        let now = Instant::now();
+        player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+        sent.take();
+        // Not before it plays: a refusal then would count as a refused song.
+        let before = [options(repeat), repeating("buffering", repeat)];
+        player.heard(events(&[&before[0], &before[1]]), &mut sent, now, NOW_MS);
+        assert_eq!(sent.take(), [], "{repeat}");
+        player.heard(
+            events(&[&repeating("playing", repeat)]),
+            &mut sent,
+            now,
+            NOW_MS,
+        );
+        assert_eq!(sent.take(), expected, "{repeat}");
+        // A refusal changes nothing for the song, and the same again is not answered again.
+        player.heard(
+            events(&[
+                r#"{"type":"error","message":"no"}"#,
+                &repeating("playing", repeat),
+            ]),
+            &mut sent,
+            now,
+            NOW_MS,
+        );
+        player.tick(&mut sent, now + ASK_AGAIN_AFTER, NOW_MS + 1_000);
+        assert_eq!(sent.take(), [], "{repeat}");
+        assert!(player.is_playing());
+    }
+}
+
+#[test]
+fn soloist_s_repeat_turned_on_during_a_song_goes_off_once_and_another_device_keeps_its_own() {
+    let (mut player, mut sent, now) = playing_a();
+    let hear = |player: &mut SoloistPlayer, sent: &mut Sent, text: &str| {
+        player.heard(events(&[text]), sent, now, NOW_MS);
+        sent.take()
+    };
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
+    assert_eq!(hear(&mut player, &mut sent, &options("track")), REPEAT_OFF);
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
+    assert_eq!(
+        hear(&mut player, &mut sent, &options("context")),
+        [],
+        "once for a song, so that Banana and a phone don't take turns"
+    );
+    // Going on after a pause is still the same song.
+    player.player(&PlayerCommand::Pause, &mut sent, now, NOW_MS);
+    player.player(&PlayerCommand::Play, &mut sent, now, NOW_MS);
+    sent.take();
+    assert_eq!(hear(&mut player, &mut sent, &status("playing")), []);
+    // The next song starts with it off.
+    player.player(&load(window(2, 2, B, true)), &mut sent, now, NOW_MS);
+    sent.take();
+    assert_eq!(hear(&mut player, &mut sent, &track(B)), []);
+    assert_eq!(hear(&mut player, &mut sent, &status("playing")), REPEAT_OFF);
+    assert_eq!(hear(&mut player, &mut sent, &options("off")), []);
+    // A phone takes over and repeats: that is the listener's choice there.
+    let away = r#"{"type":"device_changed","is_active":false}"#;
+    assert_eq!(hear(&mut player, &mut sent, away), []);
+    assert_eq!(hear(&mut player, &mut sent, &options("track")), []);
 }
 
 #[test]
@@ -550,7 +861,14 @@ fn a_song_loaded_paused_waits_for_play_and_starts_where_the_queue_was() {
         now,
         NOW_MS,
     );
-    assert_eq!(sent.take(), [Command::Seek(42_000)]);
+    assert_eq!(
+        sent.take(),
+        [
+            Command::Seek(42_000),
+            Command::RepeatTrackOff,
+            Command::RepeatContextOff
+        ]
+    );
     let reports = player.take_reports();
     assert!(reports.contains(&PlayerReport::Position {
         entry: entry(1),
@@ -1094,7 +1412,11 @@ fn a_marked_account_gets_soloist_started_and_its_songs_played_there() {
     let other = load(window_with(2, 2, "s2", "track-1", true, 0));
     route.player(&other, &mut addons, now);
     assert_eq!(addons.0.last(), Some(&other));
-    assert!(heard(&fake, 4)[3].contains(r#""command":"pause""#));
+    // Its own repeat goes off once the song plays.
+    let all = heard(&fake, 6);
+    assert_eq!(all[3], Command::RepeatTrackOff.to_json());
+    assert_eq!(all[4], Command::RepeatContextOff.to_json());
+    assert!(all[5].contains(r#""command":"pause""#));
 }
 
 #[test]
