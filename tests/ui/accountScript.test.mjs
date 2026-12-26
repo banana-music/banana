@@ -151,30 +151,6 @@ test('likes made signed out or with Sync off are not sent later', async () => {
  }
 });
 
-test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
- const p = page();
- // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
- const long = 'ü'.repeat(200);
- p.store.appleLikes = Object.fromEntries(Array.from({ length: 12600 }, (_, i) => {
-  const [key, rec] = apple(i + 1, i + 1);
-  return [key, i < 100 ? { ...rec, title: long, artist: long, album: long } : rec];
- }));
- p.status({ askOld: true });
- await p.watch();
- const messages = () => p.sent.filter(m => m.do === 'likes' || m.do === 'old');
- await p.clickInSettings('addOld');
- assert.equal(messages().length, 50, 'then it waits');
- await p.clickInSettings('addOld');
- await p.clickInSettings('notOld');
- assert.equal(messages().length, 50, 'another press changes nothing');
- assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
- for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
- assert.ok(messages().every(m => m.changes.length <= 50 && Buffer.byteLength(JSON.stringify(m)) < 65000));
- assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
- assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
- assert.equal(messages().at(-1).on, true);
-});
-
 test('every site like handed over is answered, also one with no place on this PC', async () => {
  const p = page();
  p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', durationMs: 100000, identity: { local: 'l.1' } });
@@ -435,4 +411,28 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(html, /data-ask="acct-signOut\|/);
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
+});
+
+test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
+ const p = page();
+ // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
+ const long = 'ü'.repeat(200);
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 12600 }, (_, i) => {
+  const [key, rec] = apple(i + 1, i + 1);
+  return [key, i < 100 ? { ...rec, title: long, artist: long, album: long } : rec];
+ }));
+ p.status({ askOld: true });
+ await p.watch();
+ const messages = () => p.sent.filter(m => m.do === 'likes' || m.do === 'old');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'then it waits');
+ await p.clickInSettings('addOld');
+ await p.clickInSettings('notOld');
+ assert.equal(messages().length, 50, 'another press changes nothing');
+ assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
+ for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
+ assert.ok(messages().every(m => m.changes.length <= 50 && Buffer.byteLength(JSON.stringify(m)) < 65000));
+ assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
+ assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
+ assert.equal(messages().at(-1).on, true);
 });
