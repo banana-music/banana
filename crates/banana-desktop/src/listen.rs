@@ -1728,18 +1728,17 @@ impl Listen {
             Event::Message(ToHost::Add { ask, song }) => {
                 let refused = if leading.add == Who::Host {
                     Some(Refused::HostOnly)
+                } else if !leading.share.room_to_add(room, Instant::now()) {
+                    // Counted before the host looks for the song: that search goes through its whole library.
+                    Some(Refused::TooMany)
                 } else if let Some(track) = added_track(router, &song) {
-                    if leading.share.room_to_add(room, Instant::now()) {
-                        match track.identity {
-                            TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
-                            TrackIdentity::Local(_) => {}
-                            _ => router.allow_addon_track(&track),
-                        }
-                        out = router.relay(Inbound::Command(Command::AddToEnd { track }));
-                        None
-                    } else {
-                        Some(Refused::TooMany)
+                    match track.identity {
+                        TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
+                        TrackIdentity::Local(_) => {}
+                        _ => router.allow_addon_track(&track),
                     }
+                    out = router.relay(Inbound::Command(Command::AddToEnd { track }));
+                    None
                 } else {
                     Some(Refused::NotFound)
                 };
@@ -3301,8 +3300,8 @@ mod tests {
         }
         assert_eq!(
             tail_titles(&router).len(),
-            ADDS_PER_GUEST,
-            "the first one and nine more"
+            ADDS_PER_GUEST - 1,
+            "the first one and eight more: the one the host doesn't have counts too"
         );
         let Role::Leading(leading) = &listen.role else {
             panic!("hosting");
