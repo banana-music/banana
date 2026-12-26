@@ -1,8 +1,8 @@
 //! Reads the color themes in the `themes` folder of the data folder (docs/themes.md).
 //!
 //! A theme file is untrusted. It can only give plain hex colors to the variables in [`VARIABLES`], and a theme that would
-//! make text hard to read is refused, so nobody can lock themselves out of Settings with one. Nothing here writes a file;
-//! [`folder`] only makes the empty folder.
+//! make text hard to read, or hide the keyboard outline or a switch, is refused, so nobody can lock themselves out of
+//! Settings with one. Nothing here writes a file; [`folder`] only makes the empty folder.
 
 use crate::config::{self, UiHeaders};
 use banana_ipc::{GalleryPreview, RefusedTheme, Theme, ThemeBase, ThemeList, ThemeProblem};
@@ -33,6 +33,16 @@ const MAX_VERSION: usize = 20;
 /// The contrast text needs, and the lower one for hints, placeholders and accent text.
 const TEXT_CONTRAST: f64 = 4.5;
 const HINT_CONTRAST: f64 = 3.0;
+/// The contrast of the keyboard outline with what it is drawn on, and of a switch's knob with the track when it is on.
+const OUTLINE_CONTRAST: f64 = 3.0;
+/// The same for an off switch's knob, and for the highlight of the focused menu item. Low, so that Banana's own colors
+/// pass: these refuse a color that is see-through or the same as what is under it.
+const KNOB_CONTRAST: f64 = 1.5;
+const HOVER_CONTRAST: f64 = 1.1;
+/// How far the accent color has to be from every background, as a distance in OKLab, which counts hue too: yellow on beige
+/// has a contrast of 1.05 and is still easy to see. The closest of Banana's own colors are 0.137 apart, and two colors that
+/// look the same are less than 0.02 apart.
+const ACCENT_DISTANCE: f64 = 0.07;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -380,16 +390,18 @@ fn over(top: [f64; 4], under: [f64; 4]) -> [f64; 4] {
     [mix(0), mix(1), mix(2), 1.0]
 }
 
+/// One sRGB channel, 0 to 255, as linear light from 0 to 1.
+fn linear(value: f64) -> f64 {
+    let value = value / 255.0;
+    if value <= 0.040_45 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 fn luminance(color: [f64; 4]) -> f64 {
-    let part = |value: f64| {
-        let value = value / 255.0;
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * part(color[0]) + 0.7152 * part(color[1]) + 0.0722 * part(color[2])
+    0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
 }
 
 /// The WCAG contrast ratio of two opaque colors, from 1 to 21.
@@ -398,7 +410,24 @@ fn contrast(a: [f64; 4], b: [f64; 4]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// The first text variable that would be too hard to read somewhere.
+/// How different two opaque colors look: the distance between them in OKLab, 0 to about 1.
+fn distance(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let oklab = |color: [f64; 4]| {
+        let [r, g, b] = [linear(color[0]), linear(color[1]), linear(color[2])];
+        let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+        let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+        let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+        [
+            0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+            1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s,
+            0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s,
+        ]
+    };
+    let (a, b) = (oklab(a), oklab(b));
+    (0..3).map(|at| (a[at] - b[at]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// The first color variable that would make text, the keyboard outline or a switch too hard to see somewhere.
 fn unreadable(base: ThemeBase, colors: &Colors) -> Option<&'static str> {
     // A name without a color is a mistake in the lists here. Refusing is the safe answer, and a test covers every name.
     let too_low = |text: &str, under: Option<[f64; 4]>, least: f64| match (
@@ -429,6 +458,39 @@ fn unreadable(base: ThemeBase, colors: &Colors) -> Option<&'static str> {
             if too_low("--text", under, TEXT_CONTRAST) {
                 return Some(layer);
             }
+        }
+    }
+    // The keyboard outline, the switches and the focused menu item, each as it is seen on what is under it.
+    let seen = |name: &str, under: Option<[f64; 4]>| {
+        color(name, base, colors)
+            .zip(under)
+            .map(|(top, under)| over(top, under))
+    };
+    let faint = |name: &str, under: Option<[f64; 4]>, least: f64| {
+        seen(name, under)
+            .zip(under)
+            .is_none_or(|(top, under)| contrast(top, under) < least)
+    };
+    for surface in SURFACES {
+        let surface = color(surface, base, colors);
+        if faint("--ring", surface, OUTLINE_CONTRAST) {
+            return Some("--ring");
+        }
+        let accent = seen("--accent", surface);
+        if accent
+            .zip(surface)
+            .is_none_or(|(accent, surface)| distance(accent, surface) < ACCENT_DISTANCE)
+        {
+            return Some("--accent");
+        }
+        if faint("--knob-on", accent, OUTLINE_CONTRAST) {
+            return Some("--knob-on");
+        }
+        if faint("--knob-off", seen("--track-off", surface), KNOB_CONTRAST) {
+            return Some("--knob-off");
+        }
+        if faint("--hover2", surface, HOVER_CONTRAST) {
+            return Some("--hover2");
         }
     }
     None

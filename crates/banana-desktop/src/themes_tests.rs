@@ -303,6 +303,42 @@ fn a_theme_nobody_could_read_is_refused() {
 }
 
 #[test]
+fn a_theme_that_hides_the_outline_a_switch_or_the_focused_item_is_refused() {
+    let low = |colors| {
+        let (problem, detail) = refused(colors);
+        assert_eq!(problem, ThemeProblem::LowContrast);
+        detail
+    };
+    assert_eq!(low(json!({"--ring": "#24211A"})), "--ring");
+    // The player bar is a background too.
+    assert_eq!(
+        low(json!({"--bar-bg": "#000000", "--ring": "#4A4640"})),
+        "--ring"
+    );
+    assert_eq!(low(json!({"--knob-on": "#FFD23F"})), "--knob-on");
+    assert_eq!(low(json!({"--knob-on": "#1A181300"})), "--knob-on");
+    assert_eq!(low(json!({"--knob-off": "#2C2820"})), "--knob-off");
+    assert_eq!(low(json!({"--knob-off": "#D8D2C400"})), "--knob-off");
+    assert_eq!(low(json!({"--hover2": "#F5F1E600"})), "--hover2");
+    // Its own outline and knob color keep the other rules quiet, so the accent is the one that fails.
+    let gone = json!({"--accent": "#24211A", "--on-accent": "#F5F1E6", "--ring": "#FFD23F", "--knob-on": "#F5F1E6"});
+    assert_eq!(low(gone), "--accent");
+    // A see-through color counts as what is seen: a thick enough white still shows.
+    assert!(parsed(&theme("sea", json!({"--knob-off": "#FFFFFF80"}))).is_ok());
+}
+
+#[test]
+fn colors_that_differ_in_hue_are_far_apart_in_oklab() {
+    let of = |a, b| distance(built_in(a).unwrap(), built_in(b).unwrap());
+    assert!((of("#000", "#fff") - 1.0).abs() < 1e-3);
+    assert!(of("#E3DBCB", "#E3DBCB") < 1e-9);
+    assert!(of("#E3DBCB", "#E8E0CF") < 0.02);
+    // Banana's yellow on its darkest beige: hardly any contrast, and still easy to tell apart.
+    assert!(contrast(built_in("#FFD23F").unwrap(), built_in("#E3DBCB").unwrap()) < 1.1);
+    assert!((of("#FFD23F", "#D9D0BE") - 0.137).abs() < 0.001);
+}
+
+#[test]
 fn the_contrast_formula_is_the_usual_one() {
     let of = |a, b| contrast(built_in(a).unwrap(), built_in(b).unwrap());
     assert!((of("#000", "#fff") - 21.0).abs() < 1e-9);

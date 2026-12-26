@@ -20,7 +20,7 @@ import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
 import {applySettings, initShellZoom, mqDark} from './appearance.js';
-import {lookForThemes, openThemesFolder} from './themes.js';
+import {lookForThemes, openThemesFolder, tellRefusedTheme} from './themes.js';
 import {clearArtCache} from './artCache.js';
 import {installTheme, openGallery, removeTheme, toggleGallery} from './themeGallery.js';
 import {DEMO} from './demo.js';
@@ -595,6 +595,8 @@ if (!live && store.settings.resume && store.resume && song(store.resume.song)) {
  S.cur = Sim.entry(store.resume.song); S.posMs = Math.min(+store.resume.posMs || 0, song(store.resume.song).durationMs || 0); S.up = (store.resume.up || []).filter(id => song(id)).map(id => Sim.entry(id)); S.canNext = S.up.length > 0;
 }
 applySettings();
+// Before the host is asked for anything, so that a problem with the listener's own data is said last and stays.
+tellRefusedTheme();
 initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});

@@ -5,6 +5,7 @@ import {THEMES} from './installedThemes.js';
 import {allThemes, cleanThemes, themeChoices, themesNote} from './logic/themes.js';
 import {store} from './state.js';
 import {$} from './ui/dom.js';
+import {toast} from './ui/toast.js';
 import {refreshSettings} from './views/settings.js';
 
 /* ---------- Color themes: Blackout, Christmas and the ones from the listener's PC ----------
@@ -42,11 +43,22 @@ export const themeLines = () => themesNote(found, chosen());
 export const themeSwatch = id => allThemes(found).find(t => t.id === id)?.colors.find(([k]) => k === '--accent')?.[1] || null;
 export const themeOptions = () => themeChoices(found, chosen());
 
+/* A chosen theme with a color that is too hard to see would be gone with only a line in Settings to say why. So the line is
+   also shown as it happens, once. */
+let told = '';
+export function tellRefusedTheme() {
+ const refused = found.refused.some(r => r.folder === chosen() && r.problem === 'lowContrast');
+ const line = refused ? themeLines()[0] : '';
+ if (line && line !== told) toast(line, undefined, undefined, undefined, 12000);
+ told = line;
+}
+
 export function onThemes(p) {
  const next = cleanThemes(p);
  if (JSON.stringify(next) === JSON.stringify(found)) return;
  found = next;
  applySettings();
+ tellRefusedTheme();
  if ($('#settings').open) refreshSettings();
 }
 /* The folder is the app's own; the page only asks for it. */

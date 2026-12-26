@@ -108,9 +108,29 @@ test('a theme that goes away or breaks gives way to Banana\'s own colors, says w
  assert.equal(store.settings.themePack, 'sea', 'the choice is kept');
  arrive([], [{ folder: 'sea', problem: 'lowContrast', detail: '--text' }]);
  html = sectionHtml('appearance');
- assert.match(html, /sea&quot; can.{1,5}t be used: text would be too hard to read \(--text\)/);
+ assert.match(html, /sea&quot; can.{1,5}t be used: a color would be too hard to see \(--text\)/);
  arrive([SEA]);
  assert.equal(vars.get('--bg'), '#001020');
+});
+
+test('a chosen theme with a color that is too hard to see is also said in a message, once', () => {
+ const toast = env.el('#toast');
+ const refused = detail => [{ folder: 'sea', problem: 'lowContrast', detail }];
+ setSetting('themePack', 'sea');
+ arrive([SEA]);
+ toast.innerHTML = '';
+ arrive([], refused('--ring'));
+ assert.match(toast.innerHTML, /own colors are on, because the theme &quot;sea&quot; can.{1,5}t be used: a color would be too hard to see \(--ring\)/);
+ toast.innerHTML = '';
+ arrive([DAY], refused('--ring'));
+ assert.equal(toast.innerHTML, '', 'said already');
+ arrive([SEA]);
+ arrive([], refused('--knob-off'));
+ assert.match(toast.innerHTML, /\(--knob-off\)/, 'broken again');
+ toast.innerHTML = '';
+ arrive([], [{ folder: 'sea', problem: 'badFile' }]);
+ arrive([], [{ folder: 'other', problem: 'lowContrast', detail: '--ring' }]);
+ assert.equal(toast.innerHTML, '', 'only the chosen theme, only for a color');
 });
 
 test('the picker names every theme once and tells about folders that cannot be used', () => {
