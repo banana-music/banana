@@ -57,20 +57,40 @@ impl HelperFiles {
     /// access, so nothing can swap it between the check and the start. A file added after the check is found at the next start.
     pub fn verify(&self, folder: &Path) -> Result<HeldFiles, IntegrityError> {
         let mut held = Vec::with_capacity(self.0.len());
-        for (path, expected) in &self.0 {
-            let mut file = open_locked(&folder.join(path)).map_err(|error| match error.kind() {
+        for path in self.0.keys() {
+            let file = open_locked(&folder.join(path)).map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound => IntegrityError::Missing(path.clone()),
                 kind => IntegrityError::Unreadable(path.clone(), kind),
             })?;
-            let actual = hash(&mut file)
-                .map_err(|error| IntegrityError::Unreadable(path.clone(), error.kind()))?;
-            if actual != *expected {
-                return Err(IntegrityError::Changed(path.clone()));
-            }
             held.push(file);
         }
+        self.compare_all(&held)?;
         self.refuse_extras(folder, "")?;
         Ok(HeldFiles(held))
+    }
+
+    /// Reads the open files, which are in the order of the list. The program alone is two thirds of all bytes, so the others are
+    /// read on a second thread meanwhile.
+    fn compare_all(&self, files: &[File]) -> Result<(), IntegrityError> {
+        let (program, others): (Vec<_>, Vec<_>) = self
+            .0
+            .iter()
+            .zip(files)
+            .partition(|((path, _), _)| *path == PROGRAM);
+        std::thread::scope(|scope| {
+            let second = std::thread::Builder::new()
+                .name("apple-files".into())
+                .spawn_scoped(scope, || compare(&others));
+            let program = compare(&program);
+            let others = match second {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                // No second thread to be had: this one reads them all.
+                Err(_) => compare(&others),
+            };
+            program.and(others)
+        })
     }
 
     fn refuse_extras(&self, folder: &Path, prefix: &str) -> Result<(), IntegrityError> {
@@ -121,11 +141,26 @@ fn open_locked(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn hash(file: &mut File) -> io::Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
+/// A line of the list with its open file.
+type Listed<'a> = ((&'a String, &'a [u8; 32]), &'a File);
+
+/// Reads the files and compares them with the list.
+fn compare(files: &[Listed<'_>]) -> Result<(), IntegrityError> {
     let mut buffer = vec![0; 1 << 20];
+    for ((path, expected), file) in files {
+        let actual = hash(file, &mut buffer)
+            .map_err(|error| IntegrityError::Unreadable(path.to_string(), error.kind()))?;
+        if actual != **expected {
+            return Err(IntegrityError::Changed(path.to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn hash(mut file: &File, buffer: &mut [u8]) -> io::Result<[u8; 32]> {
+    let mut hasher = Sha256::new();
     loop {
-        match file.read(&mut buffer) {
+        match file.read(buffer) {
             Ok(0) => return Ok(hasher.finalize().into()),
             Ok(read) => hasher.update(&buffer[..read]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -213,6 +248,9 @@ pub(crate) mod tests {
             matches!(files.verify(&folder.0), Err(IntegrityError::Missing(p)) if p == "app/main.js")
         );
         fs::write(&main, b"main").expect("restore");
+        fs::write(folder.0.join(PROGRAM), b"exf").expect("another program");
+        assert!(matches!(files.verify(&folder.0), Err(IntegrityError::Changed(p)) if p == PROGRAM));
+        fs::write(folder.0.join(PROGRAM), b"exe").expect("restore");
         assert!(files.verify(&folder.0).is_ok(), "a repaired folder passes");
         for added in ["version.dll", "app/lib/b.js"] {
             fs::write(folder.0.join(added), b"x").expect("plant");
