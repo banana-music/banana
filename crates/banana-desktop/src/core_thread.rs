@@ -184,6 +184,8 @@ struct PlacePace {
     counts: bool,
     /// What the page heard last: the song, the place in it in ms and when the song was there.
     told: Option<(EntryId, u64, Instant)>,
+    /// The latest place, when it was left out: the song, the place in it, its age and when it came.
+    left_out: Option<(EntryId, u32, u32, Instant)>,
 }
 
 impl PlacePace {
@@ -201,6 +203,7 @@ impl PlacePace {
                 );
                 // The page takes a snapshot's place by its own rules, so the next place goes out again.
                 self.told = None;
+                self.left_out = None;
                 true
             }
             Outbound::Position {
@@ -217,10 +220,12 @@ impl PlacePace {
                     let counted = now.saturating_duration_since(at).as_millis();
                     let there = then.saturating_add(u64::try_from(counted).unwrap_or(u64::MAX));
                     if there.abs_diff(place) <= PLACE_DRIFT_MS {
+                        self.left_out = Some((*entry, *position_ms, *age_ms, now));
                         return false;
                     }
                 }
                 self.told = Some((*entry, place, now));
+                self.left_out = None;
                 true
             }
             _ => true,
@@ -230,9 +235,26 @@ impl PlacePace {
     /// The event without the places the page knows, or `None` when nothing is left of it.
     fn thin(&mut self, event: CoreEvent, now: Instant) -> Option<CoreEvent> {
         match event {
-            CoreEvent::Deliver(mut messages) => {
-                messages.retain(|message| self.passes(message, now));
-                (!messages.is_empty()).then_some(CoreEvent::Deliver(messages))
+            CoreEvent::Deliver(messages) => {
+                let mut going = Vec::with_capacity(messages.len() + 1);
+                for message in messages {
+                    // A snapshot repeats the latest place. The page has to know that one, or it takes it for a new one and
+                    // puts an Apple song's clock back to it.
+                    if matches!(message, Outbound::Snapshot(_))
+                        && let Some((entry, position_ms, age_ms, came)) = self.left_out.take()
+                    {
+                        let since = now.saturating_duration_since(came).as_millis();
+                        going.push(Outbound::Position {
+                            entry,
+                            position_ms,
+                            age_ms: age_ms.saturating_add(u32::try_from(since).unwrap_or(u32::MAX)),
+                        });
+                    }
+                    if self.passes(&message, now) {
+                        going.push(message);
+                    }
+                }
+                (!going.is_empty()).then_some(CoreEvent::Deliver(going))
             }
             other => Some(other),
         }
@@ -2647,6 +2669,54 @@ mod place_tests {
             pace.thin(CoreEvent::Quit, quarter),
             Some(CoreEvent::Quit)
         ));
+    }
+
+    #[test]
+    fn a_place_that_was_left_out_goes_right_before_the_next_snapshot() {
+        let (song, start) = (EntryId::from_raw(7), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        for held in [false, true] {
+            let mut pace = PlacePace::default();
+            let mut sent = |messages, now| match pace.thin(CoreEvent::Deliver(messages), now) {
+                Some(CoreEvent::Deliver(messages)) => messages,
+                _ => Vec::new(),
+            };
+            assert_eq!(
+                sent(vec![open(true, false), place(song, 0, 0)], at(0)).len(),
+                2
+            );
+            assert!(sent(vec![place(song, 240, 10)], at(250)).is_empty());
+            assert!(sent(vec![place(song, 480, 20)], at(500)).is_empty());
+            // The latest place, as old as it is by now.
+            assert!(matches!(
+                sent(vec![open(true, held)], at(600))[..],
+                [
+                    Outbound::Position {
+                        entry,
+                        position_ms: 480,
+                        age_ms: 120
+                    },
+                    Outbound::Snapshot(_)
+                ] if entry == song
+            ));
+            // Only once, and not a place that the page heard.
+            assert_eq!(sent(vec![open(true, false)], at(610)).len(), 1);
+            assert_eq!(sent(vec![place(song, 750, 0)], at(750)).len(), 1);
+            assert_eq!(sent(vec![open(true, false)], at(760)).len(), 1);
+            // Both in one delivery stay in their order.
+            assert_eq!(sent(vec![place(song, 1_000, 0)], at(1_000)).len(), 1);
+            assert!(matches!(
+                sent(vec![place(song, 1_250, 0), open(true, held)], at(1_250))[..],
+                [
+                    Outbound::Position {
+                        position_ms: 1_250,
+                        age_ms: 0,
+                        ..
+                    },
+                    Outbound::Snapshot(_)
+                ]
+            ));
+        }
     }
 }
 
