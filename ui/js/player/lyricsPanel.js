@@ -1,5 +1,6 @@
+import {move, rest} from '../beat.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
-import {wordClock, wordFrames, wordProgress} from '../logic/lyricWords.js';
+import {letterMoves, wordClock, wordProgress} from '../logic/lyricWords.js';
 import {bezier} from '../shellResize.js';
 import {S, curSong} from '../state.js';
 import {themeKey} from '../themes.js';
@@ -21,9 +22,9 @@ import {lyricsTime} from './lyricsOffset.js';
 export const FOCUS = 190 / 572;
 /* The last line has no next one: it lasts until the song ends, and no longer than this. */
 export const LAST_LINE_MS = 8000;
-/* The letters are redrawn at most about 60 times a second, the design's rate: a faster screen would pay for it in CPU alone.
-   The lines' slides are the browser's own and run at the screen's rate. */
-const FRAME_MS = 1000 / 60 - 2;
+/* The letters get a turn (beat.js) for every quarter of a letter that the wave goes on: at most 60 a second, the design's rate,
+   and at least 30, so a slow line costs half. The lines' slides are the browser's own and run at the screen's rate. */
+const STEP = .25, QUICK_MS = 1000 / 60, SLOW_MS = 1000 / 30;
 const slideEase = bezier(M.lineEase.match(/[\d.]+/g).map(Number)), fadeEase = bezier([.25, .1, .25, 1]);
 
 export const isGap = text => /^[\s♪♫♬…·•.]*$/u.test(text);
@@ -77,7 +78,9 @@ const set = (el, name, value) => {
 
 export function createPanelMotion({element, visible}) {
  /* One entry per line button: its text wrapper, its letters while it is sung, its dots. */
- let rows = [], lines = [], first = -1, last = -1, request = 0, wait = 0, placed = false, painted = 0, beat = 0, skipped = 0;
+ let rows = [], lines = [], first = -1, last = -1, running = false, placed = false;
+ /* Where the wave was at the last turn, in letters, and when. */
+ let wave = 0, waveAt = 0;
 
  /* A sung line scrolled out of view is left as it is, and drawn again when it comes back. */
  const away = new Set();
@@ -186,7 +189,7 @@ export function createPanelMotion({element, visible}) {
    row.box.classList.toggle('lyr-drawn', !!row.art);
    if (sizes) sizes.observe(row.box);
   }
-  if (row.art) row.art.draw(wordFrames(row.count, frame, fill), !flat);
+  if (row.art) row.art.draw(letterMoves(row.count, frame, fill), !flat);
  }
 
  /* How far each line being sung is: at a steady pace from its start to its end, or as its words are sung. `p` is the line that
@@ -224,29 +227,25 @@ export function createPanelMotion({element, visible}) {
  }
  const blurred = row => set(row.box, 'filter', row.blur ? `blur(${row.blur.toFixed(2)}px)` : 'none');
 
- const stop = () => { if (request) cancelAnimationFrame(request); clearTimeout(wait); request = wait = skipped = 0; };
- /* A frame the loop would skip still costs the page a turn, so it asks for the next one only just before that is due: right
-    after the last of the screen's frames it leaves out. `beat` is the time between those, seen when two follow each other. */
-  function next(now) {
-  const idle = beat ? (Math.ceil(FRAME_MS / beat) - 1) * beat + 1 : FRAME_MS - 5;
-  wait = setTimeout(() => { wait = 0; request = requestAnimationFrame(frame); }, Math.max(0, now + idle - performance.now()));
- }
+ const stop = () => { rest(turn); running = false; };
  const moving = () => first >= 0 && S.playing && !motionReduced() && !unseen() && visible();
- function frame(now) {
-  request = 0;
-  if (skipped && now > skipped) beat = beat ? Math.min(beat, now - skipped) : now - skipped;
-  skipped = now - painted < FRAME_MS ? now : 0;
-  if (skipped) { request = requestAnimationFrame(frame); return; }
-  painted = now;
+ function turn(now) {
   const fading = fades(performance.now());
   // Past the end of its time the line holds still.
-  const singing = first >= 0 && S.playing && !motionReduced() && !unseen() && draw() < 1;
-  if (fading || singing) next(now);
+  const p = first >= 0 && S.playing && !motionReduced() && !unseen() ? draw() : 1;
+  running = fading || p < 1;
+  return !running ? 0 : fading ? QUICK_MS : pace(p, now);
  }
- /* Starts or stops the frame loop to match what is on screen. Reads layout, so never call it from the loop. */
+ /* How long the wave takes for its next step, going on as fast as since the last turn: a held word is slow, a quick one is not. */
+ function pace(p, now) {
+  const at = p * Math.max(...rows.slice(first, last + 1).map(row => row.count || 1)) / M.waveEnd, gone = at - wave, took = now - waveAt;
+  wave = at; waveAt = now;
+  return Math.max(QUICK_MS, Math.min(SLOW_MS, took * STEP / gone)) || QUICK_MS;
+ }
+ /* Starts or stops the turns to match what is on screen. Reads layout, so never call it from one. */
  function run() {
-  if (!rows.some(row => row.fade) && (!moving() || progress().p >= 1)) { stop(); return; }
-  if (!request && !wait) request = requestAnimationFrame(frame);
+  if (!rows.some(row => row.fade) && (!moving() || progress().p >= 1)) stop();
+  else if (!running) { running = true; move(turn); }
  }
 
  const blurOf = offset => parseFloat(lineStyle(offset).filter.slice(5)) || 0;
@@ -343,10 +342,10 @@ export function createPanelMotion({element, visible}) {
   change,
   /* The same line, a new position or a pause: redraw once and keep the loop in step. */
   // With reduced motion nothing changes until the line does.
-  // While the loop runs it draws the next frame itself.
-  update() { run(); if (first >= 0 && !request && !wait && !motionReduced()) draw(); },
+  // While the turns go on, the next one draws.
+  update() { run(); if (first >= 0 && !running && !motionReduced()) draw(); },
   stop,
   clear() { stop(); if (sizes) sizes.disconnect(); if (watcher) watcher.disconnect(); watcher = null; away.clear(); rows = []; lines = []; first = last = -1; placed = false; },
-  get running() { return !!(request || wait); }
+  get running() { return running; }
  };
 }
