@@ -95,6 +95,14 @@ fn token_never_answered(message: &Value) -> Vec<Value> {
     window_flow(message)
 }
 
+/// Like [`window_flow`], but the session check finds no internet.
+fn token_offline(message: &Value) -> Vec<Value> {
+    if message["type"] == "accountToken" {
+        return vec![json!({"type": "error", "id": message["id"], "code": "offline"})];
+    }
+    window_flow(message)
+}
+
 fn account_for<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
     account_of(out, id)
 }
@@ -344,6 +352,22 @@ fn a_session_check_that_never_answers_fails_the_sign_in() {
         harness.addons.take_sign_in_window(),
         Some(SignInWindowCommand::Open(ADDON.into()))
     );
+}
+
+#[test]
+fn a_session_check_without_internet_says_so() {
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-offline", ADDON, token_offline, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    sign_in(&mut harness, ADDON);
+    harness.addons.take_sign_in_window();
+    harness
+        .addons
+        .sign_in_token(ADDON, AccountToken::new(GOOD), harness.now);
+    harness.until(|out| {
+        account_for(out, ADDON).is_some_and(|account| account.problem == Some("signInOffline"))
+    });
+    assert_eq!(sessions.saved(), None);
 }
 
 #[test]

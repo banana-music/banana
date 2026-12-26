@@ -11,6 +11,8 @@ description = "Listen together on one network: pairing with a one-time code, the
 banana-core.workspace = true
 # The internet session's frames go to Banana's server as base64 inside small JSON messages.
 base64.workspace = true
+# Already in the build through banana-api, at the same version: puts a letter and its accent together before names are compared.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 serde.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

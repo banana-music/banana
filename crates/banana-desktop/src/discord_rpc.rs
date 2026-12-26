@@ -284,7 +284,7 @@ pub(crate) fn presence_from_snapshot(
         .album
         .as_ref()
         .map(|a| a.as_str().trim().to_owned())
-        .filter(|a| !a.is_empty());
+        .filter(|a| !a.is_empty() && a != "Unknown Album");
     let art_path = art_path_of(entry);
     let link = open_song(
         card.open_song_in,
@@ -1413,6 +1413,33 @@ mod tests {
             has_history: false,
             ever_advanced: false,
         }
+    }
+
+    #[test]
+    fn unknown_album_is_left_out_of_discord_presence() {
+        let unknown = sample_snapshot(
+            "Midnight City",
+            "M83",
+            Some("Unknown Album"),
+            true,
+            0,
+            Some(200_000),
+        );
+        let presence =
+            presence_from_snapshot(&unknown, DiscordCard::default(), |_| None, |_| None).unwrap();
+        assert_eq!(presence.album, None);
+
+        let real = sample_snapshot(
+            "Midnight City",
+            "M83",
+            Some("Real Album"),
+            true,
+            0,
+            Some(200_000),
+        );
+        let presence =
+            presence_from_snapshot(&real, DiscordCard::default(), |_| None, |_| None).unwrap();
+        assert_eq!(presence.album.as_deref(), Some("Real Album"));
     }
 
     #[test]

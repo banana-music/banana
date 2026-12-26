@@ -9,6 +9,8 @@
 
 use std::borrow::Cow;
 
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+
 use crate::wire::{MAX_TEXT_CHARS, Song};
 
 /// How far two copies of a song may differ in length: encoders pad or trim the ends a little.
@@ -27,8 +29,10 @@ pub struct Candidate<'a> {
     pub duration_ms: Option<u32>,
 }
 
-/// Lower case letters and digits, one space between words.
+/// Lower case letters and digits, one space between words. An accent can be part of its letter or a character after it, as
+/// in many file names from a Mac: both are the same name. A letter with an accent and one without stay two letters.
 pub fn fold(text: &str) -> String {
+    let text = ComposingNormalizerBorrowed::new_nfc().normalize(text);
     let mut out = String::with_capacity(text.len());
     let mut space = false;
     for c in text.chars().flat_map(char::to_lowercase) {
@@ -101,16 +105,22 @@ fn lengths_agree(a: Option<u32>, b: Option<u32>) -> bool {
 }
 
 /// `own`, one of this side's names, as the other side's Banana sends it: a name past [`MAX_TEXT_CHARS`] crosses cut, a
-/// little shorter still when the cut would fall inside a letter made of several characters.
+/// little shorter still when the cut would fall inside a letter made of several characters. The two sides may write an
+/// accent in different ways, which makes one of them longer, so both are counted with every accent on its own.
 fn as_sent<'a>(own: &'a str, wanted: &str) -> Cow<'a, str> {
     const LETTER: usize = 20;
-    let came = wanted.chars().count();
-    if own.chars().count() <= MAX_TEXT_CHARS || came + LETTER < MAX_TEXT_CHARS {
+    if wanted.chars().count() + LETTER < MAX_TEXT_CHARS {
         return Cow::Borrowed(own);
     }
-    own.chars()
+    let apart = DecomposingNormalizerBorrowed::new_nfd();
+    let spelled = apart.normalize(own);
+    if spelled.chars().count() <= MAX_TEXT_CHARS {
+        return Cow::Borrowed(own);
+    }
+    spelled
+        .chars()
         .filter(|c| !c.is_control())
-        .take(came)
+        .take(apart.normalize(wanted).chars().count())
         .collect::<String>()
         .into()
 }
@@ -507,6 +517,76 @@ mod tests {
         // A short name is no beginning of a long one.
         let short = song("Long tone tone", "Artist", None, Some(600_000));
         assert_eq!(best_match(&short, library), None);
+    }
+
+    /// Names with their accents in one character, and the same names with each accent after its letter.
+    const TWO_WAYS: [(&str, &str); 3] = [
+        ("Caf\u{e9} da Manh\u{e3}", "Cafe\u{301} da Manha\u{303}"),
+        (
+            "\u{30ac}\u{30e9}\u{30b9}",
+            "\u{30ab}\u{3099}\u{30e9}\u{30b9}",
+        ),
+        (
+            "\u{bd04}\u{b0a0}",
+            "\u{1107}\u{1169}\u{11b7}\u{1102}\u{1161}\u{11af}",
+        ),
+    ];
+
+    #[test]
+    fn an_accent_in_its_letter_or_after_it_is_the_same_name() {
+        for (whole, apart) in TWO_WAYS {
+            assert_ne!(whole, apart);
+            assert_eq!(fold(whole), fold(apart), "{whole}");
+            // The host's file writes it one way and the guest's the other, in the title, the artist and the album.
+            for (host, guest) in [(whole, apart), (apart, whole)] {
+                let wanted = song(host, host, Some(host), Some(200_000));
+                let library = [
+                    (1, candidate("Tone", guest, Some(guest), Some(200_000))),
+                    (2, candidate(guest, guest, None, Some(200_000))),
+                    (3, candidate(guest, guest, Some(guest), Some(200_000))),
+                ];
+                assert_eq!(best_match(&wanted, library), Some(3), "{whole}");
+                let on_service = found(guest, guest, 200_000, None);
+                assert_eq!(pick_recording(&wanted, [(1, on_service)]), Some(1));
+            }
+        }
+        // Without its accent it is another name, written either way.
+        for accent in ["P\u{e9}", "Pe\u{301}"] {
+            assert_ne!(fold(accent), fold("Pe"));
+            let wanted = song(accent, "Artist", None, None);
+            let plain = [(1, candidate("Pe", "Artist", None, None))];
+            assert_eq!(best_match(&wanted, plain), None);
+        }
+    }
+
+    #[test]
+    fn a_long_name_that_crossed_cut_finds_its_song_with_the_accents_written_the_other_way() {
+        for (whole, apart) in TWO_WAYS {
+            // One more character in front moves the cut to another place in the letters.
+            for front in ["", "x", "xx"] {
+                let long = |name: &str| format!("{front}{}", format!("{name} ").repeat(70));
+                for (host, guest) in [(whole, apart), (apart, whole)] {
+                    let wanted = song(&long(host), "Artist", None, Some(600_000));
+                    assert_eq!(wanted.title.chars().count(), MAX_TEXT_CHARS);
+                    let (same, other) = (long(guest), format!("Other {}", long(guest)));
+                    let library = [
+                        (1, candidate(&other, "Artist", None, Some(600_000))),
+                        (2, candidate(&same, "Artist", None, Some(600_000))),
+                    ];
+                    assert_eq!(best_match(&wanted, library), Some(2), "{front}{whole}");
+                }
+            }
+        }
+        // Whole on one side, and past the limit on the other only because its accents count.
+        let (whole, apart) = (
+            "\u{e9}".repeat(MAX_TEXT_CHARS - 50),
+            "e\u{301}".repeat(MAX_TEXT_CHARS - 50),
+        );
+        for (host, guest) in [(&whole, &apart), (&apart, &whole)] {
+            let wanted = song(host, "Artist", None, None);
+            let library = [(1, candidate(guest, "Artist", None, None))];
+            assert_eq!(best_match(&wanted, library), Some(1));
+        }
     }
 
     #[test]

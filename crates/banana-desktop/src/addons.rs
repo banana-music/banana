@@ -99,6 +99,11 @@ const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
+/// The sign-in did not work, and the add-on said why.
+const SIGN_IN_OFFLINE: &str = "signInOffline";
+const SIGN_IN_LIMITED: &str = "signInLimited";
+/// The service let nobody in, and it needs Premium. That is the likely reason, not a certain one.
+const SIGN_IN_PREMIUM: &str = "signInPremium";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// An add-on that listens said its service no longer takes the sign-in.
@@ -507,6 +512,18 @@ struct Wait {
     give_up: Instant,
     /// The user signs in in Banana's window: nothing to ask the add-on until the window hands over a session.
     window: bool,
+    /// Why the last question got no answer. It is the reason when the sign-in turns out to have ended.
+    trouble: Option<&'static str>,
+}
+
+/// What the page is told of a sign-in that ended with `code`, or with no answer at all. Only a reason the add-on gave is
+/// named.
+fn sign_in_problem(code: Option<ErrorCode>) -> &'static str {
+    match code {
+        Some(ErrorCode::Offline) => SIGN_IN_OFFLINE,
+        Some(ErrorCode::RateLimited) => SIGN_IN_LIMITED,
+        _ => SIGN_IN_FAILED,
+    }
 }
 
 impl Account {
@@ -566,33 +583,43 @@ impl Account {
                 next_poll: now + SIGN_IN_TIMEOUT,
                 give_up: now + SIGN_IN_TIMEOUT,
                 window: true,
+                trouble: None,
             });
         } else if let Some((url, code)) = link.filter(|_| action != AccountAction::SignOut) {
             self.view.state = AccountState::SigningIn;
             self.view.display = None;
             self.view.url = Some(url);
             self.view.code = code;
-            self.wait.get_or_insert(Wait {
+            let wait = self.wait.get_or_insert(Wait {
                 next_poll: now + SIGN_IN_POLL,
                 give_up: now + SIGN_IN_TIMEOUT,
                 window: false,
+                trouble: None,
             });
+            // It still waits, so the trouble is over.
+            wait.trouble = None;
         } else {
             // A sign-in that ends without an account did not work.
             let failed = action == AccountAction::SignIn || self.wait.is_some();
-            self.signed_out(failed.then_some(SIGN_IN_FAILED));
+            let trouble = self.wait.and_then(|wait| wait.trouble);
+            let likely = if self.view.needs.is_some() {
+                SIGN_IN_PREMIUM
+            } else {
+                SIGN_IN_FAILED
+            };
+            self.signed_out(failed.then(|| trouble.unwrap_or(likely)));
         }
     }
 
     /// An `accountToken` that got an `error`, no answer in time, or could not be sent. A session from the window was a
     /// sign-in that failed; a kept session that could not be checked leaves the account signed out, and is kept for
     /// the next run in case the add-on or the network was only briefly unable.
-    fn token_failed(&mut self, restore: bool) {
+    fn token_failed(&mut self, restore: bool, code: Option<ErrorCode>) {
         self.token = None;
         if restore {
             self.signed_out(Some(SESSION_RESTORE_FAILED));
         } else {
-            self.signed_out(Some(SIGN_IN_FAILED));
+            self.signed_out(Some(sign_in_problem(code)));
         }
     }
 
@@ -604,17 +631,23 @@ impl Account {
         }
     }
 
-    /// An `error` answer to `action`, or no answer in time.
-    fn failed(&mut self, action: AccountAction) {
+    /// An `error` answer to `action`, or no answer in time (`code` is `None`).
+    fn failed(&mut self, action: AccountAction, code: Option<ErrorCode>) {
         match action {
             // A question that failed while the user signs in is asked again at the next poll.
-            AccountAction::Status if self.wait.is_some() => {}
+            AccountAction::Status if self.wait.is_some() => {
+                if let (Some(wait), Some(ErrorCode::Offline | ErrorCode::RateLimited)) =
+                    (&mut self.wait, code)
+                {
+                    wait.trouble = Some(sign_in_problem(code));
+                }
+            }
             AccountAction::Status => {
                 if self.view.state == AccountState::Checking {
                     self.view.state = AccountState::SignedOut;
                 }
             }
-            AccountAction::SignIn => self.signed_out(Some(SIGN_IN_FAILED)),
+            AccountAction::SignIn => self.signed_out(Some(sign_in_problem(code))),
             AccountAction::SignOut => self.view.problem = Some(SIGN_OUT_FAILED),
         }
     }
@@ -740,7 +773,7 @@ impl Running {
             now,
         );
         if !sent && let Some(account) = &mut self.account {
-            account.failed(action);
+            account.failed(action, None);
         }
     }
 
@@ -823,7 +856,7 @@ impl Running {
             now,
         );
         if !sent && let Some(account) = &mut self.account {
-            account.token_failed(restore);
+            account.token_failed(restore, None);
         }
     }
 }
@@ -1952,7 +1985,7 @@ impl Addons {
                         if let Some(account) = &mut running.account
                             && account.epoch == epoch
                         {
-                            account.failed(action);
+                            account.failed(action, None);
                             if flag_kept_session(&mut self.sessions, account, action) {
                                 account.plan_restore(now);
                             }
@@ -1962,7 +1995,7 @@ impl Addons {
                         if let Some(account) = &mut running.account
                             && account.epoch == epoch
                         {
-                            account.token_failed(restore);
+                            account.token_failed(restore, None);
                             if restore {
                                 account.plan_restore(now);
                             }
@@ -3635,7 +3668,7 @@ impl Addons {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
-                    account.failed(action);
+                    account.failed(action, Some(code));
                     if flag_kept_session(&mut self.sessions, account, action)
                         && code == ErrorCode::Offline
                     {
@@ -3680,7 +3713,7 @@ impl Addons {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
-                    account.token_failed(restore);
+                    account.token_failed(restore, Some(code));
                     if restore && code == ErrorCode::Offline {
                         account.plan_restore(now);
                     }
@@ -3716,7 +3749,7 @@ impl Addons {
                     }
                     Some(Err(_) | Ok(Some(_))) => {
                         if let Some(account) = &mut running.account {
-                            account.token_failed(true);
+                            account.token_failed(true, None);
                         }
                     }
                     None | Some(Ok(None)) => {}

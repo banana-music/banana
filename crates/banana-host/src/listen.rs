@@ -262,7 +262,7 @@ impl Listen {
                             title: track.title.as_str().to_owned(),
                             album: (track.album.as_ref())
                                 .map(|album| album.as_str().to_owned())
-                                .filter(|album| !album.is_empty()),
+                                .filter(|album| !album.is_empty() && album != "Unknown Album"),
                             duration_ms: track.duration_ms,
                         },
                         position_ms: last,

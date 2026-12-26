@@ -126,6 +126,27 @@ fn text_is_cleaned_cut_and_needs_a_title_and_artist() {
 }
 
 #[test]
+fn unknown_album_is_left_out_and_keeps_the_same_key() {
+    let bare = Song::new("A", "B", None, Some(1), Source::Pc, None).expect("song");
+    let unknown =
+        Song::new("A", "B", Some("Unknown Album"), Some(1), Source::Pc, None).expect("song");
+    let padded = Song::new(
+        "A",
+        "B",
+        Some(" Unknown  Album "),
+        Some(1),
+        Source::Pc,
+        None,
+    )
+    .expect("song");
+    let real = Song::new("A", "B", Some("Real Album"), Some(1), Source::Pc, None).expect("song");
+    assert_eq!(unknown.album, "");
+    assert_eq!(padded.album, "");
+    assert_eq!(unknown.key(), bare.key());
+    assert_eq!(real.album, "Real Album");
+}
+
+#[test]
 fn the_same_song_written_differently_has_one_key() {
     let a = pc("Neon  Coast!", "Test Artist, Someone", None);
     let b = pc("neon coast", "TEST ARTIST feat. Other", None);

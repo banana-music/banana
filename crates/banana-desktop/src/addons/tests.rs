@@ -1643,11 +1643,26 @@ fn never_finishes(message: &Value) -> Vec<Value> {
     })
 }
 
-fn refuses_sign_in(message: &Value) -> Vec<Value> {
+/// Answers a sign-in with an `error`, for a service that needs Premium.
+fn refuses_sign_in(message: &Value, code: &str) -> Vec<Value> {
     let action = message["action"].as_str().unwrap_or_default().to_owned();
     with_account(message, |id| match action.as_str() {
-        "signIn" => json!({"type": "error", "id": id, "code": "offline"}),
-        _ => json!({"type": "account", "id": id, "signedIn": false}),
+        "signIn" => json!({"type": "error", "id": id, "code": code}),
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
+    })
+}
+
+/// The sign-in ends without an account. The first question after it, the third in all, gets `first` when there is one.
+fn lets_nobody_in(message: &Value, first: Option<&str>) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match (action.as_str(), first) {
+        ("signIn", _) => waiting_answer(id),
+        ("status", Some("waiting")) if id == 4 => waiting_answer(id),
+        ("status", Some("waiting")) if id == 3 => {
+            json!({"type": "error", "id": id, "code": "offline"})
+        }
+        ("status", Some(code)) if id == 3 => json!({"type": "error", "id": id, "code": code}),
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
     })
 }
 
@@ -1797,18 +1812,86 @@ fn a_sign_in_nobody_finishes_is_given_up_and_can_be_cancelled() {
     assert_eq!(account.problem, Some("signInFailed"));
 }
 
+/// The reason goes to the page only when the add-on gave one. The account has not been looked at by then, so a sign-in that
+/// never started says nothing about Premium.
 #[test]
-fn a_refused_sign_in_says_so() {
-    let (mut harness, _) = signed_out("sign-in-refused", refuses_sign_in);
-    ask(&mut harness, true);
-    let out = harness.until(|out| {
-        account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
-    });
-    let account = account_of(&out, "soundcloud-web").unwrap();
-    assert_eq!(
-        (account.state, account.problem),
-        (AccountState::SignedOut, Some("signInFailed"))
-    );
+fn a_refused_sign_in_says_why() {
+    let refused: [(&str, Behavior, &str); 3] = [
+        (
+            "offline",
+            |m| refuses_sign_in(m, "offline"),
+            "signInOffline",
+        ),
+        (
+            "limited",
+            |m| refuses_sign_in(m, "rateLimited"),
+            "signInLimited",
+        ),
+        ("failed", |m| refuses_sign_in(m, "failed"), "signInFailed"),
+    ];
+    for (tag, behavior, problem) in refused {
+        let (mut harness, _) = signed_out(&format!("sign-in-refused-{tag}"), behavior);
+        ask(&mut harness, true);
+        let out = harness.until(|out| {
+            account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
+        });
+        let account = account_of(&out, "soundcloud-web").unwrap();
+        assert_eq!(
+            (account.state, account.problem),
+            (AccountState::SignedOut, Some(problem)),
+            "{tag}"
+        );
+    }
+}
+
+/// A sign-in that the service took up and that ends without an account may have ended for want of Premium, unless the add-on
+/// just said that something else was in the way.
+#[test]
+fn a_sign_in_that_ends_without_an_account_says_why_when_the_add_on_knows() {
+    let ends: [(&str, Behavior, &str); 5] = [
+        ("premium", |m| lets_nobody_in(m, None), "signInPremium"),
+        (
+            "offline",
+            |m| lets_nobody_in(m, Some("offline")),
+            "signInOffline",
+        ),
+        (
+            "limited",
+            |m| lets_nobody_in(m, Some("rateLimited")),
+            "signInLimited",
+        ),
+        (
+            "failed",
+            |m| lets_nobody_in(m, Some("failed")),
+            "signInPremium",
+        ),
+        // It was only a moment: the sign-in still waited after it.
+        (
+            "over",
+            |m| lets_nobody_in(m, Some("waiting")),
+            "signInPremium",
+        ),
+    ];
+    for (tag, behavior, problem) in ends {
+        let (mut harness, _) = signed_out(&format!("sign-in-ends-{tag}"), behavior);
+        ask(&mut harness, true);
+        harness.until(has_account(AccountState::SigningIn));
+        let mut said = None;
+        for poll in 1..=4 {
+            harness.addons.tick(harness.now + SIGN_IN_POLL * poll);
+            while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(100)) {
+                let out = harness.addons.event(event, harness.now);
+                if let Some(account) = account_of(&out, "soundcloud-web") {
+                    said = Some((account.state, account.problem));
+                }
+            }
+        }
+        assert_eq!(
+            said,
+            Some((AccountState::SignedOut, Some(problem))),
+            "{tag}"
+        );
+    }
 }
 
 fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
