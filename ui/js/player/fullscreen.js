@@ -19,7 +19,7 @@ import {scCredit} from '../soundcloud.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
 import {autoplayNotice} from '../radio.js';
 import {curFixButtons} from './bar.js';
-import {fullLyrics} from './lyrics.js';
+import {fullLyrics, panelLyrics} from './lyrics.js';
 import {clearLineMode, lineModeOn, stopLineMode, syncLineMode} from './fullscreenLyrics.js';
 import {bigCoverArt} from './cover.js';
 import {queuedCreditKey, restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
@@ -261,6 +261,8 @@ export function closeFullscreen(opts = {}) {
  if (r.classList) r.classList.remove('in');
  clearSel();
  setInert(false);
+ // The panel's lines rested under the view. They stand at the line of now before it has faded.
+ panelLyrics.sync();
  if (motionReduced()) finishClose(); else { clearTimeout(closeTimer); closeTimer = setTimeout(finishClose, 260); if (closeTimer && typeof closeTimer.unref === 'function') closeTimer.unref(); }
  const back = trigger; trigger = null;
  if (opts.restoreFocus !== false) {
