@@ -20,7 +20,7 @@ use banana_api::soundcloud::ArtworkKind;
 use banana_library::{SmallCovers, small_cover_path};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt,
     fs::File,
     io::{self, Read},
@@ -40,7 +40,8 @@ pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
 pub const SMALL_COVER_EDGE: u32 = 400;
 /// The rest before each small copy, so that making many of them never takes more than a small part of one core.
 const COPY_PAUSE: Duration = Duration::from_millis(250);
-/// The last two bytes of every JPEG. A copy that a power cut left unwritten does not have them.
+/// The last two bytes of every JPEG. A copy that a power cut left unwritten does not have them, and neither does the empty
+/// file that stands for a copy a cover did not get.
 const JPEG_END: &[u8] = &[0xFF, 0xD9];
 const KEY_HEX_LEN: usize = 32;
 
@@ -851,8 +852,8 @@ pub fn is_art_request(method: &str, uri: &str) -> bool {
 pub struct ArtBody {
     pub headers: UiHeaders,
     pub bytes: Vec<u8>,
-    /// The cover, when its small copy was asked for and is not there.
-    pub no_copy: Option<(ArtKey, PathBuf)>,
+    /// The cover, when its small copy was asked for and never tried.
+    pub no_copy: Option<PathBuf>,
 }
 
 /// Reads one regular file of at most `cap` bytes. Anything else is `None`.
@@ -887,8 +888,9 @@ pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtB
     if listed.kind != requested {
         return None;
     }
-    if small.is_some()
-        && let Some(bytes) = read_capped(&small_cover_path(&listed.path), MAX_ART_BYTES)
+    let copy = small.map(|_| small_cover_path(&listed.path));
+    if let Some(copy) = &copy
+        && let Some(bytes) = read_capped(copy, MAX_ART_BYTES)
         && bytes.ends_with(JPEG_END)
     {
         return Some(ArtBody {
@@ -901,7 +903,9 @@ pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtB
     Some(ArtBody {
         headers: listed.kind.headers(),
         bytes,
-        no_copy: small.map(|_| (key, listed.path)),
+        no_copy: copy
+            .is_some_and(|copy| !copy.exists())
+            .then_some(listed.path),
     })
 }
 
@@ -1016,31 +1020,23 @@ enum ArtJob {
 /// Makes a small JPEG of a cover's bytes. `None` for a cover that is better shown as it is.
 pub type Shrink = fn(&[u8]) -> Option<Vec<u8>>;
 
-/// Makes the small copies that were asked for and not there. Each cover is tried once.
+/// Makes the small copies that were asked for and never tried.
 ///
 /// This is where Banana itself reads a picture, and a picture can be made to do harm. Only files of the art folder come here:
 /// covers the scan took out of the listener's own songs, or found beside them as `cover.jpg`, `folder.jpg` or `front.png`,
 /// up to [`MAX_ART_BYTES`] and 4096 pixels a side. No picture from the web, a service or an add-on does. One that is broken
-/// gets no copy, a panic included, and the page goes on showing the cover itself. The thread does nothing else, so one that
-/// takes forever holds up no other picture.
-fn make_small_covers(covers: mpsc::Receiver<(ArtKey, PathBuf)>, shrink: Shrink, pause: Duration) {
-    let mut tried = HashSet::new();
+/// gets no copy, a panic included, and the page goes on showing the cover itself. One that ends Banana or takes forever does
+/// so once: [`SmallCovers::make`] never reads a cover again. The thread does nothing else, so no other picture waits for it.
+fn make_small_covers(covers: mpsc::Receiver<PathBuf>, shrink: Shrink, pause: Duration) {
     let mut copies = None;
-    for (key, cover) in covers {
-        if !tried.insert(key) {
-            continue;
-        }
+    for cover in covers {
         thread::sleep(pause);
-        let copies = copies
-            .get_or_insert_with(|| SmallCovers::open(cover.parent().unwrap_or(cover.as_path())));
-        if copies.is_full() {
-            continue;
-        }
-        let small = read_capped(&cover, MAX_ART_BYTES)
-            .and_then(|bytes| catch_unwind(|| shrink(&bytes)).ok().flatten());
-        if let Some(small) = small {
-            let _ = copies.store(&cover, &small);
-        }
+        let copies =
+            copies.get_or_insert_with(|| SmallCovers::open(cover.parent().unwrap_or(&cover)));
+        copies.make(&cover, || {
+            let bytes = read_capped(&cover, MAX_ART_BYTES)?;
+            catch_unwind(|| shrink(&bytes)).ok().flatten()
+        });
     }
 }
 

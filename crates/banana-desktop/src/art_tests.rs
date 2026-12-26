@@ -391,15 +391,12 @@ fn a_small_copy_is_served_when_it_is_there_and_the_cover_until_then() {
     let scratch = Scratch::new("small");
     let png = scratch.file(&format!("{HEX}.png"), b"cover");
     let map = map_with(HEX, &png, ArtKind::Png);
-    let key = match_small_request("GET", &url(HEX, "small.png"))
-        .unwrap()
-        .0;
     let ask = |ext: &str| serve_art(&map, "GET", &url(HEX, ext));
 
     let served = ask("small.png").unwrap();
     assert_eq!(served.bytes, b"cover");
     assert_eq!(served.headers[0], ("Content-Type", "image/png"));
-    assert_eq!(served.no_copy, Some((key, png.clone())));
+    assert_eq!(served.no_copy, Some(png.clone()));
     // The cover's own address never asks for a copy.
     assert_eq!(ask("png").unwrap().no_copy, None);
     // The listed type counts here too, and so does the list itself.
@@ -415,11 +412,13 @@ fn a_small_copy_is_served_when_it_is_there_and_the_cover_until_then() {
     assert_eq!(served.no_copy, None);
     assert_eq!(ask("png").unwrap().bytes, b"cover");
 
-    // One that was cut off, as after a power cut, counts as missing and is made again.
-    scratch.file(&format!("{HEX}.small.jpg"), &[0; 6]);
-    let served = ask("small.png").unwrap();
-    assert_eq!(served.bytes, b"cover");
-    assert!(served.no_copy.is_some());
+    // An empty one says that the cover was tried and gets none. One that a power cut left unwritten counts the same.
+    for no_picture in [&b""[..], &[0; 6]] {
+        scratch.file(&format!("{HEX}.small.jpg"), no_picture);
+        let served = ask("small.png").unwrap();
+        assert_eq!(served.bytes, b"cover");
+        assert_eq!(served.no_copy, None);
+    }
 }
 
 #[test]
@@ -467,7 +466,8 @@ fn a_missing_small_copy_is_made_once_and_nothing_waits_for_it() {
     }
     thread::sleep(Duration::from_millis(50));
     assert_eq!(MADE.load(Ordering::SeqCst), 2);
-    assert!(!scratch.0.join(format!("{OTHER_HEX}.small.jpg")).exists());
+    let none = fs::read(scratch.0.join(format!("{OTHER_HEX}.small.jpg")));
+    assert_eq!(none.unwrap(), b"");
 }
 
 /// A folder of covers, the route over it and the thread that makes the copies, with hardly a pause between them.
@@ -492,31 +492,38 @@ fn ask_small(reader: &ArtReader, cover: &Path) -> Option<Vec<u8>> {
     rx.recv_timeout(Duration::from_secs(5)).unwrap()
 }
 
-fn wait_for(path: &Path) {
+/// Waits until the copy of `cover` is there.
+fn wait_for_copy(cover: &Path) {
+    let copy = small_cover_path(cover);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "{path:?} never came");
+    while !fs::metadata(&copy).is_ok_and(|meta| meta.len() > 0) {
+        assert!(Instant::now() < deadline, "{copy:?} never came");
         thread::sleep(Duration::from_millis(5));
     }
 }
 
 #[test]
-fn a_cover_that_breaks_the_copying_costs_only_its_own_copy() {
+fn a_cover_that_breaks_the_copying_costs_only_its_own_copy_and_only_once() {
+    static BROKEN: AtomicUsize = AtomicUsize::new(0);
     let scratch = Scratch::new("panic");
-    let covers = [
-        scratch.file(&format!("{HEX}.jpg"), b"breaks it"),
-        scratch.file(&format!("{OTHER_HEX}.jpg"), b"is fine"),
-    ];
-    let reader = reader_over(&covers, |cover| {
-        assert_ne!(cover, b"breaks it", "this panic belongs to the test");
-        Some(b"small\xFF\xD9".to_vec())
-    });
-    assert_eq!(ask_small(&reader, &covers[0]).unwrap(), b"breaks it");
-    assert_eq!(ask_small(&reader, &covers[1]).unwrap(), b"is fine");
-    wait_for(&scratch.0.join(format!("{OTHER_HEX}.small.jpg")));
-    assert_eq!(ask_small(&reader, &covers[1]).unwrap(), b"small\xFF\xD9");
-    assert_eq!(ask_small(&reader, &covers[0]).unwrap(), b"breaks it");
-    assert!(!scratch.0.join(format!("{HEX}.small.jpg")).exists());
+    let bad = scratch.file(&format!("{HEX}.jpg"), b"breaks it");
+    // Two runs of Banana, each with one cover that is new.
+    for hex in [OTHER_HEX, &"f".repeat(32)] {
+        let good = scratch.file(&format!("{hex}.jpg"), b"is fine");
+        let reader = reader_over(&[bad.clone(), good.clone()], |cover| {
+            if cover == b"breaks it" {
+                BROKEN.fetch_add(1, Ordering::SeqCst);
+                panic!("this panic belongs to the test");
+            }
+            Some(b"small\xFF\xD9".to_vec())
+        });
+        assert_eq!(ask_small(&reader, &bad).unwrap(), b"breaks it");
+        assert_eq!(ask_small(&reader, &good).unwrap(), b"is fine");
+        wait_for_copy(&good);
+        assert_eq!(ask_small(&reader, &good).unwrap(), b"small\xFF\xD9");
+        assert_eq!(ask_small(&reader, &bad).unwrap(), b"breaks it");
+        assert_eq!(BROKEN.load(Ordering::SeqCst), 1);
+    }
 }
 
 /// Hostile files as if the scan had stored them as covers, read by Windows' own decoders.
@@ -546,13 +553,14 @@ fn hostile_covers_are_shown_as_they_are_and_get_no_copy() {
         // An empty file is no picture and gets the ordinary 404, small or not.
         assert_eq!(shown, (!file.is_empty()).then_some(file), "{cover:?}");
     }
-    // The good one was asked for last, so the others had their turn before it.
-    wait_for(&scratch.0.join(format!("{HEX}.small.jpg")));
-    let copies = fs::read_dir(&scratch.0).unwrap().filter(|entry| {
-        let name = entry.as_ref().unwrap().file_name();
-        name.to_str().unwrap().contains(".small.")
-    });
-    assert_eq!(copies.count(), 1);
+    // The good one was asked for last, so the others had their turn before it, and an empty file tells it.
+    wait_for_copy(covers.last().unwrap());
+    for cover in &covers[..covers.len() - 1] {
+        if fs::metadata(cover).unwrap().len() > 0 {
+            let copy = fs::read(small_cover_path(cover));
+            assert_eq!(copy.unwrap(), b"", "{cover:?}");
+        }
+    }
 }
 
 /// SoundCloud artwork: held in memory only, served on the same route with its

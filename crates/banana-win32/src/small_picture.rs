@@ -1,9 +1,9 @@
 //! A small JPEG copy of a cover, made with the picture decoders, scaler and encoder that come with Windows.
 //!
-//! A cover comes out of a music file, and nobody knows who made that. So only JPEG and PNG are read, only by the two decoders
-//! in Windows' own `windowscodecs.dll`, and only up to [`MAX_SIDE`] pixels a side. A copy is made when it is sure to look like
-//! its picture: a still, upright and opaque one in ordinary colours, whose colour profile comes along. Any other picture, and
-//! any that Windows finds broken, gets no copy, and the caller goes on showing the picture itself.
+//! A cover comes out of a music file, and nobody knows who made that. So only PNG and the common kinds of JPEG are read, only
+//! by the two decoders in Windows' own `windowscodecs.dll`, and only up to [`MAX_SIDE`] pixels a side. A copy is made when it is
+//! sure to look like its picture: a still, upright and opaque one in ordinary colours, whose colour profile comes along. Any
+//! other picture, and any that Windows finds broken, gets no copy, and the caller goes on showing the picture itself.
 
 use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
 use windows::Win32::Graphics::Imaging::{
@@ -27,6 +27,9 @@ use crate::exclusive_audio::Com;
 
 /// Longer pictures are left alone: a few bytes of a file can claim gigabytes of pixels.
 const MAX_SIDE: u32 = 4096;
+/// Far more scans than any program writes into a JPEG. Each one goes over the whole picture again, so a small file with
+/// thousands of empty ones would keep Windows busy for minutes.
+const MAX_SCANS: usize = 100;
 /// High enough that the copy shows no trace of having been saved once more.
 const QUALITY: f32 = 0.9;
 /// The ways a file may hold its pixels. Print colours (CMYK) are not among them, because browsers turn them into screen
@@ -75,7 +78,9 @@ fn create<T: Interface>(class: &GUID) -> Result<T> {
 #[allow(unsafe_code)]
 fn read(picture: &[u8], fit: impl Fn(u32, u32) -> Option<(u32, u32)>) -> Result<Option<Pixels>> {
     let decoder: IWICBitmapDecoder = match picture {
-        [0xFF, 0xD8, ..] if !turned_jpeg(picture) => create(&CLSID_WICJpegDecoder)?,
+        [0xFF, 0xD8, ..] if common_jpeg(picture) && !turned_jpeg(picture) => {
+            create(&CLSID_WICJpegDecoder)?
+        }
         [0x89, b'P', b'N', b'G', ..] if !special_png(picture) => create(&CLSID_WICPngDecoder)?,
         _ => return Ok(None),
     };
@@ -147,6 +152,29 @@ fn special_png(png: &[u8]) -> bool {
             b"gAMA" => chunk[4..] != 45_455u32.to_be_bytes(),
             _ => false,
         })
+}
+
+/// Whether a JPEG is baseline or progressive, with 8 bits a colour and at most [`MAX_SCANS`] scans. Windows also reads lossless
+/// and arithmetic ones and gives them the same pixel format, so this has to be settled before it gets the file.
+fn common_jpeg(jpeg: &[u8]) -> bool {
+    let scans = jpeg.windows(2).filter(|mark| *mark == [0xFF, 0xDA]);
+    if scans.count() > MAX_SCANS {
+        return false;
+    }
+    // Blocks of a marker, the length and the data, up to the one that describes the picture.
+    let mut rest = &jpeg[2..];
+    while let [0xFF, marker, high, low, data @ ..] = rest {
+        match marker {
+            0xC0..=0xC2 => return data.first() == Some(&8),
+            // Tables, comments and what programs add.
+            0xC4 | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE => {
+                let length = usize::from(u16::from_be_bytes([*high, *low]));
+                rest = rest.get(2 + length..).unwrap_or_default();
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Whether a JPEG says that its picture is stored turned or mirrored: the Exif tag 0x0112 with another value than 1, in either
@@ -266,10 +294,48 @@ mod tests {
             .unwrap()
     }
 
+    fn block(marker: u8, data: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(data.len() + 2).unwrap().to_be_bytes();
+        [&[0xFF, marker], &length[..], data].concat()
+    }
+
     /// `jpeg` with one more block of data after its start.
     fn with_block(jpeg: &[u8], marker: u8, data: &[u8]) -> Vec<u8> {
-        let length = u16::try_from(data.len() + 2).unwrap().to_be_bytes();
-        [&jpeg[..2], &[0xFF, marker], &length, data, &jpeg[2..]].concat()
+        [&jpeg[..2], &block(marker, data), &jpeg[2..]].concat()
+    }
+
+    /// A valid black JPEG of 1000 by 1000 pixels, of the kind that `marker` stands for. Each scan is its three settings and
+    /// its data.
+    fn black(marker: u8, bits: u8, parts: u8, scans: &[([u8; 3], Vec<u8>)]) -> Vec<u8> {
+        let [high, low] = 1000u16.to_be_bytes();
+        let header = [bits, high, low, high, low, parts].into_iter();
+        let progressive = marker == 0xC2;
+        // The only code of each table is the bit 0. In the second it says that the rest of a block is empty, or, in a
+        // progressive picture, the rest of up to 32,767 blocks.
+        let code =
+            |table: u8, means: u8| block(0xC4, &[&[table, 1][..], &[0; 15], &[means]].concat());
+        let mut file = [
+            vec![0xFF, 0xD8],
+            block(0xDB, &[&[0u8][..], &[1; 64]].concat()),
+            block(
+                marker,
+                &header
+                    .chain((1..=parts).flat_map(|part| [part, 0x11, 0]))
+                    .collect::<Vec<_>>(),
+            ),
+            code(0, 0),
+            code(0x10, if progressive { 0xE0 } else { 0 }),
+        ]
+        .concat();
+        for (settings, data) in scans {
+            let mut start = vec![parts];
+            start.extend((1..=parts).flat_map(|part| [part, 0]));
+            start.extend(settings);
+            file.extend(block(0xDA, &start));
+            file.extend(data);
+        }
+        file.extend([0xFF, 0xD9]);
+        file
     }
 
     #[test]
@@ -327,6 +393,38 @@ mod tests {
             assert!(small_jpeg(&with(chunk), 200).is_none(), "{chunk:?}");
         }
         assert!(!special_png(&with(b"gAMA\0\0\xB1\x8F")));
+    }
+
+    #[test]
+    fn only_the_common_kinds_of_jpeg_get_a_copy() {
+        let copied = |jpeg: Vec<u8>| small_jpeg(&jpeg, 100).is_some();
+        // 125 by 125 blocks of 8 by 8 pixels, two codes for each colour of each.
+        let whole = [([0, 63, 0], vec![0u8; 125 * 125 * 3 / 4 + 1])];
+        assert!(copied(black(0xC0, 8, 3, &whole)));
+        assert!(copied(black(0xC1, 8, 3, &whole)));
+        // 12 bits, arithmetic coding, and lossless, which has a code for each pixel.
+        assert!(!copied(black(0xC1, 12, 3, &whole)));
+        assert!(!copied(black(0xC9, 8, 3, &[([0, 63, 0], vec![0; 60_000])])));
+        let pixels = vec![0; 1000 * 1000 * 3 / 8 + 1];
+        assert!(!copied(black(0xC3, 8, 3, &[([1, 0, 0], pixels)])));
+
+        // Progressive: the first scan is the picture, and all others say that they have nothing to add.
+        let scans = |count: usize| {
+            let mut scans = vec![([0, 0, 0], vec![0u8; 125 * 125 / 8 + 1])];
+            scans.resize(count, ([1, 63, 0], vec![0x7F, 0xFF, 0]));
+            black(0xC2, 8, 1, &scans)
+        };
+        assert!(copied(scans(10)));
+        assert!(copied(scans(MAX_SCANS)));
+        assert!(!copied(scans(MAX_SCANS + 1)));
+        assert!(!copied(scans(3000)));
+
+        // Any other block before the picture is described, and none that describes it.
+        assert!(!copied(with_block(&black(0xC0, 8, 3, &whole), 0xCC, &[0])));
+        assert!(!common_jpeg(&[0xFF, 0xD8, 0xFF, 0xC4, 0, 0, 0xFF, 0xC0]));
+        assert!(!common_jpeg(&[
+            0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xFF, 0xFF, 0xC0
+        ]));
     }
 
     #[test]
