@@ -72,6 +72,47 @@ fn guard_lifecycle_primary_forwarded_then_primary_after_drop() {
 }
 
 #[test]
+fn an_instance_started_while_the_primary_ends_waits_and_takes_over() {
+    let _lock = guard_lock();
+    let app_id = unique_app_id("ending");
+
+    let mut first = Win32InstanceGuard::new();
+    assert_eq!(
+        first.acquire_with(&app_id, || {}),
+        Ok(InstanceOutcome::Primary)
+    );
+    first.ending(&app_id);
+    let started = std::time::Instant::now();
+    let next = {
+        let app_id = app_id.clone();
+        std::thread::spawn(move || {
+            let mut forwards = 0u32;
+            let outcome = Win32InstanceGuard::new().acquire_with(&app_id, || forwards += 1);
+            (outcome, forwards, started.elapsed())
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    drop(first);
+    let (outcome, forwards, waited) = next.join().unwrap();
+    assert_eq!(outcome, Ok(InstanceOutcome::Primary));
+    assert_eq!(forwards, 0, "no window is left to wake");
+    assert!(waited >= std::time::Duration::from_millis(200));
+
+    // The mark goes with the primary that set it.
+    let mut second = Win32InstanceGuard::new();
+    assert_eq!(
+        second.acquire_with(&app_id, || {}),
+        Ok(InstanceOutcome::Primary)
+    );
+    let mut forwards = 0u32;
+    assert_eq!(
+        Win32InstanceGuard::new().acquire_with(&app_id, || forwards += 1),
+        Ok(InstanceOutcome::ForwardedToPrimary)
+    );
+    assert_eq!(forwards, 1);
+}
+
+#[test]
 fn guard_reacquire_releases_previous_handle() {
     let _lock = guard_lock();
     let app_id = unique_app_id("reacquire");

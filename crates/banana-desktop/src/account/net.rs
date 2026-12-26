@@ -38,6 +38,37 @@ pub enum Job {
         /// Sent as `If-None-Match`, for an answer that may not have changed.
         etag: Option<String>,
     },
+    /// The last calls when Banana ends, one after the other. Once the site can't be reached the rest is left out.
+    /// `telling` is dropped after them.
+    Last {
+        calls: Vec<LastCall>,
+        telling: mpsc::Sender<()>,
+    },
+}
+
+/// One of the last calls. Nobody waits for its answer.
+#[derive(Debug)]
+pub struct LastCall {
+    pub method: &'static str,
+    pub path: &'static str,
+    body: Option<String>,
+    token: Zeroizing<String>,
+}
+
+impl LastCall {
+    pub fn new(
+        method: &'static str,
+        path: &'static str,
+        body: Option<String>,
+        token: Zeroizing<String>,
+    ) -> Self {
+        Self {
+            method,
+            path,
+            body,
+            token,
+        }
+    }
 }
 
 impl Job {
@@ -68,7 +99,7 @@ impl Job {
 
     pub fn kind(&self) -> Option<Kind> {
         match self {
-            Self::SignIn { .. } => None,
+            Self::SignIn { .. } | Self::Last { .. } => None,
             Self::Call { kind, .. } => Some(*kind),
         }
     }
@@ -234,29 +265,31 @@ pub fn start(site: Site, back: mpsc::Sender<CoreMsg>) -> Option<mpsc::Sender<Job
                             etag,
                         }
                     }
+                    Job::Last { calls, telling } => {
+                        for last in calls {
+                            let (status, ..) = call(
+                                &agent,
+                                &site,
+                                last.method,
+                                last.path,
+                                last.body.as_deref(),
+                                Some(&last.token),
+                                None,
+                            );
+                            if status == 0 {
+                                break;
+                            }
+                        }
+                        drop(telling);
+                        continue;
+                    }
                 };
-                if back.send(CoreMsg::Account(AccountMsg::Net(done))).is_err() {
-                    break;
-                }
+                // When Banana ends nobody listens any more, and the last calls still wait here.
+                let _ = back.send(CoreMsg::Account(AccountMsg::Net(done)));
             }
         })
         .ok()?;
     Some(tx)
-}
-
-/// One last call at quit, waiting at most 2 seconds.
-pub fn send_now(site: Option<&Site>, method: &str, path: &str, body: Option<&str>, token: &str) {
-    if let Some(site) = site {
-        let _ = call(
-            &agent(site, Duration::from_secs(2)),
-            site,
-            method,
-            path,
-            body,
-            Some(token),
-            None,
-        );
-    }
 }
 
 fn url_safe(bytes: &[u8]) -> String {

@@ -1,4 +1,4 @@
-import {BLOCK, listOf, setRowDrawer} from './logic/rowWindow.js';
+import {BLOCK, keepLists, listOf, setRowDrawer} from './logic/rowWindow.js';
 import {markPlaying} from './player/nowplaying.js';
 import {paintRows} from './selection.js';
 import {zoomFactor} from './shellZoom.js';
@@ -93,6 +93,7 @@ export function rowInFocus() {
    song can stand somewhere else now, and its row has to be there to take the keyboard again. */
 export function settleRows(samePage, focus) {
  const tables = longTables();
+ keepLists(tables.map(x => x.list.ctx));
  if (!tables.length) return;
  for (const {table, list} of tables) { layGaps(table, list); measure(table, list, table.tBodies); }
  // Another page still has to be scrolled to its own place.
