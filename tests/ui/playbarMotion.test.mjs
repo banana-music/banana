@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 // The page runs against its built-in demo player (no host bridge), so Next, Previous and seeks act on the demo queue.
@@ -241,6 +241,28 @@ test('dragging the volume follows the pointer outside the bar, clamps and unmute
   assert.equal(r.fire('keydown', { target: r.vol, key }).prevented, true, key);
   assert.equal(S.volume, want, key);
  }
+});
+
+test('on a Mac a press with Control is the right button and moves neither slider; on Windows it still does', () => {
+ Sim.start(DEMO.songs.map(s => s.id), 0, null);
+ S.playing = false;
+ const none = { target: { closest: () => null } };
+ // Press at half of the slider, slide to three quarters and let go.
+ const drag = (name, how) => {
+  A.volume(70); S.posMs = 0;
+  const r = rig(), el = r[name], at = share => el.left + el.width * share;
+  const down = r.fire('pointerdown', { target: el, clientX: at(0.5), ...how });
+  r.fire('pointermove', { ...none, clientX: at(0.75), ...how });
+  r.fire('pointerup', { ...none, clientX: at(0.75), ...how });
+  return [S.volume, Math.round(position() / curSong().durationMs * 100), down.prevented, r.captured.length];
+ };
+ const volume = [75, 0, true, 1], seek = [70, 75, true, 1], still = [70, 0, false, 0];
+ onMac(() => {
+  assert.deepEqual([drag('vol', { ctrlKey: true }), drag('seek', { ctrlKey: true })], [still, still]);
+  assert.deepEqual([drag('vol', {}), drag('seek', {})], [volume, seek], 'without the key both move');
+  assert.deepEqual([drag('vol', { metaKey: true }), drag('seek', { metaKey: true })], [volume, seek], 'Command is not the right button');
+ });
+ assert.deepEqual([drag('vol', { ctrlKey: true }), drag('seek', { ctrlKey: true })], [volume, seek]);
 });
 
 /* The bridge allows 240 messages at once, then 120 a second, and drops the rest silently, so a drag must not send one message per

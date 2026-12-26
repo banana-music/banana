@@ -9,6 +9,7 @@ import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSS
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -31,6 +32,8 @@ let openedOnce = false;
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
 export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
+// A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
+const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
@@ -86,6 +89,7 @@ function qualityLock(k, q) {
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
@@ -213,7 +217,7 @@ export function formatLine() {
   const why = notBitPerfect(p, H.settings);
   parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect.');
  } else {
-  parts.push('Shared mode: Windows mixes this stream with other apps and may convert it.');
+  parts.push('Shared mode: ' + (isMacPlatform() ? 'macOS' : 'Windows') + ' mixes this stream with other apps and may convert it.');
   if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
  }
  if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
@@ -235,7 +239,7 @@ function audioHtml() {
  const deviceMarks = [infoMark('outputDevice')].filter(Boolean);
  const formatMarks = [apple ? NOT_APPLE : null, {kind: 'info', text: formatLine() || 'Play a local file to see its format.'}];
  const subs = open ? '<div class="ksub">' + [
-  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q ? 'Fixed rates resample.' : '')], [
+  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q && !isMacPlatform() ? 'Fixed rates resample.' : '')], [
    {v: 'source', icon: 'equal', name: 'Match source'}, {v: '44100', text: '44.1', name: '44.1 kHz'}, {v: '48000', text: '48', name: '48 kHz'}, {v: '96000', text: '96', name: '96 kHz'}, {v: '192000', text: '192', name: '192 kHz'}],
    {nameHtml: 'Sample rate <span class="kunit">kHz</span>'}),
   segRow('bitDepth', null, 'Bit depth', [infoMark('bitDepth')], [

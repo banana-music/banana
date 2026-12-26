@@ -362,6 +362,9 @@ struct Incoming {
     song_id: String,
     song: Song,
     liked: bool,
+    /// When it was liked or unliked, in milliseconds since 1970.
+    #[serde(default)]
+    at: u64,
     /// Banana's own key for a song it sent itself (`soundcloud:…`, `spotify:…`), so the page finds that song and not
     /// one with the same title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -478,6 +481,8 @@ struct Status<'a> {
     handle: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pic: Option<String>,
     sync: bool,
     history_paused: bool,
     waiting_plays: usize,
@@ -1568,10 +1573,16 @@ impl Account {
                     song_id: song_id.to_owned(),
                     song,
                     liked,
+                    at,
                     key: own,
                 });
             }
         }
+        // Unlikes first, as they make room, then the newest likes: a full list in Banana takes only those that fit. The
+        // website sends the whole list in no order of time.
+        self.saved
+            .incoming
+            .sort_by_key(|i| (i.liked, std::cmp::Reverse(i.at)));
         if let Some(cursor) = value
             .get("cursor")
             .and_then(serde_json::Value::as_str)
@@ -2036,7 +2047,14 @@ impl Account {
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
         self.fill_pictures();
+        let pic = match (&self.picture, &mut self.pictures) {
+            (Some(path), Some(pictures)) if self.phase == Phase::SignedIn => {
+                pictures.for_page(path, Instant::now())
+            }
+            _ => None,
+        };
         let status = Status {
+            pic,
             available: self.available(),
             state: match self.phase {
                 Phase::SignedOut => "signedOut",

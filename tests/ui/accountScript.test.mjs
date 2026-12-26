@@ -49,7 +49,7 @@ function page(appleLikesMax = 3) {
  /* Settings, open on Accounts. */
  const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
-  __modules: [state, actions],
+  queueMicrotask, __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
@@ -60,7 +60,7 @@ function page(appleLikesMax = 3) {
  vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib,
+  sent, store, Lib, elements: settings,
   /* What state.js does right before the lists go to the host. */
   beforeWrite() { for (const f of state.beforeWrite) f(); },
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
@@ -90,6 +90,21 @@ test('a full Apple Music list dropping its oldest like is not an unlike', async 
  // Banana likes a fourth song: the list keeps the newest three.
  p.store.appleLikes['4'] = apple(4, 40)[1];
  delete p.store.appleLikes['1'];
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
+});
+
+test('a like pushed out of a full list is not an unlike, also when a website unlike comes before the next look', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ // Banana likes a fourth song and the list drops its oldest. The website's unlike of another one makes room again.
+ p.store.appleLikes['4'] = apple(4, 40)[1];
+ delete p.store.appleLikes['1'];
+ p.status({ likesIn: [{ songId: 'aaaaaaaaaa', liked: false, at: 50, song: { title: 'Song 2', artist: 'Band', source: 'apple', ref: '2' } }] });
+ await p.tick(); await p.tick();
+ assert.equal(p.store.appleLikes['2'], undefined);
  await p.watch();
  assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
 });
@@ -150,6 +165,80 @@ test('likes made signed out or with Sync off are not sent later', async () => {
   assert.deepEqual(p.likes(), []);
  }
 });
+
+const siteLike = (songId, ref, at, liked = true) => ({ songId, liked, at, song: { title: 'Song ' + ref, artist: 'Band', source: 'apple', ref: String(ref) } });
+const answered = p => p.sent.filter(m => m.do === 'applied').flatMap(m => m.ids);
+
+test('a like from the website never pushes out one that is already in Banana', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 4, 400)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '2', '3']);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa'], 'left out, and done with');
+ await p.watch();
+ assert.deepEqual(p.likes(), [], 'and not taken for one that was removed here');
+ delete p.store.appleLikes['1'];
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['1', false]], 'nor once the list has room');
+});
+
+test('an unlike from the website still works on a full list', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 2, 400, false)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '3']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
+test('when only some likes from the website fit, the first handed over go in, with the day they were liked there', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 100)]);
+ p.status({});
+ await p.watch();
+ // The app hands them over newest first.
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 5, 500), siteLike('bbbbbbbbbb', 4, 50), siteLike('cccccccccc', 3, 30)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.values(p.store.appleLikes).map(r => [r.catalog, r.likedAt]).sort(), [['1', 100], ['4', 50], ['5', 500]]);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
+test('after a sign-out and a new sign-in with Banana open, likes handed over before come in again', async () => {
+ const p = page();
+ const likesIn = [{ songId: 'dddddddddd', liked: true, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ p.status({ state: 'signedOut', likesIn: [] });
+ delete p.store.appleLikes['3'];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ assert.equal(p.sent.filter(m => m.do === 'applied').length, 2, 'answered both times');
+});
+
+// Banana stays open: a change taken back on the website and made again must count again.
+for (const [name, steps] of [['like, unlike, like', [true, false, true]], ['unlike, like, unlike', [false, true, false]]]) {
+ test(`a website ${name} of one song while Banana is open: each one counts`, async () => {
+  const p = page();
+  if (!steps[0]) p.store.appleLikes = Object.fromEntries([apple(3, 10)]);
+  p.status({});
+  for (const [n, liked] of steps.entries()) {
+   p.status({ likesIn: [{ songId: 'dddddddddd', liked, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }] });
+   await p.tick(); await p.tick();
+   assert.equal(!!p.store.appleLikes['3'], liked, 'change ' + (n + 1));
+  }
+  assert.equal(p.sent.filter(m => m.do === 'applied').length, 3);
+ });
+}
 
 test('every site like handed over is answered, also one with no place on this PC', async () => {
  const p = page();
@@ -441,7 +530,7 @@ for (const [name, stop] of [
  ['sign-out and a different sign-in', p => { p.status({ state: 'signedOut' }); p.status({ handle: 'other', askOld: true }); }],
  ['turning Sync off and back on during a single pause', p => { p.status({ sync: false }); p.status({ askOld: true }); }],
 ]) {
- test('?Add them? stops after ' + name + ' and can start again', async () => {
+ test('"Add them" stops after ' + name + ' and can start again', async () => {
   const p = page();
   p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
   p.status({ askOld: true });
@@ -464,7 +553,7 @@ for (const [name, stop] of [
 }
 
 for (const unliked of [true, false]) {
- test('?Add them? handles a like that ' + (unliked ? 'was unliked' : 'dropped out of a full list') + ' during the send', async () => {
+ test('"Add them" handles a like that ' + (unliked ? 'was unliked' : 'dropped out of a full list') + ' during the send', async () => {
   const cap = 2600, p = page(cap);
   p.store.appleLikes = Object.fromEntries(Array.from({ length: cap }, (_, i) => apple(i + 1, i + 1)));
   p.status({ askOld: true });
@@ -486,3 +575,17 @@ for (const unliked of [true, false]) {
   assert.deepEqual(p.likes().filter(c => !c.liked).map(c => c.ref), unliked ? ['1300', '1300'] : []);
  });
 }
+
+test('the account tile uses the same faces as friends and falls back to a capital', async () => {
+ const p = page();
+ const tile = { classList: { add() {}, remove() {} } };
+ p.elements['#settings .acct-banana .ktile.who'] = tile;
+ p.status({ name: 'ana', pic: 'face:2' });
+ assert.match(p.settingsHtml(), />A<\/span>/);
+ await p.tick();
+ assert.match(tile.innerHTML, /<svg/);
+ p.status({ state: 'signedOut' });
+ assert.doesNotMatch(p.settingsHtml(), />A<\/span>/);
+ p.status({ name: 'ben' });
+ assert.match(p.settingsHtml(), />B<\/span>/);
+});

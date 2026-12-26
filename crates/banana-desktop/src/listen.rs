@@ -24,7 +24,9 @@ use banana_host::{AppleListenFound, Router};
 use banana_ipc::{Inbound, Outbound};
 use banana_listen::clock::{Action, Follower, HostState, Learned, LocalState, Offset, Tuning};
 use banana_listen::code::Code;
-use banana_listen::matching::{Candidate, Found, best_match, names_its_artist, pick_recording};
+use banana_listen::matching::{
+    Candidate, Found, best_match, names_its_artist, pick_recording, upload_isrc,
+};
 use banana_listen::net::{self, End, Event};
 use banana_listen::relay;
 use banana_listen::wire::{
@@ -32,7 +34,7 @@ use banana_listen::wire::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::addons::Looked;
+use crate::addons::{FoundSong, Looked};
 use crate::core_thread::CoreMsg;
 use crate::diag_log::DiagLog;
 
@@ -880,7 +882,11 @@ fn share_song(router: &Router, track: &TrackMeta, own: &OwnTitle) -> Option<Song
         Song::bounded(
             track.title.as_str(),
             track.artist.as_str(),
-            track.album.as_ref().map(|album| album.as_str()),
+            track
+                .album
+                .as_ref()
+                .map(|album| album.as_str())
+                .filter(|album| *album != "Unknown Album"),
             track.duration_ms,
         )
         .on(service)
@@ -2607,7 +2613,8 @@ impl Listen {
                 let picked = wanted.and_then(|wanted| {
                     pick_recording(
                         wanted,
-                        songs.iter().map(|(track, isrc)| {
+                        songs.iter().map(|song| {
+                            let (track, isrc) = (&song.track, &song.isrc);
                             (
                                 track,
                                 Found {
@@ -2615,7 +2622,16 @@ impl Listen {
                                     artist: track.artist.as_str(),
                                     album: track.album.as_ref().map(|album| album.as_str()),
                                     duration_ms: track.duration_ms,
-                                    isrc: isrc.as_deref(),
+                                    isrc: match track.identity {
+                                        TrackIdentity::SoundCloud(_) => upload_isrc(
+                                            wanted,
+                                            track.title.as_str(),
+                                            track.artist.as_str(),
+                                            isrc.as_deref(),
+                                        ),
+                                        _ => isrc.as_deref(),
+                                    },
+                                    verified: song.verified,
                                 },
                             )
                         }),
@@ -3027,7 +3043,16 @@ pub fn apple_looked(found: AppleListenFound) -> Looked {
         AppleListenFound::NotConnected => Looked::SignedOut,
         AppleListenFound::Failed => Looked::Failed,
         AppleListenFound::Limited => Looked::Limited,
-        AppleListenFound::Candidates(songs) => Looked::Candidates(songs),
+        AppleListenFound::Candidates(songs) => Looked::Candidates(
+            songs
+                .into_iter()
+                .map(|(track, isrc)| FoundSong {
+                    track,
+                    isrc,
+                    verified: false,
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -3226,6 +3251,16 @@ mod tests {
             own_title(Path::new(&long), "Holiday"),
             "a short title of its own may begin the file's name"
         );
+        // A Mac can write each accent as a character after its letter, and the library's title is then written so too.
+        let apart = Path::new("Cafe\u{301} da Manha\u{303} 2026.flac");
+        assert!(own_title(apart, "Blue Monday"));
+        assert!(!own_title(apart, "Cafe\u{301} da Manha\u{303} 2026"));
+        // Also when the cut falls between a letter and its accent.
+        for front in ["", "x"] {
+            let long = format!("{front}{}.flac", "e\u{301}".repeat(120));
+            let cut = Song::bounded(&long, "", None, None).title;
+            assert!(!own_title(Path::new(&long), &cut), "{front}");
+        }
         let mut listen = Listen::new(mpsc::channel().0, None);
         let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
         assert!(
@@ -3251,6 +3286,21 @@ mod tests {
             album: None,
             duration_ms: Some(200_000),
         }
+    }
+
+    #[test]
+    fn unknown_album_is_not_shared_in_mash() {
+        let router = Router::new(banana_host::HostMode::Demo);
+        let allow: OwnTitle = Box::new(|_, _| true);
+        let mut unknown = spotify_track(1, "Tone");
+        unknown.album = Some("Unknown Album".to_owned().into());
+        assert_eq!(share_song(&router, &unknown, &allow).unwrap().album, None);
+        let mut real = spotify_track(2, "Tone");
+        real.album = Some("Real Album".to_owned().into());
+        assert_eq!(
+            share_song(&router, &real, &allow).unwrap().album.as_deref(),
+            Some("Real Album")
+        );
     }
 
     /// A guest saw an empty queue in a Mash while the host saw its own.
@@ -4674,6 +4724,53 @@ mod tests {
         match ask.expect("an ask") {
             Ask::Song { lookup, source, .. } | Ask::Find { lookup, source, .. } => (lookup, source),
         }
+    }
+
+    #[test]
+    fn a_guest_hears_the_verified_account_of_two_with_the_artists_name() {
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Before"));
+        router.enable_soundcloud();
+        let song = wire_song(2);
+        let following = guest_side(&mut listen);
+        following.song = Some((2, song.clone()));
+        following.matched = None;
+        following.lookups.new_song();
+        let later = Instant::now() + LOOKUP_AFTER;
+        // Only SoundCloud is on here, so its search is the one that answers.
+        let mut find = None;
+        for _ in 0..5 {
+            listen.step(&mut router, later);
+            for ask in listen.take_asks() {
+                match sent(Some(ask)) {
+                    (lookup, "soundcloud") => find = Some(lookup),
+                    (lookup, _) => {
+                        listen.looked(lookup, Looked::NoService, &mut router);
+                    }
+                }
+            }
+        }
+        let upload = |link: &str, verified| FoundSong {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    banana_core::soundcloud::Permalink::parse(link).unwrap(),
+                ),
+                library_id: None,
+                title: song.title.clone().into(),
+                artist: "Test Artist".to_owned().into(),
+                album: None,
+                duration_ms: song.duration_ms,
+            },
+            isrc: None,
+            verified,
+        };
+        let copy = upload("https://soundcloud.com/test-artist-copy/tone", false);
+        let real = upload("https://soundcloud.com/test-artist/tone", true);
+        listen.looked(
+            find.expect("a search on SoundCloud"),
+            Looked::Candidates(vec![copy, real.clone()]),
+            &mut router,
+        );
+        assert_eq!(guest_side(&mut listen).matched, Some(real.track));
     }
 
     #[test]

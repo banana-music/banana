@@ -162,25 +162,34 @@
         return index;
     }
 
-    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link.
+    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link. A like from the website never
+    // pushes out one that is already there: a full list leaves it out. False when it did.
     function putInList(state, list, key, like, s) {
         const has = !!list[key];
         if (like.liked && !has) {
-            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt: state.nextAppleLikeAt(list) };
+            if (Object.keys(list).length >= (Number(state.APPLE_LIKES_MAX) || 500)) return false;
+            // The day it was liked, not the day it arrived: a like made here later then drops the oldest one, not an own
+            // like that is newer than this one.
+            const likedAt = like.at > 0 ? Math.min(like.at, Date.now()) : state.nextAppleLikeAt(list);
+            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt };
             list[key] = list === state.store.appleLikes ? { catalog: key, album: text(s.album), ...rec } : rec;
-            state.trimAppleLikes(list);
         } else if (!like.liked && has) delete list[key];
-        else return;
+        else return true;
         if (list === state.store.appleLikes) state.ensureAppleLikeSongs(); else state.ensureScLikeSongs();
         state.save();
+        return true;
     }
 
     // A like from the website goes in Banana's own lists, and nowhere else. Every like handed over is answered: put in
     // place, or with no place on this PC, so none waits in the host for good.
     async function applyIncoming(list) {
+        // The app hands a like over until it hears the answer. One it doesn't hand over now is done, and may come again.
+        const handed = new Set(list.map((like) => like.songId + ":" + !!like.liked));
+        for (const seen of applied) if (!handed.has(seen)) applied.delete(seen);
         if (!list.length) return;
         const m = await load().catch(() => null);
         if (!m || !m.state.Lib.data) return;
+        look(m);
         const { state, actions } = m;
         const done = [];
         let index = null;
@@ -190,14 +199,13 @@
             const s = like.song || {};
             const own = typeof like.key === "string" ? like.key : "";
             let key = null;
+            // A like left out of a full list gets no key: the next look must not take it for one the listener removed.
             if (own.startsWith("soundcloud:")) {
                 const link = own.slice("soundcloud:".length);
-                putInList(state, state.store.scLikes, link, like, s);
-                key = "s:" + link;
+                if (putInList(state, state.store.scLikes, link, like, s)) key = "s:" + link;
             } else if (s.source === "apple" && s.ref) {
-                putInList(state, state.store.appleLikes, s.ref, like, s);
+                if (putInList(state, state.store.appleLikes, s.ref, like, s)) key = "a:" + s.ref;
                 actions.drawHearts(s.ref);
-                key = "a:" + s.ref;
             } else if (own.startsWith("spotify:")) {
                 const id = own.slice("spotify:".length);
                 const found = [...state.store.likes].map((x) => state.Lib.songs.get(x)).find((x) => x && x.identity && x.identity.addon
@@ -298,8 +306,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const rows = [];
         if (status.state === "signedIn") {
             const name = text(status.name) || "Banana account";
+            // Settings inserts the card after this function returns.
+            if (status.pic) queueMicrotask(() => {
+                const tile = document.querySelector("#settings .acct-banana .ktile.who");
+                if (tile && status.state === "signedIn") putPic(tile, status);
+            });
             rows.push(k.row({ k: "acct-main", tile: true, name, line: status.handle ? "@" + status.handle : "",
-                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(Array.from(name.trim())[0] || "?") + "</span>",
+                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(initial(name)) + "</span>",
                 control: k.askHtml("acct-signOut", "Sign out of Banana", "Sign out", "log-out", { acct: "signOut" }) }));
             const d = leaving();
             if (d) rows.push(k.row({ k: "acct-leave", cls: "tiled", lead: "triangle-alert", status: true, name: (over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), line: leaveText(d),
@@ -323,7 +336,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     // Settings draws the card with the rest of its window. It is drawn again only when something in the card changed.
     let cardKey = "";
     function drawGroup() {
-        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
+        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.pic, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
         const tab = document.querySelector("#tab-accounts");
         if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
         cardKey = key;

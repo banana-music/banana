@@ -221,6 +221,7 @@ function makeTip(dialog) {
   const win = dialog.querySelector('.setwin') || dialog;
   const z = win.offsetWidth ? win.getBoundingClientRect().width / win.offsetWidth : 1;
   const r = target.getBoundingClientRect(), w = win.getBoundingClientRect();
+  el.style.maxWidth = Math.min(270, w.width / z - 16) + 'px';
   const tw = el.offsetWidth, th = el.offsetHeight;
   let top = r.bottom / z + 8;
   if (top + th > w.bottom / z - 4) top = r.top / z - 8 - th;
@@ -228,7 +229,7 @@ function makeTip(dialog) {
   let left = target.dataset.tip === 'wide' ? r.left / z - 10 : (r.left + r.width / 2) / z - tw / 2;
   left = Math.max(w.left / z + 8, Math.min(left, w.right / z - tw - 8));
   el.style.left = left + 'px';
-  el.style.top = top + 'px';
+  el.style.top = Math.max(w.top / z + 4, Math.min(top, w.bottom / z - th - 4)) + 'px';
  };
  const arm = target => {
   if (target === owner) return;
