@@ -435,12 +435,15 @@ impl HelperLink for Link {
                 let reply = a.browse_replies.pop_front().unwrap_or(BrowseReply::Ok);
                 let notice = match reply {
                     BrowseReply::Ok => {
-                        let mut data = browse_data(
-                            request,
-                            a.browse_art,
-                            a.browse_artist_art,
-                            a.browse_shelves,
-                        );
+                        let scripted = a.browse_script.and_then(|script| script(request));
+                        let mut data = scripted.unwrap_or_else(|| {
+                            browse_data(
+                                request,
+                                a.browse_art,
+                                a.browse_artist_art,
+                                a.browse_shelves,
+                            )
+                        });
                         if let Some(groups) = &a.groups
                             && matches!(request, BrowseRequest::Recommendations(page) if page.offset == 0)
                         {
@@ -856,10 +859,15 @@ impl HelperLink for Link {
             let Some(ParamValue::Text(ids)) = params.get("ids") else {
                 panic!("a lookup names its ids");
             };
+            a.refs_sent.push(ids.clone());
             let items: Vec<Value> = ids
                 .split(',')
+                .filter(|id| a.playable.is_empty() || a.playable.contains(id))
                 .map(|id| {
                     let mut item = song(id);
+                    if let Some(url) = template(id, a.lookup_art) {
+                        item["attributes"]["artwork"] = json!({"url": url});
+                    }
                     item["relationships"] = if a.duo_artists {
                         duo_of(id)
                     } else {
@@ -868,7 +876,11 @@ impl HelperLink for Link {
                     item
                 })
                 .collect();
-            answer(id, a.refs_status, json!({"data": items}))
+            answer(
+                id,
+                a.refs_status.or(a.lookup_status),
+                json!({"data": items}),
+            )
         } else if let Some(ParamValue::Text(code)) = params.get("filter[isrc]") {
             a.isrc_sent.push(code.clone());
             answer(id, None, json!({"data": a.isrc_songs}))
@@ -926,10 +938,13 @@ impl HelperLink for Link {
         Ok(id)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        match self.0.lock().unwrap().inbox.pop_front() {
-            Some(notice) => LinkRecv::Notice(notice),
-            None => LinkRecv::Empty,
-        }
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let link = self.clone();
+        Box::new(Polled(move || {
+            match link.0.lock().unwrap().inbox.pop_front() {
+                Some(notice) => LinkRecv::Notice(notice),
+                None => LinkRecv::Empty,
+            }
+        }))
     }
 }

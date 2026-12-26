@@ -773,6 +773,31 @@ mod wave5_local {
     }
 
     #[test]
+    fn a_big_library_asks_for_a_turn_until_its_last_page_is_out() {
+        let now = std::time::Instant::now();
+        let mut router = Router::with_local(fake(), catalog(1_000, &"x".repeat(1024)));
+        assert_eq!(router.library_wake(now), None);
+        let mut pages = ui(&mut router, "requestLibrary", json!({})).split_off(1);
+        while let Some(at) = router.library_wake(now) {
+            assert!(at > now);
+            let next = router.library_pages();
+            assert!((1..=8).contains(&page_count(&next)));
+            pages.extend(next);
+        }
+        assert!(pages.len() > 16);
+        for (i, page) in pages.iter().enumerate() {
+            assert!(
+                matches!(page, Outbound::LibraryPage { seq, last, .. } if (*seq as usize, *last) == (i, i + 1 == pages.len()))
+            );
+        }
+        assert!(router.library_pages().is_empty());
+        // A small one needs no turn of its own.
+        router.set_library(catalog(3, "Tide"));
+        ui(&mut router, "requestLibrary", json!({}));
+        assert_eq!(router.library_wake(now), None);
+    }
+
+    #[test]
     fn requests_and_library_changes_abandon_old_pages() {
         let mut router = Router::with_local(fake(), catalog(530, &"x".repeat(1024)));
         let first = ui(&mut router, "requestLibrary", json!({}));
@@ -1140,6 +1165,29 @@ mod wave5_local {
         let settings = settings_of(&ui(&mut router, "requestSettings", json!({})));
         assert_eq!(settings["volume"], 36);
         assert_eq!(settings["muted"], true);
+    }
+
+    #[test]
+    fn dragging_the_volume_or_the_seek_bar_sends_no_queue() {
+        let mut router = playing_a_collection();
+        let entry = current_entry(&router);
+        let step = ui(
+            &mut router,
+            "setVolume",
+            json!({"percent": 44, "muted": false}),
+        );
+        assert!(matches!(&step[..], [Outbound::Settings(s)] if s.volume == 44));
+        let step = ui(&mut router, "seekPreview", json!({"position_ms": 5_000}));
+        assert!(matches!(
+            step[..],
+            [Outbound::Position { entry: told, position_ms: 5_000, .. }] if told == entry
+        ));
+        // Letting go is a seek, and that has a snapshot.
+        let end = ui(&mut router, "seekCommit", json!({"position_ms": 5_000}));
+        assert!(
+            end.iter()
+                .any(|message| matches!(message, Outbound::Snapshot(_)))
+        );
     }
 
     #[test]
@@ -3774,6 +3822,106 @@ fn a_kept_song_is_looked_up_by_its_add_on_and_plays_once_the_answer_named_it() {
         error_code(&router.handle(Sender::Ui, &bad)),
         Some(IpcError::Bounds)
     );
+    assert!(router.take_addon_requests().is_empty());
+}
+
+/// A list of saved SoundCloud songs is looked up one by one when it plays. What an answer named before is given at once.
+#[test]
+fn a_soundcloud_song_an_answer_named_is_looked_up_without_asking_again() {
+    use banana_core::{ids::TrackIdentity, soundcloud::Permalink, track::TrackMeta};
+    use banana_host::AddonRequest;
+    let link = |n: usize| format!("https://soundcloud.com/uploader/song-{n}");
+    let song = |n: usize| TrackMeta {
+        identity: TrackIdentity::SoundCloud(Permalink::parse(&link(n)).unwrap()),
+        library_id: None,
+        title: format!("Song {n}").into(),
+        artist: "Uploader".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let ask = |router: &mut Router, id: u32, target: String| {
+        router.relay_with_id(
+            id,
+            Inbound::ProviderLookup {
+                source: "soundcloud".into(),
+                target,
+            },
+        )
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    for play in 0..2 {
+        let mut asked = 0;
+        for n in 0..40 {
+            let id = play * 100 + n as u32;
+            let mut out = ask(&mut router, id, link(n));
+            for request in router.take_addon_requests() {
+                assert!(matches!(request, AddonRequest::Lookup { query_id, .. } if query_id == id));
+                asked += 1;
+                out.push(Outbound::ProviderLookup {
+                    source: "soundcloud".into(),
+                    query_id: id,
+                    track: Some(song(n)),
+                    problem: None,
+                });
+                router.allow_addon_tracks(&out);
+            }
+            assert!(matches!(
+                &out[..],
+                [Outbound::ProviderLookup { query_id, track: Some(track), problem: None, .. }]
+                    if *query_id == id && *track == song(n)
+            ));
+        }
+        assert_eq!(asked, if play == 0 { 40 } else { 0 });
+    }
+    // One that no answer named, and one the page wrote in another way, go to the add-on.
+    for target in [link(40), link(0).replace("https://", "https://www.")] {
+        assert!(ask(&mut router, 300, target).is_empty());
+        assert_eq!(router.take_addon_requests().len(), 1);
+    }
+}
+
+#[test]
+fn a_soundcloud_song_only_a_guest_named_is_still_looked_up() {
+    use banana_core::{ids::TrackIdentity, soundcloud::Permalink, track::TrackMeta};
+    let link = "https://soundcloud.com/uploader/song";
+    let song = |title: &str| TrackMeta {
+        identity: TrackIdentity::SoundCloud(Permalink::parse(link).unwrap()),
+        library_id: None,
+        title: title.to_owned().into(),
+        artist: "Uploader".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let real = song("Real Name");
+    let ask = |router: &mut Router| {
+        router.relay_with_id(
+            7,
+            Inbound::ProviderLookup {
+                source: "soundcloud".into(),
+                target: link.into(),
+            },
+        )
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    router.allow_song_as_asked(&song("False Name"));
+    // Until an answer comes, every ask goes to the add-on, and asking doesn't turn the guest's words into the service's.
+    for _ in 0..2 {
+        assert!(ask(&mut router).is_empty());
+        assert_eq!(router.take_addon_requests().len(), 1);
+        assert_eq!(router.named_song(&real.identity), None);
+    }
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "soundcloud".into(),
+        query_id: 7,
+        track: Some(real.clone()),
+        problem: None,
+    }]);
+    assert!(matches!(
+        &ask(&mut router)[..],
+        [Outbound::ProviderLookup { track: Some(track), .. }] if *track == real
+    ));
     assert!(router.take_addon_requests().is_empty());
 }
 

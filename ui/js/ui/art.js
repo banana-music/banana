@@ -1,7 +1,7 @@
 import {artPath} from '../logic/clean.js';
 import {fallbackCover, parseColor} from '../logic/color.js';
-import {album, song} from '../state.js';
-import {esc} from './dom.js';
+import {album, song, store} from '../state.js';
+import {$$, esc} from './dom.js';
 import {motionReduced} from '../motion.js';
 
 /* ---------- Cover art ---------- */
@@ -24,7 +24,9 @@ export function coverSvg(c, opts = {}) {
  }
  return '<svg viewBox="0 0 100 100" preserveAspectRatio="' + par + '" aria-hidden="true">' + body + '</svg>';
 }
-export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); if (a) return {cover: a.cover, art: a.art}; const c = {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; if (s.artToken) c.token = s.artToken; return c; }
+/* The cover of an album from your files. */
+export const fileCover = a => ({cover: a.cover, art: a.art, local: true});
+export function songCover(id) { const s = song(id); if (!s) return {cover: fallbackCover(id)}; const a = album(s.albumId); if (a) return fileCover(a); const c = {cover: fallbackCover(s.albumName || s.title || id), art: s.art}; if (s.artToken) c.token = s.artToken; return c; }
 
 /* Art paths that failed to load (the host dropped the picture from memory, so the route answers 404). They draw the same
    placeholder as a missing cover until the host sends that path again, which means it holds the picture once more. Memory
@@ -62,23 +64,42 @@ export const tokenArt = new Map();
 /* Tokens whose picture the host says it cannot give, so the artist header stops waiting for its banner. Kept by
    ui/artRegistry.js too. */
 export const goneArt = new Set();
+/* The host keeps a small copy of a cover from your files, with a shorter side of 480 pixels (SMALL_COVER_EDGE in art.rs). Its
+   colors have half of them, so up to this many pixels of the screen it looks as sharp as the whole picture. */
+const SMALL_COVER_PX = 240;
+/* Pixels of the screen in one of the page: the screen's own scale and Banana's zoom. */
+export const screenScale = () => (globalThis.devicePixelRatio || 1) * store.settings.zoom / 100;
+export const smallCoverFits = px => px * screenScale() <= SMALL_COVER_PX;
 export function artHtml(src, cls = '', opts = {}) {
  // Only same-origin artwork paths of the host's own form become an image; anything else, and a path that failed to load,
  // draws the cover.
  const own = artPath(src && src.art), named = src && src.token ? artPath(tokenArt.get(src.token)) : undefined;
  const art = own && !brokenArt.has(own) ? own : named || own;
  const ok = art && !brokenArt.has(art);
- // A playlist without a picture of its own shows four of its songs' covers, once four have come (`src.quad`).
+ // A playlist without a picture of its own shows four of its songs' covers, once four have come (`src.quad`), and one of
+ // them alone when another fails to load.
  const quad = !ok && Array.isArray(src?.quad) ? src.quad.map(artPath).filter(path => path && !brokenArt.has(path)) : [];
  if (quad.length >= 4) return '<span class="art quad ' + cls + '">' + quad.slice(0, 4).map((path, i) => '<img alt="" src="' + esc(path) + '"' + (i === 0 && opts.tint !== false ? ' data-tint-src' : '') + '>').join('') + '</span>';
- // `opts.tint === false`: a picture that takes no part in the page's tint is not sampled (that reads the whole picture).
- const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + '>' : coverSvg(src && src.cover, opts);
+ // `opts.tint === false`: the page takes no colour from this picture, so it does not follow its loading (views/index.js).
+ // `opts.lazy`: a row of a list that can be long. Its picture is loaded only once the row is near the window.
+ // `opts.px`: how wide a small cover is drawn. One from your files then loads its small copy. Its `src` stays the whole picture:
+ // that names the cover on the page, and is what loads when the copy fails (onArtError in ui/artRegistry.js).
+ const small = ok && src.local && smallCoverFits(opts.px) ? ' srcset="' + esc(art.replace('.', '.small.')) + '"' : '';
+ const img = ok || quad.length ? '<img alt="" src="' + esc(ok ? art : quad[0]) + '"' + (opts.tint === false ? '' : ' data-tint-src') + (opts.lazy ? ' loading="lazy"' : '') + small + '>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
  // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
  const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';
  const hi = ok && opts.big ? hiImgHtml(artPath(opts.hi), opts.hiShown) : '';
  const token = src && typeof src.token === 'string' && ART_TOKEN.test(src.token) ? ' data-art="' + src.token + '"' : '';
  return '<span class="art ' + cls + '"' + big + token + '>' + img + hi + '</span>';
+}
+/* A press on a song, an album or an artist mostly shows its cover large next. Where only its small copy is loaded, the whole
+   picture loads now, so it is there when Now playing or the page draws it. Kept until the next one, or the browser may drop it. */
+const pressed = {};
+export function loadWholeCover(e) {
+ if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+ const img = e.target?.closest?.('[data-song], .card, .circ')?.querySelector('img[srcset]');
+ if (img) { pressed.cover = new Image(); pressed.cover.src = img.getAttribute('src'); }
 }
 /* A playlist's small cover outside the sidebar, drawn from the same things as its sidebar row. */
 export const playlistArt = p => artHtml({cover: p.cover, art: p.art, token: p.artToken, quad: p.quad}, '', {tint: false});
@@ -98,16 +119,27 @@ export function fadeCover(el, old) {
  el.append(over);
  setTimeout(() => over.remove(), FADE_MS);
 }
-export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo} : {cover: fallbackCover('?')};
+export const avatarSrc = a => a ? {cover: ['avatar', ...a.avatar], art: a.photo, local: true} : {cover: fallbackCover('?')};
 
-/* Dominant colour: demo covers carry their palette; real artwork is sampled once */
+/* Dominant colour: demo covers carry their palette; real artwork is sampled once, when its colour is first asked for, from any
+   place that shows it. That reads the whole picture on the page's own thread, so a cover is not sampled just for being drawn. */
 export const tintCache = new Map();
+const drawnCovers = url => $$('img[src="' + url + '"]');
 export function coverTint(src) {
  if (!src) return null;
- if (artPath(src.art)) return tintCache.get(src.art) || null;
+ const art = artPath(src.art);
+ if (art) {
+  if (!tintCache.has(art)) {
+   const img = drawnCovers(art).find(x => x.complete && x.naturalWidth > 0);
+   if (img) sampleImage(img);
+  }
+  return tintCache.get(art) || null;
+ }
  const c = src.cover; if (!c) return null;
  return c[0] === 'avatar' ? c[1] : c[1];
 }
+/* The picture of a cover while it loads, so its colour can be asked for once it is there. A list's picture may wait for a scroll. */
+export const loadingCover = src => drawnCovers(src.art).find(x => !x.complete && x.loading !== 'lazy');
 /* Covers whose lower quarter is nearly white: a tall card shades those white with dark words, not grey with white ones. */
 export const paleCovers = new Set();
 export function sampleImage(img) {

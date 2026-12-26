@@ -27,6 +27,7 @@ export const REASON_LINES = {
  dataDirUnusable: 'Banana can\'t use the folder it keeps Apple Music data in',
  anotherInstance: 'Another copy of Banana is already running Apple Music',
  configureFailed: 'Apple Music couldn\'t finish starting up',
+ helperAltered: STATE_LINES.notInstalled,
  tokenInvalid: 'Banana can\'t connect to Apple Music right now',
  tokenExpired: 'The Apple Music developer token has expired',
  tokenExpiring: 'The Apple Music setup expires soon and needs a new developer token',
@@ -231,7 +232,8 @@ export const APPLE_LOCK_NOTE = 'Not used for Apple Music.';
 export function describeStatus(status, ready = {}) {
  const st = status.state;
  const reason = reasonLine(status.reason);
- const d = {line: STATE_LINES[st], note: '', actions: []};
+ // `reinstall`: the player ships with Banana, so missing or changed files are repaired by installing Banana again.
+ const d = {line: STATE_LINES[st], note: '', actions: [], reinstall: st === 'notInstalled' || st === 'unavailable' && status.reason === 'helperAltered'};
  if (st === 'unavailable' && reason) {
   d.line = reason;
   if (TOKEN_RESTART_REASONS.includes(status.reason)) d.note = TOKEN_RESTART_NOTE;

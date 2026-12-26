@@ -16,6 +16,7 @@ use banana_core::{
     player::{PlayerCommand, PlayerReport, PlayerWindow, WindowSlot},
     queue::Origin,
     session::{EntryView, Input, QueueSnapshot},
+    soundcloud::Permalink,
     track::TrackMeta,
 };
 use banana_ipc::{HomeShelf, LibraryList, Outbound, ProviderCover};
@@ -209,6 +210,24 @@ impl Addons {
                 as_asked: false,
             },
         );
+    }
+
+    /// The SoundCloud song behind a link, when an answer named it since Banana started: a list of saved songs that plays
+    /// again asks its add-on for none of them twice. It counts as named now, so it is not the next one dropped. A song that
+    /// only a guest of Listen together named is asked for.
+    pub(crate) fn named_song(&mut self, source: &str, link: &str) -> Option<TrackMeta> {
+        if source != "soundcloud" {
+            return None;
+        }
+        // Only the link as the page wrote it: the page takes no other for an answer.
+        let permalink = Permalink::parse(link)
+            .ok()
+            .filter(|parsed| parsed.as_str() == link)?;
+        let track = self
+            .named_track(&TrackIdentity::SoundCloud(permalink))?
+            .clone();
+        self.allow(&track);
+        Some(track)
     }
 
     /// Remembers which songs the covers of an answer will be for.

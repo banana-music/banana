@@ -1,9 +1,9 @@
-import {drawAllRows} from './listRows.js';
 import {isSongPlayable} from './providers.js';
 import {addSongsToPlaylist, addToPlaylistItem, addedText, drawHearts, likeableSong, newPlaylist, playlistChoices, playlistableSong, restorePlaylistSongs, setLiked} from './actions.js';
 import {isHearted, likeAgain, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleWritable, saveToAppleLibrary} from './appleLibraryWrites.js';
 import {A, live} from './host.js';
+import {rowElement} from './logic/rowWindow.js';
 import {countLabel} from './logic/selection.js';
 import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {route} from './router.js';
@@ -22,7 +22,7 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 /* The selected songs in screen order, and which of them each button can act on. */
 export function selectionInfo() {
  const picked = sel.queue ? selectedEntries() : selectedRows().map(row => ({
-  song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || row.classList.contains('off'),
+  song: row.dataset.song, unavailable: row.dataset.unavailable === 'true' || !!row.off || !!row.classList?.contains('off'),
   favorite: route.name === 'liked' && !showsLikedLibrary(route) && row.dataset.ai !== undefined
  }));
  const ids = picked.map(e => e.song);
@@ -230,7 +230,6 @@ export function batchKeys(e) {
  if (mod && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
   const queue = !!(queueRow || t?.closest?.('#np .uplist, #fsQueue') || (inBar && sel.queue));
   if (!queue && t && t.closest && t.closest('#np, #fs, #mini, #bar, dialog, #menu')) return false;
-  if (!queue) drawAllRows();
   if (selectEvery(queue)) { e.preventDefault(); return true; }
   return false;
  }
@@ -249,7 +248,7 @@ export function batchKeys(e) {
 
 function dismiss() {
  if (document.activeElement?.closest?.('#selbar')) {
-  const row = sel.queue ? $('#fs:not([hidden]) .uprow.selected .upbtn, #np:not([inert]) .uprow.selected .upbtn') : selectedRows()[0];
+  const row = sel.queue ? $('#fs:not([hidden]) .uprow.selected .upbtn, #np:not([inert]) .uprow.selected .upbtn') : rowElement(selectedRows()[0]);
   (row?.querySelector?.('.findNum') || row)?.focus();
  }
  clearSel();

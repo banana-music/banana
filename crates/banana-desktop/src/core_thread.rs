@@ -4,13 +4,13 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     lyrics::{Lyrics, SongNames},
-    session::ResumeState,
+    session::{QueueSnapshot, ResumeState},
     soundcloud::Permalink,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
-    ListenId, Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources,
-    StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
+    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, ListRequest, Listed, ListenId,
+    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources, StartupRegistration,
+    UpdateOutcome,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -23,7 +23,7 @@ use banana_store::{
 use std::{
     io::{self, Write},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -47,6 +47,7 @@ use crate::{
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
+    soundcloud_pictures,
     theme_gallery::{self, Gallery},
     update_check::{self, spread_out},
 };
@@ -108,7 +109,68 @@ impl AppleLeft {
     }
 }
 
+/// How often the core looks at its players and timers while something plays or just happened.
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
+/// The same while Banana only waits: nothing plays and nothing came in for [`QUIET_AFTER`]. A message wakes the core at once.
+const QUIET_TICK_INTERVAL: Duration = Duration::from_secs(1);
+/// Longer than everything that follows a message or a stopped song by itself: saving, retries, the next song.
+const QUIET_AFTER: Duration = Duration::from_secs(10);
+
+/// When the core's next tick is due.
+#[derive(Debug)]
+struct Beat {
+    next: Instant,
+    busy_until: Instant,
+}
+
+impl Beat {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now + TICK_INTERVAL,
+            busy_until: now + QUIET_AFTER,
+        }
+    }
+
+    /// Something plays or happened: the ticks come at the fast pace for a while.
+    fn busy(&mut self, now: Instant) {
+        self.busy_until = now + QUIET_AFTER;
+        self.next = self.next.min(now + TICK_INTERVAL);
+    }
+
+    fn ticked(&mut self, now: Instant) {
+        self.next = now
+            + if now < self.busy_until {
+                TICK_INTERVAL
+            } else {
+                QUIET_TICK_INTERVAL
+            };
+    }
+}
+
+/// Whether something may follow `message` that only a tick does. The account needs no tick: it takes its turn after every
+/// message and sets its own time to wake. Signed in, the site answers it every 10 seconds, which would never let the ticks
+/// slow down.
+#[cfg(all(feature = "accounts", windows))]
+fn stirs(message: &CoreMsg) -> bool {
+    !matches!(message, CoreMsg::Account(_))
+}
+
+#[cfg(not(all(feature = "accounts", windows)))]
+fn stirs(_: &CoreMsg) -> bool {
+    true
+}
+
+/// Whether the current song plays or is about to.
+fn plays(router: &Router) -> bool {
+    matches!(
+        router.current_only(),
+        QueueSnapshot::Open { playing: true, .. }
+            | QueueSnapshot::Open {
+                play_pending: true,
+                ..
+            }
+    )
+}
 
 /// The Discord card's preview in Settings: the song it shows (the last one played, else a sample), and what the page was
 /// last sent and when.
@@ -300,8 +362,8 @@ pub enum CoreMsg {
     SignInWindowClosed,
     /// The file picked for Soloist, or `None` when the dialog was closed.
     SoloistPicked(Option<std::path::PathBuf>),
-    /// Save and end. The sender is dropped as soon as the last save is done.
-    Stop(Option<mpsc::Sender<()>>),
+    /// Save and end.
+    Stop,
     /// The Banana account: a page request or a call's answer.
     #[cfg(all(feature = "accounts", windows))]
     Account(crate::account::AccountMsg),
@@ -366,6 +428,25 @@ pub struct SignInWindowInfo {
 pub struct CoreHandle {
     tx: mpsc::Sender<CoreMsg>,
     ids: Arc<ShellIds>,
+    ending: Arc<Ending>,
+}
+
+/// How far the core thread is with ending. Nothing is sent on either: each answers once its last sender is gone, so also
+/// when the thread failed.
+#[derive(Debug)]
+struct Ending {
+    /// Everything is on disk.
+    saved: Mutex<mpsc::Receiver<()>>,
+    /// The website and the other side of a Mash heard of it.
+    told: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Ending {
+    /// False when it isn't done within `limit`.
+    fn wait(step: &Mutex<mpsc::Receiver<()>>, limit: Duration) -> bool {
+        let step = step.lock().unwrap_or_else(PoisonError::into_inner);
+        step.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+    }
 }
 
 impl CoreHandle {
@@ -461,6 +542,8 @@ impl CoreHandle {
         let soundcloud = soundcloud_art
             .filter(|_| soundcloud_route(library.is_some(), true))
             .zip(scan_tx.clone());
+        let (saving, saved) = mpsc::channel();
+        let (telling, told) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("banana-core".into())
             .spawn(move || {
@@ -476,6 +559,8 @@ impl CoreHandle {
                     account_back: account_tx,
                     #[cfg(feature = "listen-together")]
                     back: listen_tx,
+                    saving,
+                    telling,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -483,6 +568,10 @@ impl CoreHandle {
             Self {
                 tx,
                 ids: Arc::default(),
+                ending: Arc::new(Ending {
+                    saved: Mutex::new(saved),
+                    told: Mutex::new(told),
+                }),
             },
             worker,
         ))
@@ -527,16 +616,21 @@ impl CoreHandle {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.send(CoreMsg::Stop(None))
+        self.send(CoreMsg::Stop)
     }
 
     /// Asks the core thread to save and end, and waits at most `limit` for the save. Join the thread to wait for the
     /// rest, such as closing the add-ons. False when the save was still running at the limit.
     pub fn save_and_stop(&self, limit: Duration) -> bool {
-        let (saving, saved) = mpsc::channel();
-        // A thread that is gone has saved already.
-        self.send(CoreMsg::Stop(Some(saving))).is_err()
-            || saved.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+        // A thread that ends already, after Quit, doesn't need it.
+        let _ = self.shutdown();
+        Ending::wait(&self.ending.saved, limit)
+    }
+
+    /// After [`CoreHandle::save_and_stop`]: waits at most `limit` until the website and the other side of a Mash heard
+    /// that Banana ends. No wait when there was nothing to tell. False when it wasn't done by then.
+    pub fn wait_told(&self, limit: Duration) -> bool {
+        Ending::wait(&self.ending.told, limit)
     }
 
     /// The way an add-on's reader thread hands its events to this core thread.
@@ -750,6 +844,8 @@ pub(crate) struct PlaybackFile {
     delete_pending: bool,
     last_attempt: Option<Instant>,
     observed: Option<u64>,
+    /// The queue and the shown state at the last full look, see [`Router::state_revision`].
+    looked_at: Option<u64>,
     was_playing: bool,
     dirty: bool,
 }
@@ -763,6 +859,7 @@ impl PlaybackFile {
             delete_pending: !enabled,
             last_attempt: None,
             observed: None,
+            looked_at: None,
             was_playing: false,
             dirty: false,
         }
@@ -804,6 +901,17 @@ impl PlaybackFile {
             return;
         }
         self.observed = Some(revision);
+        // Only the place in the playing song moved, and that is not due yet: the queue is not copied to find that out.
+        let state_revision = router.state_revision();
+        if !quitting
+            && !self.dirty
+            && self.was_playing
+            && self.looked_at == Some(state_revision)
+            && elapsed < RESUME_POSITION_INTERVAL
+        {
+            return;
+        }
+        self.looked_at = None;
         let Some((entry, playing, state)) = router.resume_state() else {
             return;
         };
@@ -814,6 +922,7 @@ impl PlaybackFile {
             return;
         }
         self.cleared_current = None;
+        self.looked_at = Some(state_revision);
         let paused = self.was_playing && !playing;
         self.was_playing = playing;
         let changed = self.saved.as_ref() != Some(&state);
@@ -875,44 +984,9 @@ struct Startup {
     /// Listen together's way back into this thread's queue.
     #[cfg(feature = "listen-together")]
     back: mpsc::Sender<CoreMsg>,
-}
-
-/// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
-fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
-    let artwork = soundcloud::artwork(http, remote).ok()?;
-    Some(art.insert(remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
-/// push the covers of the queue out.
-fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
-    let http = HttpOEmbed::new();
-    let remote = soundcloud::metadata(&http, permalink).ok()?.thumbnail_url?;
-    if let Some(held) = art.find_source(&remote) {
-        return Some(held);
-    }
-    let artwork = soundcloud::artwork(&http, &remote).ok()?;
-    Some(art.insert_cover(&remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// Resolves one link on its own worker: oEmbed metadata, then the artwork into
-/// the in-memory store. A failed artwork download only leaves the cover blank.
-fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
-    let http = HttpOEmbed::new();
-    resolve_link(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
-}
-
-/// Settles the songs of one listed playlist on its own worker, within the playlist's time budget.
-fn resolve_soundcloud_playlist(
-    request: banana_host::PlaylistRequest,
-    art: &MemoryArt,
-) -> ResolvedPlaylist {
-    let http = HttpOEmbed::new();
-    resolve_playlist(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
+    /// The two steps of [`Ending`], each dropped when it is done.
+    saving: mpsc::Sender<()>,
+    telling: mpsc::Sender<()>,
 }
 
 /// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
@@ -1203,6 +1277,8 @@ fn run(
         account_back,
         #[cfg(feature = "listen-together")]
         back,
+        saving,
+        telling,
     } = start;
     let resume_store = library
         .as_ref()
@@ -1320,6 +1396,7 @@ fn run(
     let mut preview = DiscordPreview::default();
     // The worker that reads a bigger SoundCloud cover, while there is one.
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
+    let mut row_connections = soundcloud_pictures::RowConnections::default();
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
@@ -1332,14 +1409,13 @@ fn run(
     // What the main thread was last told about the Spotify sign-in window.
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
-    let mut next_tick = clock + TICK_INTERVAL;
+    let mut beat = Beat::new(clock);
     let mut fade_step: Option<Instant> = None;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
     let mut gallery: Option<(Gallery, GallerySource)> = None;
     // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
     let mut next_app_check: Option<Instant> = None;
-    let mut saving = None;
     #[cfg(all(feature = "accounts", windows))]
     let pictures = soundcloud
         .as_ref()
@@ -1367,14 +1443,21 @@ fn run(
 
     loop {
         // A streaming song that fades needs its volume moved between two ticks.
-        let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
+        let wake = fade_step.map_or(beat.next, |step| step.min(beat.next));
         #[cfg(all(feature = "accounts", windows))]
         let wake = account.wake(Instant::now()).map_or(wake, |at| at.min(wake));
+        let wake = router
+            .library_wake(Instant::now())
+            .map_or(wake, |at| at.min(wake));
         #[cfg(feature = "listen-together")]
         let wake = listen
             .wake(Instant::now())
             .map_or(wake, |step| step.min(wake));
-        match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+        let received = rx.recv_timeout(wake.saturating_duration_since(Instant::now()));
+        if received.as_ref().is_ok_and(stirs) {
+            beat.busy(Instant::now());
+        }
+        match received {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
                 if let (Some((art, tx)), Some(request)) =
@@ -1384,7 +1467,8 @@ fn run(
                     let started = thread::Builder::new()
                         .name("banana-soundcloud-link".into())
                         .spawn(move || {
-                            let resolved = resolve_soundcloud(request, &art);
+                            let resolved =
+                                soundcloud_pictures::link(&HttpOEmbed::new(), request, &art);
                             let _ = tx.send(CoreMsg::SoundCloudLink(resolved));
                         });
                     if started.is_err() {
@@ -1436,20 +1520,7 @@ fn run(
                     }
                 }
                 if router.quit_requested() {
-                    let _ = flush_prefs(
-                        &mut router,
-                        &mut *store,
-                        &mut sink,
-                        &mut prefs_save,
-                        Instant::now(),
-                        true,
-                    );
-                    if let Some(file) = &mut playback_file {
-                        file.flush(&mut router, Instant::now(), true);
-                    }
-                    flush_listener(&mut router, &mut listener, Instant::now(), true);
-                    let _ = sink(CoreEvent::Quit);
-                    return;
+                    break;
                 }
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
@@ -1475,7 +1546,11 @@ fn run(
                             thread::Builder::new()
                                 .name("banana-soundcloud-playlist".into())
                                 .spawn(move || {
-                                    let resolved = resolve_soundcloud_playlist(request, &art);
+                                    let resolved = soundcloud_pictures::playlist(
+                                        &HttpOEmbed::new(),
+                                        request,
+                                        &art,
+                                    );
                                     let _ =
                                         tx.send(CoreMsg::SoundCloudPlaylist(Box::new(resolved)));
                                 })
@@ -1769,10 +1844,7 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Stop(waiting)) => {
-                saving = waiting;
-                break;
-            }
+            Ok(CoreMsg::Stop) => break,
             #[cfg(all(feature = "accounts", windows))]
             Ok(CoreMsg::Account(message)) => account.handle(message, &mut router),
             #[cfg(feature = "listen-together")]
@@ -1782,7 +1854,11 @@ fn run(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if !deliver(&mut sink, router.library_pages()) {
+                    break;
+                }
+            }
         }
         // Before anything below asks the add-ons to do something: the switch counts at once.
         if let Some(supervisor) = addons.as_mut() {
@@ -1824,7 +1900,7 @@ fn run(
             }
         }
         let now = Instant::now();
-        if now >= next_tick {
+        if now >= beat.next {
             #[cfg(windows)]
             if let Some(runtime) = library.as_mut()
                 && runtime.watch_for_changes(router.preferences().watch_folders, now)
@@ -1940,7 +2016,15 @@ fn run(
                     last_discord_on = discord_on;
                 }
             }
-            next_tick = now + TICK_INTERVAL;
+            beat.ticked(now);
+            if !messages.is_empty()
+                || plays(&router)
+                || spotify_route
+                    .as_deref()
+                    .is_some_and(SpotifyRoute::soloist_runs)
+            {
+                beat.busy(now);
+            }
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                 break;
             }
@@ -1964,20 +2048,7 @@ fn run(
                 break;
             }
             if router.quit_requested() {
-                let _ = flush_prefs(
-                    &mut router,
-                    &mut *store,
-                    &mut sink,
-                    &mut prefs_save,
-                    Instant::now(),
-                    true,
-                );
-                if let Some(file) = &mut playback_file {
-                    file.flush(&mut router, Instant::now(), true);
-                }
-                flush_listener(&mut router, &mut listener, Instant::now(), true);
-                let _ = sink(CoreEvent::Quit);
-                return;
+                break;
             }
         }
         if let Some(file) = &mut playback_file {
@@ -2096,11 +2167,8 @@ fn run(
                 .name("banana-soundcloud-cover".into())
                 .spawn(move || {
                     let http = HttpOEmbed::new();
-                    let path = soundcloud::metadata(&http, &permalink)
-                        .ok()
-                        .and_then(|found| found.thumbnail_url)
-                        .and_then(|remote| store_soundcloud_art(&http, &art, &remote));
-                    if let Some(path) = path {
+                    if let Some(path) = soundcloud_pictures::playing_cover(&http, &permalink, &art)
+                    {
                         let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
                     }
                 })
@@ -2109,12 +2177,14 @@ fn run(
         // Covers of liked songs on screen. The router hands out a few at a time.
         if let Some((art, tx)) = &soundcloud {
             let mut refused = Vec::new();
+            row_connections.rest(Instant::now());
             while let Some((link, permalink)) = router.take_soundcloud_row_cover() {
                 let (art, tx, asked) = (Arc::clone(art), tx.clone(), link.clone());
+                let http = row_connections.get(Instant::now());
                 let started = thread::Builder::new()
                     .name("banana-soundcloud-like-cover".into())
                     .spawn(move || {
-                        let path = read_row_cover(&permalink, &art);
+                        let path = soundcloud_pictures::row_cover(&*http, &permalink, &art);
                         let _ = tx.send(CoreMsg::SoundCloudRowCover { link, path });
                     });
                 if started.is_err() {
@@ -2313,6 +2383,8 @@ fn run(
             side.send(requests);
         }
     }
+    // The one ending, for every way out: Quit, a closed window, an update and Windows signing out. First everything goes
+    // to disk.
     let _ = flush_prefs(
         &mut router,
         &mut *store,
@@ -2325,14 +2397,78 @@ fn run(
         file.flush(&mut router, Instant::now(), true);
     }
     flush_listener(&mut router, &mut listener, Instant::now(), true);
-    // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
-    drop(saving);
-    // What waits to be sent goes to disk, with one short try to send it.
     #[cfg(all(feature = "accounts", windows))]
-    account.shut(&mut router);
+    account.save_last(&mut router);
+    drop(saving);
+    // The window and the tray icon go now. The add-ons and the Apple helper close while the website is told: they can take
+    // longer than Windows waits.
+    if router.quit_requested() {
+        let _ = sink(CoreEvent::Quit);
+    }
+    #[cfg(all(feature = "accounts", windows))]
+    account.tell_last(telling.clone());
     // The other side hears that the session ended, and the ports close.
     #[cfg(feature = "listen-together")]
     listen.shut();
+    drop(telling);
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    fn ticks(beat: &mut Beat, from: Instant, length: Duration, playing: bool) -> u32 {
+        let mut count = 0;
+        while beat.next <= from + length {
+            let now = beat.next;
+            beat.ticked(now);
+            if playing {
+                beat.busy(now);
+            }
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn the_core_ticks_slowly_only_while_banana_waits() {
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut beat = Beat::new(start);
+        assert_eq!(ticks(&mut beat, start, minute, true), 240, "a song plays");
+        // The song stopped: the pace stays for what follows, then it slows down.
+        let stopped = start + minute;
+        assert_eq!(ticks(&mut beat, stopped, QUIET_AFTER, false), 40);
+        let quiet = stopped + QUIET_AFTER;
+        assert_eq!(ticks(&mut beat, quiet, minute, false), 60);
+        // A message brings the next tick forward, and the ones after it.
+        let message = quiet + minute + Duration::from_millis(100);
+        beat.busy(message);
+        assert_eq!(beat.next, message + TICK_INTERVAL);
+        assert_eq!(ticks(&mut beat, message, Duration::from_secs(5), false), 20);
+    }
+
+    #[cfg(all(feature = "accounts", windows))]
+    #[test]
+    fn answers_for_the_account_do_not_keep_the_ticks_fast() {
+        use crate::account::AccountMsg;
+
+        let answer = CoreMsg::Account(AccountMsg::Picture(String::new(), None));
+        let start = Instant::now();
+        let mut beat = Beat::new(start);
+        ticks(&mut beat, start, QUIET_AFTER, false);
+        // Signed in, the site answers every 10 seconds.
+        let mut count = 0;
+        for answered in 1..=6 {
+            let now = start + QUIET_AFTER * answered;
+            if stirs(&answer) {
+                beat.busy(now);
+            }
+            count += ticks(&mut beat, now, QUIET_AFTER, false);
+        }
+        assert_eq!(count, 60, "a quiet minute");
+        assert!(stirs(&CoreMsg::PickerClosed), "every other message counts");
+    }
 }
 
 #[cfg(test)]

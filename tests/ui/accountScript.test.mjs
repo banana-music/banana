@@ -283,6 +283,24 @@ test('the Friends button is at the top of the panel, and in the player bar where
   assert.equal(seat()[1], 'fsBtn muteBtn');
 });
 
+test('the bars beside a friend\'s song all move in the same 30 frames a second, and rest under the full screen view', () => {
+  const css = source.slice(source.indexOf('const FRIENDS_CSS'), source.indexOf('const NOTES'));
+  const bars = [...css.matchAll(/\.eq i:nth-child\(\d\)\{[^}]*animation:(\w+) ([\d.]+)s infinite\}/g)];
+  assert.equal(bars.length, 3);
+  for (const [, name, seconds] of bars) {
+    const loop = css.split('@keyframes ' + name + '{')[1].split('\n')[0];
+    const parts = [...loop.matchAll(/([\d.]+)%[^{]*\{[^}]*steps\((\d+)\)\}/g)].map(([, from, steps]) => ({ from: from / 100 * seconds * 30, steps: +steps }));
+    assert.ok(parts.length > 2 && parts[0].from === 0, name);
+    // A part that is not a whole number of 30ths long, or has another number of steps, moves its bar in frames of its own.
+    parts.forEach(({ from, steps }, i) => {
+      const until = parts[i + 1]?.from ?? seconds * 30;
+      assert.ok(Math.abs(until - from - steps) < 0.001, name + ', part ' + (i + 1) + ': ' + (until - from) + ' thirtieths, ' + steps + ' steps');
+    });
+  }
+  assert.match(css, /\n\[inert\] \.frview \.eq i\{animation-play-state:paused\}/);
+  assert.ok(css.indexOf('[inert] .frview') > css.indexOf(':nth-child(3){transform:scaleY(.4);animation:'), 'after the bars, whose shorthand would start them again');
+});
+
 test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
   const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
   const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));

@@ -45,6 +45,8 @@ const UPDATE_LIMIT: usize = 5;
 const UPDATE_WINDOW: Duration = Duration::from_secs(20);
 /// Drift threshold above which a playing position update counts as a seek or Repeat One restart.
 const SEEK_DRIFT_MS: u64 = 2000;
+/// How far a playing song may be from where the card's own count has it before the worker hears about it.
+const COUNT_DRIFT_MS: u32 = 100;
 
 /// Hard cap on any reply read from the local pipe.
 const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -958,6 +960,29 @@ struct SharedState {
 }
 
 impl SharedState {
+    /// Whether `next` is the card held here, only further on in the playing song, where the count already has it. Live
+    /// lyrics need every step: the worker looks for the next line when it is woken.
+    fn counts_to(&self, next: &Option<PresenceTrack>) -> bool {
+        let (Some(held), Some(next)) = (&self.track, next) else {
+            return false;
+        };
+        if !(held.playing && next.playing) || next.lyrics.is_some() {
+            return false;
+        }
+        let (Some(from), Some(there), Some(taken)) = (held.elapsed_ms, next.elapsed_ms, self.taken)
+        else {
+            return false;
+        };
+        let counted =
+            from.saturating_add(u32::try_from(taken.elapsed().as_millis()).unwrap_or(u32::MAX));
+        counted.abs_diff(there) <= COUNT_DRIFT_MS
+            && *held
+                == (PresenceTrack {
+                    elapsed_ms: held.elapsed_ms,
+                    ..next.clone()
+                })
+    }
+
     /// The wanted card with a playing song's elapsed time brought up to now, so an update held back for a slot still
     /// carries the moment the song really started.
     fn current_track(&self) -> Option<PresenceTrack> {
@@ -1060,7 +1085,7 @@ impl DiscordPresence {
                 next.artist_picture.clone_from(&shown.artist_picture);
             }
         }
-        if state.enabled == enabled && state.track == track {
+        if state.enabled == enabled && (state.track == track || state.counts_to(&track)) {
             return;
         }
         state.enabled = enabled;
@@ -2526,6 +2551,47 @@ mod tests {
         let wait = Duration::from_secs(10);
         assert_eq!(rx.recv_timeout(wait).expect("first"), "Song 1");
         assert_eq!(rx.recv_timeout(wait).expect("again"), "Song 1");
+    }
+
+    #[test]
+    fn a_song_that_plays_on_wakes_the_worker_only_when_something_changed() {
+        let (presence, _updates) = paced(Duration::from_secs(2));
+        let version = || presence.shared.0.lock().unwrap().version;
+        let at = |elapsed_ms| PresenceTrack {
+            playing: true,
+            elapsed_ms: Some(elapsed_ms),
+            ..song()
+        };
+        presence.update(true, Some(at(10_000)));
+        // The song goes on from a minute ago, so the test needs no real time.
+        let later = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let first = version();
+        presence.shared.0.lock().unwrap().taken = Some(later);
+        presence.update(true, Some(at(70_000)));
+        assert_eq!(version(), first, "where the count has it");
+        presence.update(true, Some(at(71_000)));
+        assert_eq!(version(), first + 1, "a second off");
+        let paused = PresenceTrack {
+            playing: false,
+            ..at(71_000)
+        };
+        presence.update(true, Some(paused));
+        assert_eq!(version(), first + 2, "paused");
+        presence.update(
+            true,
+            Some(PresenceTrack {
+                title: "Another".into(),
+                ..at(71_000)
+            }),
+        );
+        assert_eq!(version(), first + 3, "another song");
+        // With live lyrics every step counts: the next line may be due.
+        presence.update(true, Some(singing(1_000)));
+        let sings = version();
+        presence.shared.0.lock().unwrap().taken = Some(later);
+        presence.update(true, Some(singing(61_000)));
+        assert_eq!(version(), sings + 1);
+        drop(presence);
     }
 
     #[test]

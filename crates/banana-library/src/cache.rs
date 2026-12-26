@@ -1,11 +1,14 @@
 use crate::{ArtIndex, Failure, LocalLibrary, PathIndex, Skipped, media::Track, snapshot};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
 
@@ -33,7 +36,7 @@ impl Stamp {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Record {
     pub stamp: Stamp,
     pub track: Result<Track, Failure>,
@@ -52,11 +55,15 @@ impl Record {
     }
 }
 
+pub(crate) type Records = BTreeMap<PathBuf, Record>;
+
+/// What a scan found. A copy shares the records, which are never changed once a scan has made them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScanCache {
     version: u32,
     pub(crate) roots: Vec<PathBuf>,
-    pub(crate) records: BTreeMap<PathBuf, Record>,
+    #[serde(serialize_with = "write_records", deserialize_with = "read_records")]
+    pub(crate) records: Arc<Records>,
     pub(crate) skipped: Skipped,
     /// True when the scan that wrote this cache was asked to prefer folder artwork (cover.jpg and the like) over the
     /// cover inside the file. Caches written before the choice existed load as false: embedded artwork first.
@@ -69,6 +76,17 @@ pub struct ScanCache {
     /// The listed folders that could not be reached. Their songs are the ones seen before.
     #[serde(default)]
     pub(crate) missing: Vec<PathBuf>,
+    /// The size and time of the file that holds exactly this cache, once one does. Shared by the copies.
+    #[serde(skip)]
+    on_disk: Arc<Mutex<Option<Stamp>>>,
+}
+
+fn write_records<S: Serializer>(records: &Records, serializer: S) -> Result<S::Ok, S::Error> {
+    records.serialize(serializer)
+}
+
+fn read_records<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<Records>, D::Error> {
+    Records::deserialize(deserializer).map(Arc::new)
 }
 
 impl Default for ScanCache {
@@ -76,11 +94,12 @@ impl Default for ScanCache {
         Self {
             version: CACHE_VERSION,
             roots: Vec::new(),
-            records: BTreeMap::new(),
+            records: Arc::default(),
             skipped: Skipped::default(),
             folder_art_first: false,
             aliases: BTreeMap::new(),
             missing: Vec::new(),
+            on_disk: Arc::default(),
         }
     }
 }
@@ -106,6 +125,7 @@ impl ScanCache {
             && metadata.len() <= MAX_CACHE_BYTES
             && let Ok(file) = File::open(path)
         {
+            let stamp = file.metadata().ok().map(|file| Stamp::from_metadata(&file));
             let mut bytes = Vec::with_capacity(metadata.len() as usize);
             if file
                 .take(MAX_CACHE_BYTES + 1)
@@ -124,15 +144,47 @@ impl ScanCache {
                                     .any(|part| part == std::path::Component::ParentDir)
                         })
                 });
+                if let Some(cache) = &cache {
+                    cache.note_on_disk(stamp);
+                }
             }
         }
         cache.unwrap_or_default()
     }
 
-    /// Replaces the cache only after a complete, bounded write.
+    fn note_on_disk(&self, stamp: Option<Stamp>) {
+        *self.on_disk.lock().unwrap_or_else(PoisonError::into_inner) = stamp;
+    }
+
+    /// Takes over the records of `previous`, and what is known about its file, when this scan found the same. An
+    /// unchanged library is then in memory once, and is not written again.
+    pub(crate) fn share_unchanged(&mut self, previous: &Self) {
+        if self.records != previous.records {
+            return;
+        }
+        self.records = Arc::clone(&previous.records);
+        if self.roots == previous.roots
+            && self.skipped == previous.skipped
+            && self.folder_art_first == previous.folder_art_first
+            && self.aliases == previous.aliases
+            && self.missing == previous.missing
+        {
+            self.on_disk = Arc::clone(&previous.on_disk);
+        }
+    }
+
+    /// Replaces the cache only after a complete, bounded write. Does nothing when the file already holds this cache.
     pub fn save(&self, data_dir: &Path) -> Result<(), CacheError> {
         fs::create_dir_all(data_dir)?;
         let destination = data_dir.join("library-cache.json");
+        let stamp = |path: &Path| {
+            let file = fs::symlink_metadata(path).ok()?;
+            file.is_file().then(|| Stamp::from_metadata(&file))
+        };
+        let known = *self.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.is_some_and(|known| known.modified.is_some()) && known == stamp(&destination) {
+            return Ok(());
+        }
         let unique = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
         let temporary = data_dir.join(format!("library-cache.{}.{unique}.tmp", std::process::id()));
         let mut file = OpenOptions::new()
@@ -157,7 +209,8 @@ impl ScanCache {
             drop(buffered);
             file.sync_all()?;
             drop(file);
-            fs::rename(&temporary, destination)?;
+            fs::rename(&temporary, &destination)?;
+            self.note_on_disk(stamp(&destination));
             Ok(())
         })();
         if result.is_err() {
@@ -166,14 +219,22 @@ impl ScanCache {
         result
     }
 
-    /// Reconstitutes a snapshot without opening media files when the saved
+    /// Reconstitutes a snapshot without opening media files or asking for the folders when the saved
     /// roots still match. A changed folder configuration needs a fresh scan.
     pub fn snapshot(
         &self,
         roots: &[PathBuf],
         art_dir: &Path,
     ) -> Option<(LocalLibrary, PathIndex, ArtIndex)> {
-        let (roots, ..) = crate::resolve_roots(roots, self, &mut Skipped::default());
+        // The start must not wait for a drive that sleeps or a share that does not answer. The scan after it asks them.
+        let seen: Option<Vec<_>> = roots
+            .iter()
+            .map(|root| self.aliases.get(root).cloned())
+            .collect();
+        let roots = match seen {
+            Some(seen) => crate::outermost(seen),
+            None => crate::resolve_roots(roots, self, &mut Skipped::default()).0,
+        };
         (self.roots == roots).then(|| snapshot::build(self, art_dir))
     }
 
@@ -187,8 +248,10 @@ impl ScanCache {
     #[must_use]
     pub fn without_art(&self) -> Self {
         let mut kept = self.clone();
-        kept.records.retain(|_, record| record.track.is_ok());
-        for record in kept.records.values_mut() {
+        kept.on_disk = Arc::default();
+        let records = Arc::make_mut(&mut kept.records);
+        records.retain(|_, record| record.track.is_ok());
+        for record in records.values_mut() {
             record.tags_read = 0;
             record.folder_art = None;
         }
@@ -274,7 +337,7 @@ mod size_tests {
             } else {
                 Err(Failure::Unreadable)
             };
-            cache.records.insert(
+            Arc::make_mut(&mut cache.records).insert(
                 PathBuf::from(format!(
                     r"{folder}\{number:06} A song title of an ordinary length.flac"
                 )),

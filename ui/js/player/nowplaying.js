@@ -21,6 +21,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {albumLinkHtml, appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
+import {syncMarks} from '../ui/playingMark.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
@@ -35,29 +36,34 @@ let gtaMode = null;
 let gtaBrand = null;
 let gtaWatch = null;
 let gtaWanted = false;
+let gtaDrawable = false;
 
 /* Both brand easter eggs move the same layers, so one starts only after the other has left. GTA VI wins over Sonic. */
 function syncSonicBrand(track) {
  const info = track && {title: track.title, artist: artistName(track), album: albumTitle(track)};
  // While the next song is still starting, a GTA logo that is already wanted stays; a pause or stop takes it away.
  gtaWanted = !!((S.playing || (S.playPending && gtaWanted)) && isGtaTrack(info));
+ if (gtaWanted) mountGtaBrand();
  const sonicGone = !sonicMode || (sonicMode.state === 'off' && !sonicMode.busy);
  sonicMode?.set(S.playing && !gtaWanted && (!gtaMode || gtaMode.phase === 'off') && isSonicTrack(info));
- gtaMode?.set(gtaWanted && sonicGone);
+ gtaMode?.set(gtaWanted && gtaDrawable && sonicGone);
 }
 
-export function mountGtaBrand() {
+/* The GTA VI logo is built with the first GTA VI song, because its pictures would hold up every start. The normal logo stays
+   until the new one can be drawn. */
+function mountGtaBrand() {
  if (gtaMode) return;
  const brand = $('.bn-brand');
  if (!brand?.querySelector('.bn-brand__layer')) return;
  gtaBrand = brand;
- gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
+ const mode = gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
  // A Sonic song waiting behind the GTA logo starts once the logo has gone.
  if (typeof MutationObserver === 'function') {
-  gtaWatch = new MutationObserver(() => { if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
+  // The mark under the GTA logo rests while that one hides it.
+  gtaWatch = new MutationObserver(() => { syncMarks(); if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
   gtaWatch.observe(brand, {attributes: true, attributeFilter: ['data-gta']});
  }
- syncSonicBrand(curSong());
+ $('.bn-gta__art', brand).decode().then(() => { if (gtaMode === mode) { gtaDrawable = true; syncSonicBrand(curSong()); } }, () => {});
 }
 
 export function unmountGtaBrand() {
@@ -68,7 +74,7 @@ export function unmountGtaBrand() {
  gtaBrand.dataset.gta = 'off';
  $('.bn-gta', gtaBrand)?.classList.remove('is-sweeping');
  gtaMode = gtaBrand = gtaWatch = null;
- gtaWanted = false;
+ gtaWanted = gtaDrawable = false;
 }
 
 export function mountSonicBrand() {
@@ -79,7 +85,8 @@ export function mountSonicBrand() {
  sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced, onSettle: () => syncSonicBrand(curSong())});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
  const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
- blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
+ blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'is-moving', 'brand-mark');
+ blueMark.querySelector('canvas')?.remove();
  syncSonicBrand(curSong());
 }
 
@@ -153,6 +160,8 @@ function upWarn(r) {
 export const upMoreHtml = count => (S.upMore && count >= S.up.length ? '<div class="upmore" role="listitem">and ' + plural(S.upMore, 'more song', 'more songs') + '</div>' : '');
 /* The linked names of a queued song. The host can name them after its row is drawn, and the lists then redraw. */
 export const queuedCreditKey = u => u ? appleCreditKey(u) + ';' + spotifyCreditKey(u) : '';
+/* The next song keeps its whole picture, so Now playing has it at hand when that song starts. */
+export const upCoverHtml = (e, i) => artHtml(songCover(e.song), '', i ? {px: 40} : {});
 export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
@@ -174,7 +183,7 @@ export function upRowHtml(e, i, list) {
  const artist = e.unavailable && !u.sc ? '' : auto || (chip && !e.unavailable) ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + (e.unavailable ? '' : chip) + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
  const warn = !e.unavailable ? '' : (auto || chip) && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + chip + '</span>' : upWarn(e.unavailable);
  const jump = '<button class="upbtn" data-act="jump"' + dk + (linked && e.unavailable ? ' title="' + esc(reasonText(e.unavailable)) + '"' : '') + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : chip ? ' aria-description="Related to the song you picked in search"' : '') + '>';
- const face = grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
+ const face = grip + upCoverHtml(e, i) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
  const main = linked ? '<span class="upmain">' + jump.replace('"upbtn"', '"upbtn uphit"') + '</button><span class="upface">' + face + '</span></span>' : jump + face + '</button>';
  return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '">' + main + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }
@@ -312,11 +321,12 @@ export function markPlaying() {
  // A merged search row lists every version it stands for, and counts as playing when any of them plays.
  $$('[data-song]').forEach(el => { const on = !!id && (ids.includes(el.dataset.song) || (el.dataset.versions || '').split(' ').some(v => ids.includes(v))); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
- // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
+ // and audio plays. Paused or stopped removes is-playing everywhere, and the still mark shows (playingMark.js).
  $$('.bn-np').forEach(m => {
   const row = typeof m.closest === 'function' ? m.closest('tr[data-song]') || m.closest('.findRow') : null;
   m.classList.toggle('is-playing', !!(S.playing && (!row || row.classList.contains('playing'))));
  });
+ syncMarks();
 }
 export let lastNPKey = '', lastNPArt = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
 /* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds. The sound link is
@@ -360,7 +370,7 @@ export function onPlayerChange(opts = {}) {
  // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
  const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); renderSideCover(); applyAccent();
  scheduleDemand();
  if (blend) startBlend(capture, songId);
  else if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});

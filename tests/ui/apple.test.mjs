@@ -109,6 +109,8 @@ const ROWS = [
   ['recovering', {}, 'Starting Apple Music…', ['waiting']],
   ['cdmUnavailable', {}, 'Apple Music\'s protected playback isn\'t ready', ['appleRetry']],
   ['unavailable', {}, 'Apple Music isn\'t available right now', ['appleRetry']],
+  ['unavailable', { reason: 'helperAltered' }, 'The Apple Music player isn\'t installed. Install Banana again.', ['appleRetry']],
+  ['unavailable', { reason: 'configureFailed' }, 'Apple Music couldn\'t finish starting up', ['appleRetry']],
   ['signedOut', { click: 7 }, '', ['accountConnect']],
   ['connected', {}, '', ['accountDisconnect']]
 ];
@@ -144,7 +146,8 @@ test('every reason has a plain line: as the whole line when unavailable, as a ca
     assert.ok(plain && !plain.endsWith('.'), reason);
     status('unavailable', { reason });
     const restart = { tokenExpired: [esc(words.TOKEN_RESTART_NOTE)], tokenInvalid: [esc(words.NO_TOKEN_NOTE)] }[reason] || [];
-    assert.deepEqual(lines(card()), [esc(plain), ...restart], reason + ' replaces the line');
+    const shown = reason === 'helperAltered' ? plain + '. Install Banana again.' : plain;
+  assert.deepEqual(lines(card()), [esc(shown), ...restart], reason + ' replaces the line');
     assert.deepEqual(acts(card()), ['appleRetry'], reason + ' keeps Retry');
     status('signedOut', { reason, click: 3 });
     assert.deepEqual(lines(card()), [esc(plain + '.')], reason + ' rides on signedOut as a note');
@@ -337,7 +340,7 @@ test('Retry and Sign out go out once, only in the statuses that have them, and w
 test('a player whose files are gone has the warning triangle, and no other status does', () => {
   for (const [state, extra] of ROWS) {
     status(state, extra);
-    assert.equal(/class="kmark w"/.test(card()), state === 'notInstalled', state);
+    assert.equal(/class="kmark w"/.test(card()), state === 'notInstalled' || extra.reason === 'helperAltered', state);
   }
   status('notInstalled');
   assert.match(card(), /class="kmark w" aria-label="The Apple Music player isn&#39;t installed\. Install Banana again\."/);
@@ -1282,7 +1285,7 @@ test('the contract module holds the message names, fields and enum values the ho
   assert.deepEqual(wire.WIRE.out, { status: 'appleStatus', results: 'appleSearchResults', searchFailed: 'appleSearchFailed', artistPage: 'appleArtistPage', artistFailed: 'appleArtistFailed', artistPlay: 'appleArtistPlay', artistMotion: 'appleArtistMotion', mix: 'appleMix', mixFailed: 'appleMixFailed', station: 'appleStation', stationFailed: 'appleStationFailed', favorite: 'appleFavorite', libraryWrite: 'appleLibraryWrite', trackArtists: 'appleTrackArtists', browseState: 'appleBrowseState', browsePage: 'appleBrowsePage', playlistGenreKey: 'applePlaylistGenreKey', browseFailed: 'appleBrowseFailed', browseMeta: 'appleBrowseMeta', hiResArt: 'appleHiResArt', artBindings: 'appleArtBindings', artPage: 'appleArtPage', artState: 'appleArtState' });
   assert.deepEqual(wire.WIRE.field, { click: 'click', query: 'query', queryId: 'query_id', tracks: 'tracks', state: 'state', reason: 'reason', artUrl: 'artUrl', code: 'code', trackId: 'id', coverUrl: 'art_url', artist: 'artist', request: 'request' });
   assert.deepEqual(wire.STATES, ['notSetUp', 'notInstalled', 'starting', 'recovering', 'cdmUnavailable', 'unavailable', 'signedOut', 'connected']);
-  assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'backupSignIn', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed', 'signOutFailed']);
+  assert.deepEqual(wire.REASONS, ['dataDirUnusable', 'anotherInstance', 'configureFailed', 'helperAltered', 'tokenInvalid', 'tokenExpired', 'tokenExpiring', 'backupSignIn', 'helperFailing', 'noComponents', 'cdmTimeout', 'cdmRejected', 'signInCancelled', 'signInDenied', 'signInUnsupported', 'signInFailed', 'signOutFailed']);
   assert.deepEqual(wire.ERRORS, ['appleUnavailable', 'appleBusy', 'bounds', 'notAllowed']);
   assert.deepEqual([wire.MAX_QUERY_BYTES, wire.MAX_RESULTS], [256, 25]);
   assert.deepEqual(wire.QUEUE_REASONS, ['notInStorefront', 'subscriptionInactive', 'authorizationExpired', 'restricted', 'connection']);

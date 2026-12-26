@@ -102,6 +102,10 @@ use self::{
 /// How often the worker looks at its timers: the engine's scrub seek, retries, cooldowns and deadlines. A catalog answer does
 /// not wait for this, see [`WorkerMsg::Answered`].
 const POLL: Duration = Duration::from_millis(50);
+/// The same once no message has come for [`AWAKE`]: what still has a timer then can be this much late.
+const QUIET_POLL: Duration = Duration::from_millis(250);
+/// The short timers all follow a message: a click, something the player said or an answer from Apple.
+const AWAKE: Duration = Duration::from_secs(5);
 
 /// How many background cover downloads run at once, whichever page or queue entry needs them.
 pub(crate) const MAX_BACKGROUND_ART_DOWNLOADS: usize = 4;
@@ -340,6 +344,7 @@ pub(crate) struct Worker<P: HelperPort> {
     /// What it was last told about the sign-in. `None` while a sign out is owed, so the answer to that is told again.
     signed_in_told: Option<bool>,
     clock: Instant,
+    last_message: Instant,
     browse: Browse,
     /// The credited artists of catalog songs the worker has learned, so a browse page shown again (from the cache, or after
     /// the page dropped its songs) names its artists without another lookup. Cleared with the account.
@@ -471,6 +476,7 @@ impl<P: HelperPort> Worker<P> {
             sign_out_owed: false,
             signed_in_told: None,
             clock: Instant::now(),
+            last_message: Instant::now(),
             browse: Browse::default(),
             artist_of: HashMap::new(),
             album_of: HashMap::new(),
@@ -502,7 +508,7 @@ impl<P: HelperPort> Worker<P> {
             if !out.drain(..).all(&mut sink) {
                 return;
             }
-            match rx.recv_timeout(POLL) {
+            match rx.recv_timeout(self.rest()) {
                 Ok(WorkerMsg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(message) => self.handle(message, &mut out),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -511,11 +517,21 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
+    /// How long to wait for a message before the timers are looked at.
+    fn rest(&self) -> Duration {
+        if self.last_message.elapsed() < AWAKE {
+            POLL
+        } else {
+            QUIET_POLL
+        }
+    }
+
     fn now(&self) -> Duration {
         self.clock.elapsed()
     }
 
     pub(crate) fn handle(&mut self, message: WorkerMsg, out: &mut Vec<WorkerOut>) {
+        self.last_message = Instant::now();
         self.take(message, out);
         let owed = self.engine.owes_sign_out();
         if owed != self.sign_out_owed {

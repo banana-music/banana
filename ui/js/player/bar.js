@@ -119,15 +119,25 @@ function renderVolumeCopies(val, waiting) {
  for (const v of $$('[data-slider="vol"]')) { v.style.setProperty('--p', val + '%'); v.setAttribute('aria-valuenow', val); v.setAttribute('aria-valuetext', val + '%'); v.setAttribute('aria-disabled', String(waiting)); }
  for (const b of $$('[data-ctl="mute"]')) { b.disabled = waiting; b.dataset.spk = speakerState(val, waiting || S.muted); b.setAttribute('aria-label', S.muted ? 'Unmute' : 'Mute'); }
 }
+/* What each seek bar and each time shows now. The full-screen view and the mini player make new ones whenever they open. */
+const shown = new WeakMap();
+const shownOn = el => { if (!shown.has(el)) shown.set(el, {}); return shown.get(el); };
+function showPlace(el, share, pos, dur) {
+ const on = shownOn(el);
+ setIn(on, 'share', share, v => el.style.setProperty('--p', v + '%'));
+ setIn(on, 'now', Math.round(pos / 1000), v => el.setAttribute('aria-valuenow', v));
+ setIn(on, 'text', fmt(pos) + ' of ' + fmt(dur), v => el.setAttribute('aria-valuetext', v));
+}
+/* The new time goes into the text that is already there. A new piece of text makes the page work out the style of everything. */
+function showTime(el, time) { setIn(shownOn(el), 'time', time, () => { if (el.firstChild) el.firstChild.data = time; else el.textContent = time; }); }
+/* Runs several times a second while a song plays, so it writes only what changed. The bar moves in steps of a fifth of a
+   percent, about a pixel, and follows the pointer exactly while it is dragged. */
 export function tickProgress() {
  const r = $('#seek'); if (!r) return;
- const s = curSong(), dur = s ? s.durationMs || 0 : 0;
- const pos = seekPreviewMs !== null ? seekPreviewMs : position();
- r.style.setProperty('--p', (dur ? clamp(pos / dur * 100, 0, 100) : 0) + '%');
- r.setAttribute('aria-valuenow', Math.round(pos / 1000));
- r.setAttribute('aria-valuetext', fmt(pos) + ' of ' + fmt(dur));
- $('#tPos').textContent = fmt(pos);
- for (const x of $$('[data-slider="seek"]')) { x.style.setProperty('--p', (dur ? clamp(pos / dur * 100, 0, 100) : 0) + '%'); x.setAttribute('aria-valuenow', Math.round(pos / 1000)); x.setAttribute('aria-valuetext', fmt(pos) + ' of ' + fmt(dur)); }
- for (const x of $$('[data-tpos]')) x.textContent = fmt(pos);
+ const s = curSong(), dur = s ? s.durationMs || 0 : 0, dragged = seekPreviewMs !== null;
+ const pos = dragged ? seekPreviewMs : position(), exact = dur ? clamp(pos / dur * 100, 0, 100) : 0;
+ const share = dragged ? exact : Math.round(exact * 5) / 5, time = fmt(pos);
+ for (const x of [r, ...$$('[data-slider="seek"]')]) showPlace(x, share, pos, dur);
+ for (const x of [$('#tPos'), ...$$('[data-tpos]')]) showTime(x, time);
  if (!live && S.playing && dur && pos >= dur && !seekDrag) Sim.skip(true);
 }
