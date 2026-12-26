@@ -561,7 +561,9 @@ test('every settings section renders labelled, inline-style-free controls', () =
  assert.match(shortcuts, /<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">F<\/kbd>[^]*<kbd class="kkey">Alt<\/kbd><kbd class="kkey">Shift<\/kbd><kbd class="kkey">R<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">,<\/kbd>/);
  assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
  // The same rows on a Mac name its own keys.
- assert.match(onMac(() => sectionHtml('shortcuts')), /<kbd class="kbd">⌘<\/kbd><kbd class="kbd">K<\/kbd>[^]*<kbd class="kbd">⌥<\/kbd><kbd class="kbd">⇧<\/kbd><kbd class="kbd">R<\/kbd>/);
+ const macShortcuts = onMac(() => LISTS.map(id => { setListOpen('keys-' + id, true, true); return sectionHtml('shortcuts'); }).join(''));
+ setListOpen('keys-playback', true, true);
+ assert.match(macShortcuts, /<kbd class="kkey">⌘<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">⌥<\/kbd><kbd class="kkey">⇧<\/kbd><kbd class="kkey">R<\/kbd>/);
 });
 
 test('reduced motion follows the app setting or the OS preference, live', () => {
