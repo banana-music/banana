@@ -59,7 +59,8 @@ function mountGtaBrand() {
  const mode = gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
  // A Sonic song waiting behind the GTA logo starts once the logo has gone.
  if (typeof MutationObserver === 'function') {
-  gtaWatch = new MutationObserver(() => { if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
+  // The mark under the GTA logo rests while that one hides it.
+  gtaWatch = new MutationObserver(() => { syncMarks(); if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
   gtaWatch.observe(brand, {attributes: true, attributeFilter: ['data-gta']});
  }
  $('.bn-gta__art', brand).decode().then(() => { if (gtaMode === mode) { gtaDrawable = true; syncSonicBrand(curSong()); } }, () => {});
