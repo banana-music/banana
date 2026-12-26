@@ -250,8 +250,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const rows = [];
         if (status.state === "signedIn") {
             const name = text(status.name) || "Banana account";
+            // Settings inserts the card after this function returns.
+            if (status.pic) queueMicrotask(() => {
+                const tile = document.querySelector("#settings .acct-banana .ktile.who");
+                if (tile && status.state === "signedIn") putPic(tile, status);
+            });
             rows.push(k.row({ k: "acct-main", tile: true, name, line: status.handle ? "@" + status.handle : "",
-                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(Array.from(name.trim())[0] || "?") + "</span>",
+                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(initial(name)) + "</span>",
                 control: k.askHtml("acct-signOut", "Sign out of Banana", "Sign out", "log-out", { acct: "signOut" }) }));
             const d = leaving();
             if (d) rows.push(k.row({ k: "acct-leave", cls: "tiled", lead: "triangle-alert", status: true, name: (over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), line: leaveText(d),
@@ -275,7 +280,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     // Settings draws the card with the rest of its window. It is drawn again only when something in the card changed.
     let cardKey = "";
     function drawGroup() {
-        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
+        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.pic, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
         const tab = document.querySelector("#tab-accounts");
         if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
         cardKey = key;
