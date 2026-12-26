@@ -360,7 +360,7 @@ export function onPlayerChange(opts = {}) {
  // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
  const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); renderSideCover(); applyAccent();
  scheduleDemand();
  if (blend) startBlend(capture, songId);
  else if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});

@@ -35,7 +35,7 @@ test('a redraw keeps the depth reached, Back restores it and a forgotten list st
  assert.equal(rowsIn(table()).length, TOTAL);
 });
 
-// Every cover that loads is read in full on the page's own thread (sampleImage in ui/art.js). A list draws 200 rows at once.
+// A list draws 200 rows at once, and each can have a cover of its own to fetch and decode.
 test('a row loads its cover only near the window, and the large cover of a page loads at once', () => {
  const lib = localLibrary([{id: 'al.covers', size: 3}]), art = '/art/' + 'ab'.repeat(16) + '.jpg';
  lib.albums[0].art = art;
