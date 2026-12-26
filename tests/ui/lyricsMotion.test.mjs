@@ -106,23 +106,27 @@ test('only the sung line is split, and the frame loop runs only while it moves',
 test('the letters get a turn for every step of the wave: 60 a second for a quick line, 30 for a slow one', () => {
   const screen = installScreen();
   try {
-    const turns = (text, ms, words) => {
+    const turns = (text, ms, words, hz = 180) => {
       const rows = [node(), node()];
       const motion = createPanelMotion({ element: () => ({ scrollTop: 0, clientHeight: 500 }), visible: () => true });
+      // Long enough for the beat to find out the screen's pace anew.
+      screen.run(6000, hz);
       Object.assign(S, { playing: true, posMs: 0, at: performance.now() });
       motion.prepare(rows, [{ atMs: 0, text, words }, { atMs: ms, text: 'boats' }]);
       motion.change(0, 0, false, null);
       // A line that is kept whole has no letters to draw: its turns are the frames it asks for.
       const canvas = canvasOf(rows[0]), drawn = () => canvas ? canvas.pen.cleared : screen.turns;
-      screen.run(ms / 4, 180);
+      screen.run(ms / 4, hz);
       const from = drawn();
-      screen.run(ms / 2, 180);
+      screen.run(ms / 2, hz);
       motion.stop();
       assert.equal(screen.waiting, 0);
       return (drawn() - from) / ms * 2000;
     };
     const near = (is, what) => assert.ok(Math.abs(is - what) <= 4, is + ' turns a second, not ' + what);
     near(turns('paper boats go down the river tonight', 1600), 60);
+    // Every third frame there, not every second one.
+    near(turns('paper boats go down the river tonight', 1600, undefined, 144), 48);
     near(turns('paper boats go down the river', 3000), 45);
     near(turns('oh paper', 6000), 30);
     // A held word is as slow as a slow line.

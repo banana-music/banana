@@ -24,7 +24,7 @@ export const FOCUS = 190 / 572;
 export const LAST_LINE_MS = 8000;
 /* The letters get a turn (beat.js) for every quarter of a letter that the wave goes on: at most 60 a second, the design's rate,
    and at least 30, so a slow line costs half. The lines' slides are the browser's own and run at the screen's rate. */
-const STEP = .25, QUICK_MS = 15.5, SLOW_MS = 1000 / 30;
+const STEP = .25, QUICK_MS = 17.5, SLOW_MS = 1000 / 30;
 const slideEase = bezier(M.lineEase.match(/[\d.]+/g).map(Number)), fadeEase = bezier([.25, .1, .25, 1]);
 
 export const isGap = text => /^[\s♪♫♬…·•.]*$/u.test(text);
