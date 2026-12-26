@@ -1587,22 +1587,12 @@ mod tests {
         let (mut new, mut new_pipe) = Render::new(Format::new(44_100, 1).unwrap(), controls);
         let norm = measured(true);
         for index in 1..=4_800 {
-            assert!(
-                old_pipe
-                    .ring
-                    .push(Frame::new(0, index, &[0.05], norm))
-                    .is_ok()
-            );
+            assert!(old_pipe.ring.push(&Frame::new(0, index, &[0.05], norm)));
         }
         let mut before = [0.0_f32; 4_800];
         old.write(&mut before, Duration::ZERO);
         new_pipe.carry_loudness_gain(&old_pipe);
-        assert!(
-            new_pipe
-                .ring
-                .push(Frame::new(0, 4_801, &[0.05], norm))
-                .is_ok()
-        );
+        assert!(new_pipe.ring.push(&Frame::new(0, 4_801, &[0.05], norm)));
         let mut after = [0.0_f32];
         new.write(&mut after, Duration::ZERO);
         assert!((after[0] - before[4_799]).abs() < 0.0001);

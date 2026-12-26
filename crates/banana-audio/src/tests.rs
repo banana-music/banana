@@ -1909,12 +1909,10 @@ fn a_16_and_a_24_bit_file_reach_an_exclusive_stream_bit_for_bit() {
         assert_eq!(exact16, bits == 16);
         for (index, sample) in decoded.iter().enumerate() {
             assert!(
-                pipe.ring
-                    .push(
-                        Frame::new(0, index as u64 + 1, &[*sample], loudness::Norm::UNITY)
-                            .exact16(exact16)
-                    )
-                    .is_ok()
+                pipe.ring.push(
+                    &Frame::new(0, index as u64 + 1, &[*sample], loudness::Norm::UNITY)
+                        .exact16(exact16)
+                )
             );
         }
         let mut fill = ExclusiveRender::new(render, kind);
