@@ -74,12 +74,13 @@
       return chain;
     }
 
-    if (mediaDevices && mediaDevices.addEventListener) mediaDevices.addEventListener('devicechange', queue);
-
     return {
       set: function (next) {
         target = { seq: next.seq, device: next.device || null };
         reported = null;
+        // The Windows default needs no watching: Chromium follows it by itself. Listening here starts Chromium's audio and
+        // video capture processes, and the second one is of no other use. The same listener counts once.
+        if (target.device && mediaDevices && mediaDevices.addEventListener) mediaDevices.addEventListener('devicechange', queue);
         return queue();
       },
       // A media element or an AudioContext that will make sound.

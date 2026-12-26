@@ -117,10 +117,10 @@ export function applyLibrary(data) {
  renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
  if ($('#settings').open) refreshSettings();
 }
-/* The desktop drops host replies until the page has finished loading, so a request sent during script
-   start can be lost. The library and the settings are each asked for again once host messages arrive,
-   and on two timers, but at most PULL_TRIES times until an answer comes. An applied library refills the
-   tries, so a later re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
+/* The desktop keeps its answers until the page has finished loading and then sends them all. The library and
+   the settings are each asked for again when host messages arrive without them, and on two timers after the
+   load, but at most PULL_TRIES times until an answer comes. An applied library refills the tries, so a later
+   re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
 export const PULL_TRIES = 4, PULL_GAP_MS = 250;
 export const pullState = op => ({op, got: false, left: PULL_TRIES, at: -Infinity});
 export const LIB = pullState('requestLibrary'), SET = pullState('requestSettings');
@@ -138,8 +138,8 @@ export const requestSettings = () => pull(SET);
 export function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
 export function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
 /* The host also sends settings on its own, for example during a scan. Those carry no Apple status and nothing about a newer
-   Banana, and what was sent while the page still loaded is lost. So when either is missing after the first settings, they
-   are asked for once more. */
+   Banana, and what was sent before the page's first request is lost. So when either is missing after the first settings,
+   they are asked for once more. */
 /* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
 export const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
 

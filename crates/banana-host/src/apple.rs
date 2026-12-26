@@ -658,7 +658,7 @@ impl Router {
     }
 
     /// What the page may read from the connected account, for a page that missed the message: the desktop drops what it
-    /// sends while a page loads, and a rebuilt page never had it. None when nothing can be read.
+    /// sends before a page listens, and a rebuilt page never had it. None when nothing can be read.
     pub(super) fn apple_browse_state(&self) -> Option<Outbound> {
         let enabled = self.apple.browse_enabled;
         (self.apple.enabled && enabled != AppleBrowseEnabled::NONE).then_some(

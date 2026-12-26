@@ -3,8 +3,6 @@
    .xmas-snow, which only that theme puts on the page.
    Red and green stay small: the holly by the logo and a liked song's heart. Errors keep Banana's own colors. */
 
-/* The logo while music plays: the moving bars take the ice and snow of the still one. */
-:root.christmas .brand-mark .bn-eq b{background:linear-gradient(#FFFFFF 0 18%,#A8DCFF 18%,#6EC1F5 58%,#2F7FD0)}
 /* A holly sprig beside the word, as on the app icon. */
 :root.christmas .brand::after{content:"";flex:none;width:28px;height:20px;margin:0 0 6px 6px;background:url(/img/christmas-holly.svg) center/contain no-repeat;pointer-events:none}
 /* The mark on blank covers, in the flat ice blue of the logo's small cut. */

@@ -21,6 +21,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
 import {MARK, icon} from '../ui/icons.js';
 import {albumLinkHtml, appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
+import {syncMarks} from '../ui/playingMark.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {refreshSettings} from '../views/settings.js';
 import {scCredit, scLogoStatic} from '../soundcloud.js';
@@ -79,7 +80,8 @@ export function mountSonicBrand() {
  sonicMode = createSonicMode(sonicBrand, {reducedMotion: motionReduced, onSettle: () => syncSonicBrand(curSong())});
  // The blue copy uses the ring spin alone. Keep the normal equalizer on the original mark.
  const blueMark = $('.bn-brand__layer--blue .bn-np', sonicBrand);
- blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'brand-mark');
+ blueMark.classList.remove('bn-np', 'bn-np--m', 'is-playing', 'is-moving', 'brand-mark');
+ blueMark.querySelector('canvas')?.remove();
  syncSonicBrand(curSong());
 }
 
@@ -312,11 +314,12 @@ export function markPlaying() {
  // A merged search row lists every version it stands for, and counts as playing when any of them plays.
  $$('[data-song]').forEach(el => { const on = !!id && (ids.includes(el.dataset.song) || (el.dataset.versions || '').split(' ').some(v => ids.includes(v))); el.classList.toggle('playing', on); });
  // The brand mark bounces while audio plays; a song row mark only bounces while its row is the current song
- // and audio plays. Paused or stopped removes is-playing everywhere, so the supplied CSS shows the still mark.
+ // and audio plays. Paused or stopped removes is-playing everywhere, and the still mark shows (playingMark.js).
  $$('.bn-np').forEach(m => {
   const row = typeof m.closest === 'function' ? m.closest('tr[data-song]') || m.closest('.findRow') : null;
   m.classList.toggle('is-playing', !!(S.playing && (!row || row.classList.contains('playing'))));
  });
+ syncMarks();
 }
 export let lastNPKey = '', lastNPArt = '', lastApple = false, lastShownSong = null, lastShownEntryKey = null;
 /* A SoundCloud playlist entry keeps one queue id while the widget moves between sounds. The sound link is
@@ -360,7 +363,7 @@ export function onPlayerChange(opts = {}) {
  // Local-only settings lock while an Apple Music or SoundCloud song plays: an open Settings window follows the song.
  const appleNow = !!(s && (s.apple || s.sc));
  if (appleNow !== lastApple) { lastApple = appleNow; if ($('#settings').open) refreshSettings(); }
- renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); applyAccent(); renderSideCover();
+ renderBar(); renderFullscreen(); renderMini(); syncLyrics(); markPlaying(); renderSideCover(); applyAccent();
  scheduleDemand();
  if (blend) startBlend(capture, songId);
  else if (changed && !reduced) runSongTransitionPlaces({capture, direction, songId});
