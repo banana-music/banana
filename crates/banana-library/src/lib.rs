@@ -32,6 +32,7 @@ impl Default for ScanOptions {
 }
 
 use banana_core::ids::LocalId;
+use cache::Records;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -40,7 +41,10 @@ use std::{
     io::ErrorKind,
     panic::catch_unwind,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use walkdir::WalkDir;
 
@@ -53,7 +57,7 @@ const MAX_REFUSED: usize = 50_000;
 const MAX_TRACKS: u32 = 50_000;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Failure {
     Unsupported,
     Unreadable,
@@ -159,13 +163,15 @@ pub fn scan_with(
     (cache.roots, cache.aliases, gone) = resolve_roots(roots, previous, &mut cache.skipped);
     cache.missing = gone;
     cache.folder_art_first = !options.prefer_embedded;
+    // Collected on their own: the cache shares its records and is only given the finished ones.
+    let mut records = Records::new();
     let mut entries = 0;
     let mut refused = 0;
     let mut tracks = 0;
     let mut busy = 0;
     let mut folders = HashMap::new();
     let mut art_store = art::ArtStore::new(art_dir);
-    for (path, record) in &previous.records {
+    for (path, record) in previous.records.iter() {
         if !cache.roots.iter().any(|root| path.starts_with(root)) {
             continue;
         }
@@ -184,7 +190,7 @@ pub fn scan_with(
     let old_art = ArtIndex::open(art_dir);
     'roots: for root in &cache.roots.clone() {
         if cache.is_missing(root) {
-            keep_records(root, previous, &mut cache, &mut tracks);
+            keep_records(root, previous, &mut records, &mut tracks);
             progress(tracks);
             continue;
         }
@@ -339,7 +345,7 @@ pub fn scan_with(
                     refused += 1;
                 }
             }
-            cache.records.insert(
+            records.insert(
                 path,
                 cache::Record {
                     stamp,
@@ -353,11 +359,11 @@ pub fn scan_with(
             break;
         }
         for hidden_from_us in &unseen {
-            keep_records(hidden_from_us, previous, &mut cache, &mut tracks);
+            keep_records(hidden_from_us, previous, &mut records, &mut tracks);
         }
         // A drive pulled out during the walk must not take the songs it had not listed yet.
         if fs::symlink_metadata(root).is_err() {
-            keep_records(root, previous, &mut cache, &mut tracks);
+            keep_records(root, previous, &mut records, &mut tracks);
             let lost: Vec<_> = roots
                 .iter()
                 .filter(|listed| cache.aliases.get(*listed) == Some(root))
@@ -367,6 +373,8 @@ pub fn scan_with(
         }
     }
     let cancelled = cancel.load(Ordering::Relaxed);
+    cache.records = Arc::new(records);
+    cache.share_unchanged(previous);
     let (library, paths, art) = snapshot::build(&cache, art_dir);
     ScanOutput {
         library,
@@ -380,9 +388,9 @@ pub fn scan_with(
 }
 
 /// The songs of a folder that cannot be reached, as the last scan that saw it left them.
-fn keep_records(root: &Path, previous: &ScanCache, cache: &mut ScanCache, tracks: &mut u32) {
-    for (path, record) in &previous.records {
-        if !path.starts_with(root) || cache.records.get(path).is_some_and(|new| new.track.is_ok()) {
+fn keep_records(root: &Path, previous: &ScanCache, records: &mut Records, tracks: &mut u32) {
+    for (path, record) in previous.records.iter() {
+        if !path.starts_with(root) || records.get(path).is_some_and(|new| new.track.is_ok()) {
             continue;
         }
         if record.track.is_ok() {
@@ -391,7 +399,7 @@ fn keep_records(root: &Path, previous: &ScanCache, cache: &mut ScanCache, tracks
             }
             *tracks += 1;
         }
-        cache.records.insert(path.clone(), record.clone());
+        records.insert(path.clone(), record.clone());
     }
 }
 
@@ -429,6 +437,11 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
     let mut roots = present;
     let missing = away.iter().map(|(listed, _)| listed.clone()).collect();
     roots.extend(away.into_iter().map(|(_, canonical)| canonical));
+    (outermost(roots), aliases, missing)
+}
+
+/// The folders that are not inside another one of the list, in order.
+fn outermost(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots.sort_by_cached_key(|path| path.components().count());
     let mut unique: Vec<PathBuf> = Vec::new();
     for root in roots {
@@ -437,7 +450,7 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
         }
     }
     unique.sort_unstable();
-    (unique, aliases, missing)
+    unique
 }
 
 /// A file a scan or the player reads: music, a folder cover or a lyrics file.

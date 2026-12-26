@@ -10,6 +10,7 @@ import {curSong, store} from './state.js';
 import {activeTheme, paintTheme, themeColor} from './themes.js';
 import {coverTint, songCover} from './ui/art.js';
 import {$} from './ui/dom.js';
+import {syncMarks} from './ui/playingMark.js';
 import {measureShelves, renderView} from './views/index.js';
 
 export const mqDark = matchMedia('(prefers-color-scheme: dark)');
@@ -38,6 +39,7 @@ export function applySettings() {
  applyAccent();
  if (wasLight !== light || repainted) renderView({keepFocus: true});
  renderBar(); measureShelves();
+ syncMarks();
 }
 /* Appearance zoom scales the whole page with CSS zoom on <html>. The app box is sized to the logical viewport
    (window size / zoom), so at 90-120% it still fills the window with no scrollbars or clipped edges. */

@@ -43,7 +43,9 @@ mod desktop {
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
-        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        library_worker::{
+            ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine,
+        },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         roots::validate_new_root,
@@ -63,7 +65,6 @@ mod desktop {
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
-    use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
@@ -951,7 +952,7 @@ mod desktop {
         let library = LibrarySetup {
             roots,
             roots_store: Box::new(roots_store),
-            cache: ScanCache::load(&app_dir),
+            cache: SavedCache::load(&app_dir),
             data_dir: app_dir.clone(),
             art_dir: app_dir.join(ART_DIR_NAME),
             indexes: Arc::clone(&indexes),
