@@ -1,13 +1,29 @@
+import {BROWSE_LINES} from '../logic/appleText.js';
+import {LOCAL_ID} from '../logic/clean.js';
 import {sortStateOf} from '../logic/listTools.js';
 import {isMixedPlaylist, playlistFooter, playlistSource, playlistTag} from '../logic/playlists.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {playlistRows, songServiceFor} from '../providers.js';
-import {Lib, store, totalMs} from '../state.js';
+import {H, Lib, store, totalMs} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {playlistGenreChip} from '../ui/playlistGenre.js';
 import {libButton, notFound, setTint, trackTable} from './shared.js';
+
+/* Songs on this PC that a playlist holds and the library doesn't have, for example after their folder was removed. */
+const goneCount = ids => ids.filter(id => LOCAL_ID.test(id) && !Lib.songs.has(id)).length;
+/* While the library loads or is scanned they may only not be there yet, so none count as missing then. */
+const missingCount = ids => !Lib.data || Lib.data.loading || H.settings?.scan?.state === 'scanning' ? 0 : goneCount(ids);
+export const playlistHasMissingSongs = id => missingCount(Lib.playlists.get(id)?.songIds || []) > 0;
+/* Says why the list is shorter than the song count. With nothing left to list it stands in the table's place. */
+function missingHtml(missing, total) {
+ const all = missing === total;
+ const songs = all ? (total === 1 ? 'This song' : 'These ' + total + ' songs') : plural(missing, 'song', 'songs');
+ const why = missing === 1 ? ' isn\'t shown because its file isn\'t' : ' aren\'t shown because their files aren\'t';
+ const button = '<button class="btn ghost" data-act="librarySettings" data-fk="playlistFolders">' + esc(BROWSE_LINES.addFolders) + '</button>';
+ return '<div class="' + (all ? 'empty' : 'plmissing') + '"><p>' + esc(songs + why + ' in your music folders.') + '</p><p>' + button + '</p></div>';
+}
 
 export function viewPlaylist(id) {
  const p = Lib.playlists.get(id); if (!p) return notFound();
@@ -26,11 +42,15 @@ export function viewPlaylist(id) {
  const libraryButton = p.songIds.length && !mixed ? libButton(p.songIds) : '';
  const editButton = local ? '<button class="roundbtn" data-act="plEditOpen" data-id="' + esc(id) + '" aria-label="Edit details for ' + esc(p.title) + '" title="Edit details">' + icon('edit') + '</button>' : '';
  const sorted = local && !!sortStateOf(store.listSort, 'playlist:' + id).key;
+ const gone = goneCount(p.songIds), missing = missingCount(p.songIds);
+ // With every song gone there is nothing to list, also while it isn't known yet whether they are missing.
+ const nothing = gone > 0 && gone === p.songIds.length;
  const description = local && p.description ? '<p class="pldesc">' + esc(p.description) + '</p>' : '';
  return '<div class="colhead">' + artHtml({cover: p.cover, art: p.art}, 'cover') + '<div class="info"><div class="kind">Playlist</div>' +
   (local ? '<h1><span class="sr">Playlist name</span><span id="plTitle" contenteditable="plaintext-only" spellcheck="false" role="textbox" aria-label="Playlist name" data-id="' + esc(id) + '">' + esc(p.title) + '</span></h1>' : '<h1>' + esc(p.title) + '</h1>') +
-  '<div class="madeby">Made by you</div>' + description + '<div class="chips">' + (tag ? '<span class="chip">' + esc(tag) + '</span>' : '') + (folder ? '<span class="chip plfolderchip">' + icon('folder') + esc(folder.title) + '</span>' : '') + '<span class="chip">' + plural(p.songIds.length, 'song', 'songs') + '</span>' + (p.songIds.length ? '<span class="chip">' + fmtTotal(totalMs(p.songIds)) + '</span>' : '') + genreChip + '</div>' +
+  '<div class="madeby">Made by you</div>' + description + '<div class="chips">' + (tag ? '<span class="chip">' + esc(tag) + '</span>' : '') + (folder ? '<span class="chip plfolderchip">' + icon('folder') + esc(folder.title) + '</span>' : '') + '<span class="chip">' + plural(p.songIds.length, 'song', 'songs') + '</span>' + (p.songIds.length && !gone ? '<span class="chip">' + fmtTotal(totalMs(p.songIds)) + '</span>' : '') + genreChip + '</div>' +
   '<div class="colacts placts"><button class="btn primary" data-act="playCtx" data-ctx="' + esc(ctx.key) + '"' + (playable.length ? '' : ' disabled') + '>' + icon('play') + 'Play</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + esc(ctx.key) + '"' + (playable.length ? '' : ' disabled') + '>' + icon('shuffle') + 'Shuffle</button><span class="spacer"></span>' + libraryButton + editButton + '<button class="roundbtn" data-act="more" data-kind="playlist" data-id="' + esc(id) + '" aria-haspopup="menu" aria-expanded="false" aria-label="More options for ' + esc(p.title) + '">' + icon('more') + '</button></div></div></div>' +
-  (p.songIds.length ? trackTable(p.songIds, ctx, {label: p.title + ' songs', counted: true, serviceLogos: mixed, unavailable: view.unavailableIds, serviceOf: songId => songServiceFor(p, Lib.songs.get(songId)), playlistEdit: local ? {id, title: p.title, canReorder: !sorted} : null}) : '<div class="empty"><p>This playlist is empty. Right-click a song to add it.</p></div>') +
+  (missing ? missingHtml(missing, p.songIds.length) : '') +
+  (nothing ? '' : p.songIds.length ? trackTable(p.songIds, ctx, {label: p.title + ' songs', counted: true, serviceLogos: mixed, unavailable: view.unavailableIds, serviceOf: songId => songServiceFor(p, Lib.songs.get(songId)), playlistEdit: local ? {id, title: p.title, canReorder: !sorted} : null}) : '<div class="empty"><p>This playlist is empty. Right-click a song to add it.</p></div>') +
   (footer ? '<div class="albfoot plfoot">' + esc(footer) + '</div>' : '');
 }
