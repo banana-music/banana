@@ -6,8 +6,9 @@
 //! Apple's web player, and a stored one is only its fallback. The decision is [`plan`], a pure function, so the gate rule is
 //! tested without starting anything.
 //!
-//! A helper that may start does so with Banana only when somebody may be signed in or a sign out is owed. Otherwise the card
-//! shows signed out, and the helper starts when the listener presses Sign in ([`Waiting`]).
+//! A helper that may start does so with Banana only when somebody may be signed in or a sign out is owed, once the page has
+//! loaded ([`AfterPage`]). Otherwise the card shows signed out, and the helper starts when the listener presses Sign in
+//! ([`Waiting`]).
 
 use super::catalog::{Catalog, HelperLink, LinkRecv};
 use super::locate::{LocateError, locate};
@@ -180,18 +181,61 @@ impl AppleSide for Waiting {
         }
         self.running = start(first);
         if self.running.is_none() {
-            status(
-                &self.core,
-                AppleState::Unavailable,
-                Some(AppleReason::HelperFailing),
-            );
+            helper_failing(&self.core);
+        }
+    }
+}
+
+/// Somebody may be signed in: the helper starts with Banana, but after the page has loaded. Checking its files and starting
+/// its processes keeps the disk and the processor busy for a second or more, and the window needs both to show.
+struct AfterPage {
+    start: Option<LateStart>,
+    running: Option<Box<dyn AppleSide>>,
+    /// What the router queued until the page loaded, in order.
+    queued: Vec<AppleRequest>,
+    core: Sender<CoreMsg>,
+}
+
+impl AfterPage {
+    fn new(core: Sender<CoreMsg>, start: LateStart) -> Self {
+        status(&core, AppleState::Starting, None);
+        Self {
+            start: Some(start),
+            running: None,
+            queued: Vec::new(),
+            core,
+        }
+    }
+}
+
+impl AppleSide for AfterPage {
+    fn wants_local(&self) -> bool {
+        true
+    }
+
+    fn send(&mut self, requests: Vec<AppleRequest>) {
+        if let Some(running) = &mut self.running {
+            running.send(requests);
+        } else if self.start.is_some() {
+            self.queued.extend(requests);
+        }
+    }
+
+    fn page_loaded(&mut self) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        let queued = std::mem::take(&mut self.queued);
+        self.running = start(vec![WorkerMsg::Requests(queued)]);
+        if self.running.is_none() {
+            helper_failing(&self.core);
         }
     }
 }
 
 /// Whether the helper starts with Banana. Without its profile folder there is no sign-in to find, whatever was remembered. A
 /// folder and nothing remembered is an earlier version's, so the helper has to say.
-fn starts_now(left: AppleLeft, data_dir: &Path) -> bool {
+fn starts_with_banana(left: AppleLeft, data_dir: &Path) -> bool {
     match left {
         AppleLeft::SignOutOwed => true,
         AppleLeft::MaybeSignedIn => data_dir.try_exists().unwrap_or(true),
@@ -201,6 +245,15 @@ fn starts_now(left: AppleLeft, data_dir: &Path) -> bool {
 
 fn status(core: &Sender<CoreMsg>, state: AppleState, reason: Option<AppleReason>) {
     let _ = core.send(CoreMsg::Apple(AppleEvent::Status { state, reason }));
+}
+
+/// The worker or the supervisor could not start.
+fn helper_failing(core: &Sender<CoreMsg>) {
+    status(
+        core,
+        AppleState::Unavailable,
+        Some(AppleReason::HelperFailing),
+    );
 }
 
 /// The Apple side's builder, or `None` while either gate is off. `local_app_data` is `%LOCALAPPDATA%`; `art` is the
@@ -233,30 +286,22 @@ fn starter_with(
                     status(&core, state, reason);
                     Box::new(StatusOnly)
                 }
-                Plan::Start(spec) if !starts_now(left, &spec.data_dir) => {
+                Plan::Start(spec) => {
+                    let with_banana = starts_with_banana(left, &spec.data_dir);
                     let to_core = core.clone();
-                    Box::new(Waiting::new(
-                        core,
-                        Box::new(move |first| {
-                            let live = start(spec, art, to_core)?;
-                            for message in first {
-                                let _ = live.tx.send(message);
-                            }
-                            Some(Box::new(live))
-                        }),
-                    ))
-                }
-                Plan::Start(spec) => match start(spec, art, core.clone()) {
-                    Some(live) => Box::new(live),
-                    None => {
-                        status(
-                            &core,
-                            AppleState::Unavailable,
-                            Some(AppleReason::HelperFailing),
-                        );
-                        Box::new(StatusOnly)
+                    let start: LateStart = Box::new(move |first| {
+                        let live = start(spec, art, to_core)?;
+                        for message in first {
+                            let _ = live.tx.send(message);
+                        }
+                        Some(Box::new(live))
+                    });
+                    if with_banana {
+                        Box::new(AfterPage::new(core, start))
+                    } else {
+                        Box::new(Waiting::new(core, start))
                     }
-                },
+                }
             }
         },
     ))
@@ -416,10 +461,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("banana-apple-left-{}", std::process::id()));
         let missing = root.join("missing");
         std::fs::create_dir_all(&root).unwrap();
-        assert!(starts_now(AppleLeft::MaybeSignedIn, &root));
-        assert!(!starts_now(AppleLeft::MaybeSignedIn, &missing));
-        assert!(!starts_now(AppleLeft::SignedOut, &root));
-        assert!(starts_now(AppleLeft::SignOutOwed, &missing));
+        assert!(starts_with_banana(AppleLeft::MaybeSignedIn, &root));
+        assert!(!starts_with_banana(AppleLeft::MaybeSignedIn, &missing));
+        assert!(!starts_with_banana(AppleLeft::SignedOut, &root));
+        assert!(starts_with_banana(AppleLeft::SignOutOwed, &missing));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -430,17 +475,66 @@ mod tests {
         })
     }
 
+    struct Running(Sender<Vec<AppleRequest>>);
+
+    impl AppleSide for Running {
+        fn wants_local(&self) -> bool {
+            true
+        }
+        fn send(&mut self, requests: Vec<AppleRequest>) {
+            self.0.send(requests).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_helper_that_starts_with_banana_waits_for_the_page_and_loses_no_request() {
+        let (core, to_core) = mpsc::channel();
+        let (started_tx, started) = mpsc::channel();
+        let (later_tx, later) = mpsc::channel();
+        let mut side = AfterPage::new(
+            core,
+            Box::new(move |first| {
+                started_tx.send(first).unwrap();
+                Some(Box::new(Running(later_tx)))
+            }),
+        );
+        assert!(side.wants_local());
+        // Never "signed out" on the way, or the page would ask a listener who is signed in to sign in.
+        assert!(matches!(
+            to_core.try_recv(),
+            Ok(CoreMsg::Apple(AppleEvent::Status {
+                state: AppleState::Starting,
+                reason: None
+            }))
+        ));
+        side.send(vec![AppleRequest::SignOut]);
+        side.send(vec![volume(20), volume(30)]);
+        assert!(started.try_recv().is_err(), "the page comes first");
+        side.page_loaded();
+        assert!(matches!(
+            started.try_recv().expect("started").as_slice(),
+            [WorkerMsg::Requests(first)] if *first == [AppleRequest::SignOut, volume(20), volume(30)]
+        ));
+        side.send(vec![volume(40)]);
+        assert_eq!(later.try_recv().unwrap(), [volume(40)]);
+        side.page_loaded();
+        assert!(started.try_recv().is_err(), "once");
+        assert!(to_core.try_recv().is_err());
+
+        let (core, to_core) = mpsc::channel();
+        let mut side = AfterPage::new(core, Box::new(|_| None));
+        side.page_loaded();
+        assert!(matches!(
+            to_core.try_iter().last(),
+            Some(CoreMsg::Apple(AppleEvent::Status {
+                state: AppleState::Unavailable,
+                reason: Some(AppleReason::HelperFailing)
+            }))
+        ));
+    }
+
     #[test]
     fn a_waiting_side_starts_the_helper_once_at_a_sign_in_with_the_newest_volume_and_output() {
-        struct Running(Sender<Vec<AppleRequest>>);
-        impl AppleSide for Running {
-            fn wants_local(&self) -> bool {
-                true
-            }
-            fn send(&mut self, requests: Vec<AppleRequest>) {
-                self.0.send(requests).unwrap();
-            }
-        }
         let (core, to_core) = mpsc::channel();
         let (started_tx, started) = mpsc::channel();
         let (later_tx, later) = mpsc::channel();

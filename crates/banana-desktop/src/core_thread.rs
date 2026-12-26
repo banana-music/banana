@@ -81,6 +81,8 @@ pub trait AppleSide: Send {
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
+    /// The main window's page has loaded for the first time.
+    fn page_loaded(&mut self) {}
 }
 
 /// Builds the Apple side, given the way back into the core thread's queue for its events and log lines.
@@ -1580,6 +1582,9 @@ fn run(
                 }
             }
             Ok(CoreMsg::Addons(mut supervisor)) => {
+                if let Some(side) = apple.as_mut() {
+                    side.page_loaded();
+                }
                 router.enable_addons();
                 supervisor.allow_auto_checks(router.preferences().auto_update);
                 let messages = supervisor.start(Instant::now());

@@ -1244,7 +1244,8 @@ fn the_test_picker_override_needs_a_cdp_test_build_and_an_absolute_path() {
 
 // ---- The Apple side on the core thread ------------------------------------
 
-/// Stands in for the Apple worker: says whether the helper starts, reports a status at once, records the requests.
+/// Stands in for the Apple worker: says whether the helper starts, reports a status at once, records the requests. A
+/// retry of its own stands for the page's first load.
 struct FakeApple {
     local: bool,
     requests: mpsc::Sender<Vec<banana_host::AppleRequest>>,
@@ -1258,6 +1259,30 @@ impl crate::core_thread::AppleSide for FakeApple {
     fn send(&mut self, requests: Vec<banana_host::AppleRequest>) {
         let _ = self.requests.send(requests);
     }
+
+    fn page_loaded(&mut self) {
+        let _ = self.requests.send(vec![banana_host::AppleRequest::Retry]);
+    }
+}
+
+/// The add-ons reach the core thread when the page has loaded, and the Apple helper waits for the same moment.
+#[test]
+fn the_apple_side_hears_when_the_page_has_loaded() {
+    let scratch = Scratch::new("apple-page");
+    let prefs = Preferences {
+        auto_update: false,
+        ..Preferences::default()
+    };
+    let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
+    let addons = crate::addons::Addons::new(
+        &scratch.0,
+        Box::new(crate::addons::launch::SandboxLauncher { name_suffix: "" }),
+        core.addon_sink(),
+    );
+    core.send(CoreMsg::Addons(Box::new(addons))).unwrap();
+    while requests.recv_timeout(WAIT).unwrap() != [banana_host::AppleRequest::Retry] {}
+    core.shutdown().unwrap();
+    worker.join().unwrap();
 }
 
 fn start_core_with_apple(
