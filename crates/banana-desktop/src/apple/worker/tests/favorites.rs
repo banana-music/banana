@@ -174,7 +174,8 @@ fn a_like_is_not_sent_without_a_sign_in_or_into_the_next_account() {
     assert_eq!(told(&out), [(7, Told::AppleUnavailable)]);
     assert!(sent(&rig).is_empty());
 
-    let mut rig = signed_in(Duration::from_secs(30));
+    // A like left over from the old account must time out within the drain below.
+    let mut rig = signed_in(Duration::from_millis(300));
     rig.link.0.lock().unwrap().favorite_silent = true;
     rig.send(like(7, "101"));
     rig.send(like(8, "102"));
