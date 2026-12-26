@@ -808,7 +808,7 @@ fn call_of(
             body,
             ..
         } => Some((kind, method, path, body)),
-        net::Job::SignIn { .. } => None,
+        net::Job::SignIn { .. } | net::Job::Last { .. } => None,
     }
 }
 
