@@ -2618,9 +2618,12 @@ impl Listen {
                                     album: track.album.as_ref().map(|album| album.as_str()),
                                     duration_ms: track.duration_ms,
                                     isrc: match track.identity {
-                                        TrackIdentity::SoundCloud(_) => {
-                                            upload_isrc(wanted, isrc.as_deref())
-                                        }
+                                        TrackIdentity::SoundCloud(_) => upload_isrc(
+                                            wanted,
+                                            track.title.as_str(),
+                                            track.artist.as_str(),
+                                            isrc.as_deref(),
+                                        ),
                                         _ => isrc.as_deref(),
                                     },
                                 },

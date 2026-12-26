@@ -411,25 +411,49 @@ fn same_song(wanted: &[Reading], found: &[Reading]) -> bool {
     wanted.iter().any(|reading| found.contains(reading))
 }
 
-/// Whether `uploader` is the account of `artist`, a folded lead artist, by its name: "Queen", "Queen & Guest",
-/// "QueenOfficial", "Official Queen" and "QueenVEVO" are Queen's, "Queen Fan" is not.
+/// Whether `uploader` is the account of `artist`, by its name: "Lady Gaga", "Lady Gaga & Guest", "LadyGaga",
+/// "LadyGagaOfficial", "Official Lady Gaga" and "LadyGagaVEVO" are Lady Gaga's, "Lady Gaga Fan" is not.
 fn is_own_account(uploader: &str, artist: &str) -> bool {
-    if first_artist(uploader) == artist {
-        return true;
+    let lead = first_artist(artist);
+    if lead.is_empty() {
+        return false;
     }
-    let joined = |text: &str| text.replace(' ', "");
-    let (account, artist) = (joined(&fold(uploader)), joined(artist));
-    !artist.is_empty()
-        && (account
-            .strip_prefix(&artist)
-            .is_some_and(|rest| matches!(rest, "official" | "vevo"))
-            || account.strip_suffix(&artist) == Some("official"))
+    let joined = |text: &str| fold(text).replace(' ', "");
+    let account = joined(uploader);
+    // The whole name too, for a name that holds a comma or a slash: "Tyler, The Creator", "AC/DC".
+    first_artist(uploader) == lead
+        || [joined(&lead), joined(artist)].iter().any(|name| {
+            account
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| matches!(rest, "" | "official" | "vevo"))
+                || account.strip_suffix(name.as_str()) == Some("official")
+        })
 }
 
-/// The code of a SoundCloud upload for [`Found::isrc`]: only the host's own counts. Whoever uploads a song types its code
-/// in, so another one is no sign of another recording.
-pub fn upload_isrc<'a>(wanted: &Song, code: Option<&'a str>) -> Option<&'a str> {
-    code.filter(|code| wanted.isrc.as_deref() == Some(*code))
+/// Every version a song names, in its title or after an artist in it.
+fn versions_named(title: &str, artist: &str) -> Vec<&'static str> {
+    let mut all: Vec<_> = readings(title, artist)
+        .into_iter()
+        .flat_map(|((_, versions), _)| versions)
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The code of a SoundCloud upload for [`Found::isrc`]. Whoever uploads a song types its code in. So only the host's own
+/// code counts, as another one is no sign of another recording, and only on an upload that names the same versions: a
+/// live or instrumental upload can carry the song's code.
+pub fn upload_isrc<'a>(
+    wanted: &Song,
+    title: &str,
+    artist: &str,
+    code: Option<&'a str>,
+) -> Option<&'a str> {
+    code.filter(|code| {
+        wanted.isrc.as_deref() == Some(*code)
+            && versions_named(title, artist) == versions_named(&wanted.title, &wanted.artist)
+    })
 }
 
 /// How well a recording that passes fits, the first that differs deciding: the ISRC, the artist's own account, the album,
@@ -440,7 +464,8 @@ type Rank = (bool, bool, bool, bool, u32);
 ///
 /// - The same ISRC is the recording, unless both lengths are known and more than [`LENGTH_SLACK_MS`] apart.
 /// - Otherwise the song's name, its versions (live, remix, acoustic and the like) and the first artist must agree, read
-///   as the songs name themselves or as "Artist - Title" or "Title - Artist". Both lengths must be known and agree within
+///   as the songs name themselves or as "Artist - Title" or "Title - Artist". An account of the artist's own counts as
+///   the artist, however it writes its name. Both lengths must be known and agree within
 ///   [`LENGTH_SLACK_MS`], or within [`TWICE_SLACK_MS`] when both have an ISRC and the two differ.
 /// - Among several that pass: the same ISRC first, then one from the artist's own account, then the host's album, then
 ///   the same "explicit" or "clean" when both titles name one, then the closest length. On a tie the first one the
@@ -450,6 +475,7 @@ pub fn pick_recording<'a, T>(
     found: impl IntoIterator<Item = (T, Found<'a>)>,
 ) -> Option<T> {
     let names = readings(&wanted.title, &wanted.artist);
+    let lead = first_artist(&wanted.artist);
     let album = wanted
         .album
         .as_deref()
@@ -468,13 +494,25 @@ pub fn pick_recording<'a, T>(
             Some(false) => Some(TWICE_SLACK_MS),
             None => Some(LENGTH_SLACK_MS),
         };
+        let own_account = is_own_account(song.artist, &wanted.artist);
+        let same_name = || {
+            let found = readings(song.title, song.artist);
+            let uploader = first_artist(song.artist);
+            same_song(&names, &found)
+                || own_account
+                    && names
+                        .iter()
+                        .filter(|(_, by)| *by == lead)
+                        .any(|(title, _)| {
+                            found.iter().any(|(other, by)| {
+                                other == title && (*by == uploader || *by == lead)
+                            })
+                        })
+        };
         let passes = match slack {
             // A sped-up or cut upload can carry the original's code: the lengths must still agree when both are known.
             None => gap.is_none_or(|gap| gap <= LENGTH_SLACK_MS),
-            Some(slack) => {
-                gap.is_some_and(|gap| gap <= slack)
-                    && same_song(&names, &readings(song.title, song.artist))
-            }
+            Some(slack) => gap.is_some_and(|gap| gap <= slack) && same_name(),
         };
         if !passes {
             continue;
@@ -482,9 +520,7 @@ pub fn pick_recording<'a, T>(
         let song_rating = rating(song.title);
         let rank = (
             same_code == Some(true),
-            names
-                .iter()
-                .any(|(_, artist)| is_own_account(song.artist, artist)),
+            own_account,
             album.is_some() && song.album.map(album_name) == album,
             wanted_rating.is_some() && song_rating == wanted_rating,
             u32::MAX - gap.unwrap_or(LENGTH_SLACK_MS),
@@ -954,15 +990,94 @@ mod tests {
         let mut wanted = song("Tone", "Test Artist", None, Some(200_000));
         wanted.isrc = Some("USRC11700001".into());
         let pick = |code| {
-            let upload = found("Tone", "Test Artist", 202_500, upload_isrc(&wanted, code));
-            pick_recording(&wanted, [(1, upload)])
+            let code = upload_isrc(&wanted, "Tone", "Test Artist", code);
+            pick_recording(&wanted, [(1, found("Tone", "Test Artist", 202_500, code))])
         };
         for code in [None, Some("USRC11700001"), Some("USRC11700002")] {
             assert_eq!(pick(code), Some(1), "{code:?}");
         }
-        assert_eq!(upload_isrc(&wanted, Some("USRC11700002")), None);
+        let counts = |wanted: &Song, code| upload_isrc(wanted, "Tone", "Test Artist", Some(code));
+        assert_eq!(counts(&wanted, "USRC11700002"), None);
         wanted.isrc = None;
-        assert_eq!(upload_isrc(&wanted, Some("USRC11700001")), None);
+        assert_eq!(counts(&wanted, "USRC11700001"), None);
+    }
+
+    #[test]
+    fn a_code_typed_on_another_version_does_not_make_it_the_recording() {
+        const CODE: &str = "USRC11700001";
+        let mut wanted = song("Tone", "Test Artist", None, Some(200_000));
+        wanted.isrc = Some(CODE.into());
+        let upload = |title, artist, ms| {
+            let code = upload_isrc(&wanted, title, artist, Some(CODE));
+            found(title, artist, ms, code)
+        };
+        for (title, artist) in [
+            ("Test Artist - Tone (Live)", "A Fan"),
+            ("Test Artist, Live at Home - Tone", "A Fan"),
+            ("Tone - Test Artist, Live at Home", "A Fan"),
+            ("Tone (Instrumental)", "Test Artist"),
+        ] {
+            let other = upload(title, artist, 200_000);
+            assert_eq!(pick_recording(&wanted, [(1, other)]), None, "{title}");
+            let studio = found("Tone", "Test Artist", 202_000, None);
+            assert_eq!(
+                pick_recording(&wanted, [(1, other), (2, studio)]),
+                Some(2),
+                "{title}"
+            );
+        }
+        // A title in other words with the same versions keeps the code.
+        let renamed = upload("T.O.N.E. (Official Audio)", "A Label", 200_000);
+        assert_eq!(pick_recording(&wanted, [(1, renamed)]), Some(1));
+    }
+
+    #[test]
+    fn the_artists_own_account_is_seen_however_it_writes_its_name() {
+        let wanted = song("Bad Romance", "Lady Gaga", None, Some(294_000));
+        let fan = found("Lady Gaga - Bad Romance", "A Fan", 294_000, None);
+        for own in [
+            "Lady Gaga",
+            "LadyGaga",
+            "Lady Gaga Official",
+            "LadyGagaOfficial",
+            "Official Lady Gaga",
+            "LadyGagaVEVO",
+        ] {
+            for title in ["Bad Romance", "Lady Gaga - Bad Romance"] {
+                let uploads = [(1, fan), (2, found(title, own, 295_500, None))];
+                assert_eq!(pick_recording(&wanted, uploads), Some(2), "{own}: {title}");
+            }
+            // Its other songs and versions are still others.
+            for title in [
+                "Bad Romance (Live)",
+                "Poker Face",
+                "Poker Face - Bad Romance",
+            ] {
+                let uploads = [(1, found(title, own, 294_000, None))];
+                assert_eq!(pick_recording(&wanted, uploads), None, "{own}: {title}");
+            }
+        }
+        // An account named like the song is nobody's own.
+        let believe = song("Believe - 2023 Remaster", "Cher", None, Some(239_000));
+        for title in ["Cher - Believe", "Believe - 2023 Remaster"] {
+            let uploads = [
+                (1, found("Cher - Believe", "A Fan", 239_000, None)),
+                (2, found(title, "Believe", 240_000, None)),
+            ];
+            assert_eq!(pick_recording(&believe, uploads), Some(1), "{title}");
+        }
+        for (artist, own) in [
+            ("Tyler, The Creator", "TylerTheCreatorVEVO"),
+            ("AC/DC", "ACDC"),
+        ] {
+            let wanted = song("Tone", artist, None, Some(200_000));
+            let named = format!("{artist} - Tone");
+            let uploads = [
+                (1, found(&named, "A Fan", 200_000, None)),
+                (2, found("Tone", own, 201_000, None)),
+            ];
+            assert_eq!(pick_recording(&wanted, uploads), Some(2), "{own}");
+        }
     }
 
     #[test]
