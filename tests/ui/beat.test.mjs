@@ -5,7 +5,7 @@ import {installScreen} from './screen.mjs';
 
 const screen = installScreen(), run = screen.run;
 test.after(() => screen.remove());
-const {move, rest} = await import('../../ui/js/beat.js');
+const {move, moves, rest} = await import('../../ui/js/beat.js');
 
 const mover = every => { const f = at => { f.at.push(at); return every; }; f.at = []; return f; };
 const clear = (...all) => { all.forEach(rest); assert.equal(screen.waiting, 0, 'nothing is asked for once all rest'); };
@@ -74,6 +74,20 @@ test('on a slower or a faster screen the beat finds its pace again', () => {
  run(1000, 180);
  assert.ok(words.at.length >= 43 && words.at.length <= 47, words.at.length + ' turns');
  clear(words);
+});
+
+test('a mover that fails rests alone, its error is reported, and it can be asked again', () => {
+ const mark = mover(40), broken = () => { throw new Error('made up'); };
+ move(mark); move(broken);
+ assert.throws(() => run(1000, 60), /made up/);
+ assert.deepEqual([moves(mark), moves(broken)], [true, false]);
+ mark.at.length = 0;
+ run(1000, 60);
+ assert.ok(mark.at.length > 15, mark.at.length + ' turns');
+ move(broken);
+ assert.equal(moves(broken), true);
+ assert.throws(() => run(1000, 60), /made up/);
+ clear(mark);
 });
 
 test('a mover may start or stop another in its turn', () => {
