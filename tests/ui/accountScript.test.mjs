@@ -502,6 +502,47 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
 });
 
+test('"Add them" waits for liked PC songs to load before answering', async () => {
+ const p = page();
+ p.Lib.data = { loading: true };
+ p.store.likes.add('l.1');
+ p.store.appleLikes = Object.fromEntries([apple(1, 10)]);
+ p.status({ askOld: true });
+ const uploads = () => p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+
+ await p.clickInSettings('addOld');
+ assert.deepEqual(uploads(), [], 'the answer stays open while the library loads');
+ assert.match(p.settingsHtml(), /data-acct="addOld"/);
+
+ p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', identity: { local: 'l.1' } });
+ p.Lib.data = {};
+ await p.watch();
+ await p.watch();
+ assert.deepEqual(uploads().map(m => [m.do, m.on, m.changes.map(s => s.title)]), [
+  ['old', true, ['Here', 'Song 1']],
+ ]);
+});
+
+for (const [name, stop, answers] of [
+ ['Not now', p => p.clickInSettings('notOld'), [{ do: 'old', on: false }]],
+ ['sign-out', p => { p.status({ state: 'signedOut' }); p.status({ handle: 'other', askOld: true }); }, []],
+ ['Sync off', p => { p.status({ sync: false }); p.status({ askOld: true }); }, []],
+]) {
+ test('"Add them" forgets a pending choice after ' + name, async () => {
+  const p = page();
+  p.Lib.data = { loading: true };
+  p.store.likes.add('l.1');
+  p.status({ askOld: true });
+  await p.clickInSettings('addOld');
+  await stop(p);
+
+  p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', identity: { local: 'l.1' } });
+  p.Lib.data = {};
+  await p.watch();
+  assert.deepEqual(p.sent.filter(m => m.do === 'oldPart' || m.do === 'old'), answers);
+ });
+}
+
 test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
  const p = page();
  // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
