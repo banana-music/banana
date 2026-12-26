@@ -512,6 +512,23 @@ fn wait_for_copy(cover: &Path) {
     }
 }
 
+/// On a Mac. An empty file beside a cover would say that it was tried, and it never was.
+#[test]
+fn without_a_way_to_copy_covers_are_shown_whole_and_nothing_is_written_beside_them() {
+    let scratch = Scratch::new("no-copies");
+    let cover = scratch.file(&format!("{HEX}.jpg"), b"the cover");
+    let map = map_with(HEX, &cover, ArtKind::Jpeg);
+    let reader = ArtReader::spawn_without_copies(Arc::new(map)).unwrap();
+    for _ in 0..3 {
+        assert_eq!(ask_small(&reader, &cover).unwrap(), b"the cover");
+    }
+    // Four times the rest before a copy.
+    thread::sleep(Duration::from_secs(1));
+    let files = fs::read_dir(&scratch.0).unwrap();
+    let files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+    assert_eq!(files, [cover]);
+}
+
 #[test]
 fn a_cover_that_breaks_the_copying_costs_only_its_own_copy_and_only_once() {
     static BROKEN: AtomicUsize = AtomicUsize::new(0);

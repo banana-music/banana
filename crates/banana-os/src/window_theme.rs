@@ -18,3 +18,15 @@ pub enum Frame {
     Black,
     Christmas,
 }
+
+impl Frame {
+    /// The color the window shows around the page and until the page draws.
+    pub const fn background(self) -> (u8, u8, u8, u8) {
+        match self {
+            Self::Dark => DARK_BACKGROUND,
+            Self::Light => LIGHT_BACKGROUND,
+            Self::Black => BLACK_BACKGROUND,
+            Self::Christmas => CHRISTMAS_BACKGROUND,
+        }
+    }
+}

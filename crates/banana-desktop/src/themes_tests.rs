@@ -1,4 +1,5 @@
 use super::*;
+use banana_os::Frame;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -184,21 +185,30 @@ fn the_window_backgrounds_are_the_page_s_own() {
         let value = file.split_once("\"--bg\": \"").unwrap().1;
         value.split_once('"').unwrap().0.to_owned()
     };
-    for ((red, green, blue, alpha), page) in [
-        (banana_os::DARK_BACKGROUND, tokens(":root")["--bg"].clone()),
+    for (frame, background, page) in [
         (
+            Frame::Dark,
+            banana_os::DARK_BACKGROUND,
+            tokens(":root")["--bg"].clone(),
+        ),
+        (
+            Frame::Light,
             banana_os::LIGHT_BACKGROUND,
             tokens(":root.light")["--bg"].clone(),
         ),
         (
+            Frame::Black,
             banana_os::BLACK_BACKGROUND,
             built_in("ui/js/logic/blackout.js"),
         ),
         (
+            Frame::Christmas,
             banana_os::CHRISTMAS_BACKGROUND,
             built_in("ui/js/logic/christmas.js"),
         ),
     ] {
+        assert_eq!(frame.background(), background, "{frame:?}");
+        let (red, green, blue, alpha) = background;
         assert_eq!(
             format!("#{red:02x}{green:02x}{blue:02x}"),
             page.to_lowercase()
