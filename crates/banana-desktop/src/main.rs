@@ -37,8 +37,8 @@ mod desktop {
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
-            guard_delivery_script, is_delivery_url,
+            EarlyAnswers, IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage,
+            WindowMode, guard_delivery_script, is_delivery_url,
         },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
@@ -49,6 +49,7 @@ mod desktop {
         },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
+        responses::{clip_response, ui_response},
         roots::validate_new_root,
         shell::{
             EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
@@ -73,8 +74,7 @@ mod desktop {
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use banana_win32::window_chrome::{self, Frame};
     use std::{
-        borrow::Cow,
-        cell::{Cell, OnceCell},
+        cell::{Cell, OnceCell, RefCell},
         collections::HashSet,
         ffi::c_void,
         io::{self, Write},
@@ -94,14 +94,18 @@ mod desktop {
         window::{Window, WindowBuilder},
     };
     use wry::{
-        NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-        WebViewBuilderExtWindows, WebViewExtWindows,
+        MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView,
+        WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
     };
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
     /// How long the last save may take. Windows gives a program about five seconds at sign out.
     const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
+    /// How long the website and a Mash may take after that to hear that Banana ends. The window is gone by then.
+    const LAST_WORD_LIMIT: Duration = Duration::from_secs(2);
+    /// The same while Windows signs out or an update closes Banana: neither is held up for long.
+    const LAST_WORD_LIMIT_WINDOWS: Duration = Duration::from_secs(1);
     /// The desktop app runs the demo engine until the live slice lands.
     const MODE: HostMode = HostMode::Demo;
 
@@ -354,10 +358,14 @@ mod desktop {
         mini_taskbar_controls: TaskbarControls,
         shell_errors: HashSet<&'static str>,
         webview: Option<WebView>,
+        /// Set while nobody can see the page: its window is minimized or in the tray.
+        unseen: Option<UnseenPage>,
         context: WebContext,
         window: Window,
         ipc: Rc<IpcBridge>,
         generation: Rc<Cell<u64>>,
+        /// What the core answers while the page still loads.
+        early: Rc<RefCell<EarlyAnswers>>,
         core: CoreHandle,
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
@@ -368,37 +376,10 @@ mod desktop {
         themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         frame: Frame,
+        /// The library is the demo, whose albums the media controls do not name.
+        demo: bool,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
-    }
-
-    fn ui_response(
-        (status, headers, body): (u16, config::UiHeaders, Cow<'static, [u8]>),
-    ) -> wry::http::Response<Cow<'static, [u8]>> {
-        let mut response = wry::http::Response::builder().status(status);
-        for &(name, value) in headers {
-            response = response.header(name, value);
-        }
-        response.body(body).expect("static UI response is valid")
-    }
-
-    /// A motion clip, or a part of it. One that is not held gets the ordinary 404.
-    fn clip_response(clip: Option<art::ClipBody>) -> wry::http::Response<Cow<'static, [u8]>> {
-        let Some(clip) = clip else {
-            return ui_response(art::response_parts("GET", art::MEDIA_PREFIX, None));
-        };
-        let mut response = wry::http::Response::builder()
-            .status(clip.status)
-            .header("Content-Type", "video/mp4")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .header("Accept-Ranges", "bytes");
-        if let Some(range) = &clip.range {
-            response = response.header("Content-Range", range);
-        }
-        response
-            .body(Cow::Owned(clip.bytes))
-            .expect("clip response is valid")
     }
 
     impl DesktopView {
@@ -408,6 +389,7 @@ mod desktop {
 
             let ipc = Rc::clone(&self.ipc);
             let active_generation = Rc::clone(&self.generation);
+            let early = Rc::clone(&self.early);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
@@ -451,7 +433,7 @@ mod desktop {
                         }
                         // The page and fonts answer inline. Only an artwork URL
                         // goes to the reader thread, so no file read runs here.
-                        if art::match_art_request(&method, &uri).is_none() {
+                        if !art::is_art_request(&method, &uri) {
                             responder
                                 .respond(ui_response(art::response_parts(&method, &uri, None)));
                             return;
@@ -479,6 +461,7 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
+                        early.borrow_mut().page_spoke(generation);
                         let local_proxy = local_proxy.clone();
                         ipc.receive_local(
                             &request.uri().to_string(),
@@ -529,6 +512,8 @@ mod desktop {
             }
 
             self.webview = Some(webview);
+            // A new web view starts like one on screen.
+            self.unseen = None;
             Ok(())
         }
 
@@ -561,6 +546,44 @@ mod desktop {
                 && let Err(error) = tray.set_christmas(frame == Frame::Christmas)
             {
                 log(&format!("tray icon failed: {error}"));
+            }
+        }
+
+        /// Makes the system's media controls and the tray icon. That takes up to 30 ms, so it waits until the window
+        /// shows. A failure only costs the media keys or the icon.
+        fn add_system_controls(&mut self, start: &StartLog, media_keys: bool) {
+            start.step("media controls");
+            let proxy = self.proxy.clone();
+            let attached =
+                SystemMediaControls::new(self.window.hwnd() as *mut c_void).and_then(|controls| {
+                    MediaPipeline::attach(
+                        controls,
+                        self.demo,
+                        Box::new(move |key| {
+                            let _ = proxy.send_event(UserEvent::MediaKey(key));
+                        }),
+                    )
+                });
+            match attached {
+                Ok(mut media) => {
+                    media.set_keys_enabled(media_keys);
+                    self.media = Some(media);
+                }
+                Err(_) => log("media unavailable"),
+            }
+
+            start.step("tray");
+            // Built once, on this thread: the tray handler slot accepts one registration.
+            let proxy = self.proxy.clone();
+            let tray = Tray::new(
+                move |action| {
+                    let _ = proxy.send_event(UserEvent::Tray(action));
+                },
+                self.frame == Frame::Christmas,
+            );
+            match tray {
+                Ok(tray) => self.tray = Some(tray),
+                Err(_) => log("tray unavailable"),
             }
         }
 
@@ -612,10 +635,12 @@ mod desktop {
                     self.mini_taskbar_controls.hidden();
                 }
                 self.resize(self.active_window().inner_size());
+                // The other window may stand differently, such as a mini window that was minimized.
+                self.follow_window(!show);
             }
         }
 
-        fn deliver(&self, messages: Vec<Outbound>) {
+        fn deliver(&mut self, messages: Vec<Outbound>) {
             if let Some(webview) = &self.webview {
                 if !webview.url().is_ok_and(|url| is_delivery_url(&url)) {
                     let _ = writeln!(
@@ -626,11 +651,24 @@ mod desktop {
                     return;
                 }
                 for message in messages {
+                    if let Some(page) = &mut self.unseen
+                        && !page.gets(&message, Instant::now())
+                    {
+                        continue;
+                    }
                     if let Ok(Some(script)) = to_ui_script(&message) {
                         // The document URL can change without a WebView navigation.
                         let _ = webview.evaluate_script(&guard_delivery_script(&script));
                     }
                 }
+            }
+        }
+
+        /// Hands a status to the script that draws it, through its function in `window`.
+        fn tell_script(&self, hears: &str, status: &str) {
+            if let Some(webview) = &self.webview {
+                let script = format!("window.{hears} && window.{hears}({status})");
+                let _ = webview.evaluate_script(&guard_delivery_script(&script));
             }
         }
 
@@ -658,8 +696,9 @@ mod desktop {
                 match message {
                     // The host sends its settings on every mode switch.
                     Outbound::Settings(settings) => {
+                        self.demo = settings.mode == LibMode::Demo;
                         if let Some(media) = self.media.as_mut() {
-                            media.set_demo_mode(settings.mode == LibMode::Demo);
+                            media.set_demo_mode(self.demo);
                         }
                     }
                     Outbound::Snapshot(snapshot) => {
@@ -721,7 +760,7 @@ mod desktop {
         }
 
         /// Shows, restores and focuses the window, then resyncs the page.
-        fn show_window(&self) {
+        fn show_window(&mut self) {
             self.set_page_visible(true);
             let window = self.active_window();
             window.set_visible(true);
@@ -736,13 +775,43 @@ mod desktop {
 
         /// Tells the web view that its window is in the tray, or back. Hiding the window alone leaves the page
         /// believing it is on screen, and it goes on drawing its animations.
-        fn set_page_visible(&self, visible: bool) {
+        fn set_page_visible(&mut self, visible: bool) {
             if let Some(webview) = &self.webview {
                 let _ = webview.set_visible(visible);
             }
+            self.set_seen(visible);
         }
 
-        fn run_action(&self, action: TrayAction, ready: bool, hidden: &mut bool) {
+        /// While nobody can see the page, WebView2 gives back the memory it can do without. Back in sight, the page gets
+        /// the place in the song at once.
+        fn set_seen(&mut self, seen: bool) {
+            let place = self
+                .unseen
+                .take()
+                .and_then(|page| page.place(Instant::now()));
+            self.unseen = (!seen).then(UnseenPage::default);
+            if let Some(webview) = &self.webview {
+                let _ = webview.set_memory_usage_level(if seen {
+                    MemoryUsageLevel::Normal
+                } else {
+                    MemoryUsageLevel::Low
+                });
+            }
+            if let Some(place) = place {
+                self.deliver(vec![place]);
+            }
+        }
+
+        /// Notes when the page's window is minimized, which hides the page as the tray does (`hidden`), and when it is
+        /// back. WebView2 stops drawing a minimized page by itself.
+        fn follow_window(&mut self, hidden: bool) {
+            let seen = !hidden && !self.active_window().is_minimized();
+            if seen != self.unseen.is_none() {
+                self.set_seen(seen);
+            }
+        }
+
+        fn run_action(&mut self, action: TrayAction, ready: bool, hidden: &mut bool) {
             match route_tray(action) {
                 TrayRoute::ShowWindow => {
                     // Before the first page load the window stays hidden, so no blank frame shows.
@@ -874,10 +943,9 @@ mod desktop {
         // The Volume mixer would list these two by the names in their files. Without it Banana works the same.
         let _ = banana_win32::audio_sessions::name_helper_sessions(&config::MIXER_NAMES);
 
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .filter(|path| Path::new(path).is_absolute())
-            .ok_or(StartupError::Setup("local app data folder"))?;
-        let data_dir = config::ui_data_directory(Path::new(&local_app_data));
+        let local_app_data =
+            config::base_data_directory().ok_or(StartupError::Setup("local app data folder"))?;
+        let data_dir = config::ui_data_directory(&local_app_data);
         if wry::webview_version().is_err() {
             return Err(StartupError::WebView2Missing);
         }
@@ -889,7 +957,7 @@ mod desktop {
         // Settings load before the window exists, so the first close and the
         // first media key already follow them. A bad file loads the defaults.
         let app_dir = config::app_data_directory(
-            Path::new(&local_app_data),
+            &local_app_data,
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
@@ -961,7 +1029,7 @@ mod desktop {
             engine: Box::new(|indexes| native_engine(indexes)),
         };
         let mut keep_in_tray = prefs.close_to_tray;
-        let start_media_keys = prefs.media_keys;
+        let mut media_keys = prefs.media_keys;
         let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
         banana_desktop::soundcloud::windows::clear_device_profiles(&app_dir);
 
@@ -1016,10 +1084,8 @@ mod desktop {
         let addon_art = Arc::clone(&memory_art);
         start.step("core");
         let core_proxy = proxy.clone();
-        let apple = banana_desktop::core_thread::apple_side(
-            Path::new(&local_app_data),
-            Arc::clone(&memory_art),
-        );
+        let apple =
+            banana_desktop::core_thread::apple_side(&local_app_data, Arc::clone(&memory_art));
         let (core, worker) = CoreHandle::spawn_desktop_with_apple(
             MODE,
             prefs,
@@ -1066,8 +1132,9 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
-        // Told once the page has loaded: replies before that are dropped.
+        // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
+        let mut first_load = true;
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
@@ -1138,76 +1205,39 @@ mod desktop {
             }
         }
 
-        start.step("media controls");
-        // Media controls attach once, before the first snapshot. A failure only
-        // disables media keys.
-        let media_proxy = proxy.clone();
-        let media = match SystemMediaControls::new(window.hwnd() as *mut c_void) {
-            Ok(controls) => match MediaPipeline::attach(
-                controls,
-                matches!(MODE, HostMode::Demo),
-                Box::new(move |key| {
-                    let _ = media_proxy.send_event(UserEvent::MediaKey(key));
-                }),
-            ) {
-                Ok(mut pipeline) => {
-                    pipeline.set_keys_enabled(start_media_keys);
-                    Some(pipeline)
-                }
-                Err(_) => {
-                    log("media unavailable");
-                    None
-                }
-            },
-            Err(_) => {
-                log("media unavailable");
-                None
-            }
-        };
-
-        start.step("tray");
-        // Built once, on this thread: the tray handler slot accepts one registration.
-        let tray_proxy = proxy.clone();
-        let tray = match Tray::new(
-            move |action| {
-                let _ = tray_proxy.send_event(UserEvent::Tray(action));
-            },
-            start_frame == Frame::Christmas,
-        ) {
-            Ok(tray) => Some(tray),
-            Err(_) => {
-                log("tray unavailable");
-                None
-            }
-        };
-
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
-        let art =
-            ArtReader::spawn(Arc::new(ArtSources::new(indexes, memory_art))).map_err(|_| {
-                start.failed("art reader", "");
-                StartupError::Setup("art reader")
-            })?;
+        let covers = Arc::new(ArtSources::new(indexes, memory_art));
+        let art = ArtReader::spawn(covers, |cover| {
+            banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)
+        })
+        .map_err(|_| {
+            start.failed("art reader", "");
+            StartupError::Setup("art reader")
+        })?;
 
         let mut view = DesktopView {
-            media,
-            tray,
+            media: None,
+            tray: None,
             taskbar,
             taskbar_controls: TaskbarControls::default(),
             mini_taskbar: None,
             mini_taskbar_controls: TaskbarControls::default(),
             shell_errors: HashSet::new(),
             webview: None,
+            unseen: None,
             context: WebContext::new(Some(data_dir)),
             window,
             ipc: Rc::default(),
             generation: Rc::default(),
+            early: Rc::default(),
             core,
             proxy,
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
             frame: start_frame,
+            demo: matches!(MODE, HostMode::Demo),
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1247,7 +1277,11 @@ mod desktop {
                 Box::new(banana_desktop::soloist::JobLauncher),
             )),
         ));
+        let core = view.core.clone();
+        let mut last_word_until = Instant::now();
         let status = event_loop.run_return(|event, target, control_flow| {
+            // Banana's own Quit, or a closed window. Windows ends the loop without it.
+            let leaving = matches!(control_flow, ControlFlow::ExitWithCode(_));
             *control_flow = ControlFlow::WaitUntil(next_probe);
             match event {
                 Event::NewEvents(_) if Instant::now() >= next_probe => {
@@ -1278,6 +1312,7 @@ mod desktop {
                     }
                     next_probe = now + PROBE_INTERVAL;
                     *control_flow = ControlFlow::WaitUntil(next_probe);
+                    probe.in_sight(view.unseen.is_none());
                     match probe.deadline(now_ms) {
                         ProbeAction::Send(generation) => {
                             held = false;
@@ -1335,24 +1370,28 @@ mod desktop {
                 }
                 #[cfg(all(feature = "accounts", windows))]
                 Event::UserEvent(UserEvent::Account(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaAccount && window.__bananaAccount({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaAccount", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaAccount", status);
                     }
                 }
                 Event::UserEvent(UserEvent::Deliver(messages)) => {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    } else {
+                        view.early.borrow_mut().keep(probe.generation(), messages);
                     }
                 }
                 #[cfg(feature = "listen-together")]
                 Event::UserEvent(UserEvent::Listen(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaListen && window.__bananaListen({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaListen", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaListen", status);
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
@@ -1471,12 +1510,22 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
+                        // The first thing the page gets, before the window shows.
+                        let early = view.early.borrow_mut().take(generation);
+                        view.deliver(early);
+                        let statuses = view.early.borrow_mut().take_statuses(generation);
+                        for (hears, status) in statuses {
+                            view.tell_script(hears, &status);
+                        }
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
                         }
                         if std::mem::take(&mut folders_reset) {
                             let _ = view.core.send(CoreMsg::FoldersReset);
+                        }
+                        if std::mem::take(&mut first_load) {
+                            banana_desktop::self_update::clear_used_later();
                         }
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(
@@ -1506,8 +1555,11 @@ mod desktop {
                             view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
+                        // Only at the first load.
                         if let Some(supervisor) = addons.take() {
                             let _ = view.core.send(CoreMsg::Addons(supervisor));
+                            // In time for the snapshot asked for above, which is an event of its own.
+                            view.add_system_controls(&start, media_keys);
                         }
                     }
                 }
@@ -1522,11 +1574,12 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::Settings {
                     keep_in_tray: keep,
-                    media_keys,
+                    media_keys: keys,
                 }) => {
                     keep_in_tray = keep;
+                    media_keys = keys;
                     if let Some(media) = view.media.as_mut() {
-                        media.set_keys_enabled(media_keys);
+                        media.set_keys_enabled(keys);
                     }
                 }
                 Event::UserEvent(UserEvent::WindowTheme(frame)) => {
@@ -1675,7 +1728,10 @@ mod desktop {
                     window_id,
                     event: WindowEvent::Resized(size),
                     ..
-                } if window_id == view.active_window().id() => view.resize(size),
+                } if window_id == view.active_window().id() => {
+                    view.resize(size);
+                    view.follow_window(hidden);
+                }
                 Event::WindowEvent {
                     window_id,
                     event:
@@ -1775,8 +1831,17 @@ mod desktop {
                     if view.modes.is_mini() {
                         view.modes.remember();
                     }
-                    if !view.core.save_and_stop(LAST_SAVE_LIMIT) {
+                    // Before the window goes: Banana opened again from here on waits for this one to end.
+                    guard.ending(&instance);
+                    view.active_window().set_visible(false);
+                    drop(view.tray.take());
+                    if !core.save_and_stop(LAST_SAVE_LIMIT) {
                         log("the last save did not finish in time");
+                    }
+                    if leaving {
+                        last_word_until = Instant::now() + LAST_WORD_LIMIT;
+                    } else {
+                        core.wait_told(LAST_WORD_LIMIT_WINDOWS);
                     }
                 }
                 _ => {}
@@ -1790,6 +1855,8 @@ mod desktop {
         if let Some(opened) = sign_in_window.take() {
             let _ = opened.close_and_clear_profile();
         }
+        // Its song ends now, as the others do with the core thread.
+        drop(soundcloud);
         let _ = worker.join();
         // Release native controls while the window exists, then the webview and
         // window, and the instance mutex last.
@@ -1799,6 +1866,7 @@ mod desktop {
         drop(view.mini_taskbar.take());
         drop(view.webview.take());
         drop(view);
+        core.wait_told(last_word_until.saturating_duration_since(Instant::now()));
         drop(guard);
 
         if status == i32::from(EXIT_FATAL) {

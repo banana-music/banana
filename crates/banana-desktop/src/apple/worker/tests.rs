@@ -5,8 +5,9 @@ use super::*;
 use crate::apple::art_registry::{
     ART_COOLDOWN, MAX_COLD_RECORDS, MAX_DEMAND_BATCH, MAX_LIVE_DEMAND, MAX_STATE_UPDATES,
 };
-use crate::apple::catalog::{HelperLink, LinkRecv};
+use crate::apple::catalog::{HelperLink, LinkRecv, Notices, Polled};
 use crate::art::THUMB_ART_CAP;
+use crate::tests::PATIENCE;
 use banana_api::apple_json::ArtworkTemplate;
 use banana_api::apple_json::MotionUrl;
 use banana_apple::art::ArtError;
@@ -53,6 +54,7 @@ mod playback;
 mod playlist_counts;
 mod queue_covers;
 mod refresh;
+mod requests;
 mod scheduling;
 mod shared_art;
 mod song_lyrics;
@@ -124,6 +126,8 @@ struct Answers {
     search_artists: bool,
     /// The status a lookup that asks for artists answers with, when it is not a success.
     refs_status: Option<u16>,
+    /// The songs of every lookup that asks for artists.
+    refs_sent: Vec<String>,
     /// A lookup that asks for artists credits each song to two named artists.
     duo_artists: bool,
     /// The artist page: its status when not a success, and the songs and albums it lists.
@@ -173,6 +177,8 @@ struct Answers {
     /// Browse reads sent, as (kind, limit, offset), and the scripted answer for each.
     browse_sent: Vec<(String, u8, u32)>,
     browse_replies: VecDeque<BrowseReply>,
+    /// Answers a browse read instead of the fixtures when it gives something.
+    browse_script: Option<fn(&BrowseRequest) -> Option<Value>>,
     /// While held, browse answers wait in `browse_held` until the test releases them.
     browse_hold: bool,
     browse_held: VecDeque<Notice>,
@@ -389,6 +395,9 @@ impl ArtFetcher for Fetcher {
     }
 }
 
+/// The pause between two polls of a rig.
+const LOOK_PAUSE: Duration = Duration::from_millis(5);
+
 struct Rig {
     worker: Worker<Port>,
     rx: mpsc::Receiver<WorkerMsg>,
@@ -529,27 +538,50 @@ impl Rig {
         out
     }
 
-    /// Polls (and takes art results) until `done` holds for everything seen so far. Fails after 10 s.
+    /// Polls (and takes art results) until `done` holds for everything seen so far. Fails after `PATIENCE`.
     fn until(&mut self, mut done: impl FnMut(&[WorkerOut]) -> bool) -> Vec<WorkerOut> {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let mut seen = Vec::new();
         while !done(&seen) {
             assert!(Instant::now() < end, "timed out; saw {seen:?}");
-            let from = seen.len();
-            while let Ok(message) = self.rx.try_recv() {
-                self.worker.handle(message, &mut seen);
-            }
-            self.worker.poll(&mut seen);
-            self.show(&mut seen, from);
-            std::thread::sleep(Duration::from_millis(5));
+            self.look(&mut seen);
         }
         seen
     }
 
-    /// Polls (and takes art results) for a while.
+    /// Polls until `done` holds for the rig itself, such as the reads it has sent. Fails after `PATIENCE`.
+    fn until_rig(&mut self, mut done: impl FnMut(&Self) -> bool) -> Vec<WorkerOut> {
+        let end = Instant::now() + PATIENCE;
+        let mut seen = Vec::new();
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out; saw {seen:?}");
+            self.look(&mut seen);
+        }
+        seen
+    }
+
+    /// One poll, and a pause.
+    fn look(&mut self, seen: &mut Vec<WorkerOut>) {
+        let from = seen.len();
+        while let Ok(message) = self.rx.try_recv() {
+            self.worker.handle(message, seen);
+        }
+        self.worker.poll(seen);
+        self.show(seen, from);
+        std::thread::sleep(LOOK_PAUSE);
+    }
+
+    /// Polls (and takes art results) for a while: as many polls as fit in `time` on a free computer. A slow or busy one
+    /// takes longer for them, but the worker's clock moves on by `time` only, so nothing falls due that would not on a
+    /// free one.
     fn drain(&mut self, time: Duration) -> Vec<WorkerOut> {
-        let end = Instant::now() + time;
-        self.until(|_| Instant::now() >= end)
+        let mut seen = Vec::new();
+        for _ in 0..time.as_millis().div_ceil(LOOK_PAUSE.as_millis()) {
+            let start = Instant::now();
+            self.look(&mut seen);
+            self.worker.clock += start.elapsed().saturating_sub(LOOK_PAUSE);
+        }
+        seen
     }
 
     fn sent(&self) -> Vec<String> {
@@ -607,7 +639,7 @@ impl Rig {
     /// Polls the worker by hand until every browse job has been answered or retired (for tests that release held
     /// replies part way through).
     fn settle_browse_work(&mut self) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + PATIENCE;
         let mut out = Vec::new();
         loop {
             while let Ok(message) = self.rx.try_recv() {
@@ -1252,9 +1284,9 @@ fn demand(
     rig.worker.apply_demand(batch, &mut Vec::new())
 }
 
-/// Polls until no cover is queued, downloading or waiting for a retry. Fails after 20 s.
+/// Polls until no cover is queued, downloading or waiting for a retry. Fails after `PATIENCE`.
 fn art_idle(rig: &mut Rig) -> Vec<WorkerOut> {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + PATIENCE;
     let mut seen = Vec::new();
     loop {
         let from = seen.len();

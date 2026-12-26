@@ -48,7 +48,7 @@ function page() {
  /* Settings, open on Accounts. */
  const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
-  __modules: [state, actions],
+  queueMicrotask, __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
@@ -59,7 +59,7 @@ function page() {
  vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib,
+  sent, store, Lib, elements: settings,
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
@@ -283,6 +283,24 @@ test('the Friends button is at the top of the panel, and in the player bar where
   assert.equal(seat()[1], 'fsBtn muteBtn');
 });
 
+test('the bars beside a friend\'s song all move in the same 30 frames a second, and rest under the full screen view', () => {
+  const css = source.slice(source.indexOf('const FRIENDS_CSS'), source.indexOf('const NOTES'));
+  const bars = [...css.matchAll(/\.eq i:nth-child\(\d\)\{[^}]*animation:(\w+) ([\d.]+)s infinite\}/g)];
+  assert.equal(bars.length, 3);
+  for (const [, name, seconds] of bars) {
+    const loop = css.split('@keyframes ' + name + '{')[1].split('\n')[0];
+    const parts = [...loop.matchAll(/([\d.]+)%[^{]*\{[^}]*steps\((\d+)\)\}/g)].map(([, from, steps]) => ({ from: from / 100 * seconds * 30, steps: +steps }));
+    assert.ok(parts.length > 2 && parts[0].from === 0, name);
+    // A part that is not a whole number of 30ths long, or has another number of steps, moves its bar in frames of its own.
+    parts.forEach(({ from, steps }, i) => {
+      const until = parts[i + 1]?.from ?? seconds * 30;
+      assert.ok(Math.abs(until - from - steps) < 0.001, name + ', part ' + (i + 1) + ': ' + (until - from) + ' thirtieths, ' + steps + ' steps');
+    });
+  }
+  assert.match(css, /\n\[inert\] \.frview \.eq i\{animation-play-state:paused\}/);
+  assert.ok(css.indexOf('[inert] .frview') > css.indexOf(':nth-child(3){transform:scaleY(.4);animation:'), 'after the bars, whose shorthand would start them again');
+});
+
 test('friends coming online redraw only their own part of the Mash pop-up, so a typed code stays', () => {
   const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
   const key = panel.slice(panel.indexOf('const drawKey'), panel.indexOf('function place('));
@@ -340,4 +358,18 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(html, /data-ask="acct-signOut\|/);
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
+});
+
+test('the account tile uses the same faces as friends and falls back to a capital', async () => {
+ const p = page();
+ const tile = { classList: { add() {}, remove() {} } };
+ p.elements['#settings .acct-banana .ktile.who'] = tile;
+ p.status({ name: 'ana', pic: 'face:2' });
+ assert.match(p.settingsHtml(), />A<\/span>/);
+ await p.tick();
+ assert.match(tile.innerHTML, /<svg/);
+ p.status({ state: 'signedOut' });
+ assert.doesNotMatch(p.settingsHtml(), />A<\/span>/);
+ p.status({ name: 'ben' });
+ assert.match(p.settingsHtml(), />B<\/span>/);
 });

@@ -15,6 +15,7 @@ import {retryAppleArtist} from './appleArtist.js';
 import {setArtistLook} from './artistLook.js';
 import {AB, browseAct, browseRowPlay, followScroll, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
+import {loadWholeCover} from './ui/art.js';
 import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
@@ -40,14 +41,15 @@ import {lyricSeekMs} from './player/lyricsOffset.js';
 import {installNowPlayingExtras} from './player/nowPlayingExtras.js';
 import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAction, toggleFsQueue, toggleFullscreen} from './player/fullscreen.js';
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
-import {drawAllRows, initListRows} from './listRows.js';
+import {initListRows} from './listRows.js';
+import {rowElement, rowEntry, tableRows} from './logic/rowWindow.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
 import {isNativeContextTarget, openArtistContextMenu, openContextMenuFor, openLocalPlaylistContextMenu, openScCollectionContextMenu, openSpotifyAlbumMenu} from './rowMenus.js';
-import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
+import {LIST_KEYS, LIST_PAGE, bindShortcutSheet, closeShortcutSheet, isMacPlatform, isTypingTarget, listTargetIndex, openShortcutSheet, resolveShortcut, shortcutContext} from './shortcuts.js';
 import {initSlingshot} from './slingshot.js';
 import {moreOf, retryScPlaylists} from './scLibrary.js';
 import {playHomeRow, playPage, playPageFrom, queuePage} from './scPlay.js';
@@ -65,7 +67,7 @@ import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
 import {initTitleAlign} from './ui/titleAlign.js';
 import {hideScHomeOffer, retryScHome, setScHome} from './views/scHome.js';
-import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
+import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView, watchScale} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
@@ -111,6 +113,23 @@ document.addEventListener('focusin', e => {
  const p = store.playlists.find(x => x.id === t.dataset.id);
  plRename = {id: t.dataset.id, title: p ? p.title : String(t.textContent || ''), cancelled: false};
 });
+/* Control+click is the right button on a Mac. The press opens the menu, but WebKit still sends a click on the release. That
+   click ends here, before anything else can listen to it, so it does not close the menu or play, select or open what is under
+   it. Two clicks with Control stay: one from the keyboard, which has no `detail`, and one on the menu, a choice made with the
+   key still down. */
+const macRightButton = e => e.ctrlKey && isMacPlatform();
+let pressedRight = false; // The key may be let go before the button, so the press counts too.
+// WebKit sends no pointerdown until the last release reaches the page. A mousedown always comes.
+for (const type of ['pointerdown', 'mousedown']) addEventListener(type, e => { pressedRight = macRightButton(e); }, true);
+// A native slider moves and a list opens on that press, before any click.
+addEventListener('mousedown', e => { if (macRightButton(e) && TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault(); }, true);
+addEventListener('click', e => {
+ if (!(pressedRight || macRightButton(e)) || !e.detail) return;
+ // The second of two quick clicks lands on the menu that the first one opened: that is no choice.
+ if (e.target.closest('#menu') && e.detail < 2) return;
+ e.preventDefault();
+ e.stopImmediatePropagation();
+}, true);
 document.addEventListener('click', e => {
  searchOutside(e);
  const mi = e.target.closest('#menu [data-mi]');
@@ -334,12 +353,15 @@ document.addEventListener('dblclick', e => {
  if (browseRowPlay(tr)) return;
  A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
+/* The browser's native menu stays where text is typed, for copy and paste. Anywhere else, sliders and lists too, it offers
+   Reload on a Mac. */
+const TEXTLESS_FIELDS = ['range', 'color', 'select-one'];
 document.addEventListener('contextmenu', e => {
- // Song and playlist rows open a working options menu at the pointer. Text fields, search inputs and contenteditable
- // titles keep the browser's native menu; an empty area keeps it too and just closes any custom menu.
- const at = {x: e.clientX, y: e.clientY};
- if (openContextMenuFor(e.target, at)) { e.preventDefault(); return; }
- closeMenu();
+ if (!isNativeContextTarget(e.target) || TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault();
+ // A press on the menu with Control still down on a Mac is a choice, so the menu waits for its click.
+ if (macRightButton(e) && e.target.closest('#menu')) return;
+ // Song and playlist rows open a working options menu at the pointer; an empty area just closes any custom menu.
+ if (!openContextMenuFor(e.target, {x: e.clientX, y: e.clientY})) closeMenu();
 });
 document.addEventListener('input', e => {
  const t = e.target;
@@ -428,7 +450,7 @@ const BEHIND_ACTIONS = new Set(['search', 'find', 'back', 'fwd', 'togglePanel', 
 function moveRowFocus(rows, current, key) {
  const n = listTargetIndex(rows.indexOf(current), rows.length, key, LIST_PAGE);
  if (n < 0) return false;
- const row = rows[n], target = row && typeof row.querySelector === 'function' ? row.querySelector('.upbtn') || row : row;
+ const row = rowElement(rows[n]), target = row && typeof row.querySelector === 'function' ? row.querySelector('.upbtn') || row : row;
  if (target && typeof target.focus === 'function') target.focus();
  return true;
 }
@@ -493,9 +515,8 @@ document.addEventListener('keydown', e => {
  }
  if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-  if (e.key === 'End') drawAllRows();
-  const rows = $$('.tt tbody tr', t.closest('.tt'));
-  if (moveRowFocus(rows, t, e.key)) { e.preventDefault(); return; }
+  const rows = tableRows(t.closest('.tt'));
+  if (moveRowFocus(rows, rowEntry(t), e.key)) { e.preventDefault(); return; }
  }
  const upRow = t.closest && t.closest('.uprow');
  if (upRow && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -550,6 +571,7 @@ $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stu
 // Scroll does not bubble: a capture listener keeps each Home shelf's arrows in step with where its row has been scrolled.
 $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('hs')) syncShelfNav(e.target); }, {capture: true, passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
+watchScale();
 mqDark.addEventListener('change', applySettings);
 initMotion();
 initTitleAlign($('#view'));
@@ -561,13 +583,14 @@ initShellResize();
 initShellZoom();
 installHiRes(document);
 installArtRegistry(document);
+for (const press of ['pointerdown', 'keydown']) document.addEventListener(press, loadWholeCover, {capture: true, passive: true});
 installGenreTiles(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
 addEventListener('pagehide', unmountSonicBrand);
 addEventListener('pagehide', unmountGtaBrand);
-addEventListener('pageshow', e => { if (e.persisted) { mountSonicBrand(); mountGtaBrand(); } });
+addEventListener('pageshow', e => { if (e.persisted) mountSonicBrand(); });
 addEventListener('pageshow', resumeSyncRetries);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
@@ -596,7 +619,6 @@ initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
-mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
 // A sleep timer that an earlier version left running is forgotten.
@@ -606,7 +628,8 @@ if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
- [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The desktop answers once the page has loaded, so the page waits for that before it asks again.
+ window.addEventListener?.('load', () => [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms)));
  // The first list is from Banana's own start. A page that is built again later may have missed a change.
  setTimeout(lookForThemes, 1500);
 }

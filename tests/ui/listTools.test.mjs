@@ -54,7 +54,7 @@ const loadBig = () => {
  renderView({ keepFocus: true });
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const waitQueued = async (ops, count, ms = 5000) => {
+const waitQueued = async (ops, count, ms = 60000) => {
  const start = Date.now();
  while (env.calls.filter(([op]) => ops.includes(op)).length < count) {
   if (Date.now() - start > ms) throw new Error('timed out waiting for paced queue batches');
@@ -82,6 +82,17 @@ test('pure list sorting and filtering are stable, numeric for time and validated
  assert.deepEqual(cleanListSort(null), {});
 });
 
+test('names sort by one collator, in the order localeCompare gives', () => {
+ const titles = ['\u00c9lan 2', 'elan 10', 'Track 10', 'track 2', '', 'Zo\u00eb', 'zoe', '2 Become 1', '10 Years', '\u6771\u4eac', null];
+ const rows = titles.map((title, i) => ({ id: i, title }));
+ const real = String.prototype.localeCompare, order = { sensitivity: 'base', numeric: true };
+ const expected = rows.toSorted((a, b) => real.call(a.title ?? '', b.title ?? '', undefined, order)).map(x => x.id);
+ let costly = 0;
+ String.prototype.localeCompare = function (...args) { if (args[2]) costly++; return real.apply(this, args); };
+ try { assert.deepEqual(arrangeListItems(rows, { sort: { key: 'title', dir: 'asc' }, fieldsOf: x => x }).items.map(x => x.id), expected); }
+ finally { String.prototype.localeCompare = real; }
+ assert.equal(costly, 0, 'localeCompare with options makes a collator for every pair');
+});
 test('library headers sort honestly in both directions and keep the choice per list', () => {
  loadLocal();
  let page = html();

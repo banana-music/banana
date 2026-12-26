@@ -4,7 +4,7 @@ The interface is the page in `ui/`: one `index.html`, ES modules under `ui/js/`,
 
 ## Layout
 
-`ui/index.html` loads one script, `ui/js/main.js`, which imports everything else and wires the page together. The HTML also links every stylesheet and preloads every module so they load in parallel.
+`ui/index.html` loads one script, `ui/js/main.js`, which imports everything else and wires the page together. The HTML also links every stylesheet and preloads every module and the two fonts of the first screen, so they load in parallel.
 
 | Folder in `ui/js/` | What it holds |
 |---|---|

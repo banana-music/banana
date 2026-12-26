@@ -30,6 +30,7 @@
 @keyframes xmas-fall-300{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,300px,0)}}
 @keyframes xmas-fall-200{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,200px,0)}}
 @keyframes xmas-fall-440{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,440px,0)}}
-/* Still with Reduce animations or the Windows setting, and while the window is hidden or minimized. */
+/* Still with Reduce animations or the Windows setting, while the window is hidden or minimized, and behind the full screen
+   view, which makes the sidebar inert and has snow of its own. */
 :root.christmas.reduce-motion .xmas-snow>i{animation:none}
-:root.christmas.xmas-still .xmas-snow>i{animation-play-state:paused}
+:root.christmas.xmas-still .xmas-snow>i,:root.christmas .side[inert]~.xmas-snow>i{animation-play-state:paused}

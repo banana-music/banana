@@ -14,7 +14,7 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .findRows .findRow.selected{border-radius:8px;box-shadow:inset 3px 0 0 var(--sel-line)}
 .view.has-sel .tt tbody tr{cursor:default}
 .uplist .uprow.selected,.fs-uplist .uprow.selected{background:var(--sel-bg);box-shadow:inset 3px 0 0 var(--sel-line)}
-.app:has(.fs:not([hidden])) .selbar{left:0;right:0;bottom:20px;z-index:41}
+.app:has(>.fs:not([hidden]))>.selbar{left:0;right:0;bottom:20px;z-index:41}
 
 /* 2. The count bar: a pill over the page's bottom edge, centred on the page (not the sidebar or the Now playing panel). */
 .selbar{position:absolute;left:var(--sidebar);right:var(--np);bottom:calc(var(--bar) + 18px);z-index:40;display:flex;justify-content:center;padding:0 16px;pointer-events:none}
@@ -38,14 +38,14 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .selx{width:34px;height:34px;border-radius:50%;flex:none;margin-left:2px}
 /* While rows are dragged (in place or to a target) the bar steps back and cannot catch the pointer. */
 .selbar{transition:opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
-.app:has(.main.drag-on) .selbar,html.dd-on .selbar{opacity:.2;pointer-events:none}
-.app:has(.main.drag-on) .selpill,html.dd-on .selpill{pointer-events:none}
+.app:has(>.main.drag-on)>.selbar,html.dd-on .selbar{opacity:.2;pointer-events:none}
+.app:has(>.main.drag-on) .selpill,html.dd-on .selpill{pointer-events:none}
 .selx svg{width:15px;height:15px}
 /* The toast, the update card and the bar share the bottom edge: the two stand on the bar while it is on screen. It wraps to
    more rows in a small or zoomed window, so they stand on its real top edge, not at a set height. */
 .selbar:not([hidden]){anchor-name:--selbar}
-.app:has(.selbar:not([hidden])) ~ .toast,.app:has(.selbar:not([hidden])) ~ .updnote{bottom:calc(anchor(--selbar top,calc(var(--bar) + 70px)) + 8px)}
-@media (max-width:1280px){.app:has(.selbar:not([hidden])) ~ .toast{bottom:min(anchor(--note top,calc(anchor(--selbar top,calc(var(--bar) + 70px)) - 4px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
+.app:has(>.selbar:not([hidden])) ~ .toast,.app:has(>.selbar:not([hidden])) ~ .updnote{bottom:calc(anchor(--selbar top,calc(var(--bar) + 70px)) + 8px)}
+@media (max-width:1280px){.app:has(>.selbar:not([hidden])) ~ .toast{bottom:min(anchor(--note top,calc(anchor(--selbar top,calc(var(--bar) + 70px)) - 4px)) + 12px,var(--ui-view-h,100vh) - 84px)}}
 @media (max-width:760px){.selpill{padding-left:12px}.selbtn span{display:none}.selbtn{width:34px;padding:0;justify-content:center}.selbtn.primary{width:auto;padding:0 12px}.selbtn.primary span{display:inline}}
 
 /* 3. Reorder in place: Up next rows and a local playlist's tracks lift and make way like the sidebar playlists. */

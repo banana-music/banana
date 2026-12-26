@@ -81,10 +81,13 @@ export function filterListItems(items, query, textOf) {
     return tokens.every(t => hay.includes(t));
   });
 }
+// localeCompare with options makes a new collator for every pair: 80 ms to sort 1,000 songs. The first one costs 9 ms by
+// itself, so it waits for a list that is sorted.
+let names;
 export function compareListValues(a, b, field) {
   if (field === 'time') return (Number(a) || 0) - (Number(b) || 0);
-  const as = String(a ?? ''), bs = String(b ?? '');
-  return as.localeCompare(bs, undefined, {sensitivity: 'base', numeric: true});
+  names ??= new Intl.Collator(undefined, {sensitivity: 'base', numeric: true});
+  return names.compare(String(a ?? ''), String(b ?? ''));
 }
 export function sortListItems(items, sort, fieldsOf) {
   const state = cleanSortValue(sort);
@@ -153,11 +156,10 @@ export function createTypeAhead(resetMs = TYPE_AHEAD_MS) {
       lastAt = now; lastKey = lower;
       const n = labels.length;
       if (!n) return -1;
-      const needles = labels.map(l => normalizeListValue(l));
       const start = (repeat || buffer.length === 1) ? current + 1 : current;
       for (let step = 0; step < n; step++) {
         const idx = ((start + step) % n + n) % n;
-        const hay = needles[idx];
+        const hay = normalizeListValue(labels[idx]);
         if (!hay) continue;
         if (hay.startsWith(buffer)) return idx;
         if (hay.split(' ').some(w => w.startsWith(buffer))) return idx;

@@ -9,7 +9,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use art::{ArtFile, ArtIndex};
+pub use art::{ArtFile, ArtIndex, SmallCovers, small_cover_path};
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
 pub use lyrics::{read_lyrics, read_names};

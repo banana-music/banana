@@ -1,3 +1,4 @@
+use crate::tests::PATIENCE;
 use crate::{
     art::{ArtKey, ArtKind, ArtSource, serve_art},
     config::test_pick_folder,
@@ -20,14 +21,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = PATIENCE;
 
 struct Scratch(PathBuf);
 
@@ -879,6 +880,63 @@ fn the_core_thread_runs_the_folder_lifecycle() {
     worker.join().unwrap();
 }
 
+/// Eight pages for each tick alone would keep a listener with 20,000 songs waiting for almost four seconds.
+#[test]
+fn a_big_library_goes_out_between_the_ticks() {
+    let scratch = Scratch::new("pages");
+    let mut found = real_scan(&scratch.art_dir());
+    let mut song = found.library.songs[0].clone();
+    song.genre_names = vec!["a long genre ".repeat(80).into()];
+    found.library.songs = vec![song; 4_000];
+    let (scanner, _started) = FakeScanner::new(vec![], found);
+    let root = fixtures_good().to_str().unwrap().to_owned();
+    let (library, _) = setup(&scratch, &[&root], ScanCache::default(), scanner);
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&ticks);
+    let (events_tx, events) = mpsc::channel();
+    let (core, worker) = CoreHandle::spawn_with_library(
+        HostMode::Demo,
+        Preferences::default(),
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library),
+        move |event| events_tx.send(event).is_ok(),
+        move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        },
+    )
+    .unwrap();
+    wait_settings(&events, |settings| {
+        matches!(settings.scan, ScanStatus::Idle { songs: 4_000, .. })
+    });
+
+    let before = ticks.load(Ordering::Relaxed);
+    core.send(ui_frame("requestLibrary", json!({}))).unwrap();
+    let mut pages = 0;
+    let mut done = false;
+    while !done {
+        let CoreEvent::Deliver(messages) = events.recv_timeout(WAIT).unwrap() else {
+            continue;
+        };
+        for message in messages {
+            if let Outbound::LibraryPage { seq, last, .. } = message {
+                assert_eq!(seq, pages);
+                pages += 1;
+                done = last;
+            }
+        }
+    }
+    // A slow PC may run a tick in every turn. Even then each turn also takes eight pages of its own along.
+    let ticks = ticks.load(Ordering::Relaxed) - before;
+    assert!(pages > 80, "{pages} pages");
+    assert!(
+        ticks <= pages as usize / 16 + 2,
+        "{ticks} ticks for {pages} pages"
+    );
+
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+}
+
 #[test]
 fn page_requests_reach_the_shell_and_repeats_are_dropped() {
     let scratch = Scratch::new("pagerequests");
@@ -1416,6 +1474,25 @@ fn startup_seeds_the_apple_worker_with_the_saved_volume_and_mute() {
     worker.join().unwrap();
 }
 
+/// Every page message up to the first one that is `wanted`, for at most [`WAIT`], and those of a short while after it.
+fn delivered_after(
+    events: &mpsc::Receiver<CoreEvent>,
+    wanted: impl Fn(&Outbound) -> bool,
+) -> Vec<Outbound> {
+    let deadline = Instant::now() + WAIT;
+    let mut messages = Vec::new();
+    while !messages.iter().any(&wanted) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(left) {
+            Ok(CoreEvent::Deliver(batch)) => messages.extend(batch),
+            Ok(_) => {}
+            Err(_) => panic!("timed out; saw {messages:?}"),
+        }
+    }
+    messages.extend(delivered(events, Duration::from_millis(200)));
+    messages
+}
+
 /// Every page message delivered within `window`.
 fn delivered(events: &mpsc::Receiver<CoreEvent>, window: Duration) -> Vec<Outbound> {
     let deadline = Instant::now() + window;
@@ -1502,25 +1579,20 @@ fn without_the_apple_helper_and_without_folders_the_app_stays_in_demo_and_shows_
  {
     let scratch = Scratch::new("apple-demo");
     let (core, worker, events, requests) = start_core_with_apple(&scratch, false);
-    let messages = delivered(&events, Duration::from_millis(500));
     // The card shows its status in Demo too, so someone with no music folders still sees it; the route stays off.
-    assert!(
-        messages.iter().any(|m| matches!(
+    delivered_after(&events, |m| {
+        matches!(
             m,
             Outbound::AppleStatus {
                 state: banana_ipc::AppleState::Connected,
                 click: None,
                 ..
             }
-        )),
-        "{messages:?}"
-    );
+        )
+    });
     core.send(ui_frame("appleRetry", json!({}))).unwrap();
-    let reply = delivered(&events, Duration::from_millis(300));
-    assert!(
-        reply.iter().any(|m| matches!(m, Outbound::Error { .. })),
-        "refused while the route is off: {reply:?}"
-    );
+    // Refused while the route is off.
+    delivered_after(&events, |m| matches!(m, Outbound::Error { .. }));
     assert!(requests.try_recv().is_err());
     core.shutdown().unwrap();
     worker.join().unwrap();

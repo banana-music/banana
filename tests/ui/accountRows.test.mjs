@@ -289,9 +289,16 @@ test('a sign-in that did not work says so and keeps Connect', () => {
  const row = rowOf(show([spotify({account: {state: 'signedOut', problem: 'signInFailed'}})]), SP);
  assert.equal(statusOf(row), 'Sign-in did not work. Try again.');
  assert.deepEqual(buttons(row), [MORE_SP, ['addonSignIn', 'Connect Spotify']]);
+ const said = (make, id, problem) => statusOf(rowOf(show([make({capabilities: ['search', 'account'], account: {state: 'signedOut', needs: 'premium', problem}})]), id));
+ // Without a reason the row names none, also for a service that needs Premium.
+ assert.equal(said(spotify, SP, 'signInFailed'), 'Sign-in did not work. Try again.');
  // Spotify turns away an account without Premium, so trying again with the same one would not help.
- const premium = rowOf(show([spotify({account: {state: 'signedOut', needs: 'premium', problem: 'signInFailed'}})]), SP);
- assert.equal(statusOf(premium), 'Sign-in did not work. Check that your account has Premium, then try again.');
+ assert.equal(said(spotify, SP, 'signInPremium'), 'Sign-in did not work. Check that your account has Premium, then try again.');
+ // A reason about the network or the service is not about the account.
+ for (const [make, id, name] of [[spotify, SP, 'Spotify'], [soundcloud, SC, 'SoundCloud']]) {
+  assert.equal(said(make, id, 'signInOffline').replace('&#39;', "'"), 'Couldn\'t reach ' + name + '. Check your connection, then try again.');
+  assert.equal(said(make, id, 'signInLimited'), name + ' asked Banana to slow down. Try again in a few minutes.');
+ }
 });
 
 test('an update shows Update as the main button, and Connect moves to the More menu', () => {
@@ -515,6 +522,8 @@ test('Play songs from lists only services that can play now, without rewriting t
  assert.deepEqual(listed().ids, [], 'installing or off cannot play');
  show([soundcloud(), spotify({account: {state: 'signedOut'}})]);
  assert.deepEqual(listed().ids, ['soundcloud', 'local'], 'SoundCloud has no account to sign in to; Spotify needs one');
+ show([soundcloud({capabilities: ['search', 'account', 'play'], account: {state: 'signedOut'}}), spotify({state: 'available'})]);
+ assert.deepEqual(listed().ids, ['soundcloud', 'local'], 'SoundCloud plays signed out: its sign-in is optional');
  show([soundcloud(), spotify({account: {state: 'signedIn', display: 'a'}})]);
  assert.deepEqual(listed().ids, ['spotify', 'soundcloud', 'local']);
  assert.equal(listed().checked, 'spotify', 'the saved choice');

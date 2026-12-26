@@ -99,6 +99,11 @@ const STOPPED: &str = "stopped";
 const SOURCE_TAKEN: &str = "sourceTaken";
 /// Account `problem` codes.
 const SIGN_IN_FAILED: &str = "signInFailed";
+/// The sign-in did not work, and the add-on said why.
+const SIGN_IN_OFFLINE: &str = "signInOffline";
+const SIGN_IN_LIMITED: &str = "signInLimited";
+/// The service let nobody in, and it needs Premium. That is the likely reason, not a certain one.
+const SIGN_IN_PREMIUM: &str = "signInPremium";
 const SIGN_OUT_FAILED: &str = "signOutFailed";
 const SESSION_RESTORE_FAILED: &str = "sessionRestoreFailed";
 /// An add-on that listens said its service no longer takes the sign-in.
@@ -507,6 +512,18 @@ struct Wait {
     give_up: Instant,
     /// The user signs in in Banana's window: nothing to ask the add-on until the window hands over a session.
     window: bool,
+    /// Why the last question got no answer. It is the reason when the sign-in turns out to have ended.
+    trouble: Option<&'static str>,
+}
+
+/// What the page is told of a sign-in that ended with `code`, or with no answer at all. Only a reason the add-on gave is
+/// named.
+fn sign_in_problem(code: Option<ErrorCode>) -> &'static str {
+    match code {
+        Some(ErrorCode::Offline) => SIGN_IN_OFFLINE,
+        Some(ErrorCode::RateLimited) => SIGN_IN_LIMITED,
+        _ => SIGN_IN_FAILED,
+    }
 }
 
 impl Account {
@@ -566,33 +583,43 @@ impl Account {
                 next_poll: now + SIGN_IN_TIMEOUT,
                 give_up: now + SIGN_IN_TIMEOUT,
                 window: true,
+                trouble: None,
             });
         } else if let Some((url, code)) = link.filter(|_| action != AccountAction::SignOut) {
             self.view.state = AccountState::SigningIn;
             self.view.display = None;
             self.view.url = Some(url);
             self.view.code = code;
-            self.wait.get_or_insert(Wait {
+            let wait = self.wait.get_or_insert(Wait {
                 next_poll: now + SIGN_IN_POLL,
                 give_up: now + SIGN_IN_TIMEOUT,
                 window: false,
+                trouble: None,
             });
+            // It still waits, so the trouble is over.
+            wait.trouble = None;
         } else {
             // A sign-in that ends without an account did not work.
             let failed = action == AccountAction::SignIn || self.wait.is_some();
-            self.signed_out(failed.then_some(SIGN_IN_FAILED));
+            let trouble = self.wait.and_then(|wait| wait.trouble);
+            let likely = if self.view.needs.is_some() {
+                SIGN_IN_PREMIUM
+            } else {
+                SIGN_IN_FAILED
+            };
+            self.signed_out(failed.then(|| trouble.unwrap_or(likely)));
         }
     }
 
     /// An `accountToken` that got an `error`, no answer in time, or could not be sent. A session from the window was a
     /// sign-in that failed; a kept session that could not be checked leaves the account signed out, and is kept for
     /// the next run in case the add-on or the network was only briefly unable.
-    fn token_failed(&mut self, restore: bool) {
+    fn token_failed(&mut self, restore: bool, code: Option<ErrorCode>) {
         self.token = None;
         if restore {
             self.signed_out(Some(SESSION_RESTORE_FAILED));
         } else {
-            self.signed_out(Some(SIGN_IN_FAILED));
+            self.signed_out(Some(sign_in_problem(code)));
         }
     }
 
@@ -604,17 +631,23 @@ impl Account {
         }
     }
 
-    /// An `error` answer to `action`, or no answer in time.
-    fn failed(&mut self, action: AccountAction) {
+    /// An `error` answer to `action`, or no answer in time (`code` is `None`).
+    fn failed(&mut self, action: AccountAction, code: Option<ErrorCode>) {
         match action {
             // A question that failed while the user signs in is asked again at the next poll.
-            AccountAction::Status if self.wait.is_some() => {}
+            AccountAction::Status if self.wait.is_some() => {
+                if let (Some(wait), Some(ErrorCode::Offline | ErrorCode::RateLimited)) =
+                    (&mut self.wait, code)
+                {
+                    wait.trouble = Some(sign_in_problem(code));
+                }
+            }
             AccountAction::Status => {
                 if self.view.state == AccountState::Checking {
                     self.view.state = AccountState::SignedOut;
                 }
             }
-            AccountAction::SignIn => self.signed_out(Some(SIGN_IN_FAILED)),
+            AccountAction::SignIn => self.signed_out(Some(sign_in_problem(code))),
             AccountAction::SignOut => self.view.problem = Some(SIGN_OUT_FAILED),
         }
     }
@@ -740,7 +773,7 @@ impl Running {
             now,
         );
         if !sent && let Some(account) = &mut self.account {
-            account.failed(action);
+            account.failed(action, None);
         }
     }
 
@@ -823,7 +856,7 @@ impl Running {
             now,
         );
         if !sent && let Some(account) = &mut self.account {
-            account.token_failed(restore);
+            account.token_failed(restore, None);
         }
     }
 }
@@ -1070,8 +1103,10 @@ impl Addons {
             Ok(Some(bytes)) => Enabled::parse(&bytes),
             _ => Enabled::default(),
         };
-        let mut out = self.refresh();
+        let mut out = self.read_folders();
         self.start_ready(now);
+        // After the start: a running add-on's files were read for it just now, so only the others are read here.
+        self.find_unsigned();
         // On a thread of its own: nothing here waits for the network. `tick` asks again later.
         if self.auto_checks {
             self.check_updates(false, now);
@@ -1950,7 +1985,7 @@ impl Addons {
                         if let Some(account) = &mut running.account
                             && account.epoch == epoch
                         {
-                            account.failed(action);
+                            account.failed(action, None);
                             if flag_kept_session(&mut self.sessions, account, action) {
                                 account.plan_restore(now);
                             }
@@ -1960,7 +1995,7 @@ impl Addons {
                         if let Some(account) = &mut running.account
                             && account.epoch == epoch
                         {
-                            account.token_failed(restore);
+                            account.token_failed(restore, None);
                             if restore {
                                 account.plan_restore(now);
                             }
@@ -2057,6 +2092,13 @@ impl Addons {
     /// Reads the add-on folders again. An add-on whose folder is gone is stopped and forgotten, and its sandbox with the
     /// data in it is removed. Returns a save failure, if any.
     fn refresh(&mut self) -> Vec<Outbound> {
+        let out = self.read_folders();
+        self.find_unsigned();
+        out
+    }
+
+    /// [`Addons::refresh`] without [`Addons::find_unsigned`].
+    fn read_folders(&mut self) -> Vec<Outbound> {
         let found = discover(&self.dir);
         let gone: Vec<String> = self
             .slots
@@ -2114,7 +2156,15 @@ impl Addons {
                 Ok(_) => {}
             }
         }
-        self.unsigned = found
+        self.found = found;
+        out
+    }
+
+    /// Finds the add-ons with an official id whose files are not the signed release. Reads every file of the ones that
+    /// don't run.
+    fn find_unsigned(&mut self) {
+        self.unsigned = self
+            .found
             .iter()
             .filter(|one| official(&one.id).is_some())
             .filter(|one| {
@@ -2129,8 +2179,6 @@ impl Addons {
             })
             .map(|one| one.id.clone())
             .collect();
-        self.found = found;
-        out
     }
 
     fn save(&mut self) -> Vec<Outbound> {
@@ -2593,18 +2641,22 @@ impl Addons {
         }
     }
 
-    /// Starts add-on `id` if it may start. `verified` is its executable when the caller just hashed it and pinned that
+    /// Starts add-on `id` if it may start. `hashed` is its executable when the caller just hashed it and pinned that
     /// hash, so it is not hashed a second time.
-    fn try_start(&mut self, id: &str, verified: Option<PathBuf>, now: Instant) {
+    fn try_start(&mut self, id: &str, hashed: Option<PathBuf>, now: Instant) {
         if self.stopping.contains_key(id) {
             return;
         }
         let Some(found) = self.found.iter().find(|one| one.id == id) else {
             return;
         };
-        let check = match verified {
-            Some(exe) => Check::Ready(exe),
-            None => self.enabled.check(found),
+        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
+        let (check, verified) = match hashed {
+            Some(exe) => (
+                Check::Ready(exe),
+                self.enabled.is_verified(id, &found.folder),
+            ),
+            None => self.enabled.check_start(found),
         };
         let state = match check {
             Check::Invalid(problem) => SlotState {
@@ -2627,7 +2679,7 @@ impl Addons {
                 if taken {
                     SlotState::failed(SOURCE_TAKEN)
                 } else {
-                    match self.launch(found.clone(), &exe, source, now) {
+                    match self.launch(found.clone(), &exe, source, verified, now) {
                         Some(running) => {
                             let slot = self.slots.entry(id.to_owned()).or_default();
                             slot.running = Some(running);
@@ -2647,10 +2699,9 @@ impl Addons {
         found: Discovered,
         exe: &Path,
         source: String,
+        verified: bool,
         now: Instant,
     ) -> Option<Running> {
-        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
-        let verified = self.enabled.is_verified(&found.id, &found.folder);
         let allowed = found
             .manifest
             .as_ref()
@@ -3410,24 +3461,10 @@ impl Addons {
                     .push((lookup, found.map_or(Looked::NotHere, Looked::Found)));
             }
             (Request::Find(lookup), Reply::Tracks(tracks)) => {
-                // Each song with its ISRC, by the add-on's id; the songs themselves pass the same checks as search results.
-                let codes: BTreeMap<&str, &str> = tracks
-                    .iter()
-                    .filter_map(|track| Some((track.id.as_str(), track.checked_isrc()?)))
-                    .collect();
-                let listed = listed::from_addon(&source, tracks, plays);
-                let songs: Vec<_> = listed::for_page(&listed)
-                    .tracks
+                // The songs pass the same checks as search results.
+                let songs = listed::from_addon(&source, tracks, plays)
                     .into_iter()
-                    .map(|track| {
-                        let code = match &track.identity {
-                            TrackIdentity::Addon(found) => {
-                                codes.get(found.id()).map(|code| (*code).to_owned())
-                            }
-                            _ => None,
-                        };
-                        (track, code)
-                    })
+                    .map(listed::Listed::into_found)
                     .collect();
                 self.looked.push((lookup, Looked::Candidates(songs)));
             }
@@ -3617,7 +3654,7 @@ impl Addons {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
-                    account.failed(action);
+                    account.failed(action, Some(code));
                     if flag_kept_session(&mut self.sessions, account, action)
                         && code == ErrorCode::Offline
                     {
@@ -3662,7 +3699,7 @@ impl Addons {
                 if let Some(account) = &mut running.account
                     && account.epoch == epoch
                 {
-                    account.token_failed(restore);
+                    account.token_failed(restore, Some(code));
                     if restore && code == ErrorCode::Offline {
                         account.plan_restore(now);
                     }
@@ -3698,7 +3735,7 @@ impl Addons {
                     }
                     Some(Err(_) | Ok(Some(_))) => {
                         if let Some(account) = &mut running.account {
-                            account.token_failed(true);
+                            account.token_failed(true, None);
                         }
                     }
                     None | Some(Ok(None)) => {}
@@ -3762,9 +3799,19 @@ pub enum Looked {
     Limited,
     /// Busy, offline, slow or out of time: worth another try.
     Failed,
-    /// What a search on another service found, each song with its ISRC when the service gave one. They have passed the
-    /// same checks as search results; Listen picks the recording among them, and only that one may play.
-    Candidates(Vec<(TrackMeta, Option<String>)>),
+    /// What a search on another service found. The songs have passed the same checks as search results; Listen picks the
+    /// recording among them, and only that one may play.
+    Candidates(Vec<FoundSong>),
+}
+
+/// A song that a search for Listen together found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundSong {
+    pub track: TrackMeta,
+    /// When the service gave one.
+    pub isrc: Option<String>,
+    /// The service says that it verified the account that uploaded the song.
+    pub verified: bool,
 }
 
 /// What an add-on sent back for a request.
