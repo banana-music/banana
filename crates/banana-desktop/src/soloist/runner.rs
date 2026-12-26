@@ -4,9 +4,9 @@
 //! and connecting on 127.0.0.1 take milliseconds.
 //!
 //! Banana's own folder for Soloist (`Soloist` in Banana's data folder) holds the program the listener gave it
-//! (`program\soloist.exe`), Soloist's data folder (its device identity, the saved key and the paired session), its
-//! cache, and `soloist.json` with Banana's few choices. The key goes to `soloist setup-api-key` on standard input, once,
-//! and Banana keeps no copy of it.
+//! (`program\soloist.exe`, on a Mac `program/soloist`), Soloist's data folder (its device identity, the saved key and the
+//! paired session), its cache, and `soloist.json` with Banana's few choices. The key goes to `soloist setup-api-key` on
+//! standard input, once, and Banana keeps no copy of it.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -26,13 +26,22 @@ use super::ws::{Connection, Incoming};
 
 /// The name the listener picks in the Spotify app.
 pub const DEVICE_NAME: &str = "Banana";
-/// Who signs `soloist.exe`: read from Spotify's own download (Soloist 2.1.1, 24 December 2026).
+/// Soloist's program in Banana's folder for it.
+#[cfg(not(target_os = "macos"))]
+pub(super) const PROGRAM: &str = "soloist.exe";
+#[cfg(target_os = "macos")]
+pub(super) const PROGRAM: &str = "soloist";
+/// Who signs `soloist.exe`: read from Spotify's own download (Soloist 2.1.1, 24 December 2026). For a Mac it is
+/// `mac_launch::REQUIREMENT`.
 pub const SIGNER_ORGANIZATION: &str = "Spotify AB";
 pub const SIGNER_COUNTRY: &str = "SE";
 /// Soloist's exit code for a build older than 90 days.
 pub const EXPIRED_EXIT: i32 = 10;
 /// How long a build runs after its build date.
 pub const BUILD_DAYS: i64 = 90;
+/// What a [`Process`] gives in the place of an exit code when its signature was checked again and that took too long. No
+/// program ends with it.
+pub const SLOW_CHECK: i32 = -75;
 
 /// `setup-api-key` reads one line and exits.
 const SETUP_LIMIT: Duration = Duration::from_secs(30);
@@ -84,10 +93,12 @@ pub enum State {
 pub enum Problem {
     /// The picked file is gone or can't be read.
     NotFound,
-    /// The picked zip holds no `soloist.exe`, or a damaged one.
+    /// The picked zip, or on a Mac the `.tar.gz`, holds no Soloist, or a damaged one.
     NotSoloist,
     /// The program is not signed by Spotify.
     NotSpotify,
+    /// macOS took too long to say who signed the program, so it was not opened. It says nothing about the program.
+    CheckSlow,
     /// The key is not 1 to 4096 printable characters without spaces.
     KeyInvalid,
     /// `setup-api-key` did not save the key.
@@ -156,10 +167,13 @@ impl Default for Settings {
 pub enum LaunchError {
     NotFound,
     NotSpotify,
+    /// The check of the signature took too long.
+    Slow,
     Failed(io::Error),
 }
 
-/// Starts Soloist. The real one checks Spotify's signature first ([`super::JobLauncher`]); the tests use a fake.
+/// Starts Soloist. The real one checks Spotify's signature first (`JobLauncher`, on a Mac `KeeperLauncher`); the tests
+/// use a fake.
 pub trait Launcher: Send {
     /// Whether `exe` is there and signed by Spotify.
     fn check(&mut self, exe: &Path) -> Result<(), LaunchError>;
@@ -357,7 +371,7 @@ impl Soloist {
     }
 
     fn program_path(&self) -> PathBuf {
-        self.dir.join("program").join("soloist.exe")
+        self.dir.join("program").join(PROGRAM)
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -399,8 +413,8 @@ impl Soloist {
         }
     }
 
-    /// Guide step 1 and the 90-day update: takes `soloist.exe` from the zip the listener downloaded, or the program
-    /// itself, into Banana's folder. Kept only when Spotify signed it. The key and the pairing stay.
+    /// Guide step 1 and the 90-day update: takes the program from what the listener downloaded into Banana's folder. Kept
+    /// only when Spotify signed it. The key and the pairing stay.
     pub fn take_download(&mut self, file: &Path, now: Instant) -> Result<(), Problem> {
         let result = self.unpack(file);
         if let Err(problem) = result {
@@ -431,19 +445,18 @@ impl Soloist {
         if bytes.len() as u64 > unpack::MAX_ZIP {
             return Err(Problem::NotSoloist);
         }
-        // Only the zip: any other program Spotify signed would pass the check below.
-        if !unpack::is_zip(&bytes) {
-            return Err(Problem::NotSoloist);
-        }
-        let exe = unpack::soloist_exe(&bytes).map_err(|_| Problem::NotSoloist)?;
+        let exe = program_in(bytes).map_err(|_| Problem::NotSoloist)?;
         let folder = self.program_path().with_file_name("");
-        fs::create_dir_all(&folder).map_err(|_| Problem::StartFailed)?;
-        let fresh = folder.join("soloist.exe.new");
-        fs::write(&fresh, &exe).map_err(|_| Problem::StartFailed)?;
+        own_folder(&self.dir)
+            .and_then(|()| own_folder(&folder))
+            .map_err(|_| Problem::StartFailed)?;
+        let fresh = folder.join(format!("{PROGRAM}.new"));
+        write_new(&fresh, &exe, 0o700).map_err(|_| Problem::StartFailed)?;
         if let Err(error) = self.launcher.check(&fresh) {
             let _ = fs::remove_file(&fresh);
             return Err(match error {
                 LaunchError::NotSpotify => Problem::NotSpotify,
+                LaunchError::Slow => Problem::CheckSlow,
                 _ => Problem::NotFound,
             });
         }
@@ -641,6 +654,7 @@ impl Soloist {
                     self.rest(None);
                 }
                 Some(EXPIRED_EXIT) => self.expired(),
+                Some(SLOW_CHECK) => self.rest(Some(Problem::CheckSlow)),
                 Some(_) => self.rest(Some(Problem::KeyNotSaved)),
             },
             Some(Job::Pair { mut process, until }) => match process.try_wait() {
@@ -656,6 +670,7 @@ impl Soloist {
                     self.rest(None);
                 }
                 Some(EXPIRED_EXIT) => self.expired(),
+                Some(SLOW_CHECK) => self.rest(Some(Problem::CheckSlow)),
                 Some(_) => self.rest(Some(Problem::PairFailed)),
             },
             Some(Job::Daemon {
@@ -674,10 +689,10 @@ impl Soloist {
                     self.connection = None;
                     // 0 is a normal shutdown, such as somebody quitting it.
                     self.failed = code != 0 && code != EXPIRED_EXIT;
-                    if code == EXPIRED_EXIT {
-                        self.expired();
-                    } else {
-                        self.rest(Some(Problem::Ended));
+                    match code {
+                        EXPIRED_EXIT => self.expired(),
+                        SLOW_CHECK => self.rest(Some(Problem::CheckSlow)),
+                        _ => self.rest(Some(Problem::Ended)),
                     }
                 }
             },
@@ -842,6 +857,7 @@ impl Soloist {
                 let problem = match error {
                     LaunchError::NotFound => Problem::NotFound,
                     LaunchError::NotSpotify => Problem::NotSpotify,
+                    LaunchError::Slow => Problem::CheckSlow,
                     LaunchError::Failed(_) => Problem::StartFailed,
                 };
                 self.problem = Some(problem);
@@ -874,14 +890,45 @@ impl Drop for Soloist {
     }
 }
 
-#[cfg(all(feature = "accounts", not(target_os = "macos")))]
+/// The program in what the listener downloaded.
+#[cfg(not(target_os = "macos"))]
+fn program_in(download: Vec<u8>) -> io::Result<Vec<u8>> {
+    // Only the zip: any other program Spotify signed would pass the check of the signature.
+    if !unpack::is_zip(&download) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    unpack::soloist_exe(&download)
+}
+
+/// The program in what the listener downloaded. The signature that a Mac asks for names Soloist, so the program itself
+/// is taken too.
+#[cfg(target_os = "macos")]
+fn program_in(download: Vec<u8>) -> io::Result<Vec<u8>> {
+    unpack::mac_program(download)
+}
+
+/// Makes a folder of Banana's for Soloist. Banana's data folder is only the user's on Windows.
+#[cfg(not(target_os = "macos"))]
+fn own_folder(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)
+}
+
+/// Makes a folder of Banana's for Soloist, which nobody else on this Mac can look into, also when it was there already.
+#[cfg(target_os = "macos")]
+fn own_folder(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn write_new(to: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
     fs::write(to, bytes)
 }
 
 /// Writes a new file with the permissions `mode`, which nobody else can have open. What had its name goes first, and of a
 /// link only the link.
-#[cfg(all(feature = "accounts", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn write_new(to: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     match fs::remove_file(to) {
@@ -926,6 +973,12 @@ fn read_port(path: &Path) -> Option<u16> {
 /// The first `YYYY-MM-DD` in what `--version` printed. Spotify's docs say only that it includes the build timestamp,
 /// so this takes the first real date in it and nothing else.
 pub fn build_date(output: &str) -> Option<String> {
+    // Soloist 2.1.1 for a Mac prints "soloist 2.1.1.16 build 1798221707 (20261225) (gf827bc67b2) (macos/aarch64)".
+    if cfg!(target_os = "macos")
+        && let Some(date) = date_in_brackets(output)
+    {
+        return Some(date);
+    }
     let bytes = output.as_bytes();
     (0..bytes.len().saturating_sub(9)).find_map(|at| {
         let candidate = output.get(at..at + 10)?;
@@ -936,6 +989,18 @@ pub fn build_date(output: &str) -> Option<String> {
         });
         let alone = at == 0 || !bytes[at - 1].is_ascii_digit();
         (shaped && alone && day_number(candidate).is_some()).then(|| candidate.to_owned())
+    })
+}
+
+/// The first real date in `output` that stands as `(YYYYMMDD)`, as `YYYY-MM-DD`.
+fn date_in_brackets(output: &str) -> Option<String> {
+    output.split('(').skip(1).find_map(|rest| {
+        let (digits, _) = rest.split_once(')')?;
+        if digits.len() != 8 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let date = format!("{}-{}-{}", &digits[..4], &digits[4..6], &digits[6..]);
+        day_number(&date).map(|_| date)
     })
 }
 
@@ -968,6 +1033,22 @@ fn today() -> i64 {
 #[cfg(test)]
 mod date_tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn a_macs_soloist_prints_its_build_date_in_brackets() {
+        assert_eq!(
+            build_date(
+                "soloist 2.1.1.16 build 1798221707 (20261225) (gf827bc67b2) (macos/aarch64)\n"
+            )
+            .as_deref(),
+            Some("2026-12-25")
+        );
+        assert_eq!(
+            build_date("(20261341) (202612250) (2026\u{fffd}5) (20260102").as_deref(),
+            None
+        );
+    }
 
     #[test]
     fn the_build_date_is_the_first_real_date_printed() {

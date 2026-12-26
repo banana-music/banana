@@ -3,7 +3,7 @@
 
 use super::protocol::{Command, Event, Status};
 use super::runner::*;
-use super::unpack::tests::zip;
+use super::unpack::tests::download;
 use super::ws::server;
 use crate::tests::PATIENCE;
 use std::ffi::OsString;
@@ -22,11 +22,15 @@ const SIGNED: &[u8] = b"MZ signed by Spotify";
 
 #[derive(Debug, Default)]
 pub(crate) struct FakeRun {
+    /// The program that was opened.
+    pub exe: PathBuf,
     pub args: Vec<String>,
     pub stdin: Vec<u8>,
     pub output: Vec<u8>,
     pub exit: Option<i32>,
     pub killed: bool,
+    /// Whether the program's file was still there then.
+    pub there_when_killed: bool,
 }
 
 #[derive(Debug)]
@@ -56,7 +60,9 @@ impl Process for FakeProcess {
         if run.killed { Some(1) } else { run.exit }
     }
     fn kill(&mut self) {
-        self.0.lock().unwrap().killed = true;
+        let mut run = self.0.lock().unwrap();
+        run.killed = true;
+        run.there_when_killed = run.exe.exists();
     }
 }
 
@@ -94,6 +100,7 @@ impl Launcher for FakeLauncher {
         match std::fs::read(exe) {
             Err(_) => Err(LaunchError::NotFound),
             Ok(bytes) if bytes == SIGNED => Ok(()),
+            Ok(bytes) if bytes == b"slow" => Err(LaunchError::Slow),
             Ok(_) => Err(LaunchError::NotSpotify),
         }
     }
@@ -105,6 +112,7 @@ impl Launcher for FakeLauncher {
     ) -> Result<Box<dyn Process>, LaunchError> {
         self.check(exe)?;
         let run = Arc::new(Mutex::new(FakeRun {
+            exe: exe.to_owned(),
             args: args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -118,8 +126,8 @@ impl Launcher for FakeLauncher {
 
 pub(crate) struct Setup {
     pub dir: PathBuf,
-    /// The zip the listener downloaded.
-    pub zip: PathBuf,
+    /// What the listener downloaded.
+    pub download: PathBuf,
     pub runs: Runs,
 }
 
@@ -133,18 +141,12 @@ pub(crate) fn setup(name: &str) -> Setup {
     let dir = std::env::temp_dir().join(format!("banana-soloist-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let zip_path = dir.join("soloist_release_windows_x86_64.zip");
-    std::fs::write(
-        &zip_path,
-        zip(&[
-            ("CHANGELOG.md", b"# Soloist", true),
-            ("soloist.exe", SIGNED, true),
-        ]),
-    )
-    .unwrap();
+    let file = dir.join("soloist_release");
+    let holds = [("CHANGELOG.md", &b"# Soloist"[..]), (PROGRAM, SIGNED)];
+    std::fs::write(&file, download(&holds)).unwrap();
     Setup {
         dir,
-        zip: zip_path,
+        download: file,
         runs: Runs::default(),
     }
 }
@@ -165,10 +167,12 @@ pub(crate) fn soloist(setup: &Setup) -> Soloist {
     )
 }
 
-/// Guide step 1: the zip is taken in and `--version` answers.
+/// Guide step 1: the download is taken in and `--version` answers.
 fn taken_in(setup: &Setup) -> Soloist {
     let mut soloist = soloist(setup);
-    soloist.take_download(&setup.zip, Instant::now()).unwrap();
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
     setup.runs.end_last(0);
     soloist.poll(Instant::now());
     soloist
@@ -414,12 +418,10 @@ fn nothing_is_set_up_at_first_and_soloist_is_wanted_by_default() {
 fn the_download_is_taken_in_and_its_build_date_read() {
     let setup = setup("download");
     let mut soloist = soloist(&setup);
-    soloist.take_download(&setup.zip, Instant::now()).unwrap();
-    let program = setup
-        .dir
-        .join("Soloist")
-        .join("program")
-        .join("soloist.exe");
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
+    let program = setup.dir.join("Soloist").join("program").join(PROGRAM);
     assert_eq!(std::fs::read(&program).unwrap(), SIGNED);
     assert_eq!(soloist.state(), State::Checking);
     assert_eq!(setup.runs.args(), ["--version"]);
@@ -450,18 +452,69 @@ fn the_download_is_taken_in_and_its_build_date_read() {
     );
 }
 
+/// A Mac that is slow to say who signed Soloist has not said that it was somebody else, and nothing is wrong with the key.
+#[test]
+fn a_check_that_takes_too_long_says_so_and_nothing_else() {
+    let setup = setup("slow");
+    let mut soloist = soloist(&setup);
+    let now = Instant::now();
+    let slow = setup.dir.join("slow.zip");
+    std::fs::write(&slow, download(&[(PROGRAM, b"slow")])).unwrap();
+    assert_eq!(soloist.take_download(&slow, now), Err(Problem::CheckSlow));
+    assert!(!soloist.view().program);
+
+    soloist.take_download(&setup.download, now).unwrap();
+    setup.runs.last().lock().unwrap().exit = Some(0);
+    soloist.poll(now);
+    let answer = |soloist: &mut Soloist, exit| {
+        setup.runs.last().lock().unwrap().exit = Some(exit);
+        soloist.poll(now);
+        soloist.view().problem
+    };
+    let slow = super::runner::SLOW_CHECK;
+    soloist.save_key(Zeroizing::new(KEY.into()), now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    soloist.save_key(Zeroizing::new(KEY.into()), now).unwrap();
+    assert_eq!(answer(&mut soloist, 0), None);
+    soloist.pair(now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    assert!(soloist.view().key_saved);
+    soloist.pair(now).unwrap();
+    assert_eq!(answer(&mut soloist, 0), None);
+    soloist.start(now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    assert!(soloist.view().paired);
+}
+
+/// The same when the Mac is slow before Banana opens a Soloist that it took in earlier: nothing opens, nothing is lost.
+#[test]
+fn a_check_that_takes_too_long_before_a_start_opens_nothing() {
+    let setup = setup("slow-start");
+    let mut soloist = paired(&setup);
+    let program = setup.dir.join("Soloist").join("program").join(PROGRAM);
+    std::fs::write(program, b"slow").unwrap();
+    let (opened, now) = (setup.runs.count(), Instant::now());
+    let key = Zeroizing::new(KEY.into());
+    assert_eq!(soloist.save_key(key, now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.pair(now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.start(now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.view().problem, Some(Problem::CheckSlow));
+    assert_eq!(setup.runs.count(), opened);
+    assert!(soloist.is_set_up());
+}
+
 #[test]
 fn only_soloist_signed_by_spotify_is_taken_in() {
     let setup = setup("signed");
     let mut soloist = soloist(&setup);
     let unsigned = setup.dir.join("unsigned.zip");
-    std::fs::write(&unsigned, zip(&[("soloist.exe", b"MZ someone else", true)])).unwrap();
+    std::fs::write(&unsigned, download(&[(PROGRAM, b"MZ someone else")])).unwrap();
     assert_eq!(
         soloist.take_download(&unsigned, Instant::now()),
         Err(Problem::NotSpotify)
     );
     let other = setup.dir.join("other.zip");
-    std::fs::write(&other, zip(&[("readme.txt", b"hi", false)])).unwrap();
+    std::fs::write(&other, download(&[("readme.txt", b"hi")])).unwrap();
     assert_eq!(
         soloist.take_download(&other, Instant::now()),
         Err(Problem::NotSoloist)
@@ -478,7 +531,7 @@ fn only_soloist_signed_by_spotify_is_taken_in() {
             .dir
             .join("Soloist")
             .join("program")
-            .join("soloist.exe")
+            .join(PROGRAM)
             .exists()
     );
     assert_eq!(setup.runs.count(), 0);
@@ -766,6 +819,22 @@ fn remove_deletes_the_program_key_and_session_and_keeps_the_choice() {
     assert!(!setup.dir.join("Soloist").join("program").exists());
     let view = self::soloist(&setup).view();
     assert!(!view.program && !view.key_saved && !view.paired && !view.use_soloist);
+}
+
+/// On a Mac, ending a program also waits until macOS has checked it, which has to come before its file goes away.
+#[test]
+fn remove_deletes_the_program_only_after_it_has_ended_it() {
+    let setup = setup("remove-order");
+    let mut soloist = soloist(&setup);
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
+    assert_eq!(soloist.state(), State::Checking);
+    soloist.remove().unwrap();
+    let version = setup.runs.last();
+    let version = version.lock().unwrap();
+    assert!(version.killed && version.there_when_killed);
+    assert!(!version.exe.exists());
 }
 
 #[cfg(windows)]
