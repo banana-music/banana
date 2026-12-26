@@ -92,13 +92,25 @@ test('search does not ask a signed out add-on, says it is not connected where it
   for (const state of ['signedOut', 'signingIn']) {
    onAddons({addons: [spotify(state)]});
    selectSource('all');
-   assert.match(viewSearch('paper kites'), line, state + ': nothing was found, so it says why Spotify had nothing');
+   assert.match(viewSearch('paper kites'), /<div class="findEmpty"><h2>No results for .*<p class="scmsg">Spotify isn&#39;t connected\..*<\/div>/s, state + ': nothing was found, so it says why Spotify had nothing');
    selectSource('spotify');
    const html = viewSearch('paper kites');
    assert.match(html, line, state);
    assert.doesNotMatch(html, /Could not reach|Searching Spotify|can't search/, state);
   }
   assert.deepEqual(sent, [], 'a signed out add-on is not asked');
+  selectSource('all');
+  for (const q of ['year:1901', 'lyrics:paper kites']) {
+   setRoute({name: 'search', q});
+   assert.doesNotMatch(viewSearch(q), /isn&#39;t connected\. <button class="textlink"[^]*Spotify|Spotify isn&#39;t connected/, q + ': no service is asked for it');
+  }
+  setRoute({name: 'search', q: 'paper kites'});
+  onAddons({addons: [spotify('signedOut'), {...spotify('signedIn'), id: 'soundcloud-web', name: 'SoundCloud', source: 'soundcloud'}]});
+  assert.match(viewSearch('paper kites'), /Searching SoundCloud/);
+  assert.doesNotMatch(viewSearch('paper kites'), /isn&#39;t connected/, 'still searching: nothing is known to be missing yet');
+  onAddons({addons: [{...spotify('signedOut'), id: 'mytunes', name: 'My Tunes', source: 'mytunes', official: false}]});
+  assert.doesNotMatch(viewSearch('paper kites'), /All sources isn&#39;t connected/, 'a copied add-on goes by its own name');
+  assert.match(viewSearch('paper kites'), /<p class="scmsg">mytunes isn&#39;t connected\./i);
   loadLibrary({artists: [], albums: [], songs: [{id: 's1', title: 'Paper Kites', artistId: null, albumId: null, durationMs: 40000}], playlists: []});
   selectSource('all');
   assert.doesNotMatch(viewSearch('paper kites'), /isn&#39;t connected/, 'with results on screen the line stays away');

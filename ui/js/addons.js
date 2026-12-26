@@ -598,7 +598,7 @@ export function confirmUninstallAddon(id) {
  return true;
 }
 
-function sourceInfo(sourceId) {
+export function sourceInfo(sourceId) {
  const known = sources.find(s => s.id === sourceId);
  if (known) {
   const mark = '<svg class="addonsrc-ic" viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="' + known.logo + '"/></svg>';

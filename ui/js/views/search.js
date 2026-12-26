@@ -16,7 +16,7 @@ import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, stoppedSearchAddon} from '../addons.js';
+import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, sourceInfo, stoppedSearchAddon} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {purgeLeftSongs} from '../browse/collections.js';
@@ -828,7 +828,7 @@ function noSearchYet(id) {
  return '';
 }
 /* The line of an add-on that is not asked because nobody is signed in, worded and drawn like Apple Music's. */
-const signedOutLine = id => '<p class="scmsg">' + esc(sourceName(id) + ' isn\'t connected.') + ' <button class="textlink" data-act="appleSettings">' + esc(SEARCH_LINES.openSettings) + '</button></p>';
+const signedOutLine = id => '<p class="scmsg">' + esc((sourceInfo(id).label || id) + ' isn\'t connected.') + ' <button class="textlink" data-act="appleSettings">' + esc(SEARCH_LINES.openSettings) + '</button></p>';
 function restartButton(id) {
  const addon = stoppedSearchAddon(id);
  return addon ? '<p><button class="btn ghost" data-act="turnOnAddon" data-addon="' + esc(addon.id) + '">Restart</button></p>' : '';
@@ -874,8 +874,9 @@ export function resultsHtml(q, data, cols, filter='all', selected='all', status=
   return [['artists',r.artists], ['playlists',[...r.yours,...r.others]], ['albums',r.albums]].sort((a, b) => late(a) - late(b));
  }
  let body;
- // Among all sources the line shows only when nothing was found, so it never sits under other services' results.
- if (!top) body = status + (filter==='all'?signedOutSearchSources().map(signedOutLine).join(''):'') || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No matching line was found. Try typing more of the line.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'+restartButton(filter)}</div>`;
+ // Among all sources the line shows only once nothing was found, under the page's own answer, and only for text a service
+ // could have been asked for.
+ if (!top) body = status || `<div class="findEmpty"><h2>No results for “${esc(q)}”</h2>${parsed.lyrics?'No matching line was found. Try typing more of the line.':filter==='all'?'Check the spelling, or try fewer words.':'Nothing from '+sourceName(filter)+'. '+noSearchYet(filter)+noSuchField(filter,parsed)+'Try All sources.'+restartButton(filter)}${filter==='all'&&providerText(q)?signedOutSearchSources().map(signedOutLine).join(''):''}</div>`;
  else if (all) body = `<div class="findPair"><section><div class="findHeading"><h2>Top result</h2></div>${card(top,true)}</section>${section('songs',r.songs)}</div>`
   + cardSections().map(([t, items]) => section(t, items)).join('');
  else body = active==='playlists' ? section(active,r.yours,'Your playlists')+section(active,r.others,'From your services') : section(active,r[active]);
