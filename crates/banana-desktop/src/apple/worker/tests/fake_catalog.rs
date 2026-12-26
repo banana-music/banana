@@ -505,14 +505,6 @@ impl HelperLink for Link {
                 } else {
                     a.inbox.push_back(notice);
                 }
-                if a.browse_hold_until
-                    .is_some_and(|sent| a.browse_sent.len() >= sent)
-                {
-                    a.browse_hold_until = None;
-                    a.browse_hold = false;
-                    let held = std::mem::take(&mut a.browse_held);
-                    a.inbox.extend(held);
-                }
                 return Ok(id);
             }
             Command::SongLyrics {

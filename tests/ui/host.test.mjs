@@ -398,6 +398,28 @@ test('a missing lookup times out, the next ready song starts, and skips are coun
   assert.match(f.toast().innerHTML, /Undo/);
 });
 
+test('a missing song above the start is named only when Repeat all would have played it', t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const f = savedSoundCloudFixture(['Gone', 'Picked', 'Later']);
+  t.after(f.clean);
+  const repeat = S.repeat;
+  t.after(() => { S.repeat = repeat; });
+  let answers = 0;
+  for (const [mode, said] of [['off', false], ['one', false], ['all', true]]) {
+    S.repeat = mode;
+    f.toast().innerHTML = '';
+    A.playList(f.ids, 1, f.src, false, true);
+    f.take();
+    f.answer(++answers, 1);
+    f.take();
+    f.answer(++answers, 2);
+    f.take();
+    f.answer(++answers, null, 'notFound');
+    f.take();
+    assert.equal(/Could not play Gone on SoundCloud/.test(f.toast().innerHTML), said, 'Repeat ' + mode);
+  }
+});
+
 test('with the add-on off, many skipped songs fit in one short message', t => {
   t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const f = savedSoundCloudFixture(Array.from({length: 80}, (_, i) => 'Song-' + i));

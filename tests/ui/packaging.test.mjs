@@ -56,6 +56,13 @@ test('a crate whose licence needs its text, and has none, stops the build', (t) 
   }
 });
 
+test('the licence texts are collected with the features the program is built with', () => {
+  const script = read('tools/windows/package.ps1');
+  const features = (command) => new RegExp(`cargo ${command} .*--features (\\S+)`).exec(script)?.[1];
+  assert.ok(features('build'), 'the build names its features');
+  assert.equal(features('metadata'), features('build'));
+});
+
 test('an EVS signature goes in before the hash list, and never next to a code signature', () => {
   const script = read('tools/windows/package.ps1');
   const order = ['stage.mjs brand $helper', "{ Set-Signature $_.FullName }", 'sign-pkg $helper', "'BananaMusicPlayer.exe.sig'", 'stage.mjs list', 'cargo build --release'].map((step) => script.indexOf(step));

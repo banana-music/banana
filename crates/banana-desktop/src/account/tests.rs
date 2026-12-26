@@ -214,6 +214,31 @@ fn router() -> Router {
 }
 
 #[test]
+fn unit_tests_have_no_site_so_the_saved_key_stays_unread() {
+    assert_eq!(Site::from_build(), None);
+}
+
+#[test]
+fn only_a_normal_build_uses_bananas_own_key_names() {
+    let dir = Some(std::ffi::OsStr::new(r"C:\test\Banana"));
+    // The released app keeps these names, or its next update signs everybody out.
+    assert_eq!(KEY_TARGET, "Banana.Account.v1");
+    assert_eq!(REVOKE_TARGET, "Banana.Account.Revoke.v1");
+    assert_eq!(suffix_for(false, false, None), "");
+    assert_eq!(suffix_for(false, false, dir), "");
+
+    assert_eq!(suffix_for(false, true, None), ".Test");
+    assert_eq!(suffix_for(false, true, dir), ".Test.c3cde3bd");
+    for cdp_test in [false, true] {
+        assert_eq!(suffix_for(true, cdp_test, None), ".Test.unit");
+        assert_eq!(suffix_for(true, cdp_test, dir), ".Test.unit");
+    }
+    let (account, _jobs) = signed_in();
+    assert_eq!(account.key_target, "Banana.Account.v1.Test.unit");
+    assert_eq!(account.revoke_target, "Banana.Account.Revoke.v1.Test.unit");
+}
+
+#[test]
 fn an_idle_signed_in_account_lets_the_core_thread_sleep() {
     let (mut account, _jobs) = signed_in();
     let now = Instant::now();

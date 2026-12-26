@@ -183,7 +183,7 @@ try {
     $metadata = Join-Path $work 'metadata.json'
     # Again, because the build took minutes, and cargo metadata reads the same settings and starts rustc.
     Assert-CleanParents
-    cmd.exe /d /c "cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc > `"$metadata`""
+    cmd.exe /d /c "cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc --features $features > `"$metadata`""
     if ($LASTEXITCODE) { throw 'cargo metadata failed.' }
     Invoke-Checked 'Collecting licences' { node tools/windows/licenses.mjs $metadata (Join-Path $stage 'THIRD-PARTY-LICENSES.txt') }
     Copy-Item LICENSE, THIRD-PARTY-NOTICES.md, PRIVACY.md, TERMS.md $stage

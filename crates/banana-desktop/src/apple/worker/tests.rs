@@ -177,8 +177,6 @@ struct Answers {
     /// While held, browse answers wait in `browse_held` until the test releases them.
     browse_hold: bool,
     browse_held: VecDeque<Notice>,
-    /// The number of browse reads sent that ends the hold by itself.
-    browse_hold_until: Option<usize>,
     /// Storefront code the storefront read answers with; defaults to `FAKE_STOREFRONT`.
     storefront: Option<&'static str>,
     /// Artwork templates for browse fixtures; defaults to none so older browse tests see keyless items.
@@ -400,6 +398,8 @@ struct Rig {
     rx: mpsc::Receiver<WorkerMsg>,
     port: Port,
     link: Link,
+    /// Helper answers the catalog handed on as not its own. Only [`new_rig_with_config`] records them.
+    unclaimed: Arc<Mutex<Vec<u32>>>,
     fetcher: Arc<Fetcher>,
     diagnostics: Arc<Mutex<Vec<String>>>,
     /// Set when a page shows every cover it is told of: the account number and the last demand it sent.
@@ -431,6 +431,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
         rx,
         port,
         link,
+        unclaimed: Arc::default(),
         fetcher,
         diagnostics,
         page: None,
@@ -588,13 +589,6 @@ impl Rig {
 
     fn hold_browse(&mut self) {
         self.link.0.lock().unwrap().browse_hold = true;
-    }
-
-    /// Holds browse answers until `sent` browse reads have gone out in all, then gives them in the order of their reads.
-    fn hold_browse_until(&mut self, sent: usize) {
-        let mut a = self.link.0.lock().unwrap();
-        a.browse_hold = true;
-        a.browse_hold_until = Some(sent);
     }
 
     /// Moves one held browse answer into the link's inbox, if one is waiting.
@@ -980,9 +974,17 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
     use crate::apple::catalog::CatalogConfig;
     let link = Link::default();
     link.0.lock().unwrap().playable = playable.to_vec();
+    let unclaimed = Arc::new(Mutex::new(Vec::new()));
+    let handed_on = Arc::clone(&unclaimed);
     let catalog = Catalog::with_config(
         link.clone(),
-        |_| {},
+        move |notice| {
+            if let Notice::Event(received) = notice
+                && let Some(id) = received.reply_to
+            {
+                handed_on.lock().unwrap().push(id);
+            }
+        },
         || {},
         CatalogConfig {
             max_in_flight,
@@ -1011,6 +1013,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
         rx,
         port,
         link,
+        unclaimed,
         fetcher,
         diagnostics,
         page: None,

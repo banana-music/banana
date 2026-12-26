@@ -28,6 +28,7 @@ use friends::{Friends, Note, Op};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -88,6 +89,10 @@ pub struct Site {
 
 impl Site {
     pub fn from_build() -> Option<Self> {
+        // Unit tests start the whole core thread. Without a site it reads no key and calls nobody.
+        if cfg!(test) {
+            return None;
+        }
         if cfg!(feature = "cdp-test") {
             return std::env::var("BANANA_ACCOUNT_SITE")
                 .ok()
@@ -121,13 +126,27 @@ impl Site {
     }
 }
 
-/// Test builds with their own data folder keep their own key, so two test copies never share one or touch Banana's.
+/// What this program adds to the two names in Credential Manager. Empty only in a normal build: those names must never
+/// change, or an update signs everybody out.
 fn credential_suffix() -> String {
-    if !cfg!(feature = "cdp-test") {
+    suffix_for(
+        cfg!(test),
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_DATA_DIR").as_deref(),
+    )
+}
+
+/// Unit tests and `cdp-test` builds never use Banana's own names. Two test copies with their own data folders each keep
+/// their own key.
+fn suffix_for(unit_test: bool, cdp_test: bool, data_dir: Option<&OsStr>) -> String {
+    if unit_test {
+        return ".Test.unit".to_owned();
+    }
+    if !cdp_test {
         return String::new();
     }
-    let Some(dir) = std::env::var_os("BANANA_DATA_DIR") else {
-        return String::new();
+    let Some(dir) = data_dir else {
+        return ".Test".to_owned();
     };
     // FNV-1a: a short, stable name for the folder, not a secret.
     let mut hash: u32 = 0x811c_9dc5;
@@ -619,7 +638,7 @@ impl Account {
         account.token = read_text(&account.key_target);
         if account.token.is_some() && account.revoke.as_deref() == account.token.as_deref() {
             // A sign-out whose key couldn't be deleted: it stays signed out.
-            let _ = banana_win32::delete_generic_credential(&account.key_target);
+            let _ = delete_key(&account.key_target);
             account.token = None;
         }
         if let Some(token) = &account.token {
@@ -963,7 +982,7 @@ impl Account {
         }
         self.following = None;
         if let Some(token) = self.token.take() {
-            let _ = banana_win32::delete_generic_credential(&self.key_target);
+            let _ = delete_key(&self.key_target);
             if ask_site {
                 self.cancel_on_site(token);
             }
@@ -1018,7 +1037,7 @@ impl Account {
     /// Manager, so a quit doesn't lose it; any further one waits in memory.
     fn cancel_on_site(&mut self, token: Zeroizing<String>) {
         if self.revoke.is_none() {
-            let _ = banana_win32::write_generic_credential(
+            let _ = write_key(
                 &self.revoke_target,
                 "Banana account sign-out",
                 token.as_bytes(),
@@ -1050,13 +1069,7 @@ impl Account {
                 }
                 self.sign_in = None;
                 self.connect_url = None;
-                if banana_win32::write_generic_credential(
-                    &self.key_target,
-                    "Banana account",
-                    token.as_bytes(),
-                )
-                .is_err()
-                {
+                if write_key(&self.key_target, "Banana account", token.as_bytes()).is_err() {
                     self.phase = Phase::SignedOut;
                     self.problem = Some(Problem::SignInFailed);
                     self.cancel_on_site(token);
@@ -1118,7 +1131,7 @@ impl Account {
         if kind == Kind::Revoke {
             // Done, or the site no longer knows the key: either way it's over.
             if matches!(status, 200..=299 | 401) {
-                let _ = banana_win32::delete_generic_credential(&self.revoke_target);
+                let _ = delete_key(&self.revoke_target);
                 self.revoke = None;
             } else {
                 self.failed(now);
@@ -2143,6 +2156,22 @@ fn key_check(token: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Saves a key in Credential Manager. Unit tests don't reach it, so they leave nothing behind.
+fn write_key(target: &str, comment: &str, key: &[u8]) -> std::io::Result<()> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    banana_win32::write_generic_credential(target, comment, key)
+}
+
+/// Deletes a key from Credential Manager, except in unit tests (see [`write_key`]).
+fn delete_key(target: &str) -> std::io::Result<bool> {
+    if cfg!(test) {
+        return Ok(false);
+    }
+    banana_win32::delete_generic_credential(target)
 }
 
 fn read_text(target: &str) -> Option<Zeroizing<String>> {

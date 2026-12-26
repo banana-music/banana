@@ -10,7 +10,7 @@
 import {appleConnected, findAppleSong} from './apple.js';
 import {ADDONS} from './addons.js';
 import {hasOp, send, songStarts} from './host.js';
-import {song, songFromMeta} from './state.js';
+import {S, song, songFromMeta} from './state.js';
 import {toast} from './ui/toast.js';
 
 /* Why a kept Spotify song could not be looked up, by the answer's `problem`. */
@@ -220,7 +220,7 @@ function resolveSoundCloudList() {
    // A failed lookup must never replace the clicked song with the next one.
    cancelSoundCloudList();
    return job.pickedFallback();
-  } else if (row.title) {
+  } else if (row.title && (!row.earlier || S.repeat === 'all')) {
    job.skipped++;
    job.skippedTitle = row.title;
   }

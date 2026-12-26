@@ -9,6 +9,10 @@ use std::time::Instant;
 /// few small frames a second, so the host's upload and memory stay small at this size.
 pub const MAX_PEOPLE: usize = 8;
 
+/// The most rooms that guests can have the host open in one Mash. The server lets one address open 30 in ten minutes,
+/// so guests whose friends come and go can't keep the host from inviting people or starting its next Mash.
+pub const MAX_ASKED: u8 = 16;
+
 /// One guest's link, or a room still waiting for its guest.
 struct Room {
     /// Stays the same for the whole Mash, so a late event of a closed room can't reach a new one.
@@ -19,29 +23,33 @@ struct Room {
     has: Option<(u32, bool)>,
     /// The name, handle and picture the guest gave, checked on the way in.
     me: Option<(String, Option<String>, Option<String>)>,
-    /// The guest of this Mash who asked for this room: it gets the room's code.
-    for_guest: Option<u8>,
+    /// The guests of this Mash who asked for this room's code.
+    askers: Vec<u8>,
     /// When this room's guest was last heard, or the room opened.
     heard_at: Instant,
 }
 
-/// The most different pictures the other people of one Mash can make Banana fetch: two each. A picture that
-/// would go past it is left out, so cycling through pictures can't make Banana fetch without end.
-pub const MAX_PICS: usize = 2 * MAX_PEOPLE;
+/// The most different pictures one person of a Mash can make Banana fetch: the one they came with and one change.
+const PICS_EACH: usize = 2;
+/// The most in the whole Mash. Pictures of people who left still count, so coming back again and again can't make
+/// Banana fetch without end.
+pub const MAX_PICS: usize = PICS_EACH * MAX_PEOPLE;
 
-/// The site pictures one Mash has shown so far.
+/// The uploaded pictures one Mash has shown so far, each with the person who first had it.
 #[derive(Default)]
-pub struct Pics(Vec<String>);
+pub struct Pics(Vec<(String, String)>);
 
 impl Pics {
-    /// `pic` if it was seen before or there's still place for it, else nothing.
-    pub fn keep(&mut self, pic: Option<String>) -> Option<String> {
+    /// `pic` of person `who` if it may show: a face the page draws itself, one seen before, or a new one while `who` and
+    /// the Mash still have place. Else nothing, and the page draws the initial.
+    pub fn keep(&mut self, who: &str, pic: Option<String>) -> Option<String> {
         let pic = pic?;
-        if self.0.contains(&pic) {
+        if pic.starts_with("face:") || self.0.iter().any(|(_, seen)| *seen == pic) {
             return Some(pic);
         }
-        (self.0.len() < MAX_PICS).then(|| {
-            self.0.push(pic.clone());
+        let own = self.0.iter().filter(|(by, _)| by == who).count();
+        (own < PICS_EACH && self.0.len() < MAX_PICS).then(|| {
+            self.0.push((who.to_owned(), pic.clone()));
             pic
         })
     }
@@ -51,11 +59,16 @@ impl Pics {
 pub struct Party {
     rooms: Vec<Room>,
     next_id: u8,
+    /// Rooms opened because a guest asked, for [`MAX_ASKED`].
+    asked: u8,
     pics: Pics,
     /// For tests: which room was sent which kind of message.
     #[cfg(test)]
     pub heard: Vec<(u8, &'static str)>,
 }
+
+#[cfg(test)]
+use banana_listen::wire::Who;
 
 #[cfg(test)]
 fn kind(message: &ToGuest) -> &'static str {
@@ -64,7 +77,13 @@ fn kind(message: &ToGuest) -> &'static str {
         ToGuest::Nothing { .. } => "nothing",
         ToGuest::State { .. } => "state",
         ToGuest::People { .. } => "people",
+        ToGuest::Code { code } if code.is_empty() => "empty code",
         ToGuest::Code { .. } => "code",
+        ToGuest::Queue { .. } => "queue",
+        ToGuest::Rules {
+            invite: Who::Host, ..
+        } => "only the host invites",
+        ToGuest::Rules { .. } => "all invite",
         _ => "other",
     }
 }
@@ -90,10 +109,11 @@ impl Party {
                 joined: false,
                 has: None,
                 me: None,
-                for_guest: None,
+                askers: Vec::new(),
                 heard_at: Instant::now(),
             }],
             next_id: 1,
+            asked: 0,
             pics: Pics::default(),
             #[cfg(test)]
             heard: Vec::new(),
@@ -123,24 +143,64 @@ impl Party {
     pub fn add_for(&mut self, host: net::Host, asker: Option<u8>) {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
+        self.asked = self.asked.saturating_add(u8::from(asker.is_some()));
         self.rooms.push(Room {
             id,
             host,
             joined: false,
             has: None,
             me: None,
-            for_guest: asker,
+            askers: asker.into_iter().collect(),
             heard_at: Instant::now(),
         });
     }
 
-    /// Who asked for room `id`, while that guest is still here.
-    pub fn asker(&self, id: u8) -> Option<u8> {
-        let asker = self.rooms.iter().find(|room| room.id == id)?.for_guest?;
-        self.rooms
+    /// Whether a guest that asks can get a code: one for the room that waits, or for a new one within [`MAX_ASKED`].
+    pub fn guests_may_ask(&self) -> bool {
+        self.asked < MAX_ASKED || self.waiting()
+    }
+
+    /// Guest `asker` wants a code while a room already waits: it gets that room's, which is empty until the server gave
+    /// it. `None` when no room waits.
+    pub fn ask(&mut self, asker: u8) -> Option<String> {
+        let room = self.rooms.iter_mut().find(|room| !room.joined)?;
+        if !room.askers.contains(&asker) {
+            room.askers.push(asker);
+        }
+        Some(room.host.code.clone())
+    }
+
+    /// The guests still here who asked for the code of room `id`, while that room waits.
+    pub fn askers(&self, id: u8) -> Vec<u8> {
+        let waits = self.rooms.iter().find(|room| room.id == id && !room.joined);
+        let here = self.guest_ids();
+        waits
+            .into_iter()
+            .flat_map(|room| &room.askers)
+            .copied()
+            .filter(|asker| here.contains(asker))
+            .collect()
+    }
+
+    /// Closes the room that waits if a guest has its code, so that the code lets nobody in any more. Returns the guests
+    /// still here who asked for it, or `None` when no such room waits.
+    pub fn withdraw(&mut self) -> Option<Vec<u8>> {
+        let at = self
+            .rooms
             .iter()
-            .any(|room| room.id == asker && room.joined)
-            .then_some(asker)
+            .position(|room| !room.joined && !room.askers.is_empty())?;
+        let askers = self.askers(self.rooms[at].id);
+        self.rooms.remove(at).host.link.close(None);
+        Some(askers)
+    }
+
+    /// Whether room `id` is still one of this Mash: a closed one can have events on their way.
+    pub fn knows(&self, id: u8) -> bool {
+        self.rooms.iter().any(|room| room.id == id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_empty()
     }
 
     /// Guest `id` said something.
@@ -158,7 +218,7 @@ impl Party {
 
     /// What guest `id` says it is called.
     pub fn set_me(&mut self, id: u8, name: String, handle: Option<String>, pic: Option<String>) {
-        let pic = self.pics.keep(pic);
+        let pic = self.pics.keep(&id.to_string(), pic);
         if let Some(room) = self.room(id) {
             room.me = Some((name, handle, pic));
         }
@@ -359,24 +419,82 @@ pub(super) mod tests {
         );
     }
 
+    /// An uploaded picture in the site's form.
+    pub(in crate::listen) fn upload(n: usize) -> Option<String> {
+        Some(format!("/media/p/{n:0>21}_.jpg"))
+    }
+
+    fn shown(party: &Party, id: u8) -> Option<String> {
+        let room = party.rooms.iter().find(|room| room.id == id).unwrap();
+        room.me.as_ref().unwrap().2.clone()
+    }
+
     #[test]
-    fn a_guest_cycling_pictures_stops_being_fetched_after_two_each() {
+    fn a_guest_cycling_pictures_stops_being_fetched_after_two_and_leaves_the_others_theirs() {
         let mut party = Party::new(room());
-        let pic = |n: usize| Some(format!("/media/p/{n:0>21}_.jpg"));
-        for n in 0..MAX_PICS {
-            party.set_me(0, "Ana".into(), None, pic(n));
+        party.joined(0);
+        while party.room_for_more() {
+            let id = party.next_id();
+            party.add(room());
+            party.joined(id);
         }
-        party.set_me(0, "Ana".into(), None, pic(MAX_PICS));
-        assert_eq!(
-            party.rooms[0].me.as_ref().unwrap().2,
-            None,
-            "one too many is left out"
-        );
-        party.set_me(0, "Ana".into(), None, pic(3));
-        assert_eq!(
-            party.rooms[0].me.as_ref().unwrap().2,
-            pic(3),
-            "one seen before still shows"
-        );
+        for n in 0..100 {
+            party.set_me(0, "Ana".into(), None, upload(n));
+            assert_eq!(shown(&party, 0), upload(n).filter(|_| n < 2), "picture {n}");
+        }
+        party.set_me(0, "Ana".into(), None, upload(0));
+        assert_eq!(shown(&party, 0), upload(0), "one seen before still shows");
+        // Everybody else can still come with a picture and change it once.
+        for id in party.guest_ids().into_iter().skip(1) {
+            for n in [1000, 2000] {
+                let own = upload(n + usize::from(id));
+                party.set_me(id, "Ben".into(), None, own.clone());
+                assert_eq!(shown(&party, id), own, "guest {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn coming_back_keeps_the_picture_and_never_goes_past_the_limit_of_the_mash() {
+        let mut party = Party::new(room());
+        party.joined(0);
+        let come = |party: &mut Party| {
+            let id = party.next_id();
+            party.add(room());
+            party.joined(id);
+            id
+        };
+        // The same person again and again with the same picture takes one place.
+        for _ in 0..20 {
+            let id = come(&mut party);
+            party.set_me(id, "Ana".into(), None, upload(1));
+            assert_eq!(shown(&party, id), upload(1));
+            party.ended(id);
+        }
+        assert_eq!(party.pics.0.len(), 1);
+        // With new pictures every time it ends at the limit, and one seen before still shows.
+        for n in 0..20 {
+            let id = come(&mut party);
+            party.set_me(id, "Ana".into(), None, upload(100 + 2 * n));
+            party.set_me(id, "Ana".into(), None, upload(101 + 2 * n));
+            party.ended(id);
+        }
+        assert_eq!(party.pics.0.len(), MAX_PICS);
+        party.set_me(0, "Ben".into(), None, upload(999));
+        assert_eq!(shown(&party, 0), None);
+        party.set_me(0, "Ben".into(), None, upload(1));
+        assert_eq!(shown(&party, 0), upload(1));
+    }
+
+    #[test]
+    fn a_face_the_page_draws_takes_no_place() {
+        let mut pics = Pics::default();
+        for n in 1..=6 {
+            let face = Some(format!("face:{n}"));
+            assert_eq!(pics.keep("p1", face.clone()), face);
+        }
+        assert!(pics.0.is_empty());
+        assert_eq!(pics.keep("p1", upload(1)), upload(1));
+        assert_eq!(pics.keep("p1", None), None);
     }
 }

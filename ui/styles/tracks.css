@@ -113,6 +113,8 @@
 .empty h2{font-size:22px;color:var(--text);margin-bottom:8px}
 .empty p+p{margin-top:6px}
 .empty .acts{justify-content:center;margin-top:16px}
+.plmissing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 0 12px;color:var(--text2)}
+.plmissing p{margin:0}
 .splask{padding:24px 0}
 
 /* SoundCloud credit: SoundCloud's own logo, unaltered, linked to the work. The white logo sits on the

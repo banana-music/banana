@@ -126,7 +126,7 @@
 @media (hover:none){.toprow .topmore{opacity:1}}
 
 /* Toast */
-.toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:60;display:flex;align-items:center;gap:16px;max-width:520px;padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
+.toast{position:fixed;left:calc(var(--sidebar) + var(--pad));bottom:calc(var(--bar) + 20px);z-index:49;display:flex;align-items:center;gap:16px;max-width:min(520px,calc(var(--ui-view-w,100vw) - var(--sidebar) - var(--pad) - 16px));padding:12px 12px 12px 18px;border-radius:12px;background:var(--s5);border:1px solid var(--b2);box-shadow:var(--shadow);font-size:14px;animation:pop var(--t) var(--ease)}
 .toast[hidden]{display:none}
 
 /* A newer version: a quiet card above the player bar, on the side the toast does not use, and under every menu. */
