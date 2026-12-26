@@ -23,13 +23,14 @@ function library() {
  return lib;
 }
 const page = env.el('#view');
-let html = '';
-Object.defineProperty(page, 'innerHTML', {get: () => html, set: v => { html = v; }});
+let html = '', draws = 0;
+Object.defineProperty(page, 'innerHTML', {get: () => html, set: v => { html = v; draws++; }});
 const draw = () => { renderView({keepFocus: true}); return html; };
 /* The same page with nothing kept: the library arrives once more, so every row is new. */
 const fresh = () => { loadLibrary(library()); return draw(); };
 const open = q => { setRoute({name: 'search', q}); L.term = q; L.results = null; L.query = null; L.lyrics = null; L.lyricsAnswers = null; L.lyricsAsked = null; };
-const lyrics = lines => { L.lyricsAsked = {id: 8, text: L.term}; onBridge({op: 'lyricsMatches', payload: {queryId: 8, songs: lines.map(([n, line]) => ({id: localId(n), line})), done: true}}); };
+const songs = answer => onBridge({op: 'searchResults', payload: {queryId: L.query = 7, tracks: answer}});
+const lyrics = (lines, done = true) => { L.lyricsAsked = {id: 8, text: L.term}; onBridge({op: 'lyricsMatches', payload: {queryId: 8, songs: lines.map(([n, line]) => ({id: localId(n), line})), done}}); };
 
 beforeEach(() => { store.songPlays = {}; loadLibrary(library()); open(''); draw(); });
 
@@ -70,4 +71,23 @@ test('the rows of the songs on this PC are made once, and again for a play, anot
  assert.equal(since(() => { loadLibrary(library()); draw(); }), all);
  setRoute({name: 'home'}); draw(); open('golden');
  assert.equal(since(draw), all, 'nothing is kept once the search is left');
+});
+
+test('an answer that changes nothing on the page does not draw it again', () => {
+ const drew = act => { draws = 0; act(); return draws; };
+ open('down by the'); draw();
+ const known = {identity: {local: localId(1)}, title: 'Whatever', artist: 'Echo', durationMs: 1000};
+ assert.equal(drew(() => songs([known])), 0, 'the library shows its songs already');
+ assert.equal(drew(() => lyrics([])), 0, 'the text is in no lyrics');
+ assert.equal(drew(() => lyrics([[4, 'down by the water']])), 1);
+ assert.match(html, /down by the water/);
+ assert.equal(drew(() => lyrics([[4, 'down by the water']])), 0, 'the same line again');
+ assert.equal(drew(() => lyrics([[4, 'down by the water']], false)), 1, 'the page says that lyrics are still read');
+ assert.match(html, /Searching lyrics on this PC/);
+ assert.equal(drew(() => lyrics([[4, 'down by the water']])), 1, 'and stops saying so');
+ assert.doesNotMatch(html, /Searching lyrics/);
+ assert.equal(drew(() => songs([{identity: {local: 'l.' + 'f'.repeat(32)}, title: 'Down by the Bay', artist: 'Someone', durationMs: 1000}])), 1, 'a song the library does not hold');
+ assert.match(html, /Down by the Bay/);
+ setRoute({name: 'home'}); draw();
+ assert.equal(drew(() => { songs([]); lyrics([[5, 'river']]); }), 0, 'no other page');
 });

@@ -203,6 +203,11 @@ function localRows() {
 }
 /* The songs the host found for this text that are not in the library. */
 const foundOutside = q => [...new Set(L.term === q ? L.results : [])].map(song).filter(s => pcSong(s) && s.transient);
+/* What the host's answers put on the page for the text in the field, to tell whether a new one changes anything. */
+export function hostAnswers() {
+ const q = (route.q || '').trim();
+ return JSON.stringify([foundOutside(q).map(s => s.id), lyricStatus(q), [...(lyricHits(q) || [])]]);
+}
 function catalog(q) {
  const {rows, popularity, artistGenres} = localRows(), lyrics = lyricHits(q);
  const songs = [...rows, ...foundOutside(q).map(pcRow)], albums = [], artists = [], playlists = [];
