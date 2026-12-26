@@ -225,6 +225,8 @@ cat >"$contents/Info.plist" <<EOF
 	<string>Banana finds and plays the music you keep on network drives.</string>
 	<key>NSFileProviderDomainUsageDescription</key>
 	<string>Banana finds and plays the music you keep in iCloud Drive or another cloud folder.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The Spotify app finds Banana on your network, so that you can pair it with Soloist.</string>
 </dict>
 </plist>
 EOF

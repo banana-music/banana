@@ -12,6 +12,7 @@
 //! and deletes its profile folder. Closing the window by hand cancels the waiting sign-in.
 
 use crate::soundcloud_signin::{Popup, browser_arguments, open_popup};
+pub use crate::spotify_address::allowed_navigation;
 use crate::{app_icon, signin_window};
 use std::cell::RefCell;
 use std::fmt;
@@ -33,24 +34,6 @@ const WINDOW_TITLE: &str = "Sign in to Spotify - Banana";
 /// the monitor's work area is shorter, the window shrinks to stay inside it.
 const LOGICAL_WIDTH: f64 = 560.0;
 const LOGICAL_HEIGHT: f64 = 900.0;
-
-/// Whether `url` may be loaded as the top-level page of the Spotify sign-in window: `about:blank`, or HTTPS with a
-/// Spotify host, no user name and no port. Other providers (Google, Facebook, Apple) open only in the hosted popup,
-/// never in this window.
-pub fn allowed_navigation(url: &str) -> bool {
-    if url == "about:blank" {
-        return true;
-    }
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
-        return false;
-    }
-    let host = authority.to_ascii_lowercase();
-    host == "spotify.com" || host.ends_with(".spotify.com")
-}
 
 /// The window title. Spotify's verification URL usually already carries the code; when it does not, the code is
 /// shown in the native title bar so the user can read it without switching back to Settings.
@@ -287,39 +270,6 @@ impl SignInWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn navigation_is_limited_to_https_spotify_hosts() {
-        for allowed in [
-            "about:blank",
-            "https://accounts.spotify.com/login",
-            "https://accounts.spotify.com/oauth2/device/authorize?client_id=a",
-            "https://www.spotify.com/pair",
-            "https://www.spotify.com/pair?code=ABCD-1234",
-            "https://open.spotify.com/",
-            "https://SPOTIFY.COM/pair",
-        ] {
-            assert!(allowed_navigation(allowed), "{allowed}");
-        }
-        for refused in [
-            "http://accounts.spotify.com/login",
-            "https://accounts.spotify.com.evil.test/login",
-            "https://evil.test/accounts.spotify.com/login",
-            "https://accounts.spotify.com@evil.test/",
-            "https://user@accounts.spotify.com/login",
-            "https://accounts.spotify.com:8443/login",
-            "javascript:alert(1)",
-            "https://accounts.google.com/",
-            "https://appleid.apple.com/auth/authorize",
-            "https://www.facebook.com/",
-            "file:///C:/Windows/win.ini",
-            "banana-soundcloud://localhost/",
-            "about:srcdoc",
-            "",
-        ] {
-            assert!(!allowed_navigation(refused), "{refused}");
-        }
-    }
 
     #[test]
     fn the_code_appears_in_the_title_only_when_the_url_does_not_carry_it() {

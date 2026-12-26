@@ -134,7 +134,9 @@ A Mac gives an add-on the same by other means, except that the home network is n
 
 What an add-on saves of an account is a plain file in its `addon-data` folder, not an item in the Keychain: the sandbox keeps an add-on away from that service, and on Windows such a file is in the add-on's own folder too. Every program of the user can read it, and it goes into backups. The Last.fm one keeps the session key in `session.json` and the plays that wait in `waiting.json`. Disconnect has the add-on delete both, and Uninstall deletes the whole folder.
 
-Of the official add-ons a Mac is offered only Last.fm. Its sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open. The rows of Spotify and SoundCloud say **Not available on Mac yet.** (`NOT_OFFERED_ON_MAC` in `ui/js/addons.js`).
+The Spotify one keeps the sign-in in `credentials/credentials.json`. Its sandbox keeps other add-ons away from it.
+
+Of the official add-ons a Mac is offered only Last.fm. The one for Spotify has no release for a Mac yet (`NOT_OFFERED_ON_MAC` in `ui/js/addons.js`, the one place to change). Whoever has it gets its account, its library and Soloist as on Windows. The one for SoundCloud can do nothing there yet, also when somebody copied it in: none of its songs play, and its sign-in needs a window of Banana's own (`worksHere` in `ui/js/host.js`). So its row says **Installed** whatever it tells about an account, and the page asks it for nothing. A sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open. Without an add-on that works there, the rows of Spotify and SoundCloud say **Not available on Mac yet.**
 
 When Banana can't tell where its own program is, which the keeper needs, it opens without add-ons and writes `add-ons are off` to its log.
 

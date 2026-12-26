@@ -1,6 +1,7 @@
 /* ---------- Apple Music: what the page says ----------
    Plain text. The caller escapes it. Nothing here comes from the helper: the host sends closed enum values, and each
    value maps to a sentence written here. */
+import {pcOrMac} from '../shortcuts.js';
 
 export const STATE_LINES = {
  notSetUp: 'Apple Music isn\'t set up on this PC',
@@ -127,9 +128,9 @@ export const BROWSE_LINES = {
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
+ sources: {get pc() { return 'On this ' + pcOrMac(); }, apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
+ filters: {all: 'All', get pc() { return 'On this ' + pcOrMac(); }, apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
@@ -150,7 +151,7 @@ export const LIBRARY_LINES = {
  libraryUnavailable: 'Your Apple Music library isn\'t available in Banana.',
  notConnected: 'Apple Music isn\'t connected.',
  openSettings: 'Open Settings',
- localEmpty: 'Songs you like on this PC show up here.',
+ get localEmpty() { return 'Songs you like on this ' + pcOrMac() + ' show up here.'; },
  kindAlbum: 'Album',
  kindPlaylist: 'Playlist',
  kindCollection: 'Collection',

@@ -9,7 +9,7 @@
    Once an answer of the service named the song itself it plays at once (songFromMeta drops the mark). */
 import {appleConnected, findAppleSong} from './apple.js';
 import {ADDONS} from './addons.js';
-import {hasOp, send, songStarts} from './host.js';
+import {hasOp, hasServiceOp, send, songStarts} from './host.js';
 import {S, song, songFromMeta} from './state.js';
 import {toast} from './ui/toast.js';
 
@@ -202,7 +202,7 @@ function emitSoundCloudPart(job, batch) {
 function resolveSoundCloudList() {
  const job = soundCloudList;
  if (!soundCloudListIsCurrent(job)) { cancelSoundCloudList(); return; }
- const canResolve = hasOp('providerLookup') && ADDONS.list.some(a => a.source === 'soundcloud' && a.state === 'on' && a.capabilities.includes('resolve'));
+ const canResolve = hasServiceOp('providerLookup', 'soundcloud') && ADDONS.list.some(a => a.source === 'soundcloud' && a.state === 'on' && a.capabilities.includes('resolve'));
  let batch = [];
  for (; job.index < job.rows.length; job.index++) {
   const row = job.rows[job.index];

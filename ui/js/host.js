@@ -344,17 +344,19 @@ const NOT_ON_MAC = new Set([
  'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss',
  // SoundCloud links
  'addSoundCloudLink', 'soundCloudCover',
- // What the add-ons for Spotify and SoundCloud bring (addons.js says which add-ons a Mac is offered)
- 'providerSearch', 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated',
- 'providerLibrary', 'providerHome', 'providerLookup',
+ // SoundCloud's shelves on Home
+ 'providerHome',
  // Apple Music's art on the pages of their artists
  'artistLook', 'artistLookMotion',
- // Soloist
- 'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
  // Banana can't install its own update there
  'installUpdate'
 ]);
 export const hasOp = op => live && typeof window.banana[op] === 'function' && !(NOT_ON_MAC.has(op) && isMacPlatform());
+/* Whether an add-on for `source` can do its work on this system. On a Mac no song of SoundCloud plays yet, and its sign-in needs a
+   window of Banana's own that is not there, so an add-on for it that somebody copied in is just installed. */
+export const worksHere = source => !(source === 'soundcloud' && isMacPlatform());
+/* `hasOp` for what goes to the add-on of `source`. */
+export const hasServiceOp = (op, source) => hasOp(op) && worksHere(source);
 // Host messages reach the page through here only.
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();

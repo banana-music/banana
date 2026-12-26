@@ -2054,9 +2054,7 @@ fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
         harness.addons.take_spotify_news(),
         [SpotifyNews::Uninstalled]
     );
-    // A Mac has no Soloist to remove, so the request for it must not stay there for good.
-    let asked = data_dir.join(crate::soloist::route::REMOVAL_FILE).exists();
-    assert_eq!(asked, !MAC);
+    assert!(data_dir.join(crate::soloist::route::REMOVAL_FILE).exists());
     std::fs::remove_dir_all(data_dir).unwrap();
     // Without Soloist's route nobody reads what the add-on says, so nothing of it is kept.
     harness.addons.spotify_news.push(SpotifyNews::Played);

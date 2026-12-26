@@ -1,5 +1,6 @@
 // What Banana for Mac does not do yet (NOT_ON_MAC in ui/js/host.js). On a Mac a control that needs it is gone or says "Not
 // available on Mac yet.", nothing is sent for it, and no sentence is about Windows. Windows keeps every control and every word.
+// The add-on for Spotify is not offered yet. Once it is installed it has its account and Soloist, as on Windows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,7 +10,9 @@ import { installEnv, localId, localLibrary, onMac } from './env.mjs';
 const env = installEnv();
 // The source menu places itself in the window.
 globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
-const { A, hasOp, onBridge } = await import('../../ui/js/host.js');
+const { A, hasOp, hasServiceOp, onBridge } = await import('../../ui/js/host.js');
+const { activeSearchProviderSources, addonSignIn, addonSignOut, canProviderBrowse, confirmUninstallAddon, openAddonSignIn, pickAddonMore, requestProviderRelated, requestUninstallAddon, resetAddons } = await import('../../ui/js/addons.js');
+const { resetSoloist } = await import('../../ui/js/soloist.js');
 const { updateAction } = await import('../../ui/js/updates.js');
 const { H, Lib, S, store } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
@@ -17,6 +20,7 @@ const { viewHome } = await import('../../ui/js/views/home.js');
 const { connectMusicHtml, noServiceSearchHtml } = await import('../../ui/js/views/connectMusic.js');
 const { emptyLine } = await import('../../ui/js/logic/connectText.js');
 const { viewLibrary, viewLiked } = await import('../../ui/js/views/library.js');
+const { sourceTabsHtml } = await import('../../ui/js/views/appleLibrary.js');
 const { searchAction, searchSource, viewSearch } = await import('../../ui/js/views/search.js');
 const { SECTIONS, lockOf, sectionHtml, settingControl } = await import('../../ui/js/views/settings.js');
 const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
@@ -40,6 +44,10 @@ const settings = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'lo
 const MAC_APP = { openAtStartup: false, discord: false, autoUpdate: false, locked: ['openAtStartup', 'discord', 'autoUpdate'], appleArtistLook: null };
 const addon = (id, name, source, disclaimer) => ({ id, name, source, disclaimer, version: '0.1.0', kind: 'provider', official: true, capabilities: ['search', 'play'], state: 'available' });
 const ADDONS = [addon('spotify-librespot', 'Spotify (unofficial)', 'spotify', 'Unofficial. Needs Premium.'), addon('soundcloud-web', 'SoundCloud (unofficial)', 'soundcloud', 'Unofficial. Use at your own risk.')];
+// What SoundCloud's add-on says while it runs and nobody connected an account.
+const SIGNED_OUT = { state: 'on', capabilities: ['search', 'resolve', 'browse', 'browseTracks', 'account', 'catalogSearch', 'library', 'related', 'home'], account: { state: 'signedOut' } };
+// What Spotify's says. Each test puts the account in.
+const SPOTIFY = { ...ADDONS[0], state: 'on', disclaimer: 'Unofficial. Needs Spotify Premium. Your account could be limited or banned.', capabilities: ['search', 'resolve', 'browse', 'browseTracks', 'account', 'play', 'library'] };
 const MUSIC = localLibrary([{ id: 'al.one', size: 3 }]);
 /** Home before any music is in Banana, the first screen of a new listener. */
 function emptyHome() {
@@ -71,6 +79,8 @@ const rowsOf = html => html.split('<div class="krow').slice(1).map(part => {
   };
 });
 const rowNamed = (html, name) => rowsOf(html).filter(row => row.name === name);
+/** The services that Settings offers to play songs from. */
+const playFrom = html => [...html.matchAll(/ data-set="playFrom" data-val="(\w+)"/g)].map(m => m[1]);
 /** Every page of Settings, also with each of its lists open. */
 const LISTS = { audio: ['fmt'], shortcuts: ['keys-search-and-lists', 'keys-songs-and-selection', 'keys-interface', 'keys-playback'] };
 const everySection = () => Object.fromEntries(SECTIONS.flatMap(([id]) => [['settings ' + id, sectionHtml(id)], ...(LISTS[id] || []).map(list => {
@@ -89,7 +99,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|Soloist|^installUpdate$/;
+  const missing = /^apple|soundCloud|SoundCloud|^(providerHome|installUpdate)$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   // An add-on is installed, turned on and signed in on both; Last.fm's is the one a Mac is offered.
@@ -97,6 +107,14 @@ test('on a Mac the page takes what the app does not do yet for missing, and on W
   for (const op of ops) {
     assert.equal(hasOp(op), true, op + ' on Windows');
     assert.equal(onMac(() => hasOp(op)), !missing.test(op) && !op.startsWith('artistLook'), op + ' on a Mac');
+  }
+  // What goes to an add-on also goes by its service. The one for SoundCloud can do nothing on a Mac yet.
+  for (const op of ['addonAccount', 'openAddonSignIn', 'providerLibrary', 'providerSearch', 'providerRelated']) {
+    assert.ok(ops.includes(op), op);
+    for (const source of ['spotify', 'soundcloud', 'another', undefined]) {
+      assert.equal(hasServiceOp(op, source), true, op + ' of ' + source + ' on Windows');
+      assert.equal(onMac(() => hasServiceOp(op, source)), source !== 'soundcloud', op + ' of ' + source + ' on a Mac');
+    }
   }
 });
 
@@ -112,14 +130,18 @@ test('Accounts on a Mac say Spotify and SoundCloud are not there yet, with nothi
     assert.doesNotMatch(html, /Unofficial|nstall|onnect|<a /);
     assert.deepEqual(env.take(), []);
   }
-  // Copied in by hand, one can be turned off and removed. It still gets no sign-in and is no service to play from.
-  onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, official: false, state: 'on', account: { state: 'signedOut' } })), can_check_updates: true } });
+  // Before the app has listed its add-ons nobody knows whether the one for Spotify is installed.
+  resetAddons();
+  assert.deepEqual(onMac(() => rowsOf(sectionHtml('accounts'))).map(({ lines, buttons }) => [lines, buttons]), [[['Loading...'], []], [[NOTE], []]]);
+  // Copied in by hand, both can be turned off and removed. The one for Spotify is the only row about it and can sign in. The one
+  // for SoundCloud still gets no sign-in and is no service to play from.
+  onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, official: false, state: 'on', capabilities: [...a.capabilities, 'account'], account: { state: 'signedOut' } })), can_check_updates: true } });
   const copied = onMac(() => sectionHtml('accounts'));
   assert.deepEqual(rowsOf(copied).map(({ id, lines, buttons }) => [id, lines, buttons]), [
-    ['spotify-librespot', [NOTE], []], ['soundcloud-web', [NOTE], []],
-    ['spotify-librespot', ['Installed'], ['More for Spotify (unofficial)']], ['soundcloud-web', ['Installed'], ['More for SoundCloud (unofficial)']], ['', [], ['Check for add-on updates']]
+    ['soundcloud-web', [NOTE], []],
+    ['spotify-librespot', [], ['More for Spotify (unofficial)', 'Connect Spotify (unofficial)']], ['soundcloud-web', ['Installed'], ['More for SoundCloud (unofficial)']], ['', [], ['Check for add-on updates']]
   ]);
-  assert.doesNotMatch(copied, /onnect|Play songs from/);
+  assert.doesNotMatch(copied, /onnect SoundCloud|Play songs from/);
   onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, state: 'on' })), can_check_updates: true } });
   const windows = sectionHtml('accounts');
   assert.match(windows, /Unofficial\. Needs Premium\./);
@@ -127,6 +149,220 @@ test('Accounts on a Mac say Spotify and SoundCloud are not there yet, with nothi
   onBridge({ op: 'addons', payload: { addons: ADDONS } });
   assert.deepEqual(rowsOf(sectionHtml('accounts')).flatMap(row => row.buttons).filter(button => button.startsWith('Install')), ['Install Spotify', 'Install SoundCloud'], 'Install for both on Windows');
   env.take();
+});
+
+test('an installed add-on for Spotify has its account on a Mac, with the risk above the button, and one for SoundCloud beside it is just installed', () => {
+  const ADDRESS = 'https://spotify.example.com/pair?code=ABCD-1234', RISK = 'Unofficial. Needs Premium. Use at your own risk.';
+  const signingIn = { state: 'signingIn', url: ADDRESS, code: 'ABCD-1234' };
+  const show = (over, soundCloud = {}) => {
+    resetAddons();
+    settings({ ...MAC_APP, spotifyLibrary: false });
+    onBridge({ op: 'addons', payload: { addons: [{ ...SPOTIFY, ...over }, { ...ADDONS[1], ...soundCloud }] } });
+    env.take();
+  };
+  const row = id => rowsOf(sectionHtml('accounts')).find(row => row.id === id);
+  // Behind the risk mark, as on Windows: the risk, then what else connecting does.
+  const LIBRARY = ' Connecting also shows your Spotify library in Banana.', MORE = 'More for Spotify';
+  for (const [over, said, ...buttons] of [
+    [{ account: { state: 'checking' } }, ['Checking your account...'], MORE, 'Checking your account..., at work'],
+    [{ account: { state: 'signedOut' } }, [], MORE, 'Connect Spotify'],
+    [{ account: { state: 'signedOut', problem: 'signInFailed' } }, ['Sign-in did not work. Try again.'], MORE, 'Connect Spotify'],
+    [{ account: { state: 'signedOut', problem: 'signInPremium', needs: 'premium' } }, ['Sign-in did not work. Check that your account has Premium, then try again.'], MORE, 'Connect Spotify'],
+    [{ account: signingIn }, ['Finish in your browser.', ADDRESS, 'Your code: ABCD-1234'], 'Open link', 'Cancel'],
+    [{ account: { state: 'signedIn', display: 'Someone' } }, ['Someone'], MORE, 'Disconnect Spotify'],
+    [{ account: { state: 'signedIn', display: 'Someone', problem: 'signOutFailed' } }, ['Someone', 'Sign-out did not work. Try again.'], MORE, 'Disconnect Spotify'],
+    [{ update: true, account: { state: 'signedOut' } }, [], MORE, 'Update available, needs you'],
+    [{ state: 'off' }, ['Off'], MORE, 'Turn on'],
+    [{ state: 'failed', problem: 'stopped' }, ['Stopped unexpectedly.'], MORE, 'Restart'],
+    [{ state: 'installing' }, ['Installing...'], 'Downloading and checking the add-on., at work']
+  ]) {
+    show(over);
+    const name = JSON.stringify(over), mac = onMac(() => row('spotify-librespot')), windows = row('spotify-librespot');
+    assert.deepEqual(mac.lines, said, name);
+    assert.deepEqual(mac.buttons, buttons, name);
+    assert.equal(mac.tile, over.account?.state === 'signedIn' ? 'Connected' : 'Not connected', name);
+    assert.deepEqual(mac.marks, [RISK + LIBRARY], name);
+    assert.match(mac.html, /<button type="button" class="kmark w" aria-label="Unofficial\./, 'as the amber mark of a risk: ' + name);
+    assert.ok(mac.html.indexOf(RISK) > 0 && mac.html.indexOf(RISK) < mac.html.indexOf('<button type="button" class="kib'), 'the risk comes before every button: ' + name);
+    assert.equal(mac.html, windows.html, 'the same row as on Windows: ' + name);
+    const all = onMac(() => sectionHtml('accounts'));
+    assert.equal(rowNamed(all, 'Spotify').length, 1, name);
+    assert.doesNotMatch(all, /Soloist/, name);
+    assert.equal(all.split(NOTE).length, 2, 'only the row of SoundCloud says so: ' + name);
+    assert.doesNotMatch(all, ABOUT_WINDOWS, name);
+    assert.deepEqual(env.take(), [], name);
+  }
+
+  // What is pressed goes to the app: the sign-in, the browser for Open link, and the way out. A script presses nothing.
+  onMac(() => {
+    const id = 'spotify-librespot';
+    for (const [account, press, ...sent] of [
+      [{ state: 'signedOut' }, () => addonSignIn(id, true), ['addonAccount', { id, action: 'signIn' }]],
+      [{ state: 'signedOut' }, () => pickAddonMore(id, 'connect', true), ['addonAccount', { id, action: 'signIn' }]],
+      [{ state: 'signedOut' }, () => addonSignIn(id, false)],
+      [{ state: 'signedOut' }, () => openAddonSignIn(id, true)],
+      [signingIn, () => openAddonSignIn(id, true), ['openAddonSignIn', { id }]],
+      [signingIn, () => openAddonSignIn(id, false)],
+      [signingIn, () => addonSignOut(id), ['addonAccount', { id, action: 'signOut' }]],
+      [{ state: 'signedIn' }, () => addonSignOut(id), ['addonAccount', { id, action: 'signOut' }]],
+      [{ state: 'signedIn' }, () => requestUninstallAddon(id) && confirmUninstallAddon(id), ['uninstallAddon', { id }]]
+    ]) {
+      show({ account });
+      assert.equal(press(), sent.length > 0);
+      assert.deepEqual(env.take(), sent);
+    }
+    // SoundCloud beside it is installed, and nothing about an account, whatever it says.
+    for (const account of [{ state: 'signedOut' }, { state: 'signingIn', window: true }, { state: 'signedIn', display: 'Someone' }]) {
+      show({ account: { state: 'signedIn', display: 'Someone' } }, { ...SIGNED_OUT, account });
+      const { tile, lines, buttons } = row('soundcloud-web');
+      assert.deepEqual([tile, lines, buttons], ['', ['Installed'], ['More for SoundCloud']]);
+      assert.equal(addonSignIn('soundcloud-web', true) || openAddonSignIn('soundcloud-web', true) || addonSignOut('soundcloud-web'), false);
+      assert.deepEqual(env.take(), []);
+    }
+  });
+
+  // Once it is uninstalled nothing offers it again. Its row stays to say so, and the keyboard goes on from there.
+  const find = document.querySelector, focused = [];
+  document.querySelector = asked => /setPanel|data-addon-row/.test(asked) ? { focus: () => focused.push(asked) } : find(asked);
+  // It is in Settings, and in no list of songs.
+  document.activeElement = { dataset: { addonRow: 'spotify-librespot' }, closest: asked => asked.startsWith('.tt ') ? null : {} };
+  try {
+    onMac(() => {
+      show({ account: { state: 'signedIn' } });
+      requestUninstallAddon('spotify-librespot');
+      confirmUninstallAddon('spotify-librespot');
+      focused.length = 0;
+      onBridge({ op: 'addons', payload: { addons: ADDONS } });
+      assert.deepEqual(focused, ['#settings .sbody [data-addon-row="spotify-librespot"]']);
+      const { tile, marks, lines, buttons } = row('spotify-librespot');
+      assert.deepEqual([tile, marks, lines, buttons], ['', [], [NOTE], []]);
+    });
+  } finally {
+    document.querySelector = find;
+    document.activeElement = null;
+  }
+
+  // One copied in by hand has only its own words about the risk, as on Windows, and brings no offer of the official one.
+  resetAddons();
+  onBridge({ op: 'addons', payload: { addons: [{ ...SPOTIFY, id: 'mine', name: 'Mine', official: false, disclaimer: 'Made at home.', account: { state: 'signedOut' } }, ...ADDONS] } });
+  const mine = onMac(() => row('mine'));
+  assert.deepEqual([mine.name, mine.marks, mine.buttons], ['Mine Not from Banana', ['Made at home.'], ['More for Mine', 'Connect Mine']]);
+  assert.deepEqual(onMac(() => rowsOf(sectionHtml('accounts')).map(row => row.id)), ['soundcloud-web', 'mine'], 'the only row about Spotify');
+  assert.deepEqual(row('mine').marks, ['Made at home.']);
+  resetAddons();
+  H.settings = null;
+  env.take();
+});
+
+test('with an account at Spotify a Mac asks for the likes and playlists there and shows them, and asks SoundCloud nothing', () => {
+  const visit = (account, soundCloud = { state: 'signedIn', display: 'Someone' }) => {
+    resetAddons();
+    settings({ ...MAC_APP, spotifyLibrary: true });
+    env.take();
+    onBridge({ op: 'addons', payload: { addons: [{ ...SPOTIFY, account }, { ...ADDONS[1], ...SIGNED_OUT, account: soundCloud }] } });
+    setRoute({ name: 'liked' });
+    const liked = viewLiked({ name: 'liked' });
+    const asked = env.take().filter(([op]) => op === 'providerLibrary').map(([, p]) => p.source + ' ' + p.list).sort();
+    return { liked: ['Spotify', 'SoundCloud'].filter(name => liked.includes(name)), asked, from: playFrom(sectionHtml('accounts')) };
+  };
+  try {
+    const signedIn = { state: 'signedIn', display: 'Someone' };
+    const mac = onMac(() => visit(signedIn)), windows = visit(signedIn);
+    assert.deepEqual(mac.asked, ['spotify likes', 'spotify playlists'], 'nothing of the account at SoundCloud');
+    assert.deepEqual(mac.liked, ['Spotify']);
+    assert.deepEqual(mac.from, ['spotify', 'local']);
+    assert.deepEqual(windows.asked, ['soundcloud likedPlaylists', 'soundcloud likes', 'soundcloud playlists', 'spotify likes', 'spotify playlists']);
+    assert.deepEqual(windows.liked, ['Spotify', 'SoundCloud']);
+    const out = onMac(() => visit({ state: 'signedOut' }));
+    assert.deepEqual([out.asked, out.liked, out.from], [[], [], []]);
+    setRoute({ name: 'home' });
+    onBridge({ op: 'addons', payload: { addons: [{ ...SPOTIFY, account: { state: 'signedOut' } }, ADDONS[1]] } });
+    assert.match(onMac(emptyHome), /<p>Choose a folder on this Mac, or connect a service\.<\/p>[^]*>Open Accounts</);
+  } finally {
+    resetAddons();
+    H.settings = null;
+    setRoute({ name: 'home' });
+    env.take();
+  }
+});
+
+test('Liked songs with a Spotify account says "this Mac" on a Mac, with likes, without them and in each filter', () => {
+  const bridge = window.banana, had = Object.hasOwn(bridge, 'providerLibrary'), before = bridge.providerLibrary;
+  let request = 0;
+  bridge.providerLibrary = () => ++request;
+  const liked = { identity: { addon: { source: 'spotify', id: 'spotify:track:' + 'C'.repeat(22) } }, title: 'From Spotify', artist: 'Band', album: 'Album', durationMs: 180000 };
+  // Each source as the filter, with the account's likes there.
+  const visit = () => {
+    resetAddons();
+    onBridge({ op: 'library', payload: MUSIC });
+    settings({ ...MAC_APP, spotifyLibrary: true });
+    onBridge({ op: 'addons', payload: { addons: [{ ...SPOTIFY, account: { state: 'signedIn', display: 'Someone' } }] } });
+    const draw = filter => { setRoute({ name: 'liked', filter }); return viewLiked({ name: 'liked', filter }); };
+    draw('all');
+    // The likes and the playlists are asked for at once, and only the request for the likes takes these songs.
+    for (let id = 1; id <= request; id++) onBridge({ op: 'providerLibrary', payload: { source: 'spotify', query_id: id, list: 'likes', tracks: [liked], failed: false } });
+    return Object.fromEntries(['all', 'pc', 'spotify'].map(filter => [filter, draw(filter)]));
+  };
+  const button = '>On this PC</button>';
+  try {
+    for (const [likes, sentences] of [
+      [true, { all: ['<h2 id="like-pc">On this PC</h2>', ' aria-label="On this PC liked songs"'], pc: [' aria-label="Liked songs on this PC"'] }],
+      [false, { all: ['<h2 id="like-pc">On this PC</h2>', '>Songs you like on this PC show up here.<'], pc: ['>Tap the heart on a song to keep it here.<'] }]
+    ]) {
+      if (likes) store.likes.add(localId(1)); else store.likes.delete(localId(1));
+      const mac = onMac(visit), windows = visit();
+      for (const [filter, html] of Object.entries(mac)) {
+        const name = filter + (likes ? ' with likes' : ' without likes');
+        for (const sentence of [button, ...(sentences[filter] || [])]) {
+          assert.ok(windows[filter].includes(sentence), name + ' on Windows: ' + sentence);
+          assert.ok(html.includes(sentence.replace('PC', 'Mac')), name + ': ' + sentence);
+        }
+        assert.equal(html.includes('>From Spotify<'), filter !== 'pc', name);
+        assert.doesNotMatch(html, ABOUT_WINDOWS, name);
+        assert.equal(html.replaceAll('this Mac', 'this PC'), windows[filter], name);
+      }
+    }
+    // Library names its sources the same way, once a Mac has a second one there.
+    assert.ok(sourceTabsHtml('pc').includes(button));
+    assert.ok(onMac(() => sourceTabsHtml('pc')).includes('>On this Mac</button>'));
+  } finally {
+    if (had) bridge.providerLibrary = before; else delete bridge.providerLibrary;
+    store.likes.delete(localId(1));
+    resetAddons();
+    H.settings = null;
+    setRoute({ name: 'home' });
+    env.take();
+  }
+});
+
+test('an installed add-on for Spotify is searched on a Mac, and one for SoundCloud is asked for nothing', () => {
+  const bridge = window.banana, before = { ...bridge }, asked = [];
+  for (const op of ['providerSearch', 'providerSearchCatalog', 'providerHome', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated', 'providerLookup']) bridge[op] = p => { asked.push([op, p.source]); return asked.length; };
+  const everything = ['search', 'resolve', 'browse', 'browseTracks', 'account', 'play', 'library', 'catalogSearch', 'related', 'home'];
+  const running = ADDONS.map(a => ({ ...a, state: 'on', capabilities: everything, account: { state: 'signedIn', display: 'Someone' } }));
+  // What the page would ask of each: a search, a page of an artist, related songs and the shelves on Home.
+  const visit = () => {
+    resetAddons();
+    asked.length = 0;
+    settings({ ...MAC_APP, soundcloudHome: true });
+    onBridge({ op: 'addons', payload: { addons: running } });
+    for (const source of ['spotify', 'soundcloud']) requestProviderRelated(source, 'ref');
+    viewHome();
+    setRoute({ name: 'search', q: 'night' });
+    viewSearch('night');
+    return { asked: [...new Set(asked.map(([, source]) => source))], searched: activeSearchProviderSources(), pages: ['spotify', 'soundcloud'].filter(canProviderBrowse) };
+  };
+  try {
+    assert.deepEqual(onMac(visit), { asked: ['spotify'], searched: ['spotify'], pages: ['spotify'] });
+    assert.deepEqual(visit(), { asked: ['spotify', 'soundcloud'], searched: ['spotify', 'soundcloud'], pages: ['spotify', 'soundcloud'] });
+  } finally {
+    for (const op of Object.keys(bridge)) if (!(op in before)) delete bridge[op];
+    Object.assign(bridge, before);
+    setRoute({ name: 'home' });
+    resetAddons();
+    H.settings = null;
+    env.take();
+  }
 });
 
 test('a pasted SoundCloud link is answered at once on a Mac, and nothing is sent', () => {
@@ -182,19 +418,30 @@ test('a SoundCloud song played or added from its row on a Mac gets the same answ
 });
 
 test('a search source a Mac does not have yet says so when it is picked, and the source stays', () => {
-  env.take();
-  onMac(() => {
-    for (const kept of ['all', 'local']) {
-      pickSource(kept);
-      for (const id of ['apple', 'spotify', 'soundcloud']) {
-        env.el('#toast').innerHTML = '';
-        pickSource(id);
-        assert.equal(searchSource(), kept, id);
-        assert.equal(toast(), '<span>' + NOTE + '</span>', id);
+  // The add-on for Spotify counts once it is installed, also while it is off. The one for SoundCloud never does.
+  for (const state of ['available', 'off', 'on']) {
+    onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, state })) } });
+    env.take();
+    onMac(() => {
+      for (const kept of ['all', 'local']) {
+        pickSource(kept);
+        for (const id of state === 'available' ? ['apple', 'spotify', 'soundcloud'] : ['apple', 'soundcloud']) {
+          env.el('#toast').innerHTML = '';
+          pickSource(id);
+          assert.equal(searchSource(), kept, id);
+          assert.equal(toast(), '<span>' + NOTE + '</span>', id);
+        }
       }
-    }
-  });
-  assert.deepEqual(env.take(), []);
+      if (state !== 'available') {
+        env.el('#toast').innerHTML = '';
+        pickSource('spotify');
+        assert.deepEqual([searchSource(), toast()], ['spotify', '']);
+      }
+      pickSource('all');
+    });
+    assert.deepEqual(env.take(), []);
+  }
+  resetAddons();
   env.el('#toast').innerHTML = '';
   for (const id of ['apple', 'spotify', 'soundcloud', 'local', 'all']) {
     pickSource(id);
@@ -424,6 +671,43 @@ test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothi
   assert.equal(onMac(likeAgain), '<span>Added to Liked songs on this Mac</span>');
   clearTimeout(toaster.toastTimer);
   delete store.appleLikes['42'];
+  env.take();
+});
+
+test('on a Mac nothing of Soloist shows until the add-on for Spotify is installed, which the app does not offer yet', () => {
+  settings(MAC_APP);
+  // What the app answers for a listener whom Spotify refuses and who has nothing of Soloist yet.
+  const view = { state: 'notSetUp', useSoloist: true, program: false, keySaved: false, paired: false, refused: true, needsSetup: true };
+  const signedIn = { ...SPOTIFY, account: { state: 'signedIn', display: 'Someone' } };
+  resetAddons();
+  resetSoloist();
+  env.take();
+  onMac(() => {
+    onBridge({ op: 'addons', payload: { addons: ADDONS, can_check_updates: true } });
+    onBridge({ op: 'soloist', payload: view });
+    assert.equal(env.el('#soloist').open, false);
+    assert.doesNotMatch(sectionHtml('accounts'), /Soloist/);
+    // Installed: the row is under Spotify's, and the guide opens for the refused account.
+    env.take();
+    onBridge({ op: 'addons', payload: { addons: [signedIn, ADDONS[1]], can_check_updates: true } });
+    assert.equal(env.el('#soloist').open, true);
+    const accounts = sectionHtml('accounts'), [spotify] = rowNamed(accounts, 'Spotify');
+    assert.equal(spotify.buttons[0], 'Set up Soloist, Spotify\'s own player. Spotify refused to play a song here., needs you');
+    assert.match(spotify.html, /data-act="solSetup"/);
+    assert.doesNotMatch(accounts, ABOUT_WINDOWS);
+    assert.match(env.el('#soloistBody').innerHTML, /soloist_release_osx_arm64\.tar\.gz/);
+    assert.doesNotMatch(env.el('#soloistBody').innerHTML, ABOUT_WINDOWS);
+    // Uninstalled, but Soloist could not be deleted with it: the row of Spotify says so and has the way to try again.
+    onBridge({ op: 'addons', payload: { addons: ADDONS, can_check_updates: true } });
+    onBridge({ op: 'soloist', payload: { ...view, refused: false, needsSetup: false, keySaved: true, problem: 'removeFailed' } });
+    const [left] = rowNamed(sectionHtml('accounts'), 'Spotify');
+    assert.deepEqual([left.marks, left.lines[0], left.buttons], [[], NOTE, ['Remove']]);
+    assert.match(left.lines[1], /couldn't remove Soloist, so your key may still be on this Mac/);
+    assert.equal(left.lines.length, 2);
+  });
+  env.el('#soloist').close();
+  resetSoloist();
+  resetAddons();
   env.take();
 });
 

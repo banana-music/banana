@@ -2695,10 +2695,7 @@ impl Addons {
         // Soloist goes with the last Spotify add-on.
         let left = self.found.iter().any(|one| self.is_spotify(&one.id));
         if spotify && !left {
-            // A Mac has no Soloist, so nothing there would ever take the request back.
-            if !cfg!(target_os = "macos")
-                && let Some(data_dir) = self.dir.parent()
-            {
+            if let Some(data_dir) = self.dir.parent() {
                 ask_removal(data_dir);
             }
             self.spotify_news.push(SpotifyNews::Uninstalled);

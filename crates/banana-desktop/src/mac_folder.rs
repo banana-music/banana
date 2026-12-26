@@ -1,4 +1,4 @@
-//! The folder dialog on macOS.
+//! The folder dialog and the dialog for Soloist's download on macOS.
 //!
 //! Windows shows a dialog that holds the window's thread until it closes. On macOS that would run a second event loop
 //! inside tao's, which can freeze Banana. Here the dialog is a sheet on the window, the loop goes on, and the answer is
@@ -18,14 +18,21 @@ use tao::window::Window;
 /// The picked folder, or `None` when the dialog was closed without one.
 type Answer = Option<PathBuf>;
 
-/// An open folder dialog. Keep it until [`poll`](Self::poll) gives the messages: the core ignores every further folder
-/// request until it hears that the dialog closed.
+/// What a dialog was opened for, which says what the core hears about its answer.
+enum Asked {
+    /// A music folder, to check against the saved ones.
+    Folder(Vec<String>),
+    /// Soloist's download.
+    Soloist,
+}
+
+/// An open dialog. Keep it until [`poll`](Self::poll) gives the messages: the core ignores every further request of its
+/// kind until it hears that the dialog closed.
 pub struct FolderPicker {
     /// `None` once the answer went out.
     dialog: Option<Pin<Box<dyn Future<Output = Answer>>>>,
     waker: Waker,
-    /// The saved folders, to check the pick against.
-    roots: Vec<String>,
+    asked: Asked,
 }
 
 impl fmt::Debug for FolderPicker {
@@ -63,9 +70,49 @@ impl FolderPicker {
         Self::watch(async { dialog.await.map(PathBuf::from) }, roots, notify)
     }
 
+    /// Opens the dialog for Soloist on `window`, in Downloads. The same rules as for [`open`](Self::open).
+    ///
+    /// No filter: the download can be the `.tar.gz`, the `.tar` that Safari leaves of it, or the program that was already
+    /// taken out, which has no extension. The core checks what was picked.
+    ///
+    /// In `cdp-test` builds `BANANA_TEST_PICK_SOLOIST` answers instead of the dialog.
+    pub fn open_soloist(window: &Window, notify: impl Fn() + Send + Sync + 'static) -> Self {
+        if let Some(file) = config::test_pick_folder(
+            std::env::var_os("BANANA_TEST_PICK_SOLOIST").as_deref(),
+            cfg!(feature = "cdp-test"),
+        ) {
+            return Self::watch_soloist(future::ready(Some(file)), notify);
+        }
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Choose Soloist")
+            .set_parent(window);
+        if let Some(downloads) = std::env::home_dir().map(|home| home.join("Downloads"))
+            && downloads.is_dir()
+        {
+            dialog = dialog.set_directory(downloads);
+        }
+        let dialog = dialog.pick_file();
+        Self::watch_soloist(async { dialog.await.map(PathBuf::from) }, notify)
+    }
+
     pub(crate) fn watch(
         dialog: impl Future<Output = Answer> + 'static,
         roots: Vec<String>,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::watch_for(Asked::Folder(roots), dialog, notify)
+    }
+
+    pub(crate) fn watch_soloist(
+        dialog: impl Future<Output = Answer> + 'static,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::watch_for(Asked::Soloist, dialog, notify)
+    }
+
+    fn watch_for(
+        asked: Asked,
+        dialog: impl Future<Output = Answer> + 'static,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let waker = Waker::from(Arc::new(Notify(notify)));
@@ -79,7 +126,7 @@ impl FolderPicker {
         Self {
             dialog: Some(dialog),
             waker,
-            roots,
+            asked,
         }
     }
 
@@ -92,7 +139,10 @@ impl FolderPicker {
             return None;
         };
         self.dialog = None;
-        Some(messages(&self.roots, answer.as_deref()))
+        Some(match &self.asked {
+            Asked::Folder(roots) => messages(roots, answer.as_deref()),
+            Asked::Soloist => vec![CoreMsg::SoloistPicked(answer)],
+        })
     }
 }
 

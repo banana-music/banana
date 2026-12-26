@@ -19,7 +19,7 @@ import {closeMenu, openMenu} from '../ui/menu.js';
 import {toast} from '../ui/toast.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
-import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, sourceInfo, stoppedSearchAddon} from '../addons.js';
+import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, hasAddonFor, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, sourceInfo, stoppedSearchAddon} from '../addons.js';
 import {looksLikeSoundCloud, linkPanel, resetLink, scArtistFromTrack, scBusy} from '../soundcloud.js';
 import {AB, actCollection, colOf, openList, reg, requestCatalog, viewOn} from '../appleBrowse.js';
 import {purgeLeftSongs} from '../browse/collections.js';
@@ -406,10 +406,8 @@ export function renderSourcePill() {
  }
  if (q) q.placeholder = source === 'all' ? PLACEHOLDER : 'Search ' + sourceName(source);
 }
-/* The operation that searches each source that is not on this computer. */
-const SERVICE_SEARCH = {apple: 'appleSearch', spotify: 'providerSearch', soundcloud: 'providerSearch'};
 /* Whether `id` is a service that Banana for Mac does not have yet. */
-const notOnMac = id => isMacPlatform() && !!SERVICE_SEARCH[id] && !hasOp(SERVICE_SEARCH[id]);
+const notOnMac = id => id === 'apple' ? isMacPlatform() && !hasOp('appleSearch') : !hasAddonFor(id);
 // The source picked in the field stays while a new query is typed; only the result type tab goes back to All.
 export function selectSource(id) {
  if (!['all', ...sources.map(s => s.id)].includes(id)) return;
