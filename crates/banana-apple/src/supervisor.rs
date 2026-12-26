@@ -7,6 +7,7 @@
 //! The developer token never leaves this file: the machine asks for `ConfigureWithFreshToken`, [`TokenSource::mint`] returns a
 //! [`Secret`], and it lives only inside the encoded `configure` line, which is zeroised after it is written.
 
+use crate::integrity::HeldFiles;
 use crate::machine::{Action, Input, Machine, Policy, Status, UserTransport};
 use crate::process::{HelperProcess, STDERR_PREFIX, SendError, Sink, SpawnError, SpawnSpec, Wire};
 use crate::protocol::{Command, ErrorCode, Event, ProtocolError, Received, RestoreTarget};
@@ -356,6 +357,7 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         diagnostics: Arc::clone(&diagnostics),
         process: None,
         stdout_closed: false,
+        files: HeldFiles::default(),
         generation: 0,
         internal_id: INTERNAL_ID_BASE,
         started: Instant::now(),
@@ -411,6 +413,9 @@ struct Core<T: TokenSource> {
     process: Option<HelperProcess>,
     /// The process closed its output.
     stdout_closed: bool,
+    /// The packaged helper's files, open from their check until the supervisor ends, so that a restart does not have to read
+    /// them again.
+    files: HeldFiles,
     generation: u64,
     internal_id: u32,
     started: Instant,
@@ -967,12 +972,12 @@ impl<T: TokenSource> Core<T> {
         });
         #[cfg(test)]
         let started = if self.ungated {
-            HelperProcess::spawn_ungated(&self.config.spec, sink)
+            HelperProcess::spawn_ungated(&self.config.spec, &mut self.files, sink)
         } else {
-            HelperProcess::spawn(&self.config.spec, sink)
+            HelperProcess::spawn(&self.config.spec, &mut self.files, sink)
         };
         #[cfg(not(test))]
-        let started = HelperProcess::spawn(&self.config.spec, sink);
+        let started = HelperProcess::spawn(&self.config.spec, &mut self.files, sink);
         match started {
             Ok(p) => {
                 self.spawned.fetch_add(1, Ordering::Relaxed);

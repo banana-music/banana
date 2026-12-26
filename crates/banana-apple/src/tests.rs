@@ -2267,9 +2267,16 @@ fn stderr_of_a_failing_helper_is_kept_locally_and_scrubbed() {
 
 /// An installed helper: the fake one under the packaged name, with its app folder beside it, and the list packaging would write.
 fn installed() -> (Folder, SupervisorConfig) {
+    installed_with(&[("app/mode", b"normal")])
+}
+
+fn installed_with(app: &[(&str, &[u8])]) -> (Folder, SupervisorConfig) {
     let exe = std::fs::read(fake_exe()).expect("fake helper");
-    let folder = Folder::new(&[(PROGRAM, &exe), ("app/mode", b"normal")]);
-    let list = folder.list(&[PROGRAM, "app/mode"]);
+    let mut files: Vec<(&str, &[u8])> = vec![(PROGRAM, &exe)];
+    files.extend(app);
+    let folder = Folder::new(&files);
+    let paths: Vec<&str> = files.iter().map(|(path, _)| *path).collect();
+    let list = folder.list(&paths);
     let config = SupervisorConfig {
         spec: SpawnSpec {
             electron_exe: folder.0.join(PROGRAM),
@@ -2295,6 +2302,67 @@ fn an_installed_helper_with_the_right_files_starts_and_cannot_be_changed_while_i
     assert!(std::fs::write(&mode, "exit4").is_err(), "locked");
     handle.shutdown();
     assert!(std::fs::write(&mode, "exit4").is_ok(), "let go");
+}
+
+/// An installed helper that crashes each time it gets ready. The files the fake one leaves in its folder are on the list too:
+/// they are locked like the others, so it writes none and a restart finds nothing new.
+#[cfg(windows)]
+fn installed_crashing() -> (Folder, SupervisorConfig) {
+    installed_with(&[
+        ("app/mode", b"crash-exit 9"),
+        ("app/probe.json", b""),
+        ("app/received.log", b""),
+        ("app/runs", b""),
+    ])
+}
+
+#[cfg(windows)]
+#[test]
+fn an_installed_helper_stays_locked_between_its_runs() {
+    let (folder, mut config) = installed_crashing();
+    config.policy.max_restarts = 1;
+    let handle = start_unchecked(config, Tokens::ok()).expect("start");
+    eventually(|| handle.processes_started() == 1);
+    let mode = folder.0.join("app/mode");
+    eventually(|| {
+        assert!(std::fs::write(&mode, "normal").is_err(), "a gap");
+        handle.status() == Status::Unavailable(UnavailableReason::HelperFailing)
+    });
+    assert_eq!(handle.processes_started(), 2, "restarted once");
+    handle.shutdown();
+    assert!(std::fs::write(&mode, "normal").is_ok(), "let go");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_added_or_changed_between_two_starts_stops_the_next_one() {
+    let (folder, config) = installed_crashing();
+    let handle = start_unchecked(config, Tokens::ok()).expect("start");
+    eventually(|| handle.processes_started() == 1);
+    // The checked files are locked now, but another one can still come in.
+    let planted = folder.0.join("version.dll");
+    std::fs::write(&planted, b"x").expect("plant");
+    let altered = Status::Unavailable(UnavailableReason::HelperAltered);
+    wait_status(&handle, altered);
+    // A refused start lets the files go, so that the folder can be repaired. Then they can change too.
+    std::fs::remove_file(planted).expect("remove");
+    let mode = folder.0.join("app/mode");
+    std::fs::write(&mode, "normal").expect("not locked");
+    handle.retry();
+    wait_status(&handle, altered);
+    assert_eq!(handle.processes_started(), 1, "neither time");
+    let why = "apple-helper: the installed helper was not started:";
+    assert_eq!(
+        handle.diagnostics(),
+        [
+            format!("{why} version.dll does not belong there"),
+            format!("{why} app/mode is not the file Banana was built with"),
+        ]
+    );
+    std::fs::write(&mode, "crash-exit 9").expect("repair");
+    handle.retry();
+    eventually(|| handle.processes_started() == 2);
+    handle.shutdown();
 }
 
 #[test]
@@ -2473,6 +2541,7 @@ fn w1_live_helper_readiness() {
             data_dir,
             files: None,
         },
+        &mut crate::integrity::HeldFiles::default(),
         Arc::new(move |event| {
             let _ = send.try_send(event);
         }),
