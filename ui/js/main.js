@@ -42,7 +42,7 @@ import {closeFullscreen, fsOpen, fullscreenKeys, openFullscreen, runNowPlayingAc
 import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} from './player/mini.js';
 import {drawAllRows, initListRows} from './listRows.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountGtaBrand, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
@@ -567,7 +567,7 @@ addEventListener('pagehide', flushSave);
 addEventListener('pagehide', pauseSyncRetries);
 addEventListener('pagehide', unmountSonicBrand);
 addEventListener('pagehide', unmountGtaBrand);
-addEventListener('pageshow', e => { if (e.persisted) { mountSonicBrand(); mountGtaBrand(); } });
+addEventListener('pageshow', e => { if (e.persisted) mountSonicBrand(); });
 addEventListener('pageshow', resumeSyncRetries);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushSave(); pauseSyncRetries(); } else resumeSyncRetries(); });
 
@@ -596,7 +596,6 @@ initListRows();
 if (live) connectHost();
 renderView({keepFocus: true});
 mountSonicBrand();
-mountGtaBrand();
 initRadio({repaint: () => onPlayerChange({repaintOnly: true})});
 installNowPlayingExtras();
 // A sleep timer that an earlier version left running is forgotten.

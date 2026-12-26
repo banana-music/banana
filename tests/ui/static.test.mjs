@@ -36,7 +36,7 @@ test('the page files contain no inline code, style attributes or navigation', ()
   assert.deepEqual(hits, []);
 });
 
-test('index.html loads one module script and only local stylesheets, with no CSP meta tag', () => {
+test('index.html loads one module script, local stylesheets and the two fonts of the first screen, with no CSP meta tag', () => {
   const html = readFileSync(join(UI, 'index.html'), 'utf8');
   assert.deepEqual(html.match(/<script\b[^>]*>/g), ['<script type="module" src="/js/main.js">']);
   assert.match(html, /<script type="module" src="\/js\/main\.js"><\/script>/, 'the module script has no inline body');
@@ -44,10 +44,13 @@ test('index.html loads one module script and only local stylesheets, with no CSP
   assert.doesNotMatch(html, /http-equiv/i, 'the desktop CSP header is the only policy');
   const links = [...html.matchAll(/<link\b([^>]*)>/g)].map(m => m[1]);
   assert.ok(links.length >= 1);
+  // Every first screen uses these two. Without the links the browser asks for them only once the page is built.
+  const fonts = ['/fonts/inter-latin.woff2', '/fonts/space-grotesk-latin.woff2'].map(f => ` rel="preload" as="font" type="font/woff2" href="${f}" crossorigin`);
+  assert.deepEqual(links.slice(0, 2), fonts, 'the fonts come first');
   const preloaded = [];
   for (const l of links) {
     const href = /href="([^"]+)"/.exec(l)[1];
-    assert.match(l, /^ rel="(stylesheet" href="\/styles\/[a-z-]+\.css|modulepreload" href="\/js\/[a-zA-Z/]+\.js)"$/, l);
+    if (!fonts.includes(l)) assert.match(l, /^ rel="(stylesheet" href="\/styles\/[a-z-]+\.css|modulepreload" href="\/js\/[a-zA-Z/]+\.js)"$/, l);
     assert.ok(existsSync(join(UI, href)), href + ' exists');
     if (l.includes('modulepreload')) preloaded.push(href);
   }
@@ -56,6 +59,7 @@ test('index.html loads one module script and only local stylesheets, with no CSP
   const modules = text.filter(([n]) => n.endsWith('.js') && n !== 'js/main.js').map(([n]) => '/' + n).sort();
   assert.deepEqual(preloaded.slice().sort(), modules);
   assert.equal(new Set(preloaded).size, preloaded.length, 'no duplicate preloads');
+  assert.equal(links.filter(l => fonts.includes(l)).length, fonts.length, 'each font once');
 });
 
 test('only host.js talks to the desktop bridge', () => {
