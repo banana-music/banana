@@ -545,7 +545,12 @@ impl HelperLink for Link {
                 a.favorites_sent.push(song.clone());
                 let status = a.favorite_replies.pop_front().flatten();
                 if !a.favorite_silent {
-                    a.inbox.push_back(answer(id, status, json!({})));
+                    let notice = answer(id, status, json!({}));
+                    if std::mem::take(&mut a.hold_next_favorite) {
+                        a.held_favorite = Some(notice);
+                    } else {
+                        a.inbox.push_back(notice);
+                    }
                 }
                 return Ok(id);
             }
