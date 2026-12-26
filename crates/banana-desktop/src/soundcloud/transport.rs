@@ -110,7 +110,8 @@ pub struct WidgetTransport<V = WidgetView> {
     /// The song before still plays behind the current one, with this much of the volume.
     tail: Option<u16>,
     prepare_ahead_ms: u32,
-    /// The player to load once the view is up, for a song that follows one of another player.
+    /// The player to load once the view is up, for a song that follows one of another player. It stays here until that
+    /// song plays or something else follows after all, so the view stays open for it.
     wanted: Option<Option<Permalink>>,
     /// The playlist being read, and the answer waiting to be taken ([`Self::take_listing`]).
     listing: Option<ListLoad>,
@@ -178,6 +179,7 @@ impl<V: Player> WidgetTransport<V> {
                     return None;
                 }
                 self.failed_entry = None;
+                self.wanted = None;
                 if let Some(id) = self.last_id.checked_add(1) {
                     self.last_id = id;
                 } else {
@@ -350,9 +352,9 @@ impl<V: Player> WidgetTransport<V> {
         }
     }
 
-    fn send_wanted(&mut self) {
+    fn send_wanted(&self) {
         if self.bridge_ready
-            && let Some(permalink) = self.wanted.take()
+            && let Some(permalink) = self.wanted.clone()
         {
             let _ = self.send(&WidgetCommand::Prepare { permalink });
         }
@@ -379,6 +381,8 @@ impl<V: Player> WidgetTransport<V> {
             sent: false,
             deadline: Instant::now() + LIST_TIMEOUT,
         });
+        // The answer can be there before a tick sees that there was something to do.
+        self.idle_since = None;
         if self.view.is_none() {
             // Without a view no song is loaded either, so there is no report to pass on.
             let _ = self.open_view(open);
@@ -559,11 +563,11 @@ impl<V: Player> WidgetTransport<V> {
         None
     }
 
-    /// Whether the player has a song, also a paused one, the end of one, one to load ahead or a playlist to read.
+    /// Whether the player has a song, also a paused one, the end of one, one loaded early or a playlist to read.
     fn has_work(&self) -> bool {
         self.current.is_some()
             || self.tail.is_some()
-            || self.wanted.is_some()
+            || matches!(self.wanted, Some(Some(_)))
             || self.listing.is_some()
     }
 
@@ -1021,11 +1025,11 @@ mod tests {
         let second = |seconds| now + Duration::from_secs(seconds);
         t.command(PlayerCommand::ResetSession, |id| views.open(id));
         t.tick(second(0), |id| views.open(id));
-        let request = ListRequest {
-            id: 7,
+        let request = |id| ListRequest {
+            id,
             permalink: Permalink::parse("https://soundcloud.com/artist/sets/list").unwrap(),
         };
-        t.list(request, |id| views.open(id));
+        t.list(request(7), |id| views.open(id));
         t.listing.as_mut().unwrap().deadline = second(610);
         t.tick(second(600), |id| views.open(id));
         assert!(t.view.is_some(), "it reads");
@@ -1033,8 +1037,45 @@ mod tests {
         t.tick(second(602), |id| views.open(id));
         t.tick(second(1_200), |id| views.open(id));
         assert!(t.view.is_some());
+        // Asked and answered between two ticks.
+        t.list(request(8), |id| views.open(id));
+        t.event(1, WidgetEvent::ListFailed { list_id: 8 });
         t.tick(second(1_202), |id| views.open(id));
+        t.tick(second(1_800), |id| views.open(id));
+        assert!(t.view.is_some());
+        t.tick(second(1_802), |id| views.open(id));
         assert!(t.view.is_none());
+    }
+
+    #[test]
+    fn a_song_loaded_early_keeps_an_idle_player_until_it_plays_or_something_else_follows() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        let tick = |t: &mut Transport, second: u64| {
+            let report = t.tick(now + Duration::from_secs(second), |id| views.open(id));
+            assert_eq!(report, None);
+            t.view.is_some()
+        };
+        let prepare = |t: &mut Transport, song| {
+            assert_eq!(
+                t.fade(SoundCloudFade::Prepare(song), |id| views.open(id)),
+                None
+            );
+        };
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        assert!(tick(&mut t, 0) && tick(&mut t, 598));
+        // A song from the PC is near its end, and the listener pauses it there for an hour.
+        prepare(&mut t, Some(link()));
+        assert!(tick(&mut t, 600) && tick(&mut t, 4_200));
+        prepare(&mut t, None);
+        assert!(tick(&mut t, 4_202) && tick(&mut t, 4_800));
+        prepare(&mut t, Some(link()));
+        t.command(window(2, true), |id| views.open(id));
+        assert!(tick(&mut t, 4_802));
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        assert!(tick(&mut t, 4_804) && tick(&mut t, 5_402));
+        assert!(!tick(&mut t, 5_404), "it has played and is not wanted");
+        assert_eq!(views.count(), 1);
     }
 
     #[test]
