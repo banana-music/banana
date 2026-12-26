@@ -1,5 +1,6 @@
 use crate::art::*;
 use crate::config::serve_ui_asset;
+use banana_library::small_cover_path;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -508,7 +509,7 @@ fn a_cover_that_breaks_the_copying_costs_only_its_own_copy_and_only_once() {
     let scratch = Scratch::new("panic");
     let bad = scratch.file(&format!("{HEX}.jpg"), b"breaks it");
     // Two runs of Banana, each with one cover that is new.
-    for hex in [OTHER_HEX, &"f".repeat(32)] {
+    for hex in [OTHER_HEX, &"a".repeat(32)] {
         let good = scratch.file(&format!("{hex}.jpg"), b"is fine");
         let reader = reader_over(&[bad.clone(), good.clone()], |cover| {
             if cover == b"breaks it" {
