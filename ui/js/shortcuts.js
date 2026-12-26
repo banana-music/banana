@@ -147,6 +147,8 @@ export function resolveShortcut(e, ctx = {}) {
  const code = typeof e.code === 'string' ? e.code : '';
  const mod = !!(e.ctrlKey || e.metaKey), alt = !!e.altKey, shift = !!e.shiftKey;
  const letter = (l, useCode) => low === l || (useCode && code === 'Key' + l.toUpperCase());
+ // With both it is a key of the menus: Control+Command+F is the full screen of macOS.
+ if (e.ctrlKey && e.metaKey && isMacPlatform()) return null;
  if (alt && !mod) {
   if (key === 'ArrowLeft') return 'back';
   if (key === 'ArrowRight') return 'fwd';

@@ -1,5 +1,6 @@
 import {hasOp, send} from '../host.js';
 import {APPLE_ID, LOCAL_ID} from '../logic/clean.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {S, curSong, position, scTrackLink} from '../state.js';
 
 /* ---------- Lyrics timing ----------
@@ -170,9 +171,9 @@ export const resetLyricsOffset = (said = true) => setLyricsOffset(0, said);
 /* [ shows the lyrics earlier and ] later, while focus is in a view that shows synced lyrics. Returns whether it used the key. */
 export function lyricsTimingKey(e) {
  if (!e || e.defaultPrevented || e.isComposing) return false;
- // Some keyboards type the brackets with AltGr, which reports Ctrl and Alt as well.
+ // Some keyboards type the brackets with AltGr, which reports Ctrl and Alt as well. On a Mac they need Option, which is Alt here.
  const altGr = typeof e.getModifierState === 'function' && e.getModifierState('AltGraph');
- if (!altGr && (e.ctrlKey || e.metaKey || e.altKey)) return false;
+ if (!altGr && (e.ctrlKey || e.metaKey || (e.altKey && !isMacPlatform()))) return false;
  const way = e.key === '[' ? 'earlier' : e.key === ']' ? 'later' : '';
  if (!way || !currentLyricsKey()) return false;
  e.preventDefault();

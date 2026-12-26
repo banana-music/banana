@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 const { isMacPlatform, shortcutGroups, shortcutSheetHtml, keysHtml, resolveShortcut, shortcutContext, isTypingTarget, listTargetIndex, LIST_PAGE, LIST_KEYS, openShortcutSheet, closeShortcutSheet, bindShortcutSheet } = await import('../../ui/js/shortcuts.js');
@@ -98,6 +98,15 @@ test('the shortcut sheet lists every catalog item with keycaps and no inline cod
   if (mac) { assert.ok(html.includes('⌘')); assert.ok(!html.includes('>Ctrl<')); }
   else { assert.ok(html.includes('>Ctrl<')); }
  }
+});
+
+test('on a Mac a key with Control and Command is left to the menus, where F is full screen; on Windows nothing changes', () => {
+ const both = { ctrlKey: true, metaKey: true };
+ assert.equal(resolveShortcut(ev('f', both), OPEN), 'find');
+ onMac(() => {
+  for (const key of ['f', 'k', 's', 'r', 'ArrowRight', '?']) assert.equal(resolveShortcut(ev(key, both), OPEN), null, key);
+  assert.equal(resolveShortcut(ev('f', { metaKey: true }), OPEN), 'find');
+ });
 });
 
 test('the resolver covers every app-wide shortcut and stays quiet while typing, in menus or in tabs', () => {
