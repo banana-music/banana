@@ -1,10 +1,12 @@
-import {A, L, live, send} from '../host.js';
+import {A, L, hasOp, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
 import {appleText, canSuggest, fieldTag, fold, localGenres, lyricHolds, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
 import {PILLS, emptyPills, offersPill, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
 import {go, route, setRoute} from '../router.js';
+import {isMacPlatform, pcOrMac} from '../shortcuts.js';
 import {Lib, addonSong, albumTitle, artist, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
 import {artBroken, artHtml, avatarSrc, coverTint, songCover} from '../ui/art.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -14,6 +16,7 @@ import {dateYear} from '../logic/trackDates.js';
 import {albumLinkHtml, appleCredits, artistLinkHtml, localCredit, scOwnerHtml} from '../ui/links.js';
 import {pacer} from '../logic/pace.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
+import {toast} from '../ui/toast.js';
 import {renderView} from './index.js';
 import {ctxs, heartBtn, likeableSong, overflowBtn, setTint, yearOf} from './shared.js';
 import {activeSearchProviderSources, canCatalogSearch, canProviderBrowse, canProviderSearch, evictProviderSearchSongs, providerSearchCatalog, providerSearchStatusHtml, providerSearchTracks, resetProviderSearch, retryProviderSearch, scSearchId, scheduleProviderSearch, searchAddonNeed, searchSignedOut, signedOutSearchSources, sourceInfo, stoppedSearchAddon} from '../addons.js';
@@ -164,7 +167,7 @@ function lyricStatus(q) {
  if (!want || !live || !allowsLocal()) return '';
  const answer = L.lyricsAnswers?.get(clipBytes(want));
  const waiting = answer ? !answer.done : parseSearchQuery(q).lyrics;
- return waiting ? '<p class="scmsg" role="status">Searching lyrics on this PC…</p>' : '';
+ return waiting ? '<p class="scmsg" role="status">Searching lyrics on this ' + pcOrMac() + '…</p>' : '';
 }
 /* The text whose lyric search the typing timer is about to send. */
 let lyricsDue = '';
@@ -403,9 +406,15 @@ export function renderSourcePill() {
  }
  if (q) q.placeholder = source === 'all' ? PLACEHOLDER : 'Search ' + sourceName(source);
 }
+/* The operation that searches each source that is not on this computer. */
+const SERVICE_SEARCH = {apple: 'appleSearch', spotify: 'providerSearch', soundcloud: 'providerSearch'};
+/* Whether `id` is a service that Banana for Mac does not have yet. */
+const notOnMac = id => isMacPlatform() && !!SERVICE_SEARCH[id] && !hasOp(SERVICE_SEARCH[id]);
 // The source picked in the field stays while a new query is typed; only the result type tab goes back to All.
 export function selectSource(id) {
  if (!['all', ...sources.map(s => s.id)].includes(id)) return;
+ // A service that is not there yet says so at once and leaves the source as it was.
+ if (notOnMac(id)) { toast(MAC_UNAVAILABLE_NOTE); return; }
  if (id!==source) {
   source=id;
   sourceVersion++;
@@ -593,7 +602,7 @@ export function artistPage(src, s, canBrowse = canProviderBrowse) {
 function artistButton(src, page, body, cls) {
  const name = esc(page.name), id = esc(page.id);
  const menu = src === 'soundcloud' ? ` data-artist-name="${name}" data-artist-ref="${id}" data-artist-source="soundcloud"` : src === 'spotify' ? ` data-artist-name="${name}"` : '';
- const service = src === 'local' ? 'This PC' : sourceName(src);
+ const service = src === 'local' ? 'This ' + pcOrMac() : sourceName(src);
  return `<button class="${cls}" data-act="go" data-route="${page.route}" data-id="${id}"${menu} aria-label="${name}, ${esc(service)} artist page">${body}</button>`;
 }
 
@@ -810,7 +819,7 @@ function localGenreHtml() {
  const genres = localGenres([...Lib.albums.values()]);
  if (!genres.length) return '';
  const chips = genres.map(g => '<button class="genrechip" data-act="findGenre" data-id="' + esc(g.name) + '" data-fk="genre-search-' + esc(g.key) + '" aria-label="Browse ' + esc(g.name) + ' in search">' + esc(g.name) + '<span>' + g.count + '</span></button>').join('');
- return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this PC</h2></div><div class="genrechips" role="group" aria-label="Browse on this PC genres">' + chips + '</div></section>';
+ return '<section class="findGenreSec" aria-labelledby="findGenreHeading"><div class="findGenreHead"><h2 id="findGenreHeading">Browse by genre on this ' + pcOrMac() + '</h2></div><div class="genrechips" role="group" aria-label="Browse on this ' + pcOrMac() + ' genres">' + chips + '</div></section>';
 }
 /* Spotify and SoundCloud are searched through their add-on (a SoundCloud link can still be pasted), and Apple Music search
    needs the connected account. Picking one of them says so instead of looking like a search that found nothing. */

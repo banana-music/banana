@@ -45,6 +45,8 @@
 .fs-top .fs-close svg{width:24px;height:24px}
 .fs-top .iconbtn:hover:not(:disabled){color:#FFFFFF;background:rgba(255,255,255,.12)}
 .fs-top .iconbtn[aria-pressed="true"]{color:var(--accent);background:rgba(255,255,255,.12)}
+/* The button that opens the mini player is only locked on a Mac (player/mini.js). */
+.iconbtn[data-act="openMini"]:disabled{opacity:.4;background:none}
 .mini .iconbtn{color:var(--text2)}
 .mini .iconbtn:hover{color:var(--text)}
 .mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}

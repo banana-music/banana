@@ -17,6 +17,7 @@ import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, forgetRecentSongs, store} from './state.js';
+import {isMacPlatform} from './shortcuts.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -681,9 +682,10 @@ export function serviceAddon(source) {
 
 // Whether songs of `source` can play right now: an add-on that serves it is on, and signed in where it has an account.
 // Any provider counts, official or copied in by hand, because the host starts both and only one serves a source at a
-// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did.
+// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did. On a Mac
+// that is no older host: the services are not there yet.
 export function servicePlayable(source) {
- if (!hasOp('installAddon')) return true;
+ if (!hasOp('installAddon')) return !isMacPlatform();
  return ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
   && (!addon.capabilities.includes('account') || addon.account?.state === 'signedIn'));
 }

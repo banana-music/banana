@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary, eachSong } from './env.mjs';
+import { installEnv, localLibrary, eachSong, onMac } from './env.mjs';
 
 const env = installEnv();
 const { A, QUEUE_CAP } = await import('../../ui/js/host.js');
@@ -445,4 +445,43 @@ test('a Spotify playlist sort stays in memory only and never reaches saved state
  assert.deepEqual(JSON.parse(raw).listSort, { librarySongs: { key: 'title', dir: 'asc' } });
  assert.deepEqual(cleanListSort({ [secret]: { key: 'title', dir: 'asc' } }), {}, 'nor is it read back');
  store.listSort = {};
+});
+
+// WebKit lays #main out without the old page before it sees the new one, and a page that was scrolled went back to its top.
+test('a page that is drawn again where it stands keeps its height on a Mac until the new one is laid out', () => {
+ loadLocal();
+ const view = env.el('#view'), was = Object.getOwnPropertyDescriptors(view), real = globalThis.getComputedStyle;
+ const log = [], shelf = { dataset: { cols: '5' }, style: { setProperty: () => { log.push('columns'); } } };
+ const steps = opts => { log.length = 0; renderView(opts); return [...log]; };
+ Object.defineProperty(view, 'innerHTML', { configurable: true, get: () => '', set: () => { log.push('page'); } });
+ Object.defineProperty(view, 'offsetHeight', { configurable: true, get: () => { log.push('laid out'); return 0; } });
+ view.style = { setProperty() {}, removeProperty() {}, set minHeight(v) { log.push(v || 'free'); } };
+ view.querySelectorAll = sel => sel === '[data-cols]' ? [shelf] : [];
+ globalThis.getComputedStyle = () => ({ paddingLeft: '40px', height: '9000.5px' });
+ try {
+  assert.deepEqual(onMac(() => steps({ keepFocus: true })), ['9000.5px', 'laid out', 'page', 'columns', 'laid out', 'free']);
+  assert.deepEqual(onMac(() => steps({})), ['page', 'columns'], 'another page starts at its own height');
+  assert.deepEqual(steps({ keepFocus: true }), ['page', 'columns'], 'Windows needs none of it');
+ } finally {
+  globalThis.getComputedStyle = real;
+  delete view.offsetHeight;
+  Object.defineProperties(view, was);
+ }
+});
+
+test('a drawing that fails halfway does not leave the page at the height it had', async () => {
+ loadLocal();
+ const view = env.el('#view'), was = Object.getOwnPropertyDescriptors(view), real = globalThis.getComputedStyle;
+ const log = [];
+ view.style = { setProperty() {}, removeProperty() {}, set minHeight(v) { log.push(v || 'free'); } };
+ view.querySelectorAll = sel => { if (sel === '[data-cols]') throw new Error('half drawn'); return []; };
+ globalThis.getComputedStyle = () => ({ paddingLeft: '40px', height: '9000.5px' });
+ try {
+  assert.throws(() => onMac(() => renderView({ keepFocus: true })), /half drawn/);
+  await null;
+  assert.deepEqual(log, ['9000.5px', 'free']);
+ } finally {
+  globalThis.getComputedStyle = real;
+  Object.defineProperties(view, was);
+ }
 });

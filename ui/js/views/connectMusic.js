@@ -2,6 +2,7 @@ import {addonSetUp, addonsPending, canInstallAddons} from '../addons.js';
 import {AP} from '../apple.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {CONNECT_LINES as C, connectLine, emptyLine} from '../logic/connectText.js';
+import {pcOrMac} from '../shortcuts.js';
 import {store} from '../state.js';
 import {esc} from '../ui/dom.js';
 
@@ -25,7 +26,7 @@ export function connectMusicHtml() {
 /* Home with no music at all: a folder or a service, as one choice. */
 export function noMusicHtml() {
  const ways = offer();
- return '<div class="empty"><h2>' + esc(C.emptyTitle) + '</h2><p>' + esc(emptyLine(ways)) + '</p><div class="acts"><button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button>' + (connectLine(ways) || ways.installed ? accountsButton : '') + '</div></div>';
+ return '<div class="empty"><h2>' + esc(C.emptyTitle) + '</h2><p>' + esc(emptyLine({...ways, computer: pcOrMac()})) + '</p><div class="acts"><button class="btn ghost" data-act="librarySettings" data-fk="folders">' + esc(BROWSE_LINES.addFolders) + '</button>' + (connectLine(ways) || ways.installed ? accountsButton : '') + '</div></div>';
 }
 /* Search in all sources, in place of the line about Apple Music: which service to connect is the listener's choice. */
 export function noServiceSearchHtml() {
