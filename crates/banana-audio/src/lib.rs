@@ -94,6 +94,9 @@ enum EngineCmd {
     RefreshOutputDevices,
     #[cfg(test)]
     Panic,
+    /// Goes on as if this long had passed since the output last had something to do.
+    #[cfg(test)]
+    Idle(Duration),
 }
 
 pub struct NativeEngine {
