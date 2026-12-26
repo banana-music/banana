@@ -193,3 +193,68 @@ test('a host without an account is named once', () => {
   assert.equal(name({ name: 'Guest 1' }), 'Guest 1');
   assert.equal(name({ name: 'Guest 1', me: true }), 'You');
 });
+
+// The part of the pop-up that asks for a code, run as it is with a made-up clock, page and Banana.
+function codePart() {
+  const src = panel.slice(panel.indexOf('const CODE_WAIT_MS'), panel.indexOf("// Banana's own modules"));
+  let clock = 0, next = 1;
+  const timers = new Map(), sent = [], said = [];
+  const node = (cls, text) => ({ cls, text, kids: [], append(...k) { this.kids.push(...k); } });
+  const run = new Function('status0', 'send', 'draw', 'say', 'setTimeout', 'clearTimeout', 'el', 'btn', 'codeRow', 'friendsPart',
+    'let status = status0;' + src + `return {set(s){status=s; if (status.more || status.state !== "together") codeSettled();}, part: () => morePart().kids};`);
+  const page = run({ state: 'together', can: { invite: true } }, m => sent.push(m.do), () => {}, t => said.push(t),
+    (fn, ms) => { timers.set(next, { fn, at: clock + ms }); return next++; }, id => timers.delete(id),
+    (tag, cls, text) => node(cls, text), (label, kind, click) => ({ text: label, click }), code => node('code', code), () => []);
+  return { ...page, sent, said, texts: () => page.part().map(k => k.text), press: () => page.part().find(k => k.click).click(),
+    wait(ms) { clock += ms; for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.fn(); } } };
+}
+assert.match(panel, /if \(status\.more \|\| status\.state !== "together"\) codeSettled\(\);/);
+const inMash = extra => ({ state: 'together', can: { invite: true }, ...extra });
+
+test('Get a code says that it waits, and after 20 seconds that no code came, with the button back', () => {
+  const p = codePart();
+  assert.deepEqual(p.texts(), ['Get a code']);
+  p.press();
+  assert.deepEqual(p.sent, ['more']);
+  assert.deepEqual(p.texts(), ['Getting a code…']);
+  p.set(inMash({ title: 'Another song' }));
+  p.wait(19999);
+  assert.deepEqual(p.texts(), ['Getting a code…'], 'other news does not end the wait');
+  p.wait(1);
+  assert.deepEqual(p.texts(), ['No code came. Try again', 'Get a code']);
+  assert.deepEqual(p.said, ['No code came. Try again']);
+  p.press();
+  assert.deepEqual(p.texts(), ['Getting a code…']);
+  assert.deepEqual(p.sent, ['more', 'more']);
+});
+
+test('a code in time ends the wait without a word, and a late one still shows', () => {
+  const p = codePart();
+  p.press();
+  p.set(inMash({ more: 'K7MQ4-XP2RT9' }));
+  assert.deepEqual(p.texts(), ['Code for one more', 'K7MQ4-XP2RT9']);
+  p.wait(60000);
+  assert.deepEqual(p.said, []);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code'], 'the code was used');
+  p.press();
+  p.wait(20000);
+  p.set(inMash({ more: 'AAAAA-BBBBBB' }));
+  assert.deepEqual(p.texts(), ['Code for one more', 'AAAAA-BBBBBB']);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code'], 'the old line does not come back');
+});
+
+test('leaving the Mash, or a host who stops guests from inviting, ends the wait without a word', () => {
+  const p = codePart();
+  p.press();
+  p.set({ state: 'ended' });
+  p.wait(60000);
+  p.set(inMash());
+  p.press();
+  p.set(inMash({ can: { invite: false } }));
+  p.wait(60000);
+  assert.deepEqual(p.said, []);
+  p.set(inMash());
+  assert.deepEqual(p.texts(), ['Get a code']);
+});

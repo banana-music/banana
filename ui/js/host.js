@@ -17,6 +17,7 @@ import {toast} from './ui/toast.js';
 import {lookForThemes, onThemes} from './themes.js';
 import {onThemeGallery} from './themeGallery.js';
 import {renderView} from './views/index.js';
+import {hostAnswers} from './views/search.js';
 import {playlistHasMissingSongs} from './views/playlist.js';
 import {eqDragging, holdRefresh, refreshSettings} from './views/settings.js';
 import {askAppleEqualizer} from './appleEqualizer.js';
@@ -84,23 +85,30 @@ export function onPrompt(p) {
  d.innerHTML = '<div class="prompt"><h2 id="keepTitle">Keep your queue?</h2><p>' + esc(src.title || 'This playlist') + ': ' + already + ' of ' + total + ' songs are already playing or queued. Start instead keeps ' + plural(picks, 'song', 'songs') + ' you picked and replaces the rest.</p><div class="acts"><button class="btn primary" data-keep="startInstead">Start instead</button><button class="btn ghost" data-keep="addAll">Add all</button><button class="btn ghost" data-keep="addOnlyNew"' + (field(p, 'onlyNewEnabled', 'only_new_enabled') === false ? ' disabled' : '') + '>Add only new</button><button class="btn ghost" data-keep="cancel">Cancel</button></div></div>';
  if (!d.open) d.showModal();
 }
+/* The host answers every text typed twice, with songs and with lyrics. Mostly the library shows the songs already and no lyrics
+   hold the text, so the page is drawn again only when it shows something else than before. */
+function takeAnswer(take) {
+ const before = route.name === 'search' ? hostAnswers() : null;
+ take();
+ if (before !== null && hostAnswers() !== before) renderView({keepFocus: true});
+}
 export function onResults(p) {
  const qid = field(p, 'queryId', 'query_id');
  if (qid !== L.query) return;
- L.results = ((p && p.tracks) || []).map(songFromMeta);
- if (route.name === 'search') renderView({keepFocus: true});
+ takeAnswer(() => { L.results = ((p && p.tracks) || []).map(songFromMeta); });
 }
 const LYRIC_ANSWERS_KEPT = 12;
 export function onLyricsMatches(p) {
  const asked = L.lyricsAsked;
  if (!asked || field(p, 'queryId', 'query_id') !== asked.id || !Array.isArray(p.songs)) return;
  const hits = new Map(p.songs.filter(x => typeof x?.id === 'string' && typeof x.line === 'string').map(x => [x.id, x.line]));
- L.lyrics = {text: asked.text, hits, done: p.done !== false};
- const answers = L.lyricsAnswers || (L.lyricsAnswers = new Map());
- answers.delete(asked.text);
- answers.set(asked.text, L.lyrics);
- if (answers.size > LYRIC_ANSWERS_KEPT) answers.delete(answers.keys().next().value);
- if (route.name === 'search') renderView({keepFocus: true});
+ takeAnswer(() => {
+  L.lyrics = {text: asked.text, hits, done: p.done !== false};
+  const answers = L.lyricsAnswers || (L.lyricsAnswers = new Map());
+  answers.delete(asked.text);
+  answers.set(asked.text, L.lyrics);
+  if (answers.size > LYRIC_ANSWERS_KEPT) answers.delete(answers.keys().next().value);
+ });
 }
 /* A host library replaces the embedded demo. Queue entries keep their songs by identity,
    the current page stays if its album, artist or playlist still exists, otherwise Home. */
@@ -117,10 +125,10 @@ export function applyLibrary(data) {
  renderView({keepFocus: true}); renderPlaylists(); onPlayerChange();
  if ($('#settings').open) refreshSettings();
 }
-/* The desktop drops host replies until the page has finished loading, so a request sent during script
-   start can be lost. The library and the settings are each asked for again once host messages arrive,
-   and on two timers, but at most PULL_TRIES times until an answer comes. An applied library refills the
-   tries, so a later re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
+/* The desktop keeps its answers until the page has finished loading and then sends them all. The library and
+   the settings are each asked for again when host messages arrive without them, and on two timers after the
+   load, but at most PULL_TRIES times until an answer comes. An applied library refills the tries, so a later
+   re-ask (a paging gap, an unknown generation, a finished scan) is bounded the same way. */
 export const PULL_TRIES = 4, PULL_GAP_MS = 250;
 export const pullState = op => ({op, got: false, left: PULL_TRIES, at: -Infinity});
 export const LIB = pullState('requestLibrary'), SET = pullState('requestSettings');
@@ -138,8 +146,8 @@ export const requestSettings = () => pull(SET);
 export function libraryArrived() { LIB.got = true; LIB.left = PULL_TRIES; }
 export function reaskLibrary() { LIB.got = false; if (!pull(LIB) && LIB.left > 0) setTimeout(requestLibrary, PULL_GAP_MS); }
 /* The host also sends settings on its own, for example during a scan. Those carry no Apple status and nothing about a newer
-   Banana, and what was sent while the page still loaded is lost. So when either is missing after the first settings, they
-   are asked for once more. */
+   Banana, and what was sent before the page's first request is lost. So when either is missing after the first settings,
+   they are asked for once more. */
 /* An error reply soon after an unanswered request is the host saying it cannot serve it, not the user's doing. */
 export const recentPull = () => { const now = performance.now(); return [LIB, SET].some(P => !P.got && now - P.at < 1500); };
 

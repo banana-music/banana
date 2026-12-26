@@ -11,7 +11,7 @@ use lofty::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Seek},
+    io::{BufReader, Read, Seek},
     path::Path,
 };
 use symphonia::{
@@ -28,7 +28,7 @@ use symphonia::{
 const TAG_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Track {
     pub title: PlainText,
     pub album: PlainText,
@@ -146,7 +146,8 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
 fn read_tags(file: &mut File, options: ParseOptions) -> Result<TaggedFile, Failure> {
     let mut parse = |options| {
         file.rewind()?;
-        Probe::new(&mut *file)
+        // Lofty reads many tags a few bytes at a time.
+        Probe::new(BufReader::new(&mut *file))
             .guess_file_type()?
             .options(options)
             .read()

@@ -602,6 +602,81 @@ fn bridge_probe_time_the_pc_stood_still_does_not_count() {
 }
 
 #[test]
+fn bridge_answers_wait_for_the_page_that_asked_until_it_has_loaded() {
+    use crate::bridge::EarlyAnswers;
+    use banana_core::ids::EntryId;
+    use banana_ipc::Outbound;
+
+    let mut early = EarlyAnswers::default();
+    // Nobody listens before the page's first message.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.page_spoke(0);
+    assert!(early.take(0).is_empty());
+
+    // The answers go out once, in the order they came, and without places in the song, which are old by then.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.page_spoke(0);
+    early.keep(
+        0,
+        vec![
+            Outbound::Position {
+                entry: EntryId::from_raw(1),
+                position_ms: 1000,
+                age_ms: 0,
+            },
+            Outbound::SettingsSaveFailed,
+        ],
+    );
+    assert!(matches!(
+        early.take(0)[..],
+        [Outbound::SettingsReset, Outbound::SettingsSaveFailed]
+    ));
+    assert!(early.take(0).is_empty());
+
+    // A rebuilt web view has a new page. It gets nothing that was said to the old one, and nothing before it listens.
+    early.keep(0, vec![Outbound::SettingsReset]);
+    early.keep(1, vec![Outbound::SettingsReset]);
+    assert!(early.take(1).is_empty());
+    early.page_spoke(1);
+    early.keep(1, vec![Outbound::SettingsSaveFailed]);
+    assert!(matches!(early.take(1)[..], [Outbound::SettingsSaveFailed]));
+}
+
+#[test]
+fn bridge_statuses_wait_for_the_page_that_asked_too() {
+    use crate::bridge::EarlyAnswers;
+
+    let status = |n: u32| format!("{{\"n\":{n}}}");
+    let mut early = EarlyAnswers::default();
+    early.keep_status(0, "__bananaAccount", status(1));
+    early.page_spoke(0);
+    assert!(early.take_statuses(0).is_empty(), "nobody listened yet");
+
+    // Only the newest of each goes out: a status tells everything.
+    early.keep_status(0, "__bananaAccount", status(2));
+    early.keep_status(0, "__bananaListen", status(3));
+    early.keep_status(0, "__bananaAccount", status(4));
+    assert!(
+        early.take_statuses(1).is_empty(),
+        "another web view's page asks for its own"
+    );
+    assert_eq!(
+        early.take_statuses(0),
+        [
+            ("__bananaListen", status(3)),
+            ("__bananaAccount", status(4)),
+        ]
+    );
+    assert!(early.take_statuses(0).is_empty());
+
+    // The page of a new web view gets nothing that was for the old one.
+    early.keep_status(0, "__bananaAccount", status(5));
+    early.page_spoke(1);
+    early.keep_status(1, "__bananaListen", status(6));
+    assert_eq!(early.take_statuses(1), [("__bananaListen", status(6))]);
+}
+
+#[test]
 fn bridge_rebuild_reasons_read_plainly_in_the_log() {
     use crate::bridge::RebuildReason;
 

@@ -352,7 +352,7 @@ test('the Discord preview draws what the desktop would send, playing or paused, 
  assert.doesNotMatch(p, /dcartist">[^]*?<img/, 'the drawn figure until Banana holds the picture');
  const face = '/art/' + 'cd'.repeat(16) + '.jpg';
  send({ playing: other, paused, advancing: false, now: NOW, art, artistArt: face, cover: COVER, logo: LOGO, smallLogo: SMALL });
- assert.match(preview(), new RegExp('class="dcsmall dcartist"><svg[^]*?</svg><img alt="" src="' + face + '"></span>'));
+ assert.match(preview(), new RegExp('class="dcsmall dcartist haspic"><svg[^]*?</svg><img alt="" src="' + face + '"></span>'));
  assert.equal(cleanDiscordPreview({ playing, now: NOW, artistArt: 'https://i1.sndcdn.com/a.jpg' }).artistArt, null, 'only the app\'s own art path');
  send({ playing: other, paused, advancing: false, now: NOW, art, cover: COVER, logo: LOGO, smallLogo: SMALL });
  assert.match(p, /<span class="dcnow">1:24<\/span> elapsed/);

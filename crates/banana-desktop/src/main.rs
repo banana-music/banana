@@ -37,13 +37,15 @@ mod desktop {
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
         bridge::{
-            IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
+            EarlyAnswers, IpcBridge, LocalFrame, Probe, ProbeAction, SLOW_ANSWER_MS, WindowMode,
             guard_delivery_script, is_delivery_url,
         },
         config,
         core_thread::{CoreEvent, CoreHandle, CoreMsg, SignInWindowInfo, StartupControl},
         diag_log::DiagLog,
-        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, native_engine},
+        library_worker::{
+            ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine,
+        },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
         roots::validate_new_root,
@@ -63,7 +65,6 @@ mod desktop {
     };
     use banana_host::HostMode;
     use banana_ipc::{BRIDGE_INIT_SCRIPT, LibMode, Outbound, SoloistPage, UI_ORIGIN, to_ui_script};
-    use banana_library::ScanCache;
     use banana_os::{CloseOutcome, InstanceGuard, InstanceOutcome, MediaKey, TrayAction};
     use banana_store::{FileBackend, ListenerStart, load_prefs, load_roots, roots_backend};
     use banana_win32::Win32InstanceGuard;
@@ -72,7 +73,7 @@ mod desktop {
     use banana_win32::window_chrome::{self, Frame};
     use std::{
         borrow::Cow,
-        cell::{Cell, OnceCell},
+        cell::{Cell, OnceCell, RefCell},
         collections::HashSet,
         ffi::c_void,
         io::{self, Write},
@@ -356,6 +357,8 @@ mod desktop {
         window: Window,
         ipc: Rc<IpcBridge>,
         generation: Rc<Cell<u64>>,
+        /// What the core answers while the page still loads.
+        early: Rc<RefCell<EarlyAnswers>>,
         core: CoreHandle,
         proxy: EventLoopProxy<UserEvent>,
         /// Reads artwork files off the window thread; shared by every rebuild.
@@ -366,6 +369,8 @@ mod desktop {
         themes: InstalledThemes,
         /// The page's current theme, so a rebuilt webview starts with the matching background.
         frame: Frame,
+        /// The library is the demo, whose albums the media controls do not name.
+        demo: bool,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
     }
@@ -406,6 +411,7 @@ mod desktop {
 
             let ipc = Rc::clone(&self.ipc);
             let active_generation = Rc::clone(&self.generation);
+            let early = Rc::clone(&self.early);
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
@@ -477,6 +483,7 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
+                        early.borrow_mut().page_spoke(generation);
                         let local_proxy = local_proxy.clone();
                         ipc.receive_local(
                             &request.uri().to_string(),
@@ -562,6 +569,44 @@ mod desktop {
             }
         }
 
+        /// Makes the system's media controls and the tray icon. That takes up to 30 ms, so it waits until the window
+        /// shows. A failure only costs the media keys or the icon.
+        fn add_system_controls(&mut self, start: &StartLog, media_keys: bool) {
+            start.step("media controls");
+            let proxy = self.proxy.clone();
+            let attached =
+                SystemMediaControls::new(self.window.hwnd() as *mut c_void).and_then(|controls| {
+                    MediaPipeline::attach(
+                        controls,
+                        self.demo,
+                        Box::new(move |key| {
+                            let _ = proxy.send_event(UserEvent::MediaKey(key));
+                        }),
+                    )
+                });
+            match attached {
+                Ok(mut media) => {
+                    media.set_keys_enabled(media_keys);
+                    self.media = Some(media);
+                }
+                Err(_) => log("media unavailable"),
+            }
+
+            start.step("tray");
+            // Built once, on this thread: the tray handler slot accepts one registration.
+            let proxy = self.proxy.clone();
+            let tray = Tray::new(
+                move |action| {
+                    let _ = proxy.send_event(UserEvent::Tray(action));
+                },
+                self.frame == Frame::Christmas,
+            );
+            match tray {
+                Ok(tray) => self.tray = Some(tray),
+                Err(_) => log("tray unavailable"),
+            }
+        }
+
         fn active_window(&self) -> &Window {
             self.modes.active_window(&self.window)
         }
@@ -632,6 +677,14 @@ mod desktop {
             }
         }
 
+        /// Hands a status to the script that draws it, through its function in `window`.
+        fn tell_script(&self, hears: &str, status: &str) {
+            if let Some(webview) = &self.webview {
+                let script = format!("window.{hears} && window.{hears}({status})");
+                let _ = webview.evaluate_script(&guard_delivery_script(&script));
+            }
+        }
+
         fn probe(&self, generation: u64) {
             if let Some(webview) = &self.webview {
                 let proxy = self.proxy.clone();
@@ -656,8 +709,9 @@ mod desktop {
                 match message {
                     // The host sends its settings on every mode switch.
                     Outbound::Settings(settings) => {
+                        self.demo = settings.mode == LibMode::Demo;
                         if let Some(media) = self.media.as_mut() {
-                            media.set_demo_mode(settings.mode == LibMode::Demo);
+                            media.set_demo_mode(self.demo);
                         }
                     }
                     Outbound::Snapshot(snapshot) => {
@@ -951,7 +1005,7 @@ mod desktop {
         let library = LibrarySetup {
             roots,
             roots_store: Box::new(roots_store),
-            cache: ScanCache::load(&app_dir),
+            cache: SavedCache::load(&app_dir),
             data_dir: app_dir.clone(),
             art_dir: app_dir.join(ART_DIR_NAME),
             indexes: Arc::clone(&indexes),
@@ -962,7 +1016,7 @@ mod desktop {
             engine: Box::new(|indexes| native_engine(indexes)),
         };
         let mut keep_in_tray = prefs.close_to_tray;
-        let start_media_keys = prefs.media_keys;
+        let mut media_keys = prefs.media_keys;
         let mut soundcloud = WidgetTransport::new(prefs.volume, prefs.muted);
         banana_desktop::soundcloud::windows::clear_device_profiles(&app_dir);
 
@@ -1067,7 +1121,7 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
-        // Told once the page has loaded: replies before that are dropped.
+        // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
@@ -1139,49 +1193,6 @@ mod desktop {
             }
         }
 
-        start.step("media controls");
-        // Media controls attach once, before the first snapshot. A failure only
-        // disables media keys.
-        let media_proxy = proxy.clone();
-        let media = match SystemMediaControls::new(window.hwnd() as *mut c_void) {
-            Ok(controls) => match MediaPipeline::attach(
-                controls,
-                matches!(MODE, HostMode::Demo),
-                Box::new(move |key| {
-                    let _ = media_proxy.send_event(UserEvent::MediaKey(key));
-                }),
-            ) {
-                Ok(mut pipeline) => {
-                    pipeline.set_keys_enabled(start_media_keys);
-                    Some(pipeline)
-                }
-                Err(_) => {
-                    log("media unavailable");
-                    None
-                }
-            },
-            Err(_) => {
-                log("media unavailable");
-                None
-            }
-        };
-
-        start.step("tray");
-        // Built once, on this thread: the tray handler slot accepts one registration.
-        let tray_proxy = proxy.clone();
-        let tray = match Tray::new(
-            move |action| {
-                let _ = tray_proxy.send_event(UserEvent::Tray(action));
-            },
-            start_frame == Frame::Christmas,
-        ) {
-            Ok(tray) => Some(tray),
-            Err(_) => {
-                log("tray unavailable");
-                None
-            }
-        };
-
         // The artwork route reads through the same indexes the scan swaps, so a
         // finished scan changes what it serves without any message to this thread.
         let art =
@@ -1191,8 +1202,8 @@ mod desktop {
             })?;
 
         let mut view = DesktopView {
-            media,
-            tray,
+            media: None,
+            tray: None,
             taskbar,
             taskbar_controls: TaskbarControls::default(),
             mini_taskbar: None,
@@ -1203,12 +1214,14 @@ mod desktop {
             window,
             ipc: Rc::default(),
             generation: Rc::default(),
+            early: Rc::default(),
             core,
             proxy,
             art: Arc::new(art),
             saved,
             themes: InstalledThemes::new(&themes::read(&app_dir), gallery_on),
             frame: start_frame,
+            demo: matches!(MODE, HostMode::Demo),
             modes: WindowModes::new(&app_dir),
         };
         let clock = Instant::now();
@@ -1336,24 +1349,28 @@ mod desktop {
                 }
                 #[cfg(all(feature = "accounts", windows))]
                 Event::UserEvent(UserEvent::Account(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaAccount && window.__bananaAccount({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaAccount", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaAccount", status);
                     }
                 }
                 Event::UserEvent(UserEvent::Deliver(messages)) => {
                     view.update_media(&messages, elapsed_ms(clock));
                     if ready {
                         view.deliver(messages);
+                    } else {
+                        view.early.borrow_mut().keep(probe.generation(), messages);
                     }
                 }
                 #[cfg(feature = "listen-together")]
                 Event::UserEvent(UserEvent::Listen(status)) => {
-                    if ready && let Some(webview) = &view.webview {
-                        let script =
-                            format!("window.__bananaListen && window.__bananaListen({status})");
-                        let _ = webview.evaluate_script(&guard_delivery_script(&script));
+                    if ready {
+                        view.tell_script("__bananaListen", &status);
+                    } else {
+                        let mut early = view.early.borrow_mut();
+                        early.keep_status(probe.generation(), "__bananaListen", status);
                     }
                 }
                 Event::UserEvent(UserEvent::TaskbarCreated(mini)) => {
@@ -1472,6 +1489,13 @@ mod desktop {
                 }) if generation == probe.generation() => {
                     ready = finished;
                     if ready {
+                        // The first thing the page gets, before the window shows.
+                        let early = view.early.borrow_mut().take(generation);
+                        view.deliver(early);
+                        let statuses = view.early.borrow_mut().take_statuses(generation);
+                        for (hears, status) in statuses {
+                            view.tell_script(hears, &status);
+                        }
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
@@ -1504,8 +1528,11 @@ mod desktop {
                             view.tell_page_tray(true);
                         }
                         let _ = view.core.activate();
+                        // Only at the first load.
                         if let Some(supervisor) = addons.take() {
                             let _ = view.core.send(CoreMsg::Addons(supervisor));
+                            // In time for the snapshot asked for above, which is an event of its own.
+                            view.add_system_controls(&start, media_keys);
                         }
                     }
                 }
@@ -1520,11 +1547,12 @@ mod desktop {
                 }
                 Event::UserEvent(UserEvent::Settings {
                     keep_in_tray: keep,
-                    media_keys,
+                    media_keys: keys,
                 }) => {
                     keep_in_tray = keep;
+                    media_keys = keys;
                     if let Some(media) = view.media.as_mut() {
-                        media.set_keys_enabled(media_keys);
+                        media.set_keys_enabled(keys);
                     }
                 }
                 Event::UserEvent(UserEvent::WindowTheme(frame)) => {

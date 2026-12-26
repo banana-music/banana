@@ -677,3 +677,14 @@ fn coalesced_reads_bound_waiters_and_jobs_with_correlated_busy() {
     assert!(rig.worker.browse.jobs.is_empty());
     assert!(rig.worker.browse.active_ids.is_empty());
 }
+
+#[test]
+fn the_worker_looks_at_its_timers_less_often_once_nothing_is_said_for_a_while() {
+    let mut rig = new_rig(&[]);
+    assert_eq!(rig.worker.rest(), POLL);
+    let before = Instant::now().checked_sub(AWAKE);
+    rig.worker.last_message = before.expect("the PC has run for longer");
+    assert_eq!(rig.worker.rest(), QUIET_POLL);
+    rig.send(auth(AuthState::SignedIn));
+    assert_eq!(rig.worker.rest(), POLL);
+}

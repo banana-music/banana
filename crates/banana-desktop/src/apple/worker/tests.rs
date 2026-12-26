@@ -5,7 +5,7 @@ use super::*;
 use crate::apple::art_registry::{
     ART_COOLDOWN, MAX_COLD_RECORDS, MAX_DEMAND_BATCH, MAX_LIVE_DEMAND, MAX_STATE_UPDATES,
 };
-use crate::apple::catalog::{HelperLink, LinkRecv};
+use crate::apple::catalog::{HelperLink, LinkRecv, Notices, Polled};
 use crate::art::THUMB_ART_CAP;
 use crate::tests::PATIENCE;
 use banana_api::apple_json::ArtworkTemplate;
@@ -54,6 +54,7 @@ mod playback;
 mod playlist_counts;
 mod queue_covers;
 mod refresh;
+mod requests;
 mod scheduling;
 mod shared_art;
 mod song_lyrics;
@@ -125,6 +126,8 @@ struct Answers {
     search_artists: bool,
     /// The status a lookup that asks for artists answers with, when it is not a success.
     refs_status: Option<u16>,
+    /// The songs of every lookup that asks for artists.
+    refs_sent: Vec<String>,
     /// A lookup that asks for artists credits each song to two named artists.
     duo_artists: bool,
     /// The artist page: its status when not a success, and the songs and albums it lists.
@@ -174,6 +177,8 @@ struct Answers {
     /// Browse reads sent, as (kind, limit, offset), and the scripted answer for each.
     browse_sent: Vec<(String, u8, u32)>,
     browse_replies: VecDeque<BrowseReply>,
+    /// Answers a browse read instead of the fixtures when it gives something.
+    browse_script: Option<fn(&BrowseRequest) -> Option<Value>>,
     /// While held, browse answers wait in `browse_held` until the test releases them.
     browse_hold: bool,
     browse_held: VecDeque<Notice>,

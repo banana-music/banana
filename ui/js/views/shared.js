@@ -1,6 +1,7 @@
 import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
-import {drawnCount, holdRows} from '../logic/rowWindow.js';
+import {normalizeListValue} from '../logic/listTools.js';
+import {LONG, holdRows} from '../logic/rowWindow.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, addonSong, albumTitle, artistName, isCurrentSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, songCover} from '../ui/art.js';
@@ -46,40 +47,50 @@ export function trackTable(ids, ctx, opts = {}) {
  // when this local playlist is sorted or filtered.
  const editSlots = new Map();
  if (edit) ids.forEach((id, k) => { if (!editSlots.has(id)) editSlots.set(id, []); editSlots.get(id).push(k); });
+ const slots = edit ? visibleIds.map(id => editSlots.get(id)?.shift() ?? -1) : null;
+ const total = visibleIds.length, long = total > LONG, cut = new Set(Array.isArray(opts.unavailable) ? opts.unavailable : []);
+ /* What a row says about its song besides the names: its service logo, the note of a file that can't play and the hint of a service that isn't connected. */
+ const marksOf = (id, s) => {
+  const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
+  const service = serviceName(rawService) ? rawService : null, note = unplayableNote(s);
+  const hint = !note && cut.has(id) ? 'Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play' : '';
+  return {from: s.sc ? 'soundcloud' : opts.serviceLogos ? service : null, note, hint};
+ };
  const rowHtml = (id, i) => {
   const s = song(id); if (!s) return '';
   const playingRow = isCurrentSong(id);
-  const rawService = opts.serviceOf ? opts.serviceOf(id) : (typeof s.service === 'string' ? s.service : null);
-  const service = serviceName(rawService) ? rawService : null;
-  const note = unplayableNote(s);
-  const disconnected = !note && Array.isArray(opts.unavailable) && opts.unavailable.includes(id);
-  const from = s.sc ? 'soundcloud' : opts.serviceLogos ? service : null;
+  const {from, note, hint} = marksOf(id, s);
   const mark = from ? '<span class="tr-svc">' + serviceIcon(from, 'sm') + '<span class="sr">' + esc(serviceName(from)) + '</span></span>' : '';
   const artist = artistLinkHtml(s);
-  const hint = disconnected ? '<span class="reconnect">' + esc('Reconnect ' + (service ? serviceName(service) : 'this service') + ' to play') + '</span>' : '';
-  const sub = mark + artist + hint;
-  const rowClass = [playingRow ? 'playing' : '', disconnected || note ? 'off' : ''].filter(Boolean).join(' ');
+  const sub = mark + artist + (hint ? '<span class="reconnect">' + esc(hint) + '</span>' : '');
+  const off = !!(hint || note);
+  const rowClass = [playingRow ? 'playing' : '', off ? 'off' : ''].filter(Boolean).join(' ');
   const like = opts.likes === false ? '' : heartBtn(id);
   const more = overflowBtn(s.title);
-  const slot = edit ? (editSlots.get(id)?.shift() ?? -1) : -1;
+  const slot = edit ? slots[i] : -1;
   const remove = edit ? '<button class="rowremove" data-act="removeFromPlaylist" data-id="' + esc(id) + '" data-playlist="' + esc(edit.id) + '" data-index="' + slot + '" aria-label="Remove ' + esc(s.title) + ' from ' + esc(edit.title) + '" title="Remove from playlist">' + icon('x', 2) + '</button>' : '';
   const acts = edit ? '<div class="rowacts">' + like + more + remove + '</div>' : (like || more ? '<span class="lkacts">' + like + more + '</span>' : '');
-  const off = disconnected || !!note;
-  return '<tr tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
+  return '<tr' + (long ? ' aria-rowindex="' + (i + 2) + '"' : '') + ' tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id)) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id), '', {lazy: true}) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
    '<td class="tm">' + (s.durationMs ? fmt(s.durationMs) : '') + '</td><td class="lk">' + acts + '</td></tr>';
  };
  const range = (from, to) => visibleIds.slice(from, to).map((id, k) => rowHtml(id, from + k)).join('');
- const drawn = drawnCount(key, visibleIds.length);
- const rows = range(0, drawn);
- holdRows(ctx.key, key, drawn, visibleIds.length, range);
+ // A long table has only the rows near the window in the page; these say what the others hold (logic/rowWindow.js).
+ const list = holdRows(ctx.key, key, {
+  total, height: covers ? 64 : 52, html: range,
+  row: i => { const id = visibleIds[i], s = song(id), m = s && marksOf(id, s); return {song: id, i: String(i), ...(edit ? {playlistIndex: String(slots[i])} : {}), ...(m && (m.hint || m.note) ? {unavailable: 'true'} : {})}; },
+  // The same text as in the row's title and artist line, which typing a letter jumps by.
+  label: i => { const id = visibleIds[i], s = song(id); if (!s) return ''; const {from, note, hint} = marksOf(id, s); return normalizeListValue(s.title + ' ' + (covers ? (from ? serviceName(from) : '') + artistName(s) + hint : s.performer ? artistName(s) : note)); }
+ });
+ const head = listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked');
+ const rows = list ? list.drawn.map(b => list.blockHtml(b)).join('') : '<tbody>' + range(0, total) + '</tbody>';
  // Play all, Shuffle, double click and a row's Play button all follow the visible filtered order.
  ctxs.set(ctx.key, {...ctx, ids: visibleIds});
  const toolbar = listToolbarHtml(key, opts.label || 'Songs', info, false, opts.counted);
  const body = visibleIds.length
-  ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '"' + (drawn < visibleIds.length ? ' data-more' : '') + ' aria-label="' + esc(opts.label || 'Songs') + '">' + listHeadHtml(key, info.sort, showAlbum, opts.likes === false ? '' : 'Liked') + '<tbody>' + rows + '</tbody></table>'
+  ? '<table class="tt' + (covers ? ' covers' : '') + '" data-ctx="' + esc(ctx.key) + '"' + (list ? ' data-long aria-rowcount="' + (total + 1) + '"' : '') + ' aria-label="' + esc(opts.label || 'Songs') + '">' + (list ? head.replace('<tr>', '<tr aria-rowindex="1">') : head) + rows + '</table>'
   : listEmptyHtml(key, info.query, opts.label || 'songs');
  return toolbar + body;
 }

@@ -99,6 +99,31 @@ test('the panel counts as off screen behind the full screen view', () => {
   toggleNPLyrics(false);
 });
 
+test('behind the full screen view the panel\'s lines rest, and stand at the line of now once they are seen again', () => {
+  play(31);
+  toggleNPLyrics(true);
+  const view = lyrics.panelLyrics, element = view.element, all = element.querySelectorAll;
+  const line = () => { const has = new Set(), node = { style: {}, children: [], textContent: '', offsetTop: 0, offsetHeight: 44, has, attributes: {}, animated: 0,
+    classList: { add: c => has.add(c), remove: c => has.delete(c), contains: c => has.has(c), toggle: (c, on) => on ? has.add(c) : has.delete(c) },
+    setAttribute(k, v) { this.attributes[k] = v; }, removeAttribute(k) { delete this.attributes[k]; }, appendChild(c) { this.children.push(c); return c; }, animate() { this.animated++; return { cancel() {} }; } }; return node; };
+  const nodes = synced.synced.map(line), create = document.createElement;
+  element.querySelectorAll = selector => selector === '.lyr-line' ? nodes : [];
+  document.createElement = line; document.createTextNode = () => ({});
+  try {
+    onBridge({ op: 'lyrics', payload: { entry: 31, lyrics: synced } });
+    const now = () => nodes.findIndex(node => node.has.has('is-now'));
+    S.posMs = 4500; view.sync();
+    assert.equal(now(), 0);
+    element.closest = selector => selector === '[inert]' ? np : null;
+    S.posMs = 12500; view.sync();
+    assert.equal(now(), 0, 'nothing moves there');
+    delete element.closest;
+    view.sync();
+    assert.equal(now(), 2, 'the line of now');
+    assert.ok(nodes.every(node => !node.animated && node.style.transition !== undefined && !/ms/.test(node.style.transition)), 'without a slide');
+  } finally { element.querySelectorAll = all; document.createElement = create; delete document.createTextNode; toggleNPLyrics(false); }
+});
+
 test('the full screen column fills the grid, which centres its other items', async () => {
   const { readFile } = await import('node:fs/promises');
   const css = await readFile(new URL('../../ui/styles/lyrics.css', import.meta.url), 'utf8');

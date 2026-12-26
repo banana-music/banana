@@ -1743,6 +1743,8 @@ export function onProviderBrowseArt(payload) {
    continue;
   }
   for (const art of $$('#view [data-scart="' + index + '"] > .art')) {
+   // A playlist's page may show four songs' covers until its own picture comes, which fills the whole place.
+   art.classList.remove('quad');
    art.innerHTML = '<img alt="" src="' + esc(path) + '" data-tint-src>';
    watchCover(art.querySelector('img'));
   }
