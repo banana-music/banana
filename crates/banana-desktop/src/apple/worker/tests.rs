@@ -5,7 +5,7 @@ use super::*;
 use crate::apple::art_registry::{
     ART_COOLDOWN, MAX_COLD_RECORDS, MAX_DEMAND_BATCH, MAX_LIVE_DEMAND, MAX_STATE_UPDATES,
 };
-use crate::apple::catalog::{HelperLink, LinkRecv};
+use crate::apple::catalog::{HelperLink, LinkRecv, Notices, Polled};
 use crate::art::THUMB_ART_CAP;
 use banana_api::apple_json::ArtworkTemplate;
 use banana_api::apple_json::MotionUrl;
