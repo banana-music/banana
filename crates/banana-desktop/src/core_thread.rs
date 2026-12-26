@@ -1297,6 +1297,7 @@ fn run(
     let mut preview = DiscordPreview::default();
     // The worker that reads a bigger SoundCloud cover, while there is one.
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
+    let mut row_connections = soundcloud_pictures::RowConnections::default();
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
@@ -2095,13 +2096,14 @@ fn run(
         // Covers of liked songs on screen. The router hands out a few at a time.
         if let Some((art, tx)) = &soundcloud {
             let mut refused = Vec::new();
+            row_connections.rest(Instant::now());
             while let Some((link, permalink)) = router.take_soundcloud_row_cover() {
                 let (art, tx, asked) = (Arc::clone(art), tx.clone(), link.clone());
+                let http = row_connections.get(Instant::now());
                 let started = thread::Builder::new()
                     .name("banana-soundcloud-like-cover".into())
                     .spawn(move || {
-                        let path =
-                            soundcloud_pictures::row_cover(&HttpOEmbed::new(), &permalink, &art);
+                        let path = soundcloud_pictures::row_cover(&*http, &permalink, &art);
                         let _ = tx.send(CoreMsg::SoundCloudRowCover { link, path });
                     });
                 if started.is_err() {

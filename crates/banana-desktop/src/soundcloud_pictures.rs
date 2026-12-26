@@ -2,10 +2,39 @@
 //! bigger cover of the song that plays. Each runs on a worker of its own, never on the core thread.
 
 use crate::art::MemoryArt;
-use banana_api::soundcloud::{self, ArtworkFetcher, OEmbedFetcher, Permalink};
+use banana_api::soundcloud::{self, ArtworkFetcher, HttpOEmbed, OEmbedFetcher, Permalink};
 use banana_host::{
     LinkRequest, PlaylistRequest, ResolvedLink, ResolvedPlaylist, resolve_link, resolve_playlist,
 };
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// How long after the last cover of a list the connections for it stay open.
+const ROWS_REST: Duration = Duration::from_secs(10);
+
+/// The connections the covers of one list of liked songs share. Every cover takes a lookup and a picture, each from a
+/// host of its own, and a list has many covers.
+#[derive(Debug, Default)]
+pub struct RowConnections(Option<(Arc<HttpOEmbed>, Instant)>);
+
+impl RowConnections {
+    pub fn get(&mut self, now: Instant) -> Arc<HttpOEmbed> {
+        self.rest(now);
+        let (http, used) = self
+            .0
+            .get_or_insert_with(|| (Arc::new(HttpOEmbed::new()), now));
+        *used = now;
+        Arc::clone(http)
+    }
+
+    /// Lets go of them once no cover was asked for in a while. The next list reads the proxy settings again.
+    pub fn rest(&mut self, now: Instant) {
+        self.0
+            .take_if(|(_, used)| now.saturating_duration_since(*used) >= ROWS_REST);
+    }
+}
 
 /// The art route path of one validated SoundCloud picture. It is downloaded only when it is not held yet: the songs of a
 /// playlist often share one.
@@ -167,6 +196,19 @@ mod tests {
         // It is SoundCloud's, so signing out of Apple Music leaves it.
         art.clear_thumbs();
         assert!(art.holds(&playing));
+    }
+
+    #[test]
+    fn covers_asked_for_in_a_row_share_connections_and_a_rest_ends_them() {
+        let (mut rows, start) = (RowConnections::default(), Instant::now());
+        let first = rows.get(start);
+        let later = rows.get(start + ROWS_REST - Duration::from_millis(1));
+        assert!(Arc::ptr_eq(&first, &later));
+        rows.rest(start + ROWS_REST);
+        assert!(rows.0.is_some(), "the last cover counts, not the first");
+        rows.rest(start + ROWS_REST * 2);
+        assert!(rows.0.is_none());
+        assert!(!Arc::ptr_eq(&first, &rows.get(start + ROWS_REST * 2)));
     }
 
     #[test]
