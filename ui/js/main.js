@@ -606,7 +606,8 @@ if (live) {
  // Hosts that serve a library answer with "library" or a paged library, and settings with "settings";
  // older hosts lack the ops, and the page keeps its embedded demo and locked settings.
  requestLibrary(); requestSettings();
- [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms));
+ // The desktop answers once the page has loaded, so the page waits for that before it asks again.
+ window.addEventListener?.('load', () => [500, 1500].forEach(ms => setTimeout(() => { requestLibrary(); requestSettings(); }, ms)));
  // The first list is from Banana's own start. A page that is built again later may have missed a change.
  setTimeout(lookForThemes, 1500);
 }

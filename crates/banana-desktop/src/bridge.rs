@@ -1,6 +1,7 @@
 use crate::core_thread::{CoreHandle, CoreMsg};
 use banana_ipc::{
-    IpcError, MAX_FRAME_BYTES, OpName, PROTOCOL_VERSION, RateLimiter, Reject, Sender, admit,
+    IpcError, MAX_FRAME_BYTES, OpName, Outbound, PROTOCOL_VERSION, RateLimiter, Reject, Sender,
+    admit,
 };
 use banana_os::Frame;
 use serde::Deserialize;
@@ -470,6 +471,50 @@ impl Probe {
             generation: self.generation,
             count: self.rebuilds,
             reason,
+        }
+    }
+}
+
+/// What the core says to a page that listens already but has not finished loading.
+///
+/// A page asks for the library and the settings as soon as its scripts run. WebView2 calls the load finished only when
+/// the fonts and pictures are there too, and the window shows then. The answers wait here for that moment. Handed over at
+/// once, they would add their covers to what the load waits for, and the window would show later.
+#[derive(Debug, Default)]
+pub struct EarlyAnswers {
+    /// The web view whose page has sent a message. Before its first one, a page has no listener.
+    listens: Option<u64>,
+    waiting: Vec<Outbound>,
+}
+
+impl EarlyAnswers {
+    /// The page of `generation` sent a message, so its scripts run.
+    pub fn page_spoke(&mut self, generation: u64) {
+        if self.listens != Some(generation) {
+            self.listens = Some(generation);
+            // What is left was for the page of a web view that is gone.
+            self.waiting.clear();
+        }
+    }
+
+    /// Keeps `messages` for the page of `generation`, which still loads.
+    pub fn keep(&mut self, generation: u64, messages: Vec<Outbound>) {
+        if self.listens == Some(generation) {
+            // A place in the song is out of date by then. The snapshot after the load brings the new one.
+            self.waiting.extend(
+                messages
+                    .into_iter()
+                    .filter(|message| !matches!(message, Outbound::Position { .. })),
+            );
+        }
+    }
+
+    /// The page of `generation` has loaded: what waited for it, in the order it came.
+    pub fn take(&mut self, generation: u64) -> Vec<Outbound> {
+        if self.listens == Some(generation) {
+            std::mem::take(&mut self.waiting)
+        } else {
+            Vec::new()
         }
     }
 }
