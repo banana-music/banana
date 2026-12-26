@@ -1899,6 +1899,10 @@ fn settings_serialize_to_the_agreed_json() {
         json!({"op": "settingsReset"})
     );
     assert_eq!(
+        serde_json::to_value(Outbound::FoldersReset).unwrap(),
+        json!({"op": "foldersReset"})
+    );
+    assert_eq!(
         serde_json::to_value(Outbound::DiscordPreview(json!({"playing": {"type": 2}}))).unwrap(),
         json!({"op": "discordPreview", "payload": {"playing": {"type": 2}}})
     );

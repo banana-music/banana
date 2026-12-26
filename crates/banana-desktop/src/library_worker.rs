@@ -23,7 +23,9 @@ use banana_library::{
     scan_with as scan_disk,
 };
 use banana_playback::PlaybackEngine;
-use banana_store::{LibraryRoots, MAX_LIBRARY_ROOTS, PrefsBackend, save_roots};
+use banana_store::{
+    FileBackend, LibraryRoots, MAX_LIBRARY_ROOTS, PrefsBackend, load_roots, save_roots,
+};
 use std::{
     ffi::OsStr,
     fmt,
@@ -445,6 +447,20 @@ impl SavedCache {
             Self::Reading(reading) => reading.join().unwrap_or_default(),
         }
     }
+}
+
+/// The saved folders as `library.json` has them. True when the file is there but could not be used: then the list is
+/// empty, and the file is copied beside it, if it can be, before the next change saves over it. The window has the page
+/// told with [`CoreMsg::FoldersReset`](crate::core_thread::CoreMsg::FoldersReset).
+pub fn saved_roots(store: &FileBackend) -> (LibraryRoots, bool) {
+    let (roots, warning) = load_roots(store);
+    if warning.is_some() {
+        log("library folders reset to defaults");
+        if store.keep_damaged_copy().is_err() {
+            log("library folders copy not kept");
+        }
+    }
+    (roots, warning.is_some())
 }
 
 /// Everything the core thread needs to run the local library.

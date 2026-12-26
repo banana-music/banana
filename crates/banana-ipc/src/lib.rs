@@ -927,6 +927,9 @@ pub enum Outbound {
     /// The settings file could not be used at this start, so the defaults apply. Sent once, when the page has loaded.
     /// The page owns the wording; there is no payload.
     SettingsReset,
+    /// The saved list of music folders could not be used at this start, so it is empty. Sent once, when the page has
+    /// loaded. The page owns the wording; there is no payload.
+    FoldersReset,
     /// A folder the user picked was not added to the library. The page owns the wording.
     FolderRefused {
         reason: FolderRefusal,

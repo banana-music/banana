@@ -201,6 +201,9 @@ export function onSettings(p) {
 
 let listenerSaver = null;
 const tellListener = text => { if (text) toast(text, undefined, undefined, undefined, 12000); };
+/* What was wrong with Banana's files at this start. More than one can come at once, and then they share the message. */
+const startNews = [];
+const tellAtStart = text => { if (text) { startNews.push(text); tellListener(startNews.join(' ')); } };
 /* The host refused while the first library was still awaited: say so instead of loading for ever. A library that does
    arrive later replaces this like the loading state. */
 function libraryFailed() {
@@ -216,6 +219,7 @@ const FOLDER_REFUSED = {
  listFull: 'Your folder list is full. Remove a folder to add another.',
  badPath: 'Couldn\'t add that folder.'
 };
+const FOLDERS_RESET = 'Banana couldn\'t read the list of your music folders, so your songs are missing. Add the folders again in Settings, under Library.';
 export function onBridge(m) {
  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { return; } }
  if (!m || typeof m !== 'object') return;
@@ -282,7 +286,8 @@ export function onBridge(m) {
    case 'listenerSaved': listenerSaver?.answer(m.payload); break;
    // The host already applied the value for this run; only writing it to disk failed, so nothing reverts.
    case 'settingsSaveFailed': toast('Couldn\'t save settings.'); break;
-   case 'settingsReset': toast('Your settings couldn\'t be read, so they were reset.'); break;
+   case 'settingsReset': tellAtStart('Your settings couldn\'t be read, so they were reset.'); break;
+   case 'foldersReset': tellAtStart(FOLDERS_RESET + (START_PROBLEMS[SAVED?.state] ? '' : ' Your likes and playlists are safe.')); break;
    case 'folderRefused': { const why = m.payload && m.payload.reason; toast(Object.hasOwn(FOLDER_REFUSED, why) ? FOLDER_REFUSED[why] : FOLDER_REFUSED.badPath); break; }
    // A host without a library answers the request with an error; that is not the user's doing.
    case WIRE.out.status: onAppleStatus(m.payload); onRadioConnection(); break;
@@ -330,5 +335,5 @@ export function connectHost() {
  if (!SAVED || !hasOp('saveListenerData')) return;
  listenerSaver = connectListenerSaver(part => send('saveListenerData', part), state => tellListener(SAVE_PROBLEMS[state]));
  if (recentChoiceUnsaved()) save();
- tellListener(START_PROBLEMS[SAVED.state]);
+ tellAtStart(START_PROBLEMS[SAVED.state]);
 }
