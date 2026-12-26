@@ -2059,22 +2059,29 @@ impl Account {
     pub fn shut(&mut self, router: &mut Router) {
         self.follow(router);
         self.save(Instant::now(), true);
-        if let (Some(token), true) = (self.token.clone(), self.saved.keep) {
-            net::send_now(self.site.as_ref(), "POST", "/api/v1/me/keep", None, &token);
+        let calls = self.last_calls();
+        if let (Some(site), Some(token), false) = (&self.site, &self.token, calls.is_empty()) {
+            net::send_last(site, &calls, token);
         }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.now_shared.take()) {
-            net::send_now(self.site.as_ref(), "DELETE", "/api/v1/me/now", None, &token);
+    }
+
+    /// What [`Account::shut`] tells the site, the most important first. The site forgets the song and that this Banana is
+    /// open by itself, and the plays stay on disk until it has them, so a call left out is made up for later.
+    fn last_calls(&mut self) -> Vec<(&'static str, &'static str, Option<String>)> {
+        let mut calls = Vec::new();
+        if self.token.is_none() {
+            return calls;
         }
-        if let (Some(token), Some(_)) = (self.token.clone(), self.mash.close_call()) {
-            net::send_now(
-                self.site.as_ref(),
-                "DELETE",
-                "/api/v1/me/open",
-                None,
-                &token,
-            );
+        if self.saved.keep {
+            calls.push(("POST", "/api/v1/me/keep", None));
         }
-        if let (Some(token), true) = (self.token.clone(), self.saved.sync) {
+        if self.now_shared.take().is_some() {
+            calls.push(("DELETE", "/api/v1/me/now", None));
+        }
+        if self.mash.close_call().is_some() {
+            calls.push(("DELETE", "/api/v1/me/open", None));
+        }
+        if self.saved.sync {
             let plays: Vec<serde_json::Value> = self
                 .saved
                 .outbox
@@ -2083,15 +2090,11 @@ impl Account {
                 .map(play_json)
                 .collect();
             if !plays.is_empty() && !self.history_paused {
-                net::send_now(
-                    self.site.as_ref(),
-                    "POST",
-                    "/api/v1/me/plays",
-                    Some(&serde_json::Value::Array(plays).to_string()),
-                    &token,
-                );
+                let body = serde_json::Value::Array(plays).to_string();
+                calls.push(("POST", "/api/v1/me/plays", Some(body)));
             }
         }
+        calls
     }
 }
 

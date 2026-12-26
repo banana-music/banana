@@ -244,18 +244,23 @@ pub fn start(site: Site, back: mpsc::Sender<CoreMsg>) -> Option<mpsc::Sender<Job
     Some(tx)
 }
 
-/// One last call at quit, waiting at most 2 seconds.
-pub fn send_now(site: Option<&Site>, method: &str, path: &str, body: Option<&str>, token: &str) {
-    if let Some(site) = site {
-        let _ = call(
-            &agent(site, Duration::from_secs(2)),
+/// The last calls at quit, one after the other on one connection, each waiting at most 2 seconds. Once the site can't be
+/// reached the rest is left out: it would only keep Banana open, and nothing in it is lost.
+pub fn send_last(site: &Site, calls: &[(&str, &str, Option<String>)], token: &str) {
+    let agent = agent(site, Duration::from_secs(2));
+    for (method, path, body) in calls {
+        let (status, ..) = call(
+            &agent,
             site,
             method,
             path,
-            body,
+            body.as_deref(),
             Some(token),
             None,
         );
+        if status == 0 {
+            return;
+        }
     }
 }
 
