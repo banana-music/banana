@@ -68,12 +68,13 @@ export function artHtml(src, cls = '', opts = {}) {
  const own = artPath(src && src.art), named = src && src.token ? artPath(tokenArt.get(src.token)) : undefined;
  const art = own && !brokenArt.has(own) ? own : named || own;
  const ok = art && !brokenArt.has(art);
- // A playlist without a picture of its own shows four of its songs' covers, once four have come (`src.quad`).
+ // A playlist without a picture of its own shows four of its songs' covers, once four have come (`src.quad`), and one of
+ // them alone when another fails to load.
  const quad = !ok && Array.isArray(src?.quad) ? src.quad.map(artPath).filter(path => path && !brokenArt.has(path)) : [];
  if (quad.length >= 4) return '<span class="art quad ' + cls + '">' + quad.slice(0, 4).map((path, i) => '<img alt="" src="' + esc(path) + '"' + (i === 0 && opts.tint !== false ? ' data-tint-src' : '') + '>').join('') + '</span>';
  // `opts.tint === false`: the page takes no colour from this picture, so it does not follow its loading (views/index.js).
  // `opts.lazy`: a row of a list that can be long. Its picture is loaded only once the row is near the window.
- const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + (opts.lazy ? ' loading="lazy"' : '') + '>' : coverSvg(src && src.cover, opts);
+ const img = ok || quad.length ? '<img alt="" src="' + esc(ok ? art : quad[0]) + '"' + (opts.tint === false ? '' : ' data-tint-src') + (opts.lazy ? ' loading="lazy"' : '') + '>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
  // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
  const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';
