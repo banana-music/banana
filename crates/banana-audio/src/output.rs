@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
-use rtrb::{Consumer, Producer, RingBuffer};
 
 use banana_core::sound::{
     BANDS, BitDepthChoice, Loudness, Normalization, OutputQuality, SampleRateChoice, SoundSettings,
@@ -15,6 +14,7 @@ use banana_core::sound::{
 use banana_playback::ExclusiveRefusal;
 
 use crate::dsp::{Equalizer, Limiter};
+use crate::frames::{self, FrameReader, FrameWriter};
 use crate::loudness::{Norm, loudness_from_status};
 #[cfg(any(windows, test))]
 use crate::pcm::{PcmKind, Tpdf, encode};
@@ -45,11 +45,11 @@ pub(crate) struct Frame {
     pub(crate) generation: u64,
     pub(crate) index: u64,
     /// The loudness gains of the song this frame belongs to.
-    norm: Norm,
+    pub(crate) norm: Norm,
     /// The samples are a file's own 16-bit (or narrower) values at its own rate, so a 16-bit stream can carry them
     /// exactly. Decided per file by the worker; anything else is dithered when it is rounded to 16 bits.
-    exact16: bool,
-    samples: [f32; MAX_CHANNELS],
+    pub(crate) exact16: bool,
+    pub(crate) samples: [f32; MAX_CHANNELS],
 }
 
 impl Frame {
@@ -375,7 +375,7 @@ impl Progress {
 
 pub(crate) struct Pipe {
     pub(crate) format: Format,
-    pub(crate) ring: Producer<Frame>,
+    pub(crate) ring: FrameWriter,
     pub(crate) progress: Arc<Progress>,
 }
 
@@ -394,7 +394,7 @@ pub(crate) enum DeviceEvent {
 }
 
 pub(crate) struct Render {
-    consumer: Consumer<Frame>,
+    consumer: FrameReader,
     controls: Arc<Controls>,
     progress: Arc<Progress>,
     format: Format,
@@ -414,7 +414,7 @@ pub(crate) struct Render {
 
 impl Render {
     fn new(format: Format, controls: Arc<Controls>) -> (Self, Pipe) {
-        let (ring, consumer) = RingBuffer::new((format.rate / 4) as usize);
+        let (ring, consumer) = frames::queue((format.rate / 4) as usize, format.channels);
         let progress = Arc::new(Progress::default());
         let blend = f32::from_bits(controls.blend.load(Ordering::Relaxed));
         let gain = f32::from_bits(controls.gain.load(Ordering::Relaxed)) * blend;
@@ -455,8 +455,8 @@ impl Render {
         // Discard old writes even during pause, so a seek can refill the ring.
         while self
             .consumer
-            .peek()
-            .is_ok_and(|frame| frame.generation < generation)
+            .next_generation()
+            .is_some_and(|next| next < generation)
         {
             let _ = self.consumer.pop();
         }
@@ -469,10 +469,10 @@ impl Render {
                 && self.controls.generation.load(Ordering::Acquire) == generation
                 && self
                     .consumer
-                    .peek()
-                    .is_ok_and(|f| f.generation == generation)
+                    .next_generation()
+                    .is_some_and(|next| next == generation)
             {
-                self.consumer.pop().ok()
+                self.consumer.pop()
             } else {
                 None
             };
@@ -1330,7 +1330,7 @@ mod tests {
                 Norm::UNITY,
             )
             .exact16(true);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let mut fill = ExclusiveRender::new(render, PcmKind::I16);
         let mut bytes = vec![0_u8; 2_000 * 2];
@@ -1389,14 +1389,14 @@ mod tests {
                 Norm::UNITY,
             )
             .exact16(true);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let deeper: Vec<f32> = (0..2_000)
             .map(|n| (n as f32 * 13.0 + 0.5 - 13_000.0) / 32_768.0)
             .collect();
         for (index, value) in deeper.iter().enumerate() {
             let frame = Frame::new(0, 2_001 + index as u64, &[*value], Norm::UNITY);
-            assert!(pipe.ring.push(frame).is_ok());
+            assert!(pipe.ring.push(&frame));
         }
         let mut fill = ExclusiveRender::new(render, PcmKind::I16);
         let mut bytes = vec![0_u8; 2_000 * 2];
@@ -1587,22 +1587,12 @@ mod tests {
         let (mut new, mut new_pipe) = Render::new(Format::new(44_100, 1).unwrap(), controls);
         let norm = measured(true);
         for index in 1..=4_800 {
-            assert!(
-                old_pipe
-                    .ring
-                    .push(Frame::new(0, index, &[0.05], norm))
-                    .is_ok()
-            );
+            assert!(old_pipe.ring.push(&Frame::new(0, index, &[0.05], norm)));
         }
         let mut before = [0.0_f32; 4_800];
         old.write(&mut before, Duration::ZERO);
         new_pipe.carry_loudness_gain(&old_pipe);
-        assert!(
-            new_pipe
-                .ring
-                .push(Frame::new(0, 4_801, &[0.05], norm))
-                .is_ok()
-        );
+        assert!(new_pipe.ring.push(&Frame::new(0, 4_801, &[0.05], norm)));
         let mut after = [0.0_f32];
         new.write(&mut after, Duration::ZERO);
         assert!((after[0] - before[4_799]).abs() < 0.0001);

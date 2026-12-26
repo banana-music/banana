@@ -315,7 +315,7 @@ impl Worker {
             && self
                 .pipe
                 .as_ref()
-                .is_some_and(|pipe| pipe.ring.slots() <= pipe.ring.buffer().capacity() / 2)
+                .is_some_and(|pipe| pipe.ring.slots() <= pipe.ring.capacity() / 2)
     }
 
     /// Test only: says how far ahead of the sink the queue is (see [`output::Feed`]).
@@ -1048,7 +1048,7 @@ impl Worker {
                     norm,
                 )
                 .exact16(exact16);
-                if pipe.ring.push(frame).is_err() {
+                if !pipe.ring.push(&frame) {
                     break;
                 }
                 measure(
@@ -1287,7 +1287,7 @@ impl Worker {
             };
             let frame = Frame::new(self.generation, self.written + 1, &mixed[..channels], gains)
                 .exact16(false);
-            if pipe.ring.push(frame).is_err() {
+            if !pipe.ring.push(&frame) {
                 break;
             }
             measure(
