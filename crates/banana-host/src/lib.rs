@@ -1052,10 +1052,18 @@ impl Router {
         }
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         let (input, needs_snapshot) = match message {
-            Inbound::Command(command) => match self.prepare(command) {
-                Ok(command) => (Input::Command(command), true),
-                Err(code) => return vec![Outbound::Error { code }],
-            },
+            Inbound::Command(command) => {
+                // A drag of the volume or the seek bar sends up to 25 of these a second. None of them changes the queue,
+                // and a step of the seek bar has its own `Position`.
+                let dragged = matches!(
+                    command,
+                    Command::SetVolume { .. } | Command::SeekPreview { .. }
+                );
+                match self.prepare(command) {
+                    Ok(command) => (Input::Command(command), !dragged),
+                    Err(code) => return vec![Outbound::Error { code }],
+                }
+            }
             Inbound::PlayerReport(report)
                 if self.mode != HostMode::Local
                     && self.soundcloud.active.is_none()
