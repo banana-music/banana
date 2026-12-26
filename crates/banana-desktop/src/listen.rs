@@ -499,8 +499,9 @@ const QUEUE_EVERY: Duration = Duration::from_secs(1);
 /// One part of the queue goes at most this often, so that the queue and the states together stay well under the server's
 /// 20 messages a second.
 const QUEUE_PART_GAP: Duration = Duration::from_millis(250);
-/// The list of people goes at most this often.
-const PEOPLE_GAP: Duration = Duration::from_secs(2);
+/// The list of people goes at most this often. A guest that changes its name without end must leave room for the queue and
+/// the states in the 8 MiB an hour that the server allows each guest's connection.
+const PEOPLE_GAP: Duration = Duration::from_secs(5);
 /// Changed queues take at most this much of a guest's connection: the server allows 8 MiB an hour, about 2,300 bytes a second.
 const QUEUE_BYTES_A_SECOND: usize = 1000;
 
@@ -3221,7 +3222,7 @@ mod tests {
 
     /// The server ends a Mash past 20 messages a second, so one guest's many names must not reach the others one by one.
     #[test]
-    fn a_guest_that_keeps_changing_its_name_costs_the_others_one_list_in_two_seconds() {
+    fn a_guest_that_keeps_changing_its_name_costs_the_others_one_list_in_a_gap() {
         let mut router = Router::new(banana_host::HostMode::Demo);
         let mut listen = Listen::new(mpsc::channel().0, None);
         hosting(&mut listen);
@@ -3258,6 +3259,81 @@ mod tests {
         };
         let sent = leading.people_sent.as_ref().expect("a list");
         assert!(sent.iter().any(|person| person.name == "Name 39"));
+    }
+
+    /// The lists sent to each room since the last look, and the names in the newest one.
+    fn lists_and_names(listen: &mut Listen) -> (Vec<u8>, Vec<String>) {
+        let rooms = std::mem::take(&mut party(listen).heard)
+            .into_iter()
+            .filter_map(|(room, kind)| (kind == "people").then_some(room))
+            .collect();
+        let Role::Leading(leading) = &listen.role else {
+            panic!("hosting");
+        };
+        let sent = leading.people_sent.iter().flatten();
+        (rooms, sent.map(|person| person.name.clone()).collect())
+    }
+
+    fn named(name: &str) -> Event<ToHost> {
+        Event::Message(ToHost::Me {
+            name: name.into(),
+            handle: None,
+            pic: None,
+        })
+    }
+
+    #[test]
+    fn a_minute_of_new_names_costs_the_others_twelve_lists_and_the_last_one_arrives() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        let start = Instant::now() + PEOPLE_GAP;
+        lists_and_names(&mut listen);
+        // Twenty names a second for a minute, as many as the server lets through. They are set without the step that a
+        // message takes at the real time, so that only the times below count.
+        for n in 0..1200 {
+            party(&mut listen).set_me(0, format!("Name {n}"), None, None);
+            listen.lead(&router, start + Duration::from_millis(50 * n));
+        }
+        let (rooms, _) = lists_and_names(&mut listen);
+        assert_eq!(rooms.len(), 12, "one list every five seconds");
+        listen.lead(&router, start + Duration::from_secs(60) + PEOPLE_GAP);
+        let (rooms, names) = lists_and_names(&mut listen);
+        assert_eq!(rooms, [0]);
+        assert_eq!(names, ["Host", "Name 1199"]);
+    }
+
+    #[test]
+    fn somebody_who_joins_or_gives_a_name_right_after_a_list_is_in_the_next_one_for_everybody() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        // The first guest comes: a list goes at once. Its name follows, and then a second guest with a name.
+        listen.host_event(0, Event::Joined, &mut router);
+        let first = Instant::now();
+        assert_eq!(lists_and_names(&mut listen).0, [0]);
+        listen.host_event(0, named("Ana"), &mut router);
+        let second = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(second, Event::Joined, &mut router);
+        // The song doesn't wait for the list.
+        assert!(
+            party(&mut listen)
+                .heard
+                .iter()
+                .any(|(room, kind)| *room == second && matches!(*kind, "song" | "nothing"))
+        );
+        listen.host_event(second, named("Ben"), &mut router);
+        assert!(lists_and_names(&mut listen).0.is_empty(), "within the gap");
+        listen.lead(&router, first + PEOPLE_GAP);
+        let (rooms, names) = lists_and_names(&mut listen);
+        assert_eq!(
+            rooms,
+            [0, second],
+            "one list with both names, also to the new guest"
+        );
+        assert_eq!(names, ["Host", "Ana", "Ben"]);
     }
 
     #[test]
