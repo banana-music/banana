@@ -337,12 +337,15 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .ar{max-width:100%;font:400 12px/16px var(--ui);color:var(--text2)}
 .frview .eq{flex:none;display:inline-flex;align-items:flex-end;gap:2px;height:10px}
 .frview .eq i{width:2px;height:10px;border-radius:1px;background:var(--accent-text);transform-origin:bottom}
-.frview .eq i:nth-child(1){transform:scaleY(.6);animation:frEq1 1.1s ease-in-out infinite}
-.frview .eq i:nth-child(2){transform:scaleY(1);animation:frEq2 .9s ease-in-out infinite}
-.frview .eq i:nth-child(3){transform:scaleY(.4);animation:frEq3 1.3s ease-in-out infinite}
-@keyframes frEq1{0%,100%{transform:scaleY(.6)}35%{transform:scaleY(1)}70%{transform:scaleY(.3)}}
-@keyframes frEq2{0%,100%{transform:scaleY(1)}30%{transform:scaleY(.4)}65%{transform:scaleY(.8)}}
-@keyframes frEq3{0%,100%{transform:scaleY(.4)}40%{transform:scaleY(.9)}60%{transform:scaleY(.5)}80%{transform:scaleY(1)}}
+/* Each part of a loop has one step for each 30th of a second it lasts, so the bars of all friends move in the same 30 frames a
+second. Without steps the screen shows every frame it can for them. Under the full screen view they rest. */
+.frview .eq i:nth-child(1){transform:scaleY(.6);animation:frEq1 1.1s infinite}
+.frview .eq i:nth-child(2){transform:scaleY(1);animation:frEq2 .9s infinite}
+.frview .eq i:nth-child(3){transform:scaleY(.4);animation:frEq3 1.3s infinite}
+@keyframes frEq1{0%,100%{transform:scaleY(.6);animation-timing-function:steps(12)}36.364%{transform:scaleY(1);animation-timing-function:steps(11)}69.697%{transform:scaleY(.3);animation-timing-function:steps(10)}}
+@keyframes frEq2{0%,100%{transform:scaleY(1);animation-timing-function:steps(8)}29.63%{transform:scaleY(.4);animation-timing-function:steps(10)}66.667%{transform:scaleY(.8);animation-timing-function:steps(9)}}
+@keyframes frEq3{0%,100%{transform:scaleY(.4);animation-timing-function:steps(16)}41.026%{transform:scaleY(.9);animation-timing-function:steps(7)}58.974%{transform:scaleY(.5);animation-timing-function:steps(8)}79.487%{transform:scaleY(1);animation-timing-function:steps(8)}}
+[inert] .frview .eq i{animation-play-state:paused}
 :root.reduce-motion .frview .eq i{animation:none}
 .frview .cv{flex:none;width:44px;height:44px;border-radius:7px;overflow:hidden}
 .frview .cv .art,.frview .cv img{width:44px;height:44px;border-radius:7px}
@@ -894,8 +897,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         document.addEventListener("click", onClick, true);
         const dialog = document.querySelector("#settings");
         let asked = 0;
-        // A status sent before the page finished loading is dropped by the window, so the page asks again when
-        // Settings opens without one.
+        // Should the first status get lost, the page asks again after a moment, and when Settings opens without one.
         const ask = () => { if (!status.available && Date.now() - asked > 2000) { asked = Date.now(); send({ do: "status" }); } };
         if (dialog) new MutationObserver(ask).observe(dialog, { childList: true, subtree: true });
         send({ do: "status" });

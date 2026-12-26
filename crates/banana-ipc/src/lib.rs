@@ -750,6 +750,8 @@ pub enum AppleReason {
     DataDirUnusable,
     AnotherInstance,
     ConfigureFailed,
+    /// A file of the player is missing, changed or added, so it was not started. Installing Banana again repairs it.
+    HelperAltered,
     TokenInvalid,
     TokenExpired,
     /// With `connected` or `signedOut`: the developer token runs out within days and needs replacing.
