@@ -116,6 +116,17 @@ test('the jump by letters reads the same words as the row shows', () => {
  } finally { loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}])); }
 });
 
+test('a long list goes when its page is left', () => {
+ const p = show(table());
+ assert.equal(listOf(p.list), p.long);
+ assert.equal(held().rows.length, TOTAL);
+ settleRows(true);
+ assert.ok(held(), 'a redraw keeps it');
+ document.querySelectorAll = () => [];
+ settleRows(false);
+ assert.equal(held(), null);
+});
+
 test('a redraw has the same rows, Back finds them again and a forgotten list starts over', () => {
  table();
  held().setDrawn([20, 21]);
