@@ -139,12 +139,17 @@ impl Count {
     /// How much was asked since the last call, once nothing is on its way any more.
     fn since(&mut self) -> usize {
         // Counted in polls: on a slow computer a time goes by with hardly any.
+        let deadline = Instant::now() + PATIENCE;
         let mut quiet = 0;
         let mut last = self.asked();
         while quiet < 8 {
+            assert!(Instant::now() < deadline, "requests never settled");
             self.rig.drain(Duration::from_millis(10));
             quiet += 1;
-            if self.asked() != last || self.rig.worker.catalog.in_flight() > 0 {
+            if self.asked() != last
+                || self.rig.worker.catalog.in_flight() > 0
+                || !self.rig.worker.browse.counts.is_empty()
+            {
                 last = self.asked();
                 quiet = 0;
             }
