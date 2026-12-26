@@ -25,23 +25,27 @@ struct Room {
     heard_at: Instant,
 }
 
-/// The most different pictures the other people of one Mash can make Banana fetch: two each. A picture that
-/// would go past it is left out, so cycling through pictures can't make Banana fetch without end.
-pub const MAX_PICS: usize = 2 * MAX_PEOPLE;
+/// The most different pictures one person of a Mash can make Banana fetch: the one they came with and one change.
+const PICS_EACH: usize = 2;
+/// The most in the whole Mash. Pictures of people who left still count, so coming back again and again can't make
+/// Banana fetch without end.
+pub const MAX_PICS: usize = PICS_EACH * MAX_PEOPLE;
 
-/// The site pictures one Mash has shown so far.
+/// The uploaded pictures one Mash has shown so far, each with the person who first had it.
 #[derive(Default)]
-pub struct Pics(Vec<String>);
+pub struct Pics(Vec<(String, String)>);
 
 impl Pics {
-    /// `pic` if it was seen before or there's still place for it, else nothing.
-    pub fn keep(&mut self, pic: Option<String>) -> Option<String> {
+    /// `pic` of person `who` if it may show: a face the page draws itself, one seen before, or a new one while `who` and
+    /// the Mash still have place. Else nothing, and the page draws the initial.
+    pub fn keep(&mut self, who: &str, pic: Option<String>) -> Option<String> {
         let pic = pic?;
-        if self.0.contains(&pic) {
+        if pic.starts_with("face:") || self.0.iter().any(|(_, seen)| *seen == pic) {
             return Some(pic);
         }
-        (self.0.len() < MAX_PICS).then(|| {
-            self.0.push(pic.clone());
+        let own = self.0.iter().filter(|(by, _)| by == who).count();
+        (own < PICS_EACH && self.0.len() < MAX_PICS).then(|| {
+            self.0.push((who.to_owned(), pic.clone()));
             pic
         })
     }
@@ -158,7 +162,7 @@ impl Party {
 
     /// What guest `id` says it is called.
     pub fn set_me(&mut self, id: u8, name: String, handle: Option<String>, pic: Option<String>) {
-        let pic = self.pics.keep(pic);
+        let pic = self.pics.keep(&id.to_string(), pic);
         if let Some(room) = self.room(id) {
             room.me = Some((name, handle, pic));
         }
@@ -359,24 +363,82 @@ pub(super) mod tests {
         );
     }
 
+    /// An uploaded picture in the site's form.
+    pub(in crate::listen) fn upload(n: usize) -> Option<String> {
+        Some(format!("/media/p/{n:0>21}_.jpg"))
+    }
+
+    fn shown(party: &Party, id: u8) -> Option<String> {
+        let room = party.rooms.iter().find(|room| room.id == id).unwrap();
+        room.me.as_ref().unwrap().2.clone()
+    }
+
     #[test]
-    fn a_guest_cycling_pictures_stops_being_fetched_after_two_each() {
+    fn a_guest_cycling_pictures_stops_being_fetched_after_two_and_leaves_the_others_theirs() {
         let mut party = Party::new(room());
-        let pic = |n: usize| Some(format!("/media/p/{n:0>21}_.jpg"));
-        for n in 0..MAX_PICS {
-            party.set_me(0, "Ana".into(), None, pic(n));
+        party.joined(0);
+        while party.room_for_more() {
+            let id = party.next_id();
+            party.add(room());
+            party.joined(id);
         }
-        party.set_me(0, "Ana".into(), None, pic(MAX_PICS));
-        assert_eq!(
-            party.rooms[0].me.as_ref().unwrap().2,
-            None,
-            "one too many is left out"
-        );
-        party.set_me(0, "Ana".into(), None, pic(3));
-        assert_eq!(
-            party.rooms[0].me.as_ref().unwrap().2,
-            pic(3),
-            "one seen before still shows"
-        );
+        for n in 0..100 {
+            party.set_me(0, "Ana".into(), None, upload(n));
+            assert_eq!(shown(&party, 0), upload(n).filter(|_| n < 2), "picture {n}");
+        }
+        party.set_me(0, "Ana".into(), None, upload(0));
+        assert_eq!(shown(&party, 0), upload(0), "one seen before still shows");
+        // Everybody else can still come with a picture and change it once.
+        for id in party.guest_ids().into_iter().skip(1) {
+            for n in [1000, 2000] {
+                let own = upload(n + usize::from(id));
+                party.set_me(id, "Ben".into(), None, own.clone());
+                assert_eq!(shown(&party, id), own, "guest {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn coming_back_keeps_the_picture_and_never_goes_past_the_limit_of_the_mash() {
+        let mut party = Party::new(room());
+        party.joined(0);
+        let come = |party: &mut Party| {
+            let id = party.next_id();
+            party.add(room());
+            party.joined(id);
+            id
+        };
+        // The same person again and again with the same picture takes one place.
+        for _ in 0..20 {
+            let id = come(&mut party);
+            party.set_me(id, "Ana".into(), None, upload(1));
+            assert_eq!(shown(&party, id), upload(1));
+            party.ended(id);
+        }
+        assert_eq!(party.pics.0.len(), 1);
+        // With new pictures every time it ends at the limit, and one seen before still shows.
+        for n in 0..20 {
+            let id = come(&mut party);
+            party.set_me(id, "Ana".into(), None, upload(100 + 2 * n));
+            party.set_me(id, "Ana".into(), None, upload(101 + 2 * n));
+            party.ended(id);
+        }
+        assert_eq!(party.pics.0.len(), MAX_PICS);
+        party.set_me(0, "Ben".into(), None, upload(999));
+        assert_eq!(shown(&party, 0), None);
+        party.set_me(0, "Ben".into(), None, upload(1));
+        assert_eq!(shown(&party, 0), upload(1));
+    }
+
+    #[test]
+    fn a_face_the_page_draws_takes_no_place() {
+        let mut pics = Pics::default();
+        for n in 1..=6 {
+            let face = Some(format!("face:{n}"));
+            assert_eq!(pics.keep("p1", face.clone()), face);
+        }
+        assert!(pics.0.is_empty());
+        assert_eq!(pics.keep("p1", upload(1)), upload(1));
+        assert_eq!(pics.keep("p1", None), None);
     }
 }
