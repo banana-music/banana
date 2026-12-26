@@ -3,10 +3,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';
 
-installEnv();
+const env = installEnv();
 const {H, Lib, store, loadLibrary} = await import('../../ui/js/state.js');
 const {viewPlaylist} = await import('../../ui/js/views/playlist.js');
 const {ctxs} = await import('../../ui/js/views/shared.js');
+const {onBridge} = await import('../../ui/js/host.js');
+const {setRoute} = await import('../../ui/js/router.js');
 
 const id = n => 'l.' + String(n).repeat(32);
 const [A, B, C] = [id(1), id(2), id(3)];
@@ -57,11 +59,28 @@ test('songs show again in their places once their folder is back', () => {
 });
 
 test('nothing is called missing while the library loads or is scanned, or for songs that are not files', () => {
- assert.doesNotMatch(page({...library(), loading: true}), /music folders/);
+ assert.doesNotMatch(page({...library(), loading: true}), /music folders|No songs to show|<table/);
  H.settings = {mode: 'local', scan: {state: 'scanning', found: 0}};
- try { assert.doesNotMatch(page(library()), /music folders/); }
- finally { H.settings = null; }
+ try {
+  assert.doesNotMatch(page(library()), /music folders|No songs to show|<table|This playlist is empty/);
+  // The length isn't known while a song is absent; the songs that are there are listed.
+  const some = page(library(song(A, 'First')));
+  assert.equal(rows(some).length, 1);
+  assert.doesNotMatch(some, /music folders|1 min/);
+ } finally { H.settings = null; }
  assert.doesNotMatch(page(library(), ['c001']), /music folders/);
+});
+
+test('the note comes when a scan ends, also one that changed nothing', () => {
+ const settings = scan => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], libraryRev: 4, scan}});
+ settings({state: 'scanning', found: 0});
+ page(library(song(A, 'First')));
+ setRoute({name: 'playlist', id: 'local.pl.test'});
+ env.el('#view').innerHTML = viewPlaylist('local.pl.test');
+ assert.doesNotMatch(env.el('#view').innerHTML, /music folders/);
+ settings({state: 'idle', songs: 1, skipped: {}});
+ assert.match(env.el('#view').innerHTML, /2 songs aren&#39;t shown/);
+ H.settings = null;
 });
 
 test('an empty playlist still says it is empty', () => {
