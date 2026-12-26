@@ -15,6 +15,7 @@ import {retryAppleArtist} from './appleArtist.js';
 import {setArtistLook} from './artistLook.js';
 import {AB, browseAct, browseRowPlay, followScroll, syncShelfNav} from './appleBrowse.js';
 import {installHiRes} from './appleHiRes.js';
+import {loadWholeCover} from './ui/art.js';
 import {installArtRegistry} from './ui/artRegistry.js';
 import {genreAction, installGenreTiles} from './views/genreTiles.js';
 import {openPlaylistGenre} from './ui/playlistGenre.js';
@@ -66,7 +67,7 @@ import {initScrollbars} from './ui/scrollbars.js';
 import {initAutoTip} from './ui/autoMark.js';
 import {initTitleAlign} from './ui/titleAlign.js';
 import {hideScHomeOffer, retryScHome, setScHome} from './views/scHome.js';
-import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView} from './views/index.js';
+import {beginViewComposition, endViewComposition, keepingPlaylistName, measureShelves, renderView, watchScale} from './views/index.js';
 import {closeSuggest, onSearchInput, renderSourcePill, searchAction, searchKeys, searchOutside, suggestFocus} from './views/search.js';
 import {bandEnd, bindSettingsDialog, closeSettings, isSettingsShortcut, nudgeZoom, openSettings, openSettingsAt, rangeSetting, refreshSettings, renderSettings, setSetting, setSettingsTab, settingControl} from './views/settings.js';
 import {lineOrderMenu, setDiscordPreviewMode} from './views/integrations.js';
@@ -550,6 +551,7 @@ $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stu
 // Scroll does not bubble: a capture listener keeps each Home shelf's arrows in step with where its row has been scrolled.
 $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('hs')) syncShelfNav(e.target); }, {capture: true, passive: true});
 new ResizeObserver(measureShelves).observe($('#main'));
+watchScale();
 mqDark.addEventListener('change', applySettings);
 initMotion();
 initTitleAlign($('#view'));
@@ -561,6 +563,7 @@ initShellResize();
 initShellZoom();
 installHiRes(document);
 installArtRegistry(document);
+for (const press of ['pointerdown', 'keydown']) document.addEventListener(press, loadWholeCover, {capture: true, passive: true});
 installGenreTiles(document);
 // A reload or close inside the 150 ms save window would drop the last change: write it first.
 addEventListener('pagehide', flushSave);

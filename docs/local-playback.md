@@ -18,7 +18,7 @@ The scan has hard limits in `crates/banana-library/src/lib.rs`:
 | Tracks | 50,000 |
 | File size | 2 GiB |
 
-For covers, the scanner uses the picture inside a file or a `cover.jpg`, `folder.jpg` or `front.png` in its folder. The "prefer embedded" setting picks which one comes first. The desktop serves covers to the page at `banana://localhost/art/<32 hex>.jpg` or `.png` through `crates/banana-desktop/src/art.rs`.
+For covers, the scanner uses the picture inside a file or a `cover.jpg`, `folder.jpg` or `front.png` in its folder. The "prefer embedded" setting picks which one comes first. The desktop serves covers to the page at `banana://localhost/art/<32 hex>.jpg` or `.png` through `crates/banana-desktop/src/art.rs`. Where a cover is shown small, the page asks for `<32 hex>.small.jpg` or `.small.png` instead: a JPEG with a shorter side of 480 pixels, stored beside the cover. Windows' own picture codecs make it in the background once it was asked for (`crates/banana-win32/src/small_picture.rs`), and until then the cover itself is the answer. Each cover is tried once: an empty `.small.jpg` is there before Windows reads the cover, and it stays when there is no copy.
 
 A finished scan replaces the shared `Indexes` at once: the id-to-path table the engine uses and the artwork table the `/art/` route reads. With "watch folders" on, `crates/banana-desktop/src/folder_watch.rs` watches the saved folders on its own thread and asks for a rescan after the files have been quiet for a while.
 

@@ -8,17 +8,22 @@ const FIRST = 3;
 let places = new Map();
 const lists = new Map();
 
-/* One long table. `html(from, to)` returns the rows of a range, `row(i)` the data attributes of one row and `label(i)` its
-   title and artist as they are written in it. `height` is a row's height in CSS pixels. */
+/* One long table. `html(from, to)` returns the rows of a range, `row(i)` the data attributes of one row, `label(i)` its title
+   and artist as they are written in it and `off(i)` whether it can't play, for rows whose attributes don't say so. `height`
+   is a row's height in CSS pixels. */
 export class RowList {
- constructor(ctx, key, {total, height, html, row, label}) {
-  Object.assign(this, {ctx, key, total, height, html, row, label});
-  this.blocks = Math.ceil(total / BLOCK);
+ constructor(ctx, key, spec) {
+  Object.assign(this, {ctx, key});
+  this.fill(spec);
   const was = places.get(key);
   // Blocks with a taller row (a note under the title) keep the height they were drawn at.
   this.tall = new Map([...was?.tall || []].filter(([b]) => b < this.blocks));
   const kept = (was?.drawn || []).filter(b => b < this.blocks);
   this.drawn = kept.length ? kept : Array.from({length: Math.min(FIRST, this.blocks)}, (_, b) => b);
+ }
+ /* Takes what the table lists now: all of it at first, and again when more rows came after its end. */
+ fill({total, height, html, row, label, off = () => false}) {
+  Object.assign(this, {total, height, html, row, label, off, all: null, names: null, blocks: Math.ceil(total / BLOCK)});
  }
  blockHtml(b) { return '<tbody data-block="' + b + '">' + this.html(b * BLOCK, Math.min(this.total, (b + 1) * BLOCK)) + '</tbody>'; }
  rowsOf(b) { return Math.min(this.total, (b + 1) * BLOCK) - b * BLOCK; }
@@ -56,7 +61,7 @@ export class RowList {
  around(rows) { return rows.flatMap(i => [i - 2, i, i + 2]).filter(i => i >= 0 && i < this.total).map(i => Math.floor(i / BLOCK)); }
  setDrawn(blocks) { this.drawn = blocks; places.set(this.key, {drawn: blocks, tall: new Map(this.tall)}); }
  /* Every row of the list, drawn or not, with the data attributes its element has. */
- get rows() { return this.all ||= Array.from({length: this.total}, (_, i) => ({list: this, i, dataset: this.row(i)})); }
+ get rows() { return this.all ||= Array.from({length: this.total}, (_, i) => ({list: this, i, dataset: this.row(i), off: this.off(i)})); }
  get labels() { return this.names ||= Array.from({length: this.total}, (_, i) => this.label(i)); }
 }
 
@@ -67,7 +72,8 @@ export function holdRows(ctx, key, spec) {
  lists.set(ctx, list);
  return list;
 }
-export const listOf = table => table?.dataset?.long === undefined ? null : lists.get(table.dataset.ctx) || null;
+/* The list of a table: by the name in its data-long, or by its context. */
+export const listOf = table => table?.dataset?.long === undefined ? null : lists.get(table.dataset.long || table.dataset.ctx) || null;
 
 /* ---------- Rows, drawn or not ----------
    Code that works on a whole table takes these: the row elements of a short table, the entries of `rows` of a long one. */
