@@ -25,6 +25,9 @@ $innoSha256 = 'F780898E402FF80612CC8D9FCB8C6E02932BD1CB4C900FFDAA31F9341CFB49F4'
 # Checked against rceditSha256 in apps/apple-player/lib/pins.js before it runs.
 $rceditUrl = 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe'
 $bootstrapperUrl = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+# esbuild 0.28.2 for Windows, its official package. It joins the page's code files (join-ui.mjs); nothing of it goes into Banana.
+$esbuildUrl = 'https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz'
+$esbuildSha256 = '7286C3611B6F1F4C4D9EC90ADCBC478407FF0D28EAD96567F361D53E67613E19'
 # Cargo builds banana.exe, and the installer puts it in as this name. Discord's list of games has "banana/banana.exe" for
 # another app, which an installed banana.exe in the folder Banana matched.
 $program = 'BananaMusic.exe'
@@ -67,7 +70,7 @@ function Assert-CleanParents {
 
 $removeCargoHome = $false
 $savedEnvironment = @{}
-foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES', 'npm_config_ignore_scripts') {
+foreach ($name in 'CARGO_HOME', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET', 'BANANA_APPLE_HELPER_FILES', 'BANANA_JOINED_UI', 'npm_config_ignore_scripts') {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 # The helper ignores an address it doesn't like and says so only in its log, so a wrong one must stop the build here.
@@ -112,6 +115,18 @@ try {
     $rcedit = Join-Path $work 'rcedit-x64.exe'
     Invoke-WebRequest -UseBasicParsing $rceditUrl -OutFile $rcedit
 
+    Step 'Joining the code files of the page'
+    $esbuildPackage = Join-Path $work 'esbuild.tgz'
+    if (!(Test-Path $esbuildPackage) -or (Get-FileHash $esbuildPackage).Hash -ne $esbuildSha256) { Invoke-WebRequest -UseBasicParsing $esbuildUrl -OutFile $esbuildPackage }
+    if ((Get-FileHash $esbuildPackage).Hash -ne $esbuildSha256) { throw 'The esbuild package is not the pinned one.' }
+    # Unpacked again each time, so the program that runs is the one in the checked package.
+    $esbuildFolder = Join-Path $work 'esbuild'
+    $joinedUi = Join-Path $work 'ui'
+    foreach ($old in $esbuildFolder, $joinedUi) { if (Test-Path $old) { Remove-Item -Recurse -Force $old } }
+    $null = New-Item -ItemType Directory $esbuildFolder
+    Invoke-Checked 'Unpacking esbuild' { & "$env:SystemRoot\System32\tar.exe" -xf $esbuildPackage -C $esbuildFolder }
+    Invoke-Checked 'Joining the page' { node tools/windows/join-ui.mjs (Join-Path $esbuildFolder 'package\esbuild.exe') $joinedUi }
+
     Step 'Preparing the Apple Music helper'
     Assert-CleanParents
     # Not through `npm run`, which searches the folders above for programs. No dependency of the helper needs an install script.
@@ -149,6 +164,7 @@ try {
     # crt-static: a clean Windows does not have Microsoft's C++ runtime files, so they become part of the program.
     $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:CARGO_HOME=/cargo", "--remap-path-prefix=$PWD=/banana", '-Clink-arg=/PDBALTPATH:banana.pdb') -join [char]31
     $env:BANANA_APPLE_HELPER_FILES = $list
+    $env:BANANA_JOINED_UI = $joinedUi
     Assert-CleanParents
     # Without the old file and with a fixed folder, a Cargo setting elsewhere on this PC can't make an earlier build pass for this one.
     if (Test-Path target\release\banana.exe) { Remove-Item -Force target\release\banana.exe }
@@ -175,6 +191,7 @@ try {
     foreach ($marker in 'Banana.Account.v1', 'listenTogether') {
         if (!$plain.Contains($marker) -and !$plain.Replace("`0", '').Contains($marker)) { throw "$program was built without a feature every public build has ($marker)." }
     }
+    if ($plain.Contains('rel="modulepreload"')) { throw "$program was built without the joined page." }
     if (!$env:BANANA_DISCORD_CLIENT_ID) { Write-Warning 'BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' }
     if ($tokenServer -and !$plain.Contains($tokenServer)) { throw "$program does not contain the address of the backup token server." }
     Set-Signature $exe
