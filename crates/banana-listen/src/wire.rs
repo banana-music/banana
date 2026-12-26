@@ -283,7 +283,7 @@ fn code_fine(code: &str) -> bool {
 }
 
 /// A song up next at the host. `id` stays the same while the song waits, so the guest can tell a move from a new song;
-/// `by` names the guest who added it, by place in the people list.
+/// `by` names the guest who added it, by the number in their `p<n>` of the people list, where somebody who left is missing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct QueueSong {
