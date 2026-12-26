@@ -225,6 +225,12 @@ impl Harness {
     }
 
     fn advance(&mut self, milliseconds: u64) {
+        self.advance_unread(milliseconds);
+        self.reports.extend(self.engine.drain_reports());
+    }
+
+    /// Like [`Harness::advance`], but what the worker reports waits, as between two turns of the core.
+    fn advance_unread(&mut self, milliseconds: u64) {
         let mut feeding = true;
         for chunk in (0..milliseconds).step_by(10) {
             let ms = (milliseconds - chunk).min(10);
@@ -236,8 +242,91 @@ impl Harness {
             let frames = self.elapsed_ms * u64::from(RATE) / 1000;
             wait(|| self.clock.capture.lock().unwrap().1 >= frames);
         }
-        self.reports.extend(self.engine.drain_reports());
     }
+
+    /// Waits until the worker has reported everything that was heard so far, without reading it.
+    fn settled(&self) {
+        let turns = &self.engine.controls.feed.turns;
+        let first = turns.load(Ordering::Acquire);
+        wait(|| turns.load(Ordering::Acquire) >= first + 3);
+    }
+
+    /// The places reported since the last look, up to and with the first one at `last_ms`.
+    fn places_until(&mut self, last_ms: u32) -> Vec<(EntryId, u32)> {
+        self.reports.clear();
+        self.until(|reports| {
+            reports.iter().any(
+                |r| matches!(r, PlayerReport::Position { position_ms, .. } if *position_ms == last_ms),
+            )
+        });
+        self.reports
+            .iter()
+            .filter_map(|r| match r {
+                PlayerReport::Position { entry, position_ms } => Some((*entry, *position_ms)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_place_from_before_a_seek_is_never_reported_after_it() {
+    let files = Fixtures::new();
+    let path = files.write("long.wav", &wav(RATE, RATE * 6, |_| 8192));
+    let next = files.write("next.wav", &wav(RATE, RATE * 6, |_| 8192));
+    let mut harness = Harness::new([(1, path), (2, next)]);
+    let (first, second) = (slot(1).entry, slot(2).entry);
+    harness.load(1, slot(1), [Some(slot(2)), None], true);
+    harness.primed();
+
+    // Forward, back, and to the place where the song is anyway.
+    for to in [4_000, 500, 1_100] {
+        harness.advance_unread(600);
+        harness.settled();
+        harness.send(PlayerCommand::Seek { position_ms: to });
+        assert_eq!(harness.places_until(to), [(first, to)]);
+        harness.primed();
+    }
+    // Of two seeks in a row only the last one counts.
+    harness.advance_unread(300);
+    harness.settled();
+    harness.send(PlayerCommand::Seek { position_ms: 3_000 });
+    harness.send(PlayerCommand::Seek { position_ms: 2_000 });
+    assert_eq!(harness.places_until(2_000), [(first, 2_000)]);
+    harness.primed();
+    // From there the places go on as always.
+    harness.advance(600);
+    harness.until(|reports| {
+        reports.iter().any(|r| {
+            matches!(r, PlayerReport::Position { entry, position_ms: 2_450..=2_600 } if *entry == first)
+        })
+    });
+
+    // Paused, then a seek before the core has read of the pause: the song stands at the new place, and so it does while a
+    // paused song is moved.
+    harness.reports.clear();
+    harness.send(PlayerCommand::Pause);
+    harness.settled();
+    harness.send(PlayerCommand::Seek { position_ms: 1_000 });
+    assert_eq!(harness.places_until(1_000), [(first, 1_000)]);
+    assert!(harness.reports.contains(&PlayerReport::Paused {
+        entry: first,
+        position_ms: 1_000
+    }));
+    harness.send(PlayerCommand::Seek { position_ms: 1_500 });
+    assert_eq!(harness.places_until(1_500), [(first, 1_500)]);
+
+    // Another song right after a seek reports its own places from the start.
+    harness.send(PlayerCommand::Seek { position_ms: 3_000 });
+    harness.load(2, slot(2), [None, None], true);
+    harness.reports.clear();
+    harness.primed();
+    harness.advance(600);
+    harness.until(|reports| {
+        reports.iter().any(|r| {
+            matches!(r, PlayerReport::Position { entry, position_ms: 450..=600 } if *entry == second)
+        })
+    });
 }
 
 #[test]
