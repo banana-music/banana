@@ -152,6 +152,12 @@ test('Open Banana when Windows starts is the host switch: live and as the system
   assert.match(discordSw(), /aria-checked="true"/);
 });
 
+// Every id once, and each description a control points to is on the page.
+function idsAreUnique(html, name) {
+ const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(m => m[1]);
+ assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], name + ': ids used twice');
+ for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(ids.includes(m[1]), name + ': ' + m[1] + ' describes a control');
+}
 test('Integrations holds Discord and its choices, which the host owns, and the Last.fm add-on\'s row', () => {
  const card = { smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', cover: true, bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false };
  const settings = extra => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, discord: true, discordCard: card, locked: ['autoUpdate'], ...extra } });
@@ -166,6 +172,9 @@ test('Integrations holds Discord and its choices, which the host owns, and the L
   else assert.ok(controls(key).length, key);
   for (const c of controls(key)) assert.doesNotMatch(c, / disabled/, key);
  }
+ idsAreUnique(page(), 'integrations');
+ for (const key of ['discord', 'discordLiveLyrics']) assert.match(controls(key)[0], new RegExp('aria-describedby="dsc-' + key + '"'));
+ assert.equal(page().split('They can lag').length - 1, 2, 'the Live lyrics note: once in its mark, once for the switch');
  // Short labels and no descriptions; the old long names stay the controls' accessible names.
  assert.doesNotMatch(page(), /class="ld"/);
  for (const [label, name] of [['Album cover', 'Show album cover'], ['Member list', 'Name in the member list'], ['Open song', 'Open Song button'], ['Listen on Banana', 'Listen on Banana button']]) {
@@ -535,7 +544,7 @@ test('every settings section renders labelled, inline-style-free controls', () =
     for (const m of html.matchAll(/aria-labelledby="([^"]+)"/g)) for (const label of m[1].split(' ')) assert.ok(html.includes('id="' + label + '"'), id + ': ' + label + ' labels a control');
     // A button or link that shows only an icon has its name in aria-label, and the tooltip shows that same name.
     for (const m of html.matchAll(/<(?:button|a)\b([^>]*class="k(?:ib|mark)[^>]*)>/g)) assert.match(m[1], /aria-label="[^"]+"[^>]* data-tip/, id + ': ' + m[0]);
-    for (const m of html.matchAll(/aria-describedby="([^"]+)"/g)) assert.ok(html.includes('id="' + m[1] + '"'), id + ': ' + m[1] + ' describes a control');
+    idsAreUnique(html, id);
     // A control is labelled by its row, by an aria-label, or by its own text (the folder buttons).
     for (const m of html.matchAll(/<(button|select|input)\b([^>]*)>([^<]*)/g)) assert.ok(/aria-label|aria-labelledby/.test(m[2]) || m[3].trim(), id + ': ' + m[0] + ' is labelled');
   }

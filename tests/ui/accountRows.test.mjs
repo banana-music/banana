@@ -315,6 +315,32 @@ test('an update shows Update as the main button, and Connect moves to the More m
  assert.deepEqual(menuItems(SP), []);
 });
 
+test('Disconnect in the ··· menu asks first, and the Spotify library choice stays there during an update', async () => {
+ const {setAsking} = await import('../../ui/js/views/settingsKit.js');
+ const savedSettings = H.settings;
+ H.settings = {...(H.settings || {}), spotifyLibrary: true};
+ try {
+  show([spotify({update: true, capabilities: ['search', 'account', 'play', 'library'], account: {state: 'signedIn', display: 'Sam'}})]);
+  assert.deepEqual(menuItems(SP), ['disconnect', 'spotifyLibrary', 'turnOff', 'uninstall']);
+  assert.equal(pickAddonMore(SP, 'disconnect'), true);
+  assert.deepEqual(sentOps(), [], 'nothing is sent before the word is pressed');
+  const asked = rowOf(sectionHtml('accounts'), SP);
+  assert.match(asked, /<span class="kask" role="group" aria-label="Disconnect Spotify"><button type="button" class="go" data-act="addonSignOut" data-addon="spotify-librespot" data-asked="1">Disconnect<\/button>/);
+  assert.ok(asked.indexOf('class="kask"') < asked.indexOf('Update available'), 'the question stands before Update');
+  setAsking(null);
+  assert.doesNotMatch(rowOf(sectionHtml('accounts'), SP), /class="kask"/);
+  // A SoundCloud sign-in that failed to restore: Forget saved sign-in asks the same way.
+  show([soundcloud({capabilities: ['search', 'play', 'account'], account: {state: 'signedOut', problem: 'sessionRestoreFailed'}})]);
+  assert.equal(pickAddonMore(SC, 'disconnect'), true);
+  assert.deepEqual(sentOps(), []);
+  assert.match(rowOf(sectionHtml('accounts'), SC), /aria-label="Forget saved sign-in for SoundCloud"><button type="button" class="go" data-act="addonSignOut" data-addon="soundcloud-web" data-asked="1">Forget<\/button>/);
+ } finally {
+  setAsking(null);
+  H.settings = savedSettings;
+  resetAddons();
+ }
+});
+
 test('a failed or stopped add-on gets one fixing button and a short reason, before any update', () => {
  let row = rowOf(show([spotify({state: 'failed', problem: 'stopped', update: true})]), SP);
  assert.equal(statusOf(row), 'Stopped unexpectedly.');

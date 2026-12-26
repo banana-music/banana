@@ -109,6 +109,8 @@ const askId = (act, data) => act + '|' + JSON.stringify(data || {});
 export const isAsking = () => asking !== null;
 /* The question that is open now: one button's word, or none. */
 export function setAsking(act, data) { asking = act === null ? null : askId(act, data); }
+/* Whether the open question is the one of `act` with `data`. */
+export const isAskingFor = (act, data) => asking === askId(act, data);
 export function askHtml(act, name, word, iconName, data = {}, o = {}) {
  if (asking === askId(act, data)) {
   const attrs = Object.entries(data).map(([key, v]) => ' data-' + key + '="' + esc(v) + '"').join('');
@@ -173,9 +175,7 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
    e.stopPropagation();
    const k = drop.dataset.drop, choices = drops.get(k) || [];
    drop.setAttribute('aria-expanded', 'true');
-   openMenu(drop, choices.map(c => ({id: String(c.v), label: c.label, icon: c.icon, checked: String(c.v) === drop.dataset.value})), {align: 'right', kind: 'kit',
-    // Focus goes back to the button first: a pick can redraw the window at once, and the redraw keeps the place that has focus.
-    onPick: v => { focusQuiet(drop); choose(k, v); }});
+   openMenu(drop, choices.map(c => ({id: String(c.v), label: c.label, icon: c.icon, checked: String(c.v) === drop.dataset.value})), {align: 'right', kind: 'kit', onPick: v => choose(k, v)});
   }
  }, true);
  // A press on another control takes a question back.
