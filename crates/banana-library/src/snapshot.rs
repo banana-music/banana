@@ -2,7 +2,7 @@ use crate::{
     ArtIndex, Listed, LocalLibrary, PathIndex, ScanCache, local_id, media::Track, names_file,
 };
 use banana_core::ids::{LocalId, TrackIdentity};
-use banana_ipc::{LibAlbum, LibArtist, LibSong};
+use banana_ipc::{LibAlbum, LibArtist, LibId, LibSong};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,7 +59,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
     library.library_order.reserve_exact(songs);
     let mut art_routes = BTreeSet::new();
     for (artist_key, albums) in groups {
-        let artist_id = group_id("ar", &[&artist_key]);
+        let artist_id = LibId::from(group_id("ar", &[&artist_key]));
         let mut artist = None::<LibArtist>;
         let mut artist_order = Vec::new();
         for (album_key, mut group) in albums {
@@ -75,7 +75,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                 .first()
                 .expect("inserting a group also inserts a song")
                 .record;
-            let album_id = group_id("al", &[&artist_key, &album_key]);
+            let album_id = LibId::from(group_id("al", &[&artist_key, &album_key]));
             let embedded = group
                 .iter()
                 .filter_map(|song| song.record.embedded_art.as_deref());
@@ -109,10 +109,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
                     artist.art = Some(route.clone());
                 }
             }
-            let song_ids: Vec<_> = group
-                .iter()
-                .map(|song| song.id.as_str().to_owned())
-                .collect();
+            let song_ids: Vec<_> = group.iter().map(|song| LibId::from(&song.id)).collect();
             let single = group.iter().all(|song| song.record.single);
             artist_order.extend(song_ids.iter().cloned());
             library.albums.push(LibAlbum {
@@ -130,7 +127,7 @@ pub(crate) fn build(cache: &ScanCache, art_dir: &Path) -> (LocalLibrary, PathInd
             });
             for song in group {
                 let title = song.record.title.clone();
-                let id = song.id.as_str().to_owned();
+                let id = LibId::from(&song.id);
                 let listed = Listed {
                     path: song.path.to_owned(),
                     tag_names_file: if names_file(song.path, title.as_str()) {

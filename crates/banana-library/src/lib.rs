@@ -10,6 +10,7 @@ mod snapshot;
 mod tests;
 
 pub use art::{ArtFile, ArtIndex, SmallCovers, small_cover_path};
+use banana_ipc::LibId;
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
 pub use lyrics::{read_lyrics, read_names, read_tag_names_file};
@@ -78,7 +79,7 @@ impl Failure {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct PathIndex(BTreeMap<String, Listed>);
+pub struct PathIndex(BTreeMap<LibId, Listed>);
 
 #[derive(Clone, Debug)]
 struct Listed {
