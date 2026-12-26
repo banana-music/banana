@@ -353,20 +353,22 @@ fn cooldowns_and_bounded_retries_map_to_closed_codes() {
 
 #[test]
 fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
-    let mut rig = new_rig_with_timeout(&[], Duration::from_millis(120));
+    let mut rig = new_rig_with_timeout(&[], Duration::from_secs(1));
     quick_browse(&mut rig);
     rig.worker.browse.policy.retry_base = Duration::from_millis(2);
     sign_in_browse(&mut rig);
     rig.hold_browse();
     rig.send(browse_msg(85, req(AppleBrowseView::Recent)));
-    // Wait past the catalog deadline: the first attempt times out and queues a bounded retry.
-    rig.drain(Duration::from_millis(180));
+    // The first attempt times out and queues a bounded retry. The retry has the same limit, so release as soon as it is
+    // sent: a fixed wait here would eat into its time and let it time out on a slow machine.
+    let link = rig.link.clone();
+    let waiting = rig.until(|_| link.0.lock().unwrap().browse_sent.len() >= 2);
     assert_eq!(
         rig.browse_sent().len(),
         2,
         "one retry was sent after the timeout"
     );
-    assert!(pages(&rig.drain(Duration::from_millis(20))).is_empty());
+    assert!(pages(&waiting).is_empty());
     // Releasing both held replies delivers the late answer for the timed-out request and the answer for the retry.
     rig.release_all_browse();
     let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 85));
@@ -375,6 +377,11 @@ fn a_timed_out_read_retries_once_and_a_late_reply_is_retired() {
         answered.len(),
         1,
         "the late reply is retired, no duplicate page: {out:?}"
+    );
+    // The late reply was queued before the retry's, so the catalog has dealt with it by now.
+    assert!(
+        rig.unclaimed.lock().unwrap().is_empty(),
+        "the catalog handed the late reply on"
     );
     let page = &answered[0];
     assert_eq!(page.1, 1);

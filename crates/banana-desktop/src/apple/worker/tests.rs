@@ -394,6 +394,8 @@ struct Rig {
     rx: mpsc::Receiver<WorkerMsg>,
     port: Port,
     link: Link,
+    /// Helper answers the catalog handed on as not its own. Only [`new_rig_with_config`] records them.
+    unclaimed: Arc<Mutex<Vec<u32>>>,
     fetcher: Arc<Fetcher>,
     diagnostics: Arc<Mutex<Vec<String>>>,
     /// Set when a page shows every cover it is told of: the account number and the last demand it sent.
@@ -425,6 +427,7 @@ fn new_rig(playable: &[&'static str]) -> Rig {
         rx,
         port,
         link,
+        unclaimed: Arc::default(),
         fetcher,
         diagnostics,
         page: None,
@@ -944,9 +947,17 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
     use crate::apple::catalog::CatalogConfig;
     let link = Link::default();
     link.0.lock().unwrap().playable = playable.to_vec();
+    let unclaimed = Arc::new(Mutex::new(Vec::new()));
+    let handed_on = Arc::clone(&unclaimed);
     let catalog = Catalog::with_config(
         link.clone(),
-        |_| {},
+        move |notice| {
+            if let Notice::Event(received) = notice
+                && let Some(id) = received.reply_to
+            {
+                handed_on.lock().unwrap().push(id);
+            }
+        },
         || {},
         CatalogConfig {
             max_in_flight,
@@ -975,6 +986,7 @@ fn new_rig_with_config(playable: &[&'static str], max_in_flight: usize, timeout:
         rx,
         port,
         link,
+        unclaimed,
         fetcher,
         diagnostics,
         page: None,
