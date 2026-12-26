@@ -815,6 +815,26 @@ fn the_covers_of_an_add_on_that_went_are_never_downloaded_again() {
 }
 
 #[test]
+fn covers_that_arrive_at_the_same_time_all_keep_their_add_on() {
+    let memory = MemoryArt::default();
+    thread::scope(|scope| {
+        for thread in 0..4 {
+            let memory = &memory;
+            scope.spawn(move || {
+                for n in 0..100 {
+                    let source = format!("https://i.scdn.co/image/{thread}-{n}");
+                    memory.insert_from("spotify", &source, ArtKind::Jpeg, vec![1]);
+                }
+            });
+        }
+    });
+    assert_eq!(memory.len(), 400);
+    memory.rest(Instant::now() + ART_REST_AFTER * 2);
+    memory.let_go("spotify", true);
+    assert_eq!(memory.len(), 0);
+}
+
+#[test]
 fn nothing_rests_at_once_when_the_pc_wakes_up() {
     let memory = Arc::new(MemoryArt::default());
     let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));

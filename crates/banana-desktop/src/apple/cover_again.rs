@@ -1,5 +1,5 @@
-//! Gets one of Apple's covers again after its bytes left memory ([`crate::art::MemoryArt::rest`]), with the checks and size
-//! limits of the first time.
+//! Gets one of Apple's covers again after its bytes left memory ([`crate::art::MemoryArt::rest`]). The address is checked as it
+//! was the first time, and the size limits are those of the downloader.
 
 use crate::art::ArtKind;
 use crate::art_again::Download;

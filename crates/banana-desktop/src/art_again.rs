@@ -1,7 +1,7 @@
 //! Gets a cover again whose bytes left memory because nobody used it for a while ([`crate::art::MemoryArt::rest`]).
 //!
-//! The address is the one Banana downloaded it from the first time, and the same checks and size limits apply. The picture
-//! goes back into memory only.
+//! The address is the one Banana downloaded it from the first time, and it is checked in the same way. The size limits are
+//! those of the picture servers' clients, and the lists keep their own. The picture goes back into memory only.
 
 use crate::art::{ArtBody, ArtKey, ArtKind, ArtSource, Reply, Rested};
 use banana_api::covers::HttpCovers;

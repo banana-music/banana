@@ -479,8 +479,9 @@ impl MemoryArt {
 
     /// Like [`MemoryArt::insert_cover`] for a picture an add-on of `addon` named.
     pub fn insert_from(&self, addon: &str, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
-        let path = self.insert_cover(source, kind, bytes);
+        // One lock for both steps, or another cover could be the newest one by the second.
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false);
         let state = &mut *state;
         let new = state.thumbs.back_mut();
         if let Some(entry) = new.filter(|e| e.source == source && e.kind == kind) {

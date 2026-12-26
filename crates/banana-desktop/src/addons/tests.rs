@@ -1769,6 +1769,50 @@ fn a_sign_in_shows_its_link_opens_it_only_when_asked_and_is_followed_until_signe
     assert_eq!(open_link(&mut harness), None);
 }
 
+#[test]
+fn covers_still_on_their_way_end_when_the_add_on_goes_off() {
+    let mut harness = Harness::new("covers-stop", &[("covers", "soundcloud", with_browse_art)]);
+    let art = Arc::new(crate::art::MemoryArt::default());
+    let (go, gate) = mpsc::channel::<()>();
+    let (began, begun) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(move |url| {
+            // Every download waits for the test.
+            let _ = began.send(());
+            let _ = gate.lock().unwrap().recv();
+            Ok(picture(url))
+        }),
+    ));
+    harness.addons.start(harness.now);
+    harness.switch("covers", true);
+    harness.until(has_state("covers", AddonState::On));
+    harness.addons.tick(harness.now);
+    // The five pictures of the page: four download at once, and one waits.
+    harness.request(AddonRequest::Artist {
+        query_id: 7,
+        source: "soundcloud".into(),
+        target: "https://soundcloud.com/uploader".into(),
+        shelf: false,
+    });
+    harness.until(|out| {
+        let answered = |message: &Outbound| matches!(message, Outbound::ProviderArtist { .. });
+        out.iter().any(answered)
+    });
+    for _ in 0..4 {
+        begun.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+    harness.switch("covers", false);
+    harness.addons.tick(harness.now);
+    drop(go);
+    // The senders are gone once every thread has ended: none began the fifth.
+    harness.addons.covers = None;
+    let more = begun.recv_timeout(Duration::from_secs(10));
+    assert_eq!(more, Err(mpsc::RecvTimeoutError::Disconnected));
+    assert!(art.is_empty());
+}
+
 /// The covers of an add-on that is off, uninstalled or signed out are not downloaded again (PRIVACY.md).
 #[test]
 fn an_add_on_that_goes_or_signs_out_lets_go_of_its_resting_covers() {
