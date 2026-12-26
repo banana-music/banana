@@ -375,6 +375,22 @@ test('a playlist\'s own picture that comes after its songs\' covers fills the wh
  setRoute({name: 'search'});
 });
 
+test('a playlist names its owner by name, and nobody when the add-on couldn\'t learn it', () => {
+ const byline = (artist, display) => {
+  start(true, [spotify({account: {state: 'signedIn', display}})]);
+  setRoute({name: 'spotifyPlaylist', id: id22(6)});
+  viewSpotifyPlaylist(id22(6));
+  onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, collection: playlist(6, {artist}), tracks: [track(1)], failed: false}});
+  return /<div class="byline">(.*?)<\/div>/.exec(viewSpotifyPlaylist(id22(6)))?.[1];
+ };
+ assert.equal(byline('Ana & Co', 'Nate'), 'Ana &amp; Co');
+ assert.equal(byline('spotify', 'Nate'), 'Spotify', 'Spotify\'s own account');
+ assert.equal(byline('Spotify', 'Nate'), undefined, 'an owner without a name');
+ assert.equal(byline('Nate', 'Nate'), undefined, 'the account itself');
+ assert.equal(byline('Ana', null), 'Ana', 'also while the account\'s own name is not known');
+ setRoute({name: 'search'});
+});
+
 test('playing a playlist saves nothing of it', () => {
  start();
  list(nextRequest, [playlist(1)]);
