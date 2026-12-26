@@ -8,6 +8,7 @@ import {countLabel} from './logic/selection.js';
 import {showsLikedLibrary} from './logic/appleLibrary.js';
 import {route} from './router.js';
 import {QUEUE_ROW, ROW, selectedEntries, selectedRows, clearSel, count, extendFrom, inSelection, initSelection, watchSelection, selectEvery, selectRow, selectedIds, sel} from './selection.js';
+import {isMacPlatform} from './shortcuts.js';
 import {Lib, isLikedSong, isLocal, loadLibrary, metaOf, save, song, store} from './state.js';
 import {$} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -239,10 +240,16 @@ export function batchKeys(e) {
   const button = $('#selbar button:not(:disabled)');
   if (button) { e.preventDefault(); button.focus(); return true; }
  }
- if (e.key === 'Delete' && !inBar && (!!queueRow !== sel.queue || (!row && t?.closest?.('#np, #fs, #mini, #bar')))) return false;
- if (e.key === 'Delete' && count() && removeKind() && !mod) { if (removeSelected()) { e.preventDefault(); return true; } return false; }
+ // The delete key of a Mac is Backspace here. Its Delete is fn+delete.
+ const remove = e.key === 'Delete' || (e.key === 'Backspace' && isMacPlatform());
+ if (remove && !inBar && (!!queueRow !== sel.queue || (!row && t?.closest?.('#np, #fs, #mini, #bar')))) return false;
+ if (remove && count() && removeKind() && !mod) { if (removeSelected()) { e.preventDefault(); return true; } return false; }
+ // Shift+Space is the Ctrl+Space of a Mac, where macOS takes that one.
+ const macSelect = e.key === ' ' && e.shiftKey && !mod && isMacPlatform();
  // Keep plain Space on a button for its native action.
- if (row && e.key === ' ' && (mod || !t.closest?.('button, a'))) { e.preventDefault(); selectRow(row, {ctrl: true}); return true; }
+ if (row && e.key === ' ' && (mod || macSelect || !t.closest?.('button, a'))) { e.preventDefault(); selectRow(row, {ctrl: true}); return true; }
+ // With no song in focus it does nothing: it is no Space, which would pause, and it must not scroll.
+ if (macSelect && !t?.closest?.('button')) { e.preventDefault(); return true; }
  if (row && e.shiftKey && !mod && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); extendFrom(row, e.key === 'ArrowDown' ? 1 : -1); return true; }
  return false;
 }

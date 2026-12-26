@@ -55,6 +55,10 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
  assert.deepEqual(displays(win, 'listEnds'), [['Home'], ['End']]);
  assert.deepEqual(displays(win, 'listPage'), [['Page Up'], ['Page Down']]);
 
+ const range = ' toggles a song. Shift+Up or Shift+Down selects a range.';
+ assert.equal(itemOf(win, 'selectAll').desc, 'Ctrl+Space' + range);
+ assert.equal(itemOf(mac, 'selectAll').desc, 'Shift+Space' + range, 'macOS takes Ctrl+Space and Cmd+Space');
+
  const all = ITEMS(win);
  assert.deepEqual(displays(win, 'placeSongs'), [['Ctrl', 'Shift', 'Enter']]);
  assert.deepEqual(displays(win, 'lyricsTiming'), [['['], [']']]);

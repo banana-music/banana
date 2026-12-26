@@ -18,6 +18,8 @@ export function isMacPlatform(nav) {
 }
 /* What a sentence calls the computer: "on this Mac" there, "on this PC" anywhere else. */
 export const pcOrMac = () => isMacPlatform() ? 'Mac' : 'PC';
+/* The key that selects a song. macOS takes Ctrl+Space for the keyboard language and Cmd+Space for Spotlight. */
+export const selectKey = (mac = isMacPlatform()) => (mac ? 'Shift' : 'Ctrl') + '+Space';
 
 const TOKENS = {
  Mod: (mac, spoken) => mac ? (spoken ? 'Command' : '⌘') : (spoken ? 'Ctrl' : 'Ctrl'),
@@ -53,7 +55,7 @@ const CATALOG = [
  {title: 'Songs and selection', items: [
   {id: 'select', label: 'Select or deselect a song', keys: [['Mod', 'Click']]},
   {id: 'selectRange', label: 'Select a range of songs', keys: [['Shift', 'Click']]},
-  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: 'Ctrl+Space toggles a song. Shift+Up or Shift+Down selects a range.'},
+  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: mac => selectKey(mac) + ' toggles a song. Shift+Up or Shift+Down selects a range.'},
   {id: 'clearSelection', label: 'Clear the selection', keys: [['Esc']]},
   {id: 'placeSongs', label: 'Choose a playlist or a position in Up next', keys: [['Mod', 'Shift', 'Enter']], desc: 'On a song, selection, album or playlist card.'},
   {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar, or a row while you edit Home', keys: [['Alt', '↑'], ['Alt', '↓']]}
@@ -83,7 +85,7 @@ export function shortcutGroups(mac = isMacPlatform()) {
   items: group.items.map(it => ({
    id: it.id,
    label: it.label,
-   desc: it.desc || '',
+   desc: typeof it.desc === 'function' ? it.desc(!!mac) : it.desc || '',
    keys: localizeKeys(it.keys, !!mac)
   }))
  }));
