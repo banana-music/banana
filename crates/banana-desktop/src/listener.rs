@@ -104,7 +104,9 @@ pub struct ListenerData {
 
 /// Whether the saved settings pick the Christmas theme.
 fn picks_christmas(data: Option<&str>) -> bool {
-    data.and_then(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+    // A long document takes a while to read, so it is only read once more when it has the name in it.
+    data.filter(|data| data.contains(CHRISTMAS_THEME))
+        .and_then(|data| serde_json::from_str::<serde_json::Value>(data).ok())
         .is_some_and(|data| {
             data.pointer("/settings/themePack")
                 .and_then(serde_json::Value::as_str)

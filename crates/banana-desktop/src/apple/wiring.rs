@@ -9,7 +9,7 @@
 //! A helper that may start does so with Banana only when somebody may be signed in or a sign out is owed. Otherwise the card
 //! shows signed out, and the helper starts when the listener presses Sign in ([`Waiting`]).
 
-use super::catalog::{Catalog, HelperLink, LinkRecv};
+use super::catalog::{Catalog, HelperLink, Notices};
 use super::locate::{LocateError, locate};
 use super::token::StoredTokenSource;
 use super::worker::{ArtPipe, Worker, WorkerMsg, WorkerOut};
@@ -27,7 +27,7 @@ use banana_core::player::PlayerCommand;
 use banana_host::{AppleEvent, AppleRequest};
 use banana_ipc::{AppleReason, AppleState};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{path::Path, time::SystemTime};
 
@@ -61,7 +61,7 @@ pub(crate) fn plan(
     })
 }
 
-/// The supervisor handle shared by the catalog (its notices) and the worker (its diagnostics).
+/// The supervisor handle shared by the catalog (its commands) and the worker (its diagnostics).
 struct SharedHandle(Arc<Mutex<Handle>>);
 
 fn lock(handle: &Mutex<Handle>) -> MutexGuard<'_, Handle> {
@@ -73,12 +73,8 @@ impl HelperLink for SharedHandle {
         lock(&self.0).send(command)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        match lock(&self.0).notices().try_recv() {
-            Ok(notice) => LinkRecv::Notice(notice),
-            Err(TryRecvError::Empty) => LinkRecv::Empty,
-            Err(TryRecvError::Disconnected) => LinkRecv::Closed,
-        }
+    fn notices(&mut self) -> Box<dyn Notices> {
+        Box::new(lock(&self.0).take_notices())
     }
 }
 

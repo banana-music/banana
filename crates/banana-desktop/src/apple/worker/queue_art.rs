@@ -160,6 +160,9 @@ impl<P: HelperPort> Worker<P> {
                 }
                 Some(Ok(list)) => {
                     self.register_songs(&list.songs);
+                    // The page is told a song's artists when it plays.
+                    self.remember_albums(&list.songs);
+                    self.remember_artists(&artist_pairs(&list.songs));
                     for id in asked {
                         self.art_lookup_failed.remove(&id);
                         let item = self.art_item(
@@ -238,7 +241,17 @@ impl<P: HelperPort> Worker<P> {
         if ids.is_empty() {
             return;
         }
-        match self.catalog.songs(&storefront, &ids) {
+        // With their artists, so none of these songs needs a lookup for them when its turn comes. After a failure without:
+        // the picture matters more.
+        let failed = ids
+            .iter()
+            .any(|id| (self.art_lookup_failed.get(id)).is_some_and(|(tries, _)| *tries > 0));
+        let lookup = if failed {
+            self.catalog.songs(&storefront, &ids)
+        } else {
+            self.catalog.songs_with_artists(&storefront, &ids)
+        };
+        match lookup {
             Ok(pending) => self.art_lookup = Some((ids, pending)),
             // No room right now is not the songs' fault; they are asked for again in a moment.
             Err(_) => {

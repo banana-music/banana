@@ -2167,6 +2167,39 @@ fn a_crashing_helper_is_restarted_after_backoff_and_configured_again() {
 }
 
 #[test]
+fn a_ready_helper_with_nothing_to_do_is_looked_at_a_few_times_a_second() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = handle.looks.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_secs(2));
+    let looks = handle.looks.load(Ordering::Relaxed) - before;
+    // Every 50 ms it would be 40.
+    assert!(looks <= 12, "{looks} looks in two seconds");
+    // A command still goes out at once.
+    handle.send(&Command::Play).expect("sent");
+    eventually_within(Duration::from_secs(2), || {
+        sb.read("received.log").contains("\nplay\n")
+    });
+    handle.shutdown();
+}
+
+#[test]
+fn a_quiet_helper_that_ends_is_noticed_soon() {
+    let sb = Sandbox::new("exit-later-once");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    eventually(|| sb.read("received.log").contains("exits"));
+    let ended = Instant::now();
+    wait_status(&handle, Status::Recovering);
+    assert!(ended.elapsed() < Duration::from_secs(2));
+    wait_status(&handle, Status::Ready);
+    assert_eq!(sb.runs(), 2);
+    handle.shutdown();
+}
+
+#[test]
 fn page_crash_is_recovered_with_configure_and_queue_restore() {
     let sb = Sandbox::new("page-crash");
     let tokens = Tokens::ok();
