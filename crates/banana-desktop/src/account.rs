@@ -565,6 +565,10 @@ pub struct Account {
     next_now: Option<Instant>,
     /// The site refused the current song (409): none is sent until the next state answer.
     now_refused: bool,
+    /// The site's mark of the settings read last. Another one with an "open" answer says that they changed.
+    settings_rev: Option<String>,
+    /// The settings were read once for a refused song, and none went through since.
+    refusal_read: bool,
     /// Test builds against a server on this PC open no browser: the address the page asked for.
     opened: Option<String>,
     /// The Friends view shows; the list is read while it or the Mash pop-up does.
@@ -724,6 +728,8 @@ impl Account {
             now_shared: None,
             next_now: None,
             now_refused: false,
+            settings_rev: None,
+            refusal_read: false,
             opened: None,
             view_open: false,
             mash: mash::Mash::default(),
@@ -1028,6 +1034,8 @@ impl Account {
         self.now_shared = None;
         self.next_now = None;
         self.now_refused = false;
+        self.settings_rev = None;
+        self.refusal_read = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
         self.keep_refused = false;
@@ -1312,6 +1320,9 @@ impl Account {
                     Some("everyone" | "friends")
                 );
                 self.now_refused = false;
+                if let Some(rev) = friends::rev_in(&value, "settings") {
+                    self.settings_rev = Some(rev.to_owned());
+                }
                 if let Some(handle) = value.get("handle").and_then(serde_json::Value::as_str) {
                     self.saved.handle = handle.chars().take(40).collect();
                 }
@@ -1407,13 +1418,16 @@ impl Account {
                 self.now_shared = None;
                 self.next_now = None;
             }
+            Kind::NowPut if ok => self.refusal_read = false,
             Kind::MashInvite if !ok => self.mash.invite_failed(),
             Kind::MashOpen => {
                 let me = self.saved.handle.clone();
                 self.mash.opened(status, body, &me, self.mash_busy, now);
                 // Also in the no to someone who hides being online, but not in a missing or busy site's answer.
                 if ok || matches!(status, 404 | 409) {
-                    friends.changed(&value(), now);
+                    let value = value();
+                    friends.changed(&value, now);
+                    self.settings_said(&value, now);
                 }
             }
             Kind::FriendsNow => {
@@ -1486,6 +1500,20 @@ impl Account {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The site says with each "open" signal how the settings are now. Different from those read last, they are read once.
+    /// Also once after a refused song: they may have changed and changed back between two signals.
+    fn settings_said(&mut self, body: &serde_json::Value, now: Instant) {
+        let Some(rev) = friends::rev_in(body, "settings") else {
+            return;
+        };
+        let refused = self.now_refused && !self.refusal_read;
+        if refused || self.settings_rev.as_deref() != Some(rev) {
+            self.refusal_read = self.now_refused;
+            self.settings_rev = Some(rev.to_owned());
+            self.next_state = Some(now);
         }
     }
 
