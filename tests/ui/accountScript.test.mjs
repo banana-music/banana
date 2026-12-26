@@ -141,7 +141,7 @@ test('a Spotify song gets no like: the page refuses it, and so does the stand-in
  const p = page();
  p.Lib.songs.set(id, pageLib.songs.get(id));
  assert.equal(p.actions.setLiked(id, true), false);
- // A like made on the website for that song has no place on this PC: it is answered, and nothing is kept.
+ // A website like with no Apple Music id and no such file on this PC has no place here: it is answered, and nothing is kept.
  p.status({ likesIn: [{ songId: 'dddddddddd', liked: true, song: { title: 'Here', artist: 'Band', lengthMs: 100000, source: 'pc' } }] });
  await p.tick(); await p.tick();
  assert.equal(p.store.likes.size, 0);
