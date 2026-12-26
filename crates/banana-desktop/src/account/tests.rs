@@ -1448,6 +1448,186 @@ fn a_change_on_the_site_is_read_at_the_next_open_signal_and_only_then() {
     assert!(call_of(&jobs).is_none());
 }
 
+/// The device state with these settings, as the site answers it.
+fn state_with(rev: &str, listening: &str) -> String {
+    format!(
+        r#"{{"historyPaused":false,"showOnline":"friends","listeningNow":"{listening}","settings":"{rev}","sync":"on"}}"#
+    )
+}
+
+/// The answer to the "open" signal with this mark of the settings.
+fn open_with(rev: &str) -> String {
+    format!(r#"{{"ok":true,"invites":[],"friends":"a1","settings":"{rev}"}}"#)
+}
+
+/// Signed in with a song that friends see, and the settings read with the mark `on`.
+fn sharing(router: &mut Router) -> (Account, mpsc::Receiver<net::Job>, Instant) {
+    let (mut account, jobs) = signed_in();
+    account.friends.rev = Some("a1".into());
+    let state = state_with("on", "friends");
+    answer(&mut account, router, Kind::State, 200, &state);
+    playing(&mut account, 15_000);
+    let now = Instant::now();
+    account.step(router, now);
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+    answer(&mut account, router, Kind::NowPut, 200, "{}");
+    (account, jobs, now)
+}
+
+/// The call that follows one "open" answer, if there is one.
+fn after_signal(
+    account: &mut Account,
+    router: &mut Router,
+    jobs: &mpsc::Receiver<net::Job>,
+    status: u16,
+    body: &str,
+) -> Option<Kind> {
+    answer(account, router, Kind::MashOpen, status, body);
+    account.step(router, Instant::now());
+    call_of(jobs).map(|c| c.0)
+}
+
+#[test]
+fn a_song_shows_again_as_soon_as_the_site_says_that_the_settings_changed() {
+    let mut router = router();
+    let (mut account, jobs, now) = sharing(&mut router);
+    // The same mark as in the state read at the start: nothing is read.
+    let on = open_with("on");
+    let off = open_with("off");
+    let read = after_signal(&mut account, &mut router, &jobs, 200, &on);
+    assert_eq!(read, None);
+
+    // "No one": one read, the song is cleared, and none goes while it stays so.
+    let read = after_signal(&mut account, &mut router, &jobs, 200, &off);
+    assert_eq!(read, Some(Kind::State));
+    let state = state_with("off", "no-one");
+    answer(&mut account, &mut router, Kind::State, 200, &state);
+    account.step(&mut router, Instant::now());
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowClear));
+    answer(&mut account, &mut router, Kind::NowClear, 200, "{}");
+    for _ in 0..3 {
+        let read = after_signal(&mut account, &mut router, &jobs, 200, &off);
+        assert_eq!(read, None);
+        account.step(&mut router, now + 3 * NOW_EVERY);
+        assert!(call_of(&jobs).is_none());
+    }
+
+    // Back to "Friends": one read, and the song goes at once.
+    let read = after_signal(&mut account, &mut router, &jobs, 200, &on);
+    assert_eq!(read, Some(Kind::State));
+    let state = state_with("on", "friends");
+    answer(&mut account, &mut router, Kind::State, 200, &state);
+    account.step(&mut router, Instant::now());
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+    answer(&mut account, &mut router, Kind::NowPut, 200, "{}");
+    let read = after_signal(&mut account, &mut router, &jobs, 200, &on);
+    assert_eq!(read, None, "one read for each change");
+}
+
+#[test]
+fn the_no_to_someone_hidden_says_that_the_settings_changed_too() {
+    let mut router = router();
+    let (mut account, jobs, _) = sharing(&mut router);
+    let hidden = r#"{"error":"conflict","reason":"notShared","friends":"a1","settings":"off"}"#;
+    let read = after_signal(&mut account, &mut router, &jobs, 409, hidden);
+    assert_eq!(read, Some(Kind::State));
+    let state = state_with("off", "no-one");
+    answer(&mut account, &mut router, Kind::State, 200, &state);
+    account.step(&mut router, Instant::now());
+    assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowClear));
+    answer(&mut account, &mut router, Kind::NowClear, 200, "{}");
+    let read = after_signal(&mut account, &mut router, &jobs, 409, hidden);
+    assert_eq!(read, None);
+}
+
+#[test]
+fn settings_changed_and_back_between_two_signals_are_read_once_for_the_refused_song() {
+    let mut router = router();
+    let (mut account, jobs, now) = sharing(&mut router);
+    let refused = r#"{"error":"conflict","reason":"notShared"}"#;
+    for _ in 0..2 {
+        // "No one" when the song is renewed, "Friends" again before the next signal: the mark is the old one.
+        account.next_now = Some(now);
+        account.step(&mut router, Instant::now());
+        assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+        answer(&mut account, &mut router, Kind::NowPut, 409, refused);
+        let body = open_with("on");
+        answer(&mut account, &mut router, Kind::MashOpen, 200, &body);
+        account.step(&mut router, Instant::now());
+        assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::State));
+        let state = state_with("on", "friends");
+        answer(&mut account, &mut router, Kind::State, 200, &state);
+        account.step(&mut router, Instant::now());
+        assert_eq!(call_of(&jobs).map(|c| c.0), Some(Kind::NowPut));
+        answer(&mut account, &mut router, Kind::NowPut, 200, "{}");
+    }
+
+    // A site that says "Friends" and refuses every song isn't asked again with each signal.
+    account.next_now = Some(now);
+    account.step(&mut router, Instant::now());
+    let mut asked = Vec::new();
+    while let Some((kind, ..)) = call_of(&jobs) {
+        asked.push(kind);
+        let state = state_with("on", "friends");
+        match kind {
+            Kind::NowPut => answer(&mut account, &mut router, kind, 409, refused),
+            _ => answer(&mut account, &mut router, kind, 200, &state),
+        }
+        for _ in 0..3 {
+            answer(
+                &mut account,
+                &mut router,
+                Kind::MashOpen,
+                200,
+                &open_with("on"),
+            );
+        }
+        account.step(&mut router, Instant::now());
+    }
+    assert_eq!(asked, [Kind::NowPut, Kind::State, Kind::NowPut]);
+}
+
+#[test]
+fn a_site_that_sends_no_mark_of_the_settings_is_asked_every_15_minutes_as_before() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let state = r#"{"historyPaused":false,"listeningNow":"friends","sync":"on"}"#;
+    answer(&mut account, &mut router, Kind::State, 200, state);
+    account.friends.rev = Some("a1".into());
+    let next = account.next_state;
+    for (status, body) in [
+        (200, r#"{"ok":true,"invites":[],"friends":"a1"}"#),
+        (
+            409,
+            r#"{"error":"conflict","reason":"notShared","friends":"a1"}"#,
+        ),
+        (
+            200,
+            r#"{"ok":true,"invites":[],"friends":"a1","settings":7}"#,
+        ),
+        (404, r#"{"error":"notFound"}"#),
+        (0, ""),
+    ] {
+        answer(&mut account, &mut router, Kind::MashOpen, status, body);
+        account.step(&mut router, Instant::now());
+        assert!(call_of(&jobs).is_none(), "{status} {body}");
+    }
+    assert_eq!(account.next_state, next);
+    // The missing site's answer took the mark of the friends too.
+    account.friends.rev = Some("a1".into());
+    // A mark that only the signal has doesn't ask again and again.
+    let body = open_with("on");
+    for times in 0..3 {
+        answer(&mut account, &mut router, Kind::MashOpen, 200, &body);
+        account.step(&mut router, Instant::now());
+        let read = call_of(&jobs).map(|c| c.0);
+        assert_eq!(read, (times == 0).then_some(Kind::State));
+        if read.is_some() {
+            answer(&mut account, &mut router, Kind::State, 200, state);
+        }
+    }
+}
+
 #[test]
 fn a_site_that_does_not_say_what_changed_is_asked_every_minute_while_the_view_shows() {
     let mut friends = friends::Friends::default();
@@ -1545,6 +1725,81 @@ fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usi
         (lines, connections)
     });
     (site, server)
+}
+
+/// A signed-in account with a file of its own. The second value is what that file holds now.
+fn with_file(name: &str) -> (Account, mpsc::Receiver<net::Job>, impl Fn() -> Saved) {
+    let file = std::env::temp_dir().join(format!("banana-{name}-{}.json", std::process::id()));
+    let _ = fs::remove_file(&file);
+    let (mut account, jobs) = signed_in();
+    account.file = Some(file.clone());
+    // Something was saved a moment ago, so the next save would wait.
+    account.last_save = Some(Instant::now());
+    let read = move || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let _ = fs::remove_file(&file);
+        serde_json::from_str(&text).unwrap_or_default()
+    };
+    (account, jobs, read)
+}
+
+#[test]
+fn a_like_is_on_disk_at_once() {
+    let like = |n: usize| {
+        serde_json::from_value::<PageLike>(serde_json::json!({
+            "title": format!("Song {n}"), "artist": "Band", "album": "", "source": "apple",
+            "ref": (1000 + n).to_string(), "liked": true, "at": 5
+        }))
+        .unwrap()
+    };
+    let (mut account, _jobs, on_disk) = with_file("like-at-once");
+    let mut router = router();
+    // Many old likes at once: only the last batch is written, with all of them.
+    account.page(
+        PageRequest::Likes((0..MAX_PAGE_CHANGES).map(like).collect()),
+        &mut router,
+    );
+    assert_eq!(on_disk().outbox.waiting_likes(), 0);
+    account.page(PageRequest::Likes(vec![like(99)]), &mut router);
+    assert_eq!(on_disk().outbox.waiting_likes(), MAX_PAGE_CHANGES + 1);
+}
+
+#[test]
+fn the_sync_switch_is_on_disk_at_once() {
+    let (mut account, _jobs, on_disk) = with_file("sync-at-once");
+    account.page(PageRequest::Sync(false), &mut router());
+    assert!(!on_disk().sync);
+}
+
+#[test]
+fn sync_switched_twice_leaves_the_site_with_the_newer_choice() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.next_state = Some(now + STATE_EVERY);
+    account.page(PageRequest::Sync(false), &mut router);
+    account.step(&mut router, now);
+    let body = |job: Option<(Kind, &'static str, String, Option<String>)>| job.and_then(|j| j.3);
+    assert_eq!(body(call_of(&jobs)).as_deref(), Some(r#"{"sync":"off"}"#));
+    account.page(PageRequest::Sync(true), &mut router);
+
+    // Banana ends now: the newer choice goes after the call that is out.
+    let calls = account.last_calls();
+    assert_eq!(
+        calls.iter().map(|c| c.path).collect::<Vec<_>>(),
+        ["/api/v1/device/state"]
+    );
+    // It stays open: the same, once the first call is answered.
+    answer(&mut account, &mut router, Kind::SetSync, 200, "{}");
+    account.step(&mut router, now);
+    assert_eq!(body(call_of(&jobs)).as_deref(), Some(r#"{"sync":"on"}"#));
+    assert!(
+        account.last_calls().is_empty(),
+        "the call that is out has the last choice"
+    );
+    answer(&mut account, &mut router, Kind::SetSync, 200, "{}");
+    account.step(&mut router, now);
+    assert!(call_of(&jobs).is_none_or(|c| c.0 != Kind::SetSync));
 }
 
 #[test]

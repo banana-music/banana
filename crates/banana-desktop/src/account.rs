@@ -544,6 +544,8 @@ pub struct Account {
     next_likes_down: Option<Instant>,
     next_state: Option<Instant>,
     sync_told: bool,
+    /// The choice in the last call that tells the site about Sync.
+    sync_sent: Option<bool>,
     /// The website said no to "Keep my account", so asking again is no use.
     keep_refused: bool,
     tracker: Option<ListenId>,
@@ -563,6 +565,10 @@ pub struct Account {
     next_now: Option<Instant>,
     /// The site refused the current song (409): none is sent until the next state answer.
     now_refused: bool,
+    /// The site's mark of the settings read last. Another one with an "open" answer says that they changed.
+    settings_rev: Option<String>,
+    /// The settings were read once for a refused song, and none went through since.
+    refusal_read: bool,
     /// Test builds against a server on this PC open no browser: the address the page asked for.
     opened: Option<String>,
     /// The Friends view shows; the list is read while it or the Mash pop-up does.
@@ -707,6 +713,7 @@ impl Account {
             next_likes_down: None,
             next_state: None,
             sync_told: true,
+            sync_sent: None,
             keep_refused: false,
             tracker: None,
             following: None,
@@ -721,6 +728,8 @@ impl Account {
             now_shared: None,
             next_now: None,
             now_refused: false,
+            settings_rev: None,
+            refusal_read: false,
             opened: None,
             view_open: false,
             mash: mash::Mash::default(),
@@ -848,6 +857,7 @@ impl Account {
                 }
                 self.sync_told = false;
                 self.dirty = true;
+                self.save(now, true);
             }
             PageRequest::Sync(_) => {}
             // Also with Sync off: the listener asks for this call. Pressed again, it doesn't wait for the next try.
@@ -868,7 +878,15 @@ impl Account {
                 self.dirty = true;
             }
             PageRequest::Old(..) => {}
-            PageRequest::Likes(likes) => self.likes(likes, now),
+            PageRequest::Likes(likes) => {
+                // On disk before the like itself is. A full batch comes from the many old likes added at once: the last
+                // batch saves them all.
+                let last = likes.len() < MAX_PAGE_CHANGES;
+                self.likes(likes, now);
+                if last {
+                    self.save(now, true);
+                }
+            }
             PageRequest::Applied(ids) => {
                 self.saved.incoming.retain(|i| !ids.contains(&i.song_id));
                 self.dirty = true;
@@ -1016,6 +1034,8 @@ impl Account {
         self.now_shared = None;
         self.next_now = None;
         self.now_refused = false;
+        self.settings_rev = None;
+        self.refusal_read = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
         self.keep_refused = false;
@@ -1289,7 +1309,8 @@ impl Account {
                     self.keep_refused = false;
                 }
                 if kind == Kind::SetSync {
-                    self.sync_told = true;
+                    // Switched again while the call was out: the site gets the newer choice next.
+                    self.sync_told = self.sync_sent.take() == Some(self.saved.sync);
                 }
                 // Only "everyone" and "friends" let the song playing now go; anything else, or none, keeps it here.
                 self.share_now = matches!(
@@ -1299,6 +1320,9 @@ impl Account {
                     Some("everyone" | "friends")
                 );
                 self.now_refused = false;
+                if let Some(rev) = friends::rev_in(&value, "settings") {
+                    self.settings_rev = Some(rev.to_owned());
+                }
                 if let Some(handle) = value.get("handle").and_then(serde_json::Value::as_str) {
                     self.saved.handle = handle.chars().take(40).collect();
                 }
@@ -1394,13 +1418,16 @@ impl Account {
                 self.now_shared = None;
                 self.next_now = None;
             }
+            Kind::NowPut if ok => self.refusal_read = false,
             Kind::MashInvite if !ok => self.mash.invite_failed(),
             Kind::MashOpen => {
                 let me = self.saved.handle.clone();
                 self.mash.opened(status, body, &me, self.mash_busy, now);
                 // Also in the no to someone who hides being online, but not in a missing or busy site's answer.
                 if ok || matches!(status, 404 | 409) {
-                    friends.changed(&value(), now);
+                    let value = value();
+                    friends.changed(&value, now);
+                    self.settings_said(&value, now);
                 }
             }
             Kind::FriendsNow => {
@@ -1473,6 +1500,20 @@ impl Account {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The site says with each "open" signal how the settings are now. Different from those read last, they are read once.
+    /// Also once after a refused song: they may have changed and changed back between two signals.
+    fn settings_said(&mut self, body: &serde_json::Value, now: Instant) {
+        let Some(rev) = friends::rev_in(body, "settings") else {
+            return;
+        };
+        let refused = self.now_refused && !self.refusal_read;
+        if refused || self.settings_rev.as_deref() != Some(rev) {
+            self.refusal_read = self.now_refused;
+            self.settings_rev = Some(rev.to_owned());
+            self.next_state = Some(now);
         }
     }
 
@@ -1682,6 +1723,7 @@ impl Account {
             ));
         }
         if !self.sync_told {
+            self.sync_sent = Some(self.saved.sync);
             return self.send(net::Job::call(
                 Kind::SetSync,
                 "PUT",
@@ -2108,7 +2150,8 @@ impl Account {
         if self.now_shared.take().is_some() {
             add("DELETE", "/api/v1/me/now", None);
         }
-        if !self.sync_told && !self.sending(Kind::SetSync) {
+        let sent = self.sending(Kind::SetSync) && self.sync_sent == Some(self.saved.sync);
+        if !self.sync_told && !sent {
             add("PUT", "/api/v1/device/state", Some(self.sync_body()));
         }
         if self.mash.close_call().is_some() || self.sending(Kind::MashOpen) {

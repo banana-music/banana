@@ -170,6 +170,13 @@ pub fn after(last: Option<Instant>, every: Duration, now: Instant) -> Instant {
     last.map_or(now, |at| (at + every).max(now))
 }
 
+/// One of the site's short marks: a text that changes with what it stands for. Any other form counts as none.
+pub fn rev_in<'a>(body: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    body.get(key)
+        .and_then(serde_json::Value::as_str)
+        .filter(|r| (1..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_graphic()))
+}
+
 impl Friends {
     /// The answer to a read of the list: the list, unchanged (304), or a failure. After a failure the list stays for
     /// as long as the site would keep its songs, and then goes, so nobody is shown listening long after they stopped.
@@ -231,10 +238,7 @@ impl Friends {
     /// The site says with each "open" signal how the list of friends and the requests are now. Different from before, they
     /// are read: the requests also while the view is closed, for the mark on its button.
     pub fn changed(&mut self, body: &serde_json::Value, now: Instant) {
-        let rev = body
-            .get("friends")
-            .and_then(serde_json::Value::as_str)
-            .filter(|r| (1..=64).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_graphic()));
+        let rev = rev_in(body, "friends");
         if rev.is_some() && rev != self.rev.as_deref() {
             self.next_requests = Some(now);
             self.next_all = self.open.then_some(now);
