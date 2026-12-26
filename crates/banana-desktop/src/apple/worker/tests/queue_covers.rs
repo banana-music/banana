@@ -426,6 +426,9 @@ fn covers_are_asked_for_without_the_artists_after_a_failure() {
     rig.link.0.lock().unwrap().refs_status = Some(500);
     let mut known = HashMap::new();
     told(&rig.send(queue_art(7, &ids)), &mut known);
+    cover_lookups_answered(&mut rig, 1);
+    // The wait after a failure. Polling hardly moves the worker's clock on a slow computer.
+    skip(&mut rig, 2);
     told_until(&mut rig, &mut known, |known| known.values().all(ready));
     assert_eq!(rig.link.0.lock().unwrap().refs_sent.len(), 1);
     assert_eq!(song_lookups(&rig), 2);

@@ -1294,10 +1294,20 @@ fn dropping_the_catalog_lets_its_link_go_at_once() {
     .expect("starts");
     // The test, the link and its notices.
     assert_eq!(Arc::strong_count(&alive), 3);
+    // The thread sleeps from here on. Without this it may not have started, and ends at once.
+    let end = Instant::now() + PATIENCE;
+    while alive.lock().expect("waits").is_empty() {
+        assert!(Instant::now() < end, "the thread never slept");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let started = Instant::now();
     drop(catalog);
     assert!(started.elapsed() < Duration::from_millis(500));
-    assert_eq!(Arc::strong_count(&alive), 2, "only the sleeping thread");
+    // On a slow computer the sleep can be over by now, and then the thread is gone too.
+    assert!(
+        Arc::strong_count(&alive) <= 2,
+        "at most the sleeping thread"
+    );
 }
 
 #[test]
