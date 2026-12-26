@@ -90,6 +90,7 @@
 - Rename your own playlists under Edit details or in the title on their page.
 - Reorder songs in your playlists in Original order.
 - Right-click one of several selected songs to play them next, queue them, add them to a playlist or remove them together.
+- See each playlist's cover under Add to playlist, with a check on those that already hold the song. Apple Music playlists get the check once you've opened them.
 - Select separate songs with Ctrl+click, a range with Shift+click or the whole list with Ctrl+A.
 - Set a playlist's genre on the playlist page.
 - Sort the sidebar by name, last played or song count, or drag playlists into a custom order.
