@@ -23,7 +23,7 @@ function setup(devices = DEVICES) {
     addEventListener: (_name, fn) => { changed = fn; },
   };
   const output = Kit.createOutput(media, (r) => reports.push(r));
-  return { output, reports, media, change: () => changed() };
+  return { output, reports, media, change: () => changed(), watches: () => changed !== undefined };
 }
 const element = (fail) => {
   const el = { sinks: [] };
@@ -55,6 +55,18 @@ test('nothing is touched until Banana names an output, then old and new players 
   await output.set({ seq: 2, device: null });
   assert.equal(later.sinks.at(-1), '');
   assert.deepEqual(reports, [{ seq: 1, ok: true }, { seq: 2, ok: true }]);
+});
+
+test('the devices are watched only once an output was chosen, not for the Windows default', async () => {
+  const { output, change, watches } = setup();
+  const el = element();
+  await output.attach(el);
+  await output.set({ seq: 1, device: null });
+  assert.equal(watches(), false);
+  await output.set({ seq: 2, device: { name: 'Speakers', nth: 0, of: 1 } });
+  assert.equal(watches(), true);
+  await change();
+  assert.deepEqual(el.sinks, ['', 'a', 'a']);
 });
 
 test('a missing device or a refusal plays on the default and says so, and a device that returns is used again', async () => {

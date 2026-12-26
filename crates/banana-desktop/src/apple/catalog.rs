@@ -1090,6 +1090,25 @@ impl Catalog {
         })
     }
 
+    /// One of the largest pages of a library playlist's tracks, for counting them.
+    pub fn library_playlist_count(
+        &self,
+        playlist_id: &LibraryId,
+        offset: u32,
+    ) -> Result<Pending<TrackPage>, CatalogError> {
+        let limit = apple_json::TRACKS_MAX_LIMIT;
+        let page = page_request(limit, limit, offset, None)?;
+        resource_id(playlist_id.as_str())?;
+        let id = playlist_id.as_str().to_owned();
+        let request = BrowseRequest::LibraryPlaylistTracks {
+            id: id.clone(),
+            page,
+        };
+        self.submit_command(Command::BrowseRequest { request }, move |value| {
+            apple_json::parse_library_playlist_count(value, &id, limit, offset)
+        })
+    }
+
     /// One page of the songs in the account's Favorite Songs playlist.
     pub fn favorite_tracks(
         &self,

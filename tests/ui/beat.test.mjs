@@ -1,32 +1,14 @@
-// The one beat for everything that keeps moving (ui/js/beat.js), on a made-up screen: frames come at its own pace, timers when due.
+// The one beat for everything that keeps moving (ui/js/beat.js), on a made-up screen.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {installScreen} from './screen.mjs';
 
-let now = 0, frames = new Map(), timers = new Map(), id = 0, turns = 0;
-globalThis.requestAnimationFrame = f => { frames.set(++id, f); return id; };
-globalThis.cancelAnimationFrame = k => { frames.delete(k); };
-const real = {performance: performance.now, set: globalThis.setTimeout, clear: globalThis.clearTimeout};
-performance.now = () => now;
-globalThis.setTimeout = (f, ms) => { timers.set(++id, {f, at: now + Math.max(0, Math.trunc(ms))}); return id; };
-globalThis.clearTimeout = k => { timers.delete(k); };
-test.after(() => { performance.now = real.performance; globalThis.setTimeout = real.set; globalThis.clearTimeout = real.clear; });
-const {move, rest} = await import('../../ui/js/beat.js');
+const screen = installScreen(), run = screen.run;
+test.after(() => screen.remove());
+const {move, moves, rest} = await import('../../ui/js/beat.js');
 
-/* Lets the screen run for `ms`. `turns` counts the frames the page asked for: each of them costs. */
-function run(ms, hz) {
- const every = 1000 / hz, end = now + ms;
- for (let k = Math.floor(now / every + 1e-6) + 1; k * every <= end; k++) {
-  const vsync = k * every;
-  for (const [key, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) if (t.at <= vsync) { timers.delete(key); now = Math.max(now, t.at); t.f(); }
-  now = vsync;
-  const due = [...frames.values()]; frames = new Map();
-  if (due.length) turns++;
-  for (const f of due) f(now);
- }
- now = end;
-}
 const mover = every => { const f = at => { f.at.push(at); return every; }; f.at = []; return f; };
-const clear = (...all) => { all.forEach(rest); assert.equal(frames.size + timers.size, 0, 'nothing is asked for once all rest'); };
+const clear = (...all) => { all.forEach(rest); assert.equal(screen.waiting, 0, 'nothing is asked for once all rest'); };
 
 test('a mover gets its turns, and the frames in between cost the page nothing', () => {
  for (const [hz, low, high] of [[180, 24, 27], [144, 23, 25], [120, 23, 25], [60, 28, 31]]) {
@@ -34,11 +16,11 @@ test('a mover gets its turns, and the frames in between cost the page nothing', 
   move(mark);
   // The screen's pace is found out again every few seconds.
   run(6000, hz);
-  mark.at.length = 0; turns = 0;
+  mark.at.length = 0; screen.turns = 0;
   run(2000, hz);
   const each = mark.at.length / 2;
   assert.ok(each >= low && each <= high, hz + ' frames a second: ' + each + ' turns');
-  assert.ok(turns <= mark.at.length + 2, hz + ': ' + turns + ' frames for ' + mark.at.length + ' turns');
+  assert.ok(screen.turns <= mark.at.length + 2, hz + ': ' + screen.turns + ' frames for ' + mark.at.length + ' turns');
   clear(mark);
  }
 });
@@ -69,7 +51,7 @@ test('a mover that answers nothing rests, and one that is asked again moves in t
  move(fade);
  run(1000, 60);
  assert.equal(fade.at.length, 3);
- assert.equal(frames.size + timers.size, 0);
+ assert.equal(screen.waiting, 0);
  const mark = mover(500);
  move(mark);
  run(700, 60);
@@ -92,6 +74,20 @@ test('on a slower or a faster screen the beat finds its pace again', () => {
  run(1000, 180);
  assert.ok(words.at.length >= 43 && words.at.length <= 47, words.at.length + ' turns');
  clear(words);
+});
+
+test('a mover that fails rests alone, its error is reported, and it can be asked again', () => {
+ const mark = mover(40), broken = () => { throw new Error('made up'); };
+ move(mark); move(broken);
+ assert.throws(() => run(1000, 60), /made up/);
+ assert.deepEqual([moves(mark), moves(broken)], [true, false]);
+ mark.at.length = 0;
+ run(1000, 60);
+ assert.ok(mark.at.length > 15, mark.at.length + ' turns');
+ move(broken);
+ assert.equal(moves(broken), true);
+ assert.throws(() => run(1000, 60), /made up/);
+ clear(mark);
 });
 
 test('a mover may start or stop another in its turn', () => {
