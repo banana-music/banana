@@ -186,9 +186,14 @@ fn is_service_page(uri: &str) -> bool {
         })
 }
 
+/// The switches for the web view of the interface, which shows only the page inside Banana. The ones that open pages of the
+/// web have their own.
+///
+/// Without `--disable-component-update` it downloads 24 MB of parts for such pages in its first minutes on a PC, and newer
+/// ones later: block lists, speech recognition, hyphenation. The interface uses none of them.
 pub fn browser_arguments() -> String {
     format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,{}",
+        "--disable-component-update --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,{}",
         banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
     )
 }

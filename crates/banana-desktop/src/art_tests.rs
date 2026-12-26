@@ -1,11 +1,17 @@
 use crate::art::*;
 use crate::config::serve_ui_asset;
 use crate::tests::PATIENCE;
+use banana_library::small_cover_path;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 const HEX: &str = "0123456789abcdef0123456789abcdef";
@@ -131,7 +137,47 @@ fn the_matcher_rejects_everything_else() {
             match_art_request("GET", bad).is_none(),
             "must not match {bad:?}"
         );
+        assert!(!is_art_request("GET", bad), "must not match {bad:?}");
     }
+}
+
+#[test]
+fn the_address_of_a_small_copy_matches_in_one_form_only() {
+    let key = match_art_request("GET", &url(HEX, "jpg")).unwrap().0;
+    for (ext, kind) in [("small.jpg", ArtKind::Jpeg), ("small.png", ArtKind::Png)] {
+        assert_eq!(
+            match_small_request("GET", &url(HEX, ext)),
+            Some((key, kind))
+        );
+        assert!(is_art_request("GET", &url(HEX, ext)));
+        assert!(match_art_request("GET", &url(HEX, ext)).is_none());
+        assert!(!is_art_request("POST", &url(HEX, ext)));
+    }
+    let short = &HEX[..31];
+    for bad in [
+        url(HEX, "jpg"),
+        url(HEX, "small"),
+        url(HEX, "small."),
+        url(HEX, "smalljpg"),
+        url(HEX, "small.gif"),
+        // Those are never files of the library.
+        url(HEX, "small.webp"),
+        url(HEX, "Small.jpg"),
+        url(HEX, "small.JPG"),
+        url(HEX, "small.small.jpg"),
+        url(HEX, "small.jpg?v=1"),
+        url(HEX, "small.jpg/"),
+        url(HEX, "/small.jpg"),
+        url(short, "small.jpg"),
+        url(&HEX.to_uppercase(), "small.jpg"),
+        format!("{ART_PREFIX}{HEX}small.jpg"),
+        format!("{ART_PREFIX}../{HEX}.small.jpg"),
+        format!("https://banana.localhost/art/{HEX}.small.jpg"),
+    ] {
+        assert!(match_small_request("GET", &bad).is_none(), "{bad:?}");
+    }
+    // The page names covers by their own address only.
+    assert!(parse_path(&format!("/art/{HEX}.small.jpg")).is_none());
 }
 
 #[test]
@@ -313,7 +359,7 @@ fn the_reader_thread_answers_off_the_calling_thread() {
     let scratch = Scratch::new("reader");
     let jpg = scratch.file("a.jpg", b"jpeg bytes");
     let source: Arc<dyn ArtSource> = Arc::new(map_with(HEX, &jpg, ArtKind::Jpeg));
-    let reader = ArtReader::spawn(source).unwrap();
+    let reader = ArtReader::spawn(source, |_| None).unwrap();
     let (tx, rx) = mpsc::channel();
 
     let hit = tx.clone();
@@ -340,6 +386,183 @@ fn the_reader_thread_answers_off_the_calling_thread() {
     assert!(
         first_thread != caller && first_thread == second_thread && first_thread == third_thread
     );
+}
+
+#[test]
+fn a_small_copy_is_served_when_it_is_there_and_the_cover_until_then() {
+    let scratch = Scratch::new("small");
+    let png = scratch.file(&format!("{HEX}.png"), b"cover");
+    let map = map_with(HEX, &png, ArtKind::Png);
+    let ask = |ext: &str| serve_art(&map, "GET", &url(HEX, ext));
+
+    let served = ask("small.png").unwrap();
+    assert_eq!(served.bytes, b"cover");
+    assert_eq!(served.headers[0], ("Content-Type", "image/png"));
+    assert_eq!(served.no_copy, Some(png.clone()));
+    // The cover's own address never asks for a copy.
+    assert_eq!(ask("png").unwrap().no_copy, None);
+    // The listed type counts here too, and so does the list itself.
+    assert!(ask("small.jpg").is_none());
+    assert!(serve_art(&map, "GET", &url(OTHER_HEX, "small.png")).is_none());
+    assert!(serve_art(&map, "POST", &url(HEX, "small.png")).is_none());
+
+    // The copy is a JPEG, whatever the cover is.
+    scratch.file(&format!("{HEX}.small.jpg"), b"copy\xFF\xD9");
+    let served = ask("small.png").unwrap();
+    assert_eq!(served.bytes, b"copy\xFF\xD9");
+    assert_eq!(served.headers[0], ("Content-Type", "image/jpeg"));
+    assert_eq!(served.no_copy, None);
+    assert_eq!(ask("png").unwrap().bytes, b"cover");
+
+    // An empty one says that the cover was tried and gets none. One that a power cut left unwritten counts the same.
+    for no_picture in [&b""[..], &[0; 6]] {
+        scratch.file(&format!("{HEX}.small.jpg"), no_picture);
+        let served = ask("small.png").unwrap();
+        assert_eq!(served.bytes, b"cover");
+        assert_eq!(served.no_copy, None);
+    }
+}
+
+#[test]
+fn a_missing_small_copy_is_made_once_and_nothing_waits_for_it() {
+    let scratch = Scratch::new("shrink");
+    let wide = scratch.file(&format!("{HEX}.jpg"), b"wide cover");
+    let odd = scratch.file(&format!("{OTHER_HEX}.jpg"), b"odd cover");
+    let map = ArtMap::default();
+    map.replace([(HEX, &wide), (OTHER_HEX, &odd)].map(|(hex, path)| {
+        let key = match_art_request("GET", &url(hex, "jpg")).unwrap().0;
+        let kind = ArtKind::Jpeg;
+        let path = path.clone();
+        (key, ArtFile { path, kind })
+    }));
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let reader = ArtReader::spawn_with(
+        Arc::new(map),
+        |cover| {
+            MADE.fetch_add(1, Ordering::SeqCst);
+            (cover == b"wide cover").then(|| b"small\xFF\xD9".to_vec())
+        },
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let ask = |hex: &str| {
+        let (tx, rx) = mpsc::channel();
+        reader.submit("GET", &url(hex, "small.jpg"), move |served| {
+            let _ = tx.send(served);
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .bytes
+    };
+    assert_eq!(ask(HEX), b"wide cover");
+    assert_eq!(ask(OTHER_HEX), b"odd cover");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ask(HEX) != b"small\xFF\xD9" || MADE.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < deadline, "the copy never came");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // The second cover gets no copy. It stays itself and is not tried again.
+    for _ in 0..5 {
+        assert_eq!(ask(OTHER_HEX), b"odd cover");
+    }
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(MADE.load(Ordering::SeqCst), 2);
+    let none = fs::read(scratch.0.join(format!("{OTHER_HEX}.small.jpg")));
+    assert_eq!(none.unwrap(), b"");
+}
+
+/// A folder of covers, the route over it and the thread that makes the copies, with hardly a pause between them.
+fn reader_over(covers: &[PathBuf], shrink: Shrink) -> ArtReader {
+    let map = ArtMap::default();
+    map.replace(covers.iter().map(|path| {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let (key, kind) = match_art_request("GET", &format!("{ART_PREFIX}{name}")).unwrap();
+        let path = path.clone();
+        (key, ArtFile { path, kind })
+    }));
+    ArtReader::spawn_with(Arc::new(map), shrink, Duration::from_millis(1)).unwrap()
+}
+
+fn ask_small(reader: &ArtReader, cover: &Path) -> Option<Vec<u8>> {
+    let hex = cover.file_stem().unwrap().to_str().unwrap();
+    let ext = cover.extension().unwrap().to_str().unwrap();
+    let (tx, rx) = mpsc::channel();
+    reader.submit("GET", &url(hex, &format!("small.{ext}")), move |served| {
+        let _ = tx.send(served.map(|art| art.bytes));
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap()
+}
+
+/// Waits until the copy of `cover` is there.
+fn wait_for_copy(cover: &Path) {
+    let copy = small_cover_path(cover);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::metadata(&copy).is_ok_and(|meta| meta.len() > 0) {
+        assert!(Instant::now() < deadline, "{copy:?} never came");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_cover_that_breaks_the_copying_costs_only_its_own_copy_and_only_once() {
+    static BROKEN: AtomicUsize = AtomicUsize::new(0);
+    let scratch = Scratch::new("panic");
+    let bad = scratch.file(&format!("{HEX}.jpg"), b"breaks it");
+    // Two runs of Banana, each with one cover that is new.
+    for hex in [OTHER_HEX, &"a".repeat(32)] {
+        let good = scratch.file(&format!("{hex}.jpg"), b"is fine");
+        let reader = reader_over(&[bad.clone(), good.clone()], |cover| {
+            if cover == b"breaks it" {
+                BROKEN.fetch_add(1, Ordering::SeqCst);
+                panic!("this panic belongs to the test");
+            }
+            Some(b"small\xFF\xD9".to_vec())
+        });
+        assert_eq!(ask_small(&reader, &bad).unwrap(), b"breaks it");
+        assert_eq!(ask_small(&reader, &good).unwrap(), b"is fine");
+        wait_for_copy(&good);
+        assert_eq!(ask_small(&reader, &good).unwrap(), b"small\xFF\xD9");
+        assert_eq!(ask_small(&reader, &bad).unwrap(), b"breaks it");
+        assert_eq!(BROKEN.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// Hostile files as if the scan had stored them as covers, read by Windows' own decoders.
+#[cfg(windows)]
+#[test]
+fn hostile_covers_are_shown_as_they_are_and_get_no_copy() {
+    let scratch = Scratch::new("hostile");
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../banana-library/tests/fixtures"
+    );
+    let mut covers = Vec::new();
+    for folder in ["hostile", "art"] {
+        for entry in fs::read_dir(format!("{fixtures}/{folder}")).unwrap() {
+            let file = fs::read(entry.unwrap().path()).unwrap();
+            let ext = if covers.len() % 2 == 0 { "jpg" } else { "png" };
+            covers.push(scratch.file(&format!("{:032x}.{ext}", covers.len()), &file));
+        }
+    }
+    assert!(covers.len() > 8);
+    let good = include_bytes!("../../../assets/brand/installer/setup-side.png");
+    covers.push(scratch.file(&format!("{HEX}.png"), good));
+    let reader = reader_over(&covers, |cover| banana_win32::small_jpeg(cover, 200));
+    for cover in &covers {
+        let file = fs::read(cover).unwrap();
+        let shown = ask_small(&reader, cover);
+        // An empty file is no picture and gets the ordinary 404, small or not.
+        assert_eq!(shown, (!file.is_empty()).then_some(file), "{cover:?}");
+    }
+    // The good one was asked for last, so the others had their turn before it, and an empty file tells it.
+    wait_for_copy(covers.last().unwrap());
+    for cover in &covers[..covers.len() - 1] {
+        if fs::metadata(cover).unwrap().len() > 0 {
+            let copy = fs::read(small_cover_path(cover));
+            assert_eq!(copy.unwrap(), b"", "{cover:?}");
+        }
+    }
 }
 
 /// SoundCloud artwork: held in memory only, served on the same route with its

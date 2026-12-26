@@ -51,6 +51,11 @@ pub mod sandbox;
 #[cfg(all(test, windows))]
 mod sandbox_tests;
 #[cfg(windows)]
+mod small_picture;
+#[cfg(not(windows))]
+#[path = "small_picture_stub.rs"]
+mod small_picture;
+#[cfg(windows)]
 mod spawn;
 #[cfg(not(windows))]
 #[path = "spawn_stub.rs"]
@@ -93,6 +98,7 @@ pub use credential::{
 pub use instance::Win32InstanceGuard;
 pub use job::KillOnCloseJob;
 pub use message_box::{ask_box, message_box};
+pub use small_picture::small_jpeg;
 #[cfg(windows)]
 pub use spawn::spawn_sandboxed_in_job;
 pub use spawn::{

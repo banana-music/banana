@@ -248,7 +248,7 @@ fn t_flags_include_chromium_disable_media_features() {
     assert_eq!(
         browser_arguments(),
         format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,{}",
+            "--disable-component-update --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,{}",
             banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES
         )
     );

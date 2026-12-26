@@ -238,6 +238,11 @@ impl SpotifyRoute {
         &mut self.soloist
     }
 
+    /// Whether a Soloist program runs or starts: what it says is read only when [`SpotifyRoute::poll`] looks.
+    pub fn soloist_runs(&self) -> bool {
+        self.soloist.runs()
+    }
+
     /// "Not now" in the guide.
     pub fn close_guide(&mut self) {
         self.guide_closed = true;

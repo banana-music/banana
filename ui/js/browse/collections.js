@@ -6,6 +6,7 @@ import {hasOp, live} from '../host.js';
 import {showsLikedLibrary} from '../logic/appleLibrary.js';
 import {WIRE, cleanGenre, cleanRef, refKey} from '../logic/appleWire.js';
 import {identKey} from '../logic/clean.js';
+import {listOf} from '../logic/rowWindow.js';
 import {backStack, fwdStack, go, route} from '../router.js';
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {Lib, S, store} from '../state.js';
@@ -126,7 +127,8 @@ export const detailViewOf = ref => !ref ? null : ref.kind === 'album' ? 'albumTr
 
 /* Browse rows become page songs so the existing queue path can play them. They go with the account, or with the list that
    was evicted, unless the queue, a search, an artist page or another loaded list still shows the same recording. */
-/* Songs of an older search answer whose rows are still on screen: they go when those rows do (views/resultHold.js). */
+/* Songs of an older answer whose rows are still on screen: they go when those rows do (views/resultHold.js). A long table that is
+   read again draws its rows from them as the listener scrolls. */
 let stillShown = new Set();
 export function purgeLeftSongs() {
  const ids = stillShown;
@@ -136,7 +138,7 @@ export function purgeLeftSongs() {
 export function purgeSongs(ids = null) {
  const keep = new Set();
  // An account that ended takes every song along, on screen or not.
- if (ids) for (const el of $$('#view .find [data-song]')) if (AB.songs.has(el.dataset.song)) keep.add(el.dataset.song);
+ if (ids) for (const row of [...$$('#view .find [data-song]'), ...$$('#view .atable[data-long]').flatMap(table => listOf(table)?.rows || [])]) if (AB.songs.has(row.dataset.song)) keep.add(row.dataset.song);
  for (const id of ids || []) if (keep.has(id)) stillShown.add(id);
  if (S.cur) keep.add(S.cur.song);
  for (const e of S.up) keep.add(e.song);
