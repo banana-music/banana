@@ -19,6 +19,42 @@ import {Sim} from './preview.js';
 import {live, send, hasOp} from '../host.js';
 import {cancelSoundCloudList, lookUpFirst, prepareSoundCloudList} from '../keptSongs.js';
 
+/* The Mash status when this Banana is a guest in one, else null. */
+export function mashGuest() {
+ const status = typeof window !== 'undefined' && typeof window.__bananaListenStatus === 'function' ? window.__bananaListenStatus() : null;
+ return status && status.state === 'together' && status.role === 'guest' ? status : null;
+}
+/* A song as it goes to the host for its queue: names, length, and which song it is on its service. A song from this PC goes
+   by its names only, and the host looks for its own copy. */
+export function mashSong(id) {
+ const s = song(id); if (!s) return null;
+ const link = scTrackLink(s), m = metaOf(id) || {};
+ const ident = m.identity || s.identity || {};
+ const service = link ? {source: 'soundcloud', id: link}
+  : ident.addon && ident.addon.source === 'spotify' ? {source: 'spotify', id: ident.addon.id}
+  : typeof ident.spotify === 'string' ? {source: 'spotify', id: ident.spotify}
+  : typeof ident.catalog === 'string' ? {source: 'apple', id: ident.catalog} : null;
+ const title = String(m.title ?? s.title ?? '').trim(); if (!title) return null;
+ const out = {title, artist: String(m.artist ?? s.artistName ?? '')};
+ if (m.album) out.album = m.album;
+ if (m.durationMs > 0) out.durationMs = Math.round(m.durationMs);
+ if (service) out.service = service;
+ return out;
+}
+export const MASH_ADD_WHY = {
+ hostOnly: 'Only the host adds songs now',
+ notFound: "The host can't play this song",
+ tooMany: 'You added a lot of songs. Try again in a minute',
+};
+let mashAsk = 0;
+/* The host's answer to the last song: said once. */
+let mashHeard = 0;
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('banana-mash-added', e => {
+ const a = e.detail; if (!a || typeof a.n !== 'number' || a.n === mashHeard) return;
+ mashHeard = a.n;
+ toast(a.ok ? "Added to the host's queue" : MASH_ADD_WHY[a.why] || "The host didn't take this song");
+});
+
 // Commands read the bridge exports only when invoked, after host.js has initialized.
 /* The most messages one batch sends: songs for Up next, or parts of a list. A longer action sends the rest in paced
    batches (see queueTracks), so a long list reaches the queue in full without flooding the bridge or blocking the page. */
@@ -355,6 +391,13 @@ export const A = {
  addToQueue(ids, playlist = null) {
   ids = ids.filter(id => isSongPlayable(playlist, song(id)));
   if (!ids.length) return;
+  // A guest in a Mash adds to the host's queue, when the host lets guests add songs.
+  const mash = mashGuest();
+  if (live && mash && window.ipc) {
+   if (!mash.can || !mash.can.add) { toast(MASH_ADD_WHY.hostOnly); return; }
+   for (const s of ids.map(mashSong).filter(Boolean)) window.ipc.postMessage(JSON.stringify({v: 1, id: ++mashAsk, sender: 'ui', op: 'listenTogether', payload: {do: 'add', song: s}}));
+   return;
+  }
   if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.addToQueue([found], playlist), {queue: true})) return;
   if (!live) {
    Sim.addEnd(ids);

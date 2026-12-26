@@ -202,7 +202,7 @@ pub enum ListenMsg {
     Link(String),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum PageRequest {
     /// A session on this network, or over the internet through Banana's server.
     Host {
@@ -219,6 +219,8 @@ pub enum PageRequest {
         add: Option<Who>,
         invite: Option<Who>,
     },
+    /// A guest's Add to queue, for the host's queue.
+    Add(Box<Song>),
 }
 
 #[derive(Deserialize)]
@@ -244,11 +246,14 @@ struct Payload {
     add: Option<String>,
     #[serde(default)]
     invite: Option<String>,
+    #[serde(default)]
+    song: Option<Song>,
 }
 
 /// The page's listen together frame in `body`, if it is one.
 pub fn page_request(body: &str) -> Option<PageRequest> {
-    if body.len() > 512 || !body.contains("\"listenTogether\"") {
+    // A guest's song for the host's queue may hold three long names; everything else is short.
+    if body.len() > wire::MAX_FRAME || !body.contains("\"listenTogether\"") {
         return None;
     }
     let envelope: Envelope = serde_json::from_str(body).ok()?;
@@ -265,7 +270,11 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         over,
         add,
         invite,
+        song,
     } = envelope.payload;
+    if what != "add" && body.len() > 512 {
+        return None;
+    }
     let who = |text: Option<String>| match text.as_deref() {
         None => Some(None),
         Some("host") => Some(Some(Who::Host)),
@@ -273,14 +282,28 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         Some(_) => None,
     };
     if what == "rules" {
-        return match (code, over, who(add), who(invite)) {
-            (None, None, Some(add), Some(invite)) if add.is_some() || invite.is_some() => {
+        return match (code, over, who(add), who(invite), song) {
+            (None, None, Some(add), Some(invite), None) if add.is_some() || invite.is_some() => {
                 Some(PageRequest::Rules { add, invite })
             }
             _ => None,
         };
     }
     if add.is_some() || invite.is_some() {
+        return None;
+    }
+    if what == "add" {
+        let (None, None, Some(song)) = (code, over, song) else {
+            return None;
+        };
+        // The same checks as a song from the other side.
+        let bytes = serde_json::to_vec(&ToHost::Add { ask: 0, song }).ok()?;
+        let ToHost::Add { song, .. } = wire::decode_to_host(&bytes).ok()? else {
+            return None;
+        };
+        return Some(PageRequest::Add(Box::new(song)));
+    }
+    if song.is_some() {
         return None;
     }
     match (what.as_str(), code, over.as_deref()) {
@@ -298,6 +321,26 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
 struct Can {
     /// A code for one more person may be had now.
     invite: bool,
+    /// This side's Add to queue goes to the host's queue now.
+    add: bool,
+}
+
+/// The host's answer to the guest's last song for its queue: `n` counts the songs asked, `why` is `hostOnly`, `notFound`
+/// or `tooMany` when it wasn't taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct AddAnswer {
+    n: u32,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+}
+
+fn refused_name(refused: Refused) -> &'static str {
+    match refused {
+        Refused::HostOnly => "hostOnly",
+        Refused::NotFound => "notFound",
+        Refused::TooMany => "tooMany",
+    }
 }
 
 /// The host's rules for the page: `host` or `all`.
@@ -411,6 +454,9 @@ struct Status {
     /// The guest: the host's Repeat, `off`, `one` or `all`.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_repeat: Option<&'static str>,
+    /// The guest: the answer to its last song for the host's queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<AddAnswer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -446,6 +492,67 @@ struct Share {
     out: VecDeque<ToGuest>,
     part_at: Option<Instant>,
     rules: Option<ToGuest>,
+    /// Songs guests added lately, by room, for [`ADDS_PER_GUEST`].
+    adds: VecDeque<(u8, Instant)>,
+}
+
+/// A guest adds at most this many songs in [`ADDS_WINDOW`].
+const ADDS_PER_GUEST: usize = 10;
+const ADDS_WINDOW: Duration = Duration::from_secs(60);
+
+impl Share {
+    /// Whether guest `room` may add one more song now; counts it if so.
+    fn room_to_add(&mut self, room: u8, now: Instant) -> bool {
+        self.adds
+            .retain(|(_, at)| now.saturating_duration_since(*at) < ADDS_WINDOW);
+        let mine = self.adds.iter().filter(|(by, _)| *by == room).count();
+        if mine >= ADDS_PER_GUEST {
+            return false;
+        }
+        self.adds.push_back((room, now));
+        true
+    }
+}
+
+/// The song a guest asked for, as the host plays it: from its service by its id, or the host's own copy of a song from a
+/// PC. `None` when the host has no way to play it.
+fn added_track(router: &Router, song: &Song) -> Option<TrackMeta> {
+    let identity = match &song.service {
+        Some(service) => match service.source {
+            Service::Spotify => TrackIdentity::Addon(
+                banana_core::ids::AddonTrackRef::new("spotify", &service.id).ok()?,
+            ),
+            Service::Soundcloud => TrackIdentity::SoundCloud(
+                banana_core::soundcloud::Permalink::parse(&service.id).ok()?,
+            ),
+            Service::Apple => TrackIdentity::Catalog(CatalogId::new(&service.id).ok()?),
+        },
+        None => {
+            return best_match(
+                song,
+                router.local_songs().map(|track| {
+                    (
+                        track,
+                        Candidate {
+                            title: track.title.as_str(),
+                            artist: track.artist.as_str(),
+                            album: track.album.as_ref().map(|album| album.as_str()),
+                            duration_ms: track.duration_ms,
+                        },
+                    )
+                }),
+            )
+            .cloned();
+        }
+    };
+    Some(TrackMeta {
+        identity,
+        library_id: None,
+        title: song.title.clone().into(),
+        artist: song.artist.clone().into(),
+        album: song.album.clone().map(Into::into),
+        duration_ms: song.duration_ms,
+    })
 }
 
 impl Share {
@@ -488,6 +595,9 @@ struct Heard {
     rev: Option<u32>,
     queue: Vec<Option<QueueSong>>,
     repeat: Option<Repeat>,
+    /// The last song this guest asked to add, and the host's answer once it came.
+    asked: u32,
+    answer: Option<(u32, Option<Refused>)>,
 }
 
 impl Heard {
@@ -1334,7 +1444,7 @@ impl Listen {
         match message {
             ListenMsg::Page(request) => self.page(request),
             ListenMsg::Host(session, room, event) if session == self.session => {
-                self.host_event(room, event, router);
+                return self.host_event(room, event, router);
             }
             ListenMsg::Guest(session, event) if session == self.session => {
                 return self.guest_event(event, router);
@@ -1392,6 +1502,22 @@ impl Listen {
                     }
                     if let Some(invite) = invite {
                         leading.invite = invite;
+                    }
+                    // The guests hear it with the next look at the queue.
+                    leading.share.looked = None;
+                }
+            }
+            PageRequest::Add(song) => {
+                if let Role::Following(following) = &mut self.role
+                    && following.joined
+                {
+                    following.heard.asked = following.heard.asked.wrapping_add(1);
+                    let ask = following.heard.asked;
+                    if following.add_all {
+                        following.guest.link.send(&ToHost::Add { ask, song: *song });
+                    } else {
+                        // The host's rule says no: the guest hears it at once, nothing goes out.
+                        following.heard.answer = Some((ask, Some(Refused::HostOnly)));
                     }
                 }
             }
@@ -1518,9 +1644,10 @@ impl Listen {
         }
     }
 
-    fn host_event(&mut self, room: u8, event: Event<ToHost>, router: &Router) {
+    fn host_event(&mut self, room: u8, event: Event<ToHost>, router: &mut Router) -> Vec<Outbound> {
+        let mut out = Vec::new();
         let Role::Leading(leading) = &mut self.role else {
-            return;
+            return out;
         };
         if matches!(event, Event::Message(_)) {
             leading.party.heard_from(room, Instant::now());
@@ -1579,15 +1706,28 @@ impl Listen {
                     leading.off_ms = Some(i64::from(ms));
                 }
             }
-            // A guest's song for the queue: refused until the host's rule says otherwise (0.2.2, next step).
-            Event::Message(ToHost::Add { ask, .. }) => {
-                leading.party.send_to(
-                    room,
-                    &ToGuest::Added {
-                        ask,
-                        refused: Some(Refused::HostOnly),
-                    },
-                );
+            // A guest's song for the queue. The host decides: its switch, a limit per guest, and whether it can play it.
+            Event::Message(ToHost::Add { ask, song }) => {
+                let refused = if leading.add == Who::Host {
+                    Some(Refused::HostOnly)
+                } else if let Some(track) = added_track(router, &song) {
+                    if leading.share.room_to_add(room, Instant::now()) {
+                        match track.identity {
+                            TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
+                            TrackIdentity::Local(_) => {}
+                            _ => router.allow_addon_track(&track),
+                        }
+                        out = router.relay(Inbound::Command(Command::AddToEnd { track }));
+                        None
+                    } else {
+                        Some(Refused::TooMany)
+                    }
+                } else {
+                    Some(Refused::NotFound)
+                };
+                leading
+                    .party
+                    .send_to(room, &ToGuest::Added { ask, refused });
             }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             // One guest leaving or losing the connection leaves the others alone; the last one ends it, as before.
@@ -1611,6 +1751,7 @@ impl Listen {
                 }
             }
         }
+        out
     }
 
     fn guest_event(&mut self, event: Event<ToGuest>, router: &mut Router) -> Vec<Outbound> {
@@ -1646,12 +1787,11 @@ impl Listen {
             }
             Event::Code(_)
             | Event::WrongTry { .. }
-            | Event::Message(
-                ToGuest::Welcome { .. }
-                | ToGuest::Bye
-                // The answer to a song this guest added: shown in 0.2.2's next step.
-                | ToGuest::Added { .. },
-            ) => {}
+            | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
+            Event::Message(ToGuest::Added { ask, refused }) => {
+                following.heard.answer = Some((ask, refused));
+                return Vec::new();
+            }
             Event::Message(ToGuest::Queue {
                 rev,
                 from,
@@ -2219,6 +2359,7 @@ impl Listen {
                     // Also while the room for one more person waits, so its code stays on screen.
                     invite: leading.over_internet
                         && (leading.party.waiting() || leading.party.room_for_more()),
+                    add: true,
                 }),
                 rules: Some(Rules {
                     add: who_name(leading.add),
@@ -2261,6 +2402,7 @@ impl Listen {
                     more: following.more.clone(),
                     can: Some(Can {
                         invite: following.over_internet && following.invite_all,
+                        add: following.add_all,
                     }),
                     rules: following.heard.repeat.map(|_| Rules {
                         add: if following.add_all { "all" } else { "host" },
@@ -2291,6 +2433,11 @@ impl Listen {
                     off_ms: following.off_ms,
                     queue: following.heard.rev.map(|_| following.heard.items()),
                     host_repeat: following.heard.repeat.map(repeat_name),
+                    added: following.heard.answer.map(|(n, refused)| AddAnswer {
+                        n,
+                        ok: refused.is_none(),
+                        why: refused.map(refused_name),
+                    }),
                     ..Status::default()
                 }
             }
@@ -2609,8 +2756,8 @@ mod tests {
         assert_eq!(head.heard_ms, 1000);
     }
 
-    /// Nate, 25 Dec: a Mash "keeps repeating the same song again and again unless you skip". A guest's copy that ended
-    /// a few seconds before the host's song got a Play, which starts an ended song from its beginning.
+    /// A Mash kept playing the same song again and again until somebody skipped. A guest's copy that ended a few seconds
+    /// before the host's song got a Play, which starts an ended song from its beginning.
     #[test]
     fn a_guests_copy_that_ended_before_the_hosts_song_is_not_started_again() {
         let ended = LocalState {
@@ -2820,14 +2967,14 @@ mod tests {
 
     #[test]
     fn everybody_hears_everybody_s_name_each_guest_marked_and_the_host_first() {
-        let router = Router::new(banana_host::HostMode::Demo);
+        let mut router = Router::new(banana_host::HostMode::Demo);
         let mut listen = Listen::new(mpsc::channel().0, None);
         listen.set_me(Some(" Nate "), Some("nate"), Some("face:2"));
         hosting(&mut listen);
-        listen.host_event(0, Event::Joined, &router);
+        listen.host_event(0, Event::Joined, &mut router);
         let next = party(&mut listen).next_id();
         party(&mut listen).add(party::tests::room());
-        listen.host_event(next, Event::Joined, &router);
+        listen.host_event(next, Event::Joined, &mut router);
         listen.host_event(
             0,
             Event::Message(ToHost::Me {
@@ -2835,7 +2982,7 @@ mod tests {
                 handle: Some("ana".into()),
                 pic: Some("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg".into()),
             }),
-            &router,
+            &mut router,
         );
         party(&mut listen).heard.clear();
         listen.lead(&router, Instant::now());
@@ -2890,8 +3037,8 @@ mod tests {
             Some("/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg"),
         );
         hosting_on(&mut listen, false);
-        let router = Router::new(banana_host::HostMode::Demo);
-        listen.host_event(0, Event::Joined, &router);
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        listen.host_event(0, Event::Joined, &mut router);
         let people = listen.status().people.unwrap();
         assert_eq!(people[0].pic, None);
         assert!(
@@ -2900,7 +3047,7 @@ mod tests {
         );
         // Over the internet the same picture is asked for, and shows once the account has it.
         hosting_on(&mut listen, true);
-        listen.host_event(0, Event::Joined, &router);
+        listen.host_event(0, Event::Joined, &mut router);
         assert_eq!(
             listen.wanted_pictures(),
             ["/media/p/AAAAAAAAAAAAAAAAAAAAA_.jpg"]
@@ -2916,13 +3063,13 @@ mod tests {
 
     #[test]
     fn only_the_host_s_rule_lets_a_guest_ask_for_a_code_and_only_the_asker_gets_it() {
-        let router = Router::new(banana_host::HostMode::Demo);
+        let mut router = Router::new(banana_host::HostMode::Demo);
         let mut listen = Listen::new(mpsc::channel().0, None);
         hosting(&mut listen);
-        listen.host_event(0, Event::Joined, &router);
+        listen.host_event(0, Event::Joined, &mut router);
         let before = party(&mut listen).next_id();
         // The host's rule is "host": a guest's ask opens nothing.
-        listen.host_event(0, Event::Message(ToHost::More), &router);
+        listen.host_event(0, Event::Message(ToHost::More), &mut router);
         assert_eq!(party(&mut listen).next_id(), before);
         assert_eq!(
             listen.status().rules,
@@ -2945,7 +3092,7 @@ mod tests {
         // A room the guest asked for: its code goes to that guest only, and not after it left.
         party(&mut listen).add_for(party::tests::room(), Some(0));
         party(&mut listen).heard.clear();
-        listen.host_event(before, Event::Code("K7MQ4-XP2RT9".into()), &router);
+        listen.host_event(before, Event::Code("K7MQ4-XP2RT9".into()), &mut router);
         assert_eq!(party(&mut listen).heard, [(0, "code")]);
         assert_eq!(party(&mut listen).asker(before), Some(0));
         party(&mut listen).ended(0);
@@ -2959,12 +3106,130 @@ mod tests {
         }
     }
 
+    fn tail_titles(router: &Router) -> Vec<String> {
+        match router.snapshot() {
+            QueueSnapshot::Open { tail, .. } => tail
+                .iter()
+                .map(|view| view.entry.track.title.as_str().to_owned())
+                .collect(),
+            QueueSnapshot::Locked { .. } => Vec::new(),
+        }
+    }
+
+    fn add(listen: &mut Listen, router: &mut Router, room: u8, ask: u32, song: Song) {
+        listen.host_event(room, Event::Message(ToHost::Add { ask, song }), router);
+    }
+
+    fn spotify_wire(n: u32, title: &str) -> Song {
+        Song::bounded(title, "Band", None, Some(200_000)).on(ServiceSong::new(
+            Service::Spotify,
+            &format!("spotify:track:{n:0>22}"),
+        ))
+    }
+
     #[test]
-    fn a_guest_who_joins_later_hears_the_song_alone_and_the_others_keep_theirs() {
-        let router = Router::new(banana_host::HostMode::Demo);
+    fn a_guests_song_joins_the_hosts_queue_only_by_the_hosts_rule_and_limit() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
         let mut listen = Listen::new(mpsc::channel().0, None);
         hosting(&mut listen);
-        listen.host_event(0, Event::Joined, &router);
+        listen.host_event(0, Event::Joined, &mut router);
+        // A new Mash lets everybody add: the song goes to the end of the host's queue, by its Spotify id.
+        add(
+            &mut listen,
+            &mut router,
+            0,
+            1,
+            spotify_wire(1, "From A Guest"),
+        );
+        assert_eq!(tail_titles(&router), ["From A Guest"]);
+        // A song the host has no way to play, here one from the guest's PC that the host doesn't have.
+        add(
+            &mut listen,
+            &mut router,
+            0,
+            2,
+            Song::bounded("Only On The Guest's PC", "Band", None, Some(100_000)),
+        );
+        assert_eq!(tail_titles(&router).len(), 1);
+        // The host's switch: only the host.
+        listen.page(PageRequest::Rules {
+            add: Some(Who::Host),
+            invite: None,
+        });
+        assert_eq!(
+            listen.status().rules,
+            Some(Rules {
+                add: "host",
+                invite: "host"
+            })
+        );
+        add(&mut listen, &mut router, 0, 3, spotify_wire(3, "Refused"));
+        assert_eq!(tail_titles(&router).len(), 1, "only the host adds now");
+        // Everybody again: one guest adds at most ten songs a minute.
+        listen.page(PageRequest::Rules {
+            add: Some(Who::All),
+            invite: None,
+        });
+        for n in 10..25 {
+            add(
+                &mut listen,
+                &mut router,
+                0,
+                n,
+                spotify_wire(n, &format!("Song {n}")),
+            );
+        }
+        assert_eq!(
+            tail_titles(&router).len(),
+            ADDS_PER_GUEST,
+            "the first one and nine more"
+        );
+        let Role::Leading(leading) = &listen.role else {
+            panic!("hosting");
+        };
+        assert!(
+            leading.party.heard.iter().all(|(room, _)| *room == 0),
+            "answers go only to the guest who asked"
+        );
+    }
+
+    #[test]
+    fn the_page_sets_the_add_rule_and_sends_a_guests_song_only_in_their_checked_form() {
+        let frame = |payload: &str| {
+            format!(r#"{{"v":1,"id":3,"sender":"ui","op":"listenTogether","payload":{payload}}}"#)
+        };
+        assert_eq!(
+            page_request(&frame(r#"{"do":"rules","add":"host"}"#)),
+            Some(PageRequest::Rules {
+                add: Some(Who::Host),
+                invite: None
+            })
+        );
+        let song = r#"{"title":"Tone","artist":"Band","durationMs":200000,"service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}}"#;
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{song}}}"#))),
+            Some(PageRequest::Add(_))
+        ));
+        for bad in [
+            r#"{"do":"rules","add":"anyone"}"#.to_owned(),
+            r#"{"do":"rules"}"#.to_owned(),
+            r#"{"do":"add","song":{"title":"","artist":"Band"}}"#.to_owned(),
+            r#"{"do":"add","song":{"title":"x","artist":"a","file":"C:\\x.flac"}}"#.to_owned(),
+            format!(r#"{{"do":"add","song":{song},"code":"ABC-DEF"}}"#),
+            format!(r#"{{"do":"host","song":{song}}}"#),
+            format!(r#"{{"do":"rules","add":"all","song":{song}}}"#),
+        ] {
+            assert_eq!(page_request(&frame(&bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_guest_who_joins_later_hears_the_song_alone_and_the_others_keep_theirs() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
         let first: Vec<_> = party(&mut listen).heard.drain(..).collect();
         assert!(
             first
@@ -2974,7 +3239,7 @@ mod tests {
         );
         let next = party(&mut listen).next_id();
         party(&mut listen).add(party::tests::room());
-        listen.host_event(next, Event::Joined, &router);
+        listen.host_event(next, Event::Joined, &mut router);
         let later: Vec<_> = party(&mut listen).heard.drain(..).collect();
         assert!(
             later
@@ -2992,15 +3257,27 @@ mod tests {
 
     #[test]
     fn the_code_for_one_more_person_shows_while_its_room_waits() {
-        let router = Router::new(banana_host::HostMode::Demo);
+        let mut router = Router::new(banana_host::HostMode::Demo);
         let mut listen = Listen::new(mpsc::channel().0, None);
         hosting(&mut listen);
-        listen.host_event(0, Event::Joined, &router);
-        assert_eq!(listen.status().can, Some(Can { invite: true }));
+        listen.host_event(0, Event::Joined, &mut router);
+        assert_eq!(
+            listen.status().can,
+            Some(Can {
+                invite: true,
+                add: true
+            })
+        );
         assert_eq!(listen.status().more, None);
         party(&mut listen).add(party::tests::room());
         let status = listen.status();
-        assert_eq!(status.can, Some(Can { invite: true }));
+        assert_eq!(
+            status.can,
+            Some(Can {
+                invite: true,
+                add: true
+            })
+        );
         assert!(status.more.is_some_and(|code| !code.is_empty()));
     }
 
