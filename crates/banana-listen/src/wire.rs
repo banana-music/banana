@@ -214,11 +214,13 @@ pub fn site_pic(pic: &str) -> Option<&str> {
     (face || media).then_some(pic)
 }
 
-/// A name cut to what a Mash shows: no control characters, trimmed, at most 60 characters, never empty.
+/// A name cut to what a Mash shows: no control characters and none that turn the writing direction, trimmed, at most 60 characters, never empty.
 pub fn person_name(name: &str) -> Option<String> {
     let cleaned: String = name
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
         .take(MAX_NAME_CHARS)
         .collect();
     let cleaned = cleaned.trim();

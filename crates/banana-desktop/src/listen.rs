@@ -482,6 +482,8 @@ const QUEUE_EVERY: Duration = Duration::from_secs(1);
 const QUEUE_PART_GAP: Duration = Duration::from_millis(250);
 /// The list of people goes at most this often.
 const PEOPLE_GAP: Duration = Duration::from_secs(2);
+/// Changed queues take at most this much of a guest's connection: the server allows 8 MiB an hour, about 2,300 bytes a second.
+const QUEUE_BYTES_A_SECOND: usize = 1000;
 
 /// What the host told its guests about its queue and rules.
 #[derive(Default)]
@@ -494,6 +496,8 @@ struct Share {
     out: VecDeque<ToGuest>,
     part_at: Option<Instant>,
     rules: Option<ToGuest>,
+    /// No changed queue goes before this: see [`QUEUE_BYTES_A_SECOND`].
+    quiet_until: Option<Instant>,
     /// Songs guests added lately, by room, for [`ADDS_PER_GUEST`].
     adds: VecDeque<(u8, Instant)>,
 }
@@ -563,17 +567,27 @@ impl Share {
         self.sent = None;
         self.looked = None;
         self.rules = None;
+        self.quiet_until = None;
         self.out.clear();
     }
 
-    /// The queue `queue` as it is now: queued in parts when it changed.
-    fn queue(&mut self, queue: Vec<QueueSong>) {
-        if self.sent.as_ref() == Some(&queue) {
+    /// The queue `queue` as it is now: queued in parts when it changed. After a long one the next change waits, and the
+    /// changes made meanwhile go together.
+    fn queue(&mut self, queue: Vec<QueueSong>, now: Instant) {
+        if self.sent.as_ref() == Some(&queue) || self.quiet_until.is_some_and(|until| now < until) {
             return;
         }
         self.rev = self.rev.wrapping_add(1);
         // A newer queue replaces parts of an older one that haven't gone yet.
         self.out = wire::queue_parts(self.rev, &queue).into();
+        let bytes: usize = self
+            .out
+            .iter()
+            .map(|part| serde_json::to_vec(part).map_or(0, |json| json.len()))
+            .sum();
+        // Sealed and written as text, a message is a third longer.
+        let ms = bytes * 4 / 3 * 1000 / QUEUE_BYTES_A_SECOND;
+        self.quiet_until = Some(now + Duration::from_millis(u64::try_from(ms).unwrap_or(u64::MAX)));
         self.sent = Some(queue);
     }
 
@@ -1995,7 +2009,7 @@ impl Listen {
             {
                 leading.share.looked = Some(now);
                 let (queue, repeat) = host_queue(router, own);
-                leading.share.queue(queue);
+                leading.share.queue(queue, now);
                 let rules = ToGuest::Rules {
                     add: leading.add,
                     invite: leading.invite,
@@ -2893,11 +2907,14 @@ mod tests {
         };
         let mut share = Share::default();
         let start = Instant::now();
-        share.queue(vec![song(1, "Next"), song(2, "Later")]);
+        share.queue(vec![song(1, "Next"), song(2, "Later")], start);
         let first = share.next_part(start).expect("a part goes at once");
         assert_eq!(share.next_part(start + Duration::from_millis(10)), None);
         // The same queue again: nothing new goes.
-        share.queue(vec![song(1, "Next"), song(2, "Later")]);
+        share.queue(
+            vec![song(1, "Next"), song(2, "Later")],
+            start + QUEUE_PART_GAP,
+        );
         assert_eq!(share.next_part(start + QUEUE_PART_GAP), None);
         let mut heard = Heard::default();
         let ToGuest::Queue {
@@ -2928,30 +2945,76 @@ mod tests {
             ]
         );
         // A shorter, newer queue replaces it; an emptied one leaves nothing.
-        share.queue(vec![song(2, "Later")]);
+        let later = start + Duration::from_secs(2);
+        share.queue(vec![song(2, "Later")], later);
         let Some(ToGuest::Queue {
             rev,
             from,
             total,
             songs,
-        }) = share.next_part(start + QUEUE_PART_GAP)
+        }) = share.next_part(later)
         else {
             panic!("the new queue");
         };
         heard.part(rev, from, total, songs);
         assert_eq!(heard.items().len(), 1);
-        share.queue(Vec::new());
+        share.queue(Vec::new(), later + Duration::from_secs(2));
         let Some(ToGuest::Queue {
             rev,
             from,
             total,
             songs,
-        }) = share.next_part(start + QUEUE_PART_GAP * 2)
+        }) = share.next_part(later + Duration::from_secs(2))
         else {
             panic!("the empty queue");
         };
         heard.part(rev, from, total, songs);
         assert!(heard.items().is_empty());
+    }
+
+    /// The server closes a room past 8 MiB an hour: a full queue that changes every second must not get there.
+    #[test]
+    fn a_long_queue_that_keeps_changing_goes_a_few_times_a_minute_and_its_last_change_arrives() {
+        let queue = |change: u32| -> Vec<QueueSong> {
+            (0..50)
+                .map(|n| QueueSong {
+                    id: change + n,
+                    song: Song::bounded(
+                        &format!("A Song With A Usual Title {}", change + n),
+                        "Some Artist & Another",
+                        Some("The Album It Is On"),
+                        Some(200_000),
+                    )
+                    .on(Some(spotify_song(change + n))),
+                    by: None,
+                })
+                .collect()
+        };
+        let (mut share, start) = (Share::default(), Instant::now());
+        let mut revs = BTreeSet::new();
+        let mut bytes = 0;
+        for change in 0..60 {
+            let now = start + Duration::from_secs(change.into());
+            share.queue(queue(change), now);
+            for turn in 0..4 {
+                if let Some(part) = share.next_part(now + QUEUE_PART_GAP * turn) {
+                    bytes += serde_json::to_vec(&part).unwrap().len();
+                    let ToGuest::Queue { rev, .. } = part else {
+                        panic!("a queue part");
+                    };
+                    revs.insert(rev);
+                }
+            }
+        }
+        assert!((1..=6).contains(&revs.len()), "{revs:?}");
+        assert!(bytes < 100_000, "{bytes} bytes in a minute");
+        // Once it is calm, the newest queue goes.
+        share.queue(queue(59), start + Duration::from_secs(120));
+        assert_eq!(share.sent.as_ref(), Some(&queue(59)));
+        // A new guest doesn't wait.
+        share.again();
+        share.queue(queue(59), start + Duration::from_secs(121));
+        assert!(share.next_part(start + Duration::from_secs(121)).is_some());
     }
 
     fn hosting(listen: &mut Listen) {
