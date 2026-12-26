@@ -160,6 +160,8 @@ function upWarn(r) {
 export const upMoreHtml = count => (S.upMore && count >= S.up.length ? '<div class="upmore" role="listitem">and ' + plural(S.upMore, 'more song', 'more songs') + '</div>' : '');
 /* The linked names of a queued song. The host can name them after its row is drawn, and the lists then redraw. */
 export const queuedCreditKey = u => u ? appleCreditKey(u) + ';' + spotifyCreditKey(u) : '';
+/* The next song keeps its whole picture, so Now playing has it at hand when that song starts. */
+export const upCoverHtml = (e, i) => artHtml(songCover(e.song), '', i ? {px: 40} : {});
 export function upRowHtml(e, i, list) {
  const u = song(e.song); if (!u) return '';
  const dk = keyOk(e.key) ? ' data-key="' + esc(e.key) + '"' : ' disabled';
@@ -181,7 +183,7 @@ export function upRowHtml(e, i, list) {
  const artist = e.unavailable && !u.sc ? '' : auto || (chip && !e.unavailable) ? '<span class="ar marked"><span class="arname ellipsis">' + who + '</span>' + mark + (e.unavailable ? '' : chip) + '</span>' : '<span class="ar ellipsis db">' + who + '</span>';
  const warn = !e.unavailable ? '' : (auto || chip) && !u.sc ? '<span class="marked">' + upWarn(e.unavailable) + mark + chip + '</span>' : upWarn(e.unavailable);
  const jump = '<button class="upbtn" data-act="jump"' + dk + (linked && e.unavailable ? ' title="' + esc(reasonText(e.unavailable)) + '"' : '') + ' aria-label="Play ' + title + ' by ' + esc(artistName(u)) + ' now"' + (auto ? ' aria-description="' + AUTO_TEXT + '"' : chip ? ' aria-description="Related to the song you picked in search"' : '') + '>';
- const face = grip + artHtml(songCover(e.song)) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
+ const face = grip + upCoverHtml(e, i) + '<span class="tx"><span class="tl db"' + hide + '>' + title + '</span>' + artist + warn + '</span>';
  const main = linked ? '<span class="upmain">' + jump.replace('"upbtn"', '"upbtn uphit"') + '</button><span class="upface">' + face + '</span></span>' : jump + face + '</button>';
  return '<div class="uprow' + (u.sc ? ' sc' : '') + (auto ? ' autoplay' : '') + '" role="listitem" data-song="' + esc(e.song) + '">' + main + (e.unavailable ? '<button class="mini" data-act="skipU"' + dk + '>Skip</button><button class="mini" data-act="retryU"' + dk + '>Retry</button>' : '') + more + '<span class="upend"><span class="upside">' + time + remove + '</span></span></div>';
 }

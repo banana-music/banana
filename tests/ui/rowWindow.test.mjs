@@ -329,7 +329,7 @@ test('a row loads its cover only near the window, and the large cover of a page 
  lib.albums[0].art = art;
  loadLibrary(lib);
  const covers = html => html.match(/<img [^>]*>/g);
- const row = '<img alt="" src="' + art + '" data-tint-src loading="lazy">';
+ const row = '<img alt="" src="' + art + '" data-tint-src loading="lazy" srcset="' + art.replace('.jpg', '.small.jpg') + '">';
  assert.deepEqual(covers(trackTable([1, 2, 3].map(localId), {key: 'covers', ids: [], src: null})), [row, row, row]);
  assert.deepEqual(covers(viewAlbum('al.covers')), ['<img alt="" src="' + art + '" data-tint-src>']);
 });
