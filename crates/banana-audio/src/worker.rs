@@ -46,17 +46,18 @@ fn open_output(
     controls: &Arc<Controls>,
     request: &OutputRequest,
     allow_fallback: bool,
+    rest: bool,
 ) -> Option<OpenedOutput> {
     #[cfg(test)]
     {
         let open = settings.lock().unwrap().test_output.clone();
         if let Some(open) = open {
-            return open(request, controls);
+            return open(request, controls).map(|(stream, pipe)| (stream.opened(rest), pipe));
         }
     }
     #[cfg(not(test))]
     let _ = settings;
-    output::open_output(request, allow_fallback, controls)
+    output::open_output(request, allow_fallback, rest, controls)
 }
 
 /// Why no output opened: another app holds the system default for itself, or there is none to use. The system default
@@ -160,6 +161,9 @@ struct Worker {
     resampler: ResamplerQuality,
     /// How loud what plays is, for the fullscreen player (see [`Controls::levels`]).
     meter: Option<Meter>,
+    /// When the open device last had something to do (see [`Worker::rest_idle_device`]). None when it has had nothing yet, or
+    /// when no device is open.
+    used: Option<Instant>,
 }
 
 pub(crate) fn run(
@@ -210,6 +214,7 @@ pub(crate) fn run(
         overlap_declined: None,
         resampler: ResamplerQuality::default(),
         meter: None,
+        used: None,
     };
     worker.report(PlayerReport::Ready);
     let mut last_panic = None;
@@ -257,12 +262,15 @@ impl Worker {
             }
             #[cfg(test)]
             Ok(EngineCmd::Panic) => panic!("injected decoder panic"),
+            #[cfg(test)]
+            Ok(EngineCmd::Idle(time)) => self.used = self.used.map(|used| used - time),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return false,
         }
         self.update_resampler();
         self.update_device_switch();
         self.release_idle_exclusive();
+        self.rest_idle_device();
         self.fill();
         #[cfg(test)]
         self.report_feed();
@@ -358,6 +366,33 @@ impl Worker {
         }
     }
 
+    /// Whether nothing plays, and has not for so long that a Mac's device rests.
+    fn rests(&self) -> bool {
+        let idle = self.used.map(|used| used.elapsed());
+        !self.playing && output::rests(cfg!(target_os = "macos"), idle)
+    }
+
+    /// On a Mac a shared device stops once nothing has played for a while, so a Banana left paused lets the computer go to
+    /// sleep. The stream stays open with its queue, and the device starts again before the next sound, at the next sample. One
+    /// that opens with nothing to play rests from the start.
+    fn rest_idle_device(&mut self) {
+        if self.playing {
+            if self.wait_to_resume {
+                // Another device may be about to take over. This one stays as it is until that is known.
+                return;
+            }
+            self.used = Some(Instant::now());
+        }
+        let rest = self.rests();
+        if rest {
+            // A device that was still opening when the song was paused would run on in here. Play opens it again.
+            self.device_switch = None;
+        }
+        if let Some(stream) = &mut self.stream {
+            stream.rest(rest);
+        }
+    }
+
     fn report(&self, report: PlayerReport) {
         let _ = self.reports.send(report);
     }
@@ -422,6 +457,7 @@ impl Worker {
         self.stream = None;
         self.stream_request = None;
         self.pipe = None;
+        self.used = None;
     }
 
     fn flush(&mut self) {
@@ -442,6 +478,8 @@ impl Worker {
             settings.lock().unwrap().info.path = None;
         }
         self.controls.playing.store(false, Ordering::Release);
+        // A device that rests starts again here: only while it runs does the old audio leave the queue.
+        self.used = Some(Instant::now());
         self.generation += 1;
         self.controls
             .generation
@@ -787,7 +825,7 @@ impl Worker {
             let _ = std::thread::Builder::new()
                 .name("banana-device".into())
                 .spawn(move || {
-                    let _ = send.send(open_output(&settings, &controls, &opening, false));
+                    let _ = send.send(open_output(&settings, &controls, &opening, false, false));
                 });
             self.device_switch = Some(DeviceSwitch {
                 request,
@@ -874,7 +912,10 @@ impl Worker {
             return false;
         }
         self.drop_stream();
-        if let Some((stream, pipe)) = open_output(&settings, &self.controls, &requested, true) {
+        let rest = self.rests();
+        let opened = open_output(&settings, &self.controls, &requested, true, rest);
+        if let Some((stream, pipe)) = opened {
+            self.used = (!rest).then(Instant::now);
             self.stream = Some(stream);
             self.pipe = Some(pipe);
             self.stream_request = Some(requested);

@@ -1973,6 +1973,8 @@ fn a_16_and_a_24_bit_file_reach_an_exclusive_stream_bit_for_bit() {
 
 struct FakeOutputs {
     opened: std::sync::mpsc::Receiver<(output::OutputRequest, output::Render)>,
+    /// The device of each stream, in the order they were opened.
+    devices: std::sync::mpsc::Receiver<Arc<output::FakeDevice>>,
     alive: Arc<AtomicUsize>,
     overlap: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1986,6 +1988,7 @@ fn fake_outputs(
     refuse: Option<banana_playback::ExclusiveRefusal>,
 ) -> FakeOutputs {
     let (send, opened) = channel();
+    let (send_device, devices) = channel();
     let alive = Arc::new(AtomicUsize::new(0));
     let overlap = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (counter, overlaps) = (alive.clone(), overlap.clone());
@@ -2001,7 +2004,9 @@ fn fake_outputs(
         }
         let rate = stream_rate.unwrap_or(request.source_rate);
         let (stream, pipe, render) = output::LiveStream::fake(rate, controls);
-        let mut stream = stream.tracked(&counter);
+        let device = Arc::new(output::FakeDevice::default());
+        let mut stream = stream.tracked(&counter).on(&device);
+        send_device.send(device).unwrap();
         if request.choice.exclusive {
             match refuse {
                 Some(refusal) => stream.refused = Some(refusal),
@@ -2018,6 +2023,7 @@ fn fake_outputs(
     }));
     FakeOutputs {
         opened,
+        devices,
         alive,
         overlap,
     }
@@ -2190,6 +2196,429 @@ fn an_exclusive_device_is_held_only_while_a_song_plays() {
     let (request, _) = fake.opened.recv_timeout(PATIENCE).unwrap();
     assert!(request.choice.exclusive);
     assert!(!fake.overlap.load(Ordering::Acquire));
+}
+
+// ---- A Mac's device at rest -----------------------------------------------
+
+/// How long nothing plays before a Mac's device rests, and whether this system has devices that do.
+const IDLE: Duration = Duration::from_secs(5);
+const MAC: bool = cfg!(target_os = "macos");
+
+/// A song whose samples count up from 1, so a lost or a repeated one shows.
+fn counting(files: &Fixtures, name: &str, rate: u32) -> PathBuf {
+    files.write(name, &wav(rate, rate, |frame| (frame % 30_000 + 1) as i16))
+}
+
+/// The next `frames` samples of a running fake device, as they stand in the file.
+fn hear(render: &mut output::Render, frames: usize) -> Vec<i16> {
+    let mut block = vec![0.0_f32; frames];
+    render.write(&mut block, Duration::ZERO);
+    block.iter().map(|s| (s * 32_768.0) as i16).collect()
+}
+
+fn counted(from: usize, to: usize) -> Vec<i16> {
+    (from..to)
+        .map(|frame| (frame % 30_000 + 1) as i16)
+        .collect()
+}
+
+/// Does `act` and waits until the worker has taken `turns` turns since.
+fn after_turns(engine: &NativeEngine, turns: u64, act: impl FnOnce()) {
+    let taken = &engine.controls.feed.turns;
+    let before = taken.load(Ordering::Acquire);
+    act();
+    wait(|| taken.load(Ordering::Acquire) >= before + turns);
+}
+
+/// Lets `time` go by with nothing to play, and the worker act on it.
+fn idle(engine: &NativeEngine, time: Duration) {
+    // The worker takes one command a turn. A few turns later it has taken this one and those sent before it. The empty ones
+    // wake it in between.
+    after_turns(engine, 6, || {
+        for time in [time].into_iter().chain([Duration::ZERO; 5]) {
+            engine.commands.send(EngineCmd::Idle(time)).unwrap();
+        }
+    });
+}
+
+fn stops_and_starts(device: &output::FakeDevice) -> (usize, usize) {
+    let load = |count: &AtomicUsize| count.load(Ordering::Acquire);
+    (load(&device.stops), load(&device.starts))
+}
+
+/// Paused for a while, a Mac's device stops, so the computer can go to sleep. Play starts it and goes on at the very next
+/// sample. A shorter pause leaves it on.
+#[test]
+fn a_paused_mac_device_rests_and_goes_on_at_the_next_sample() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    play_window(&mut engine, &[1]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    let playing = |engine: &NativeEngine| engine.controls.playing.load(Ordering::Acquire);
+    wait(|| playing(&engine));
+    assert_eq!(hear(&mut render, 4_800), counted(0, 4_800));
+
+    let mut at = 4_800;
+    for round in 0..3 {
+        let rested = if MAC { round } else { 0_usize };
+        // The time that the device rested before does not count for the next pause.
+        engine.apply(&PlayerCommand::Pause).unwrap();
+        idle(&engine, IDLE / 2);
+        assert_eq!(stops_and_starts(&device), (rested, rested), "a short pause");
+        assert_eq!(hear(&mut render, 480), [0; 480]);
+        engine.apply(&PlayerCommand::Play).unwrap();
+        wait(|| playing(&engine));
+        assert_eq!(hear(&mut render, 480), counted(at, at + 480));
+
+        engine.apply(&PlayerCommand::Pause).unwrap();
+        idle(&engine, IDLE);
+        let rests = rested + usize::from(MAC);
+        assert_eq!(stops_and_starts(&device), (rests, rested));
+        idle(&engine, IDLE);
+        assert_eq!(stops_and_starts(&device).0, rests, "it stops once");
+        engine.apply(&PlayerCommand::Play).unwrap();
+        wait(|| playing(&engine));
+        assert_eq!(stops_and_starts(&device), (rests, rests));
+        assert_eq!(hear(&mut render, 480), counted(at + 480, at + 960));
+        at += 960;
+    }
+
+    // The rest of the song plays on to its end, on the same stream.
+    for at in (at..RATE as usize).step_by(4_032) {
+        idle(&engine, Duration::ZERO);
+        assert_eq!(hear(&mut render, 4_032), counted(at, at + 4_032));
+    }
+    let mut reports = Vec::new();
+    let entry = slot(1).entry;
+    wait(|| {
+        reports.extend(engine.drain_reports());
+        reports.contains(&PlayerReport::Ended { entry })
+    });
+    let started = PlayerReport::Started { entry };
+    assert_eq!(count(&reports, &started), 1);
+    assert!(fake.opened.try_recv().is_err());
+}
+
+/// A queue that comes back paused, as when Banana opens, leaves the device alone. Play starts it, at the right sample.
+#[test]
+fn a_queue_loaded_paused_does_not_start_a_mac_device() {
+    let files = Fixtures::new();
+    let songs =
+        [(1, "one.wav"), (2, "two.wav")].map(|(entry, name)| (entry, counting(&files, name, RATE)));
+    let mut engine = NativeEngine::new(resolver(songs), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    let second = Duration::from_secs(1);
+    for (rev, entry) in [(1, 1), (2, 2)] {
+        engine.apply(&paused_window(rev, entry, 500)).unwrap();
+        let (_, mut render) = fake.opened.recv_timeout(second).unwrap();
+        let device = fake.devices.recv_timeout(second).unwrap();
+        for time in [Duration::ZERO, IDLE] {
+            idle(&engine, time);
+            assert_eq!(device.runs.load(Ordering::Acquire), !MAC);
+            assert_eq!(stops_and_starts(&device), (0, 0));
+        }
+        engine.apply(&PlayerCommand::Play).unwrap();
+        wait(|| engine.controls.playing.load(Ordering::Acquire));
+        assert!(device.runs.load(Ordering::Acquire));
+        assert_eq!(stops_and_starts(&device), (0, usize::from(MAC)));
+        let half = RATE as usize / 2;
+        assert_eq!(hear(&mut render, 480), counted(half, half + 480));
+        assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+    }
+}
+
+/// A device that opened to play runs on for the usual few seconds, even when the pause came before it had opened.
+#[test]
+fn a_mac_device_that_opens_during_a_pause_rests_later() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    let release = hold_chosen_outputs(&engine);
+    engine.select_output_device(Some("headphones".into()));
+    play_window(&mut engine, &[1]);
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    release.send(()).unwrap();
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    idle(&engine, IDLE / 2);
+    assert!(device.runs.load(Ordering::Acquire));
+    assert_eq!(stops_and_starts(&device), (0, 0));
+    idle(&engine, IDLE);
+    assert_eq!(stops_and_starts(&device), (usize::from(MAC), 0));
+}
+
+/// Between two songs the device never rests, however long they are. At the end of the queue it does.
+#[test]
+fn a_mac_device_rests_at_the_end_of_the_queue_but_not_between_songs() {
+    let files = Fixtures::new();
+    let songs =
+        [(1, "one.wav"), (2, "two.wav")].map(|(entry, name)| (entry, counting(&files, name, RATE)));
+    let mut engine = NativeEngine::new(resolver(songs), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+
+    engine
+        .apply(&PlayerCommand::LoadWindow(PlayerWindow {
+            rev: WindowRev(1),
+            current: Some(slot(1)),
+            next: [Some(slot(2)), None],
+            playing: true,
+            position_ms: 500,
+        }))
+        .unwrap();
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let half = RATE as usize / 2;
+    let mut heard = Vec::new();
+    while heard.len() < half + RATE as usize {
+        idle(&engine, IDLE);
+        heard.extend(hear(&mut render, 4_800));
+    }
+    let both = [counted(half, 2 * half), counted(0, 2 * half)].concat();
+    assert!(heard == both, "both songs, without a gap");
+    assert_eq!(stops_and_starts(&device), (0, 0), "it plays");
+
+    // The host answers the end of the queue with its last song, paused.
+    wait(|| {
+        let entry = slot(2).entry;
+        engine
+            .drain_reports()
+            .contains(&PlayerReport::Ended { entry })
+    });
+    engine.apply(&paused_window(2, 2, 0)).unwrap();
+    idle(&engine, IDLE);
+    assert_eq!(stops_and_starts(&device), (usize::from(MAC), 0));
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+}
+
+/// What changes while the device rests counts when the song goes on: another place in the song, another song, a better
+/// conversion. Old audio leaves the queue only while the device runs, so it starts again for that and then rests again.
+#[test]
+fn what_changes_while_a_mac_device_rests_is_heard_when_it_plays_again() {
+    let files = Fixtures::new();
+    let songs =
+        [(1, "one.wav"), (2, "two.wav")].map(|(entry, name)| (entry, counting(&files, name, RATE)));
+    let mut engine = NativeEngine::new(resolver(songs), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    play_window(&mut engine, &[1]);
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    assert_eq!(hear(&mut render, 480), counted(0, 480));
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, IDLE);
+
+    let mac = usize::from(MAC);
+    engine
+        .apply(&PlayerCommand::Seek { position_ms: 250 })
+        .unwrap();
+    idle(&engine, Duration::ZERO);
+    assert_eq!(stops_and_starts(&device), (mac, mac), "the queue changes");
+    assert_eq!(hear(&mut render, 480), [0; 480], "nothing old is heard");
+    idle(&engine, IDLE);
+    assert_eq!(
+        stops_and_starts(&device),
+        (2 * mac, mac),
+        "and it rests again"
+    );
+    engine.apply(&PlayerCommand::Play).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let quarter = RATE as usize / 4;
+    assert_eq!(hear(&mut render, 480), counted(quarter, quarter + 480));
+
+    // Another song gets a stream of its own, whose device does not even start.
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, IDLE);
+    engine.apply(&paused_window(2, 2, 100)).unwrap();
+    let (_, mut render) = fake.opened.recv_timeout(Duration::from_secs(1)).unwrap();
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    idle(&engine, IDLE);
+    assert_eq!(stops_and_starts(&device), (0, 0));
+    assert_eq!(device.runs.load(Ordering::Acquire), !MAC);
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+    engine.apply(&PlayerCommand::Play).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    assert_eq!(hear(&mut render, 480), counted(4_800, 5_280));
+}
+
+/// Another output chosen while the device rests: Play opens that one and leaves the old one at rest.
+#[test]
+fn an_output_chosen_while_a_mac_device_rests_plays_from_the_same_place() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    play_window(&mut engine, &[1]);
+    let second = Duration::from_secs(1);
+    let (_, mut render) = fake.opened.recv_timeout(second).unwrap();
+    let old = fake.devices.recv_timeout(second).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    hear(&mut render, 4_800);
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, IDLE);
+
+    engine.select_output_device(Some("headphones".into()));
+    idle(&engine, IDLE);
+    assert!(
+        fake.opened.try_recv().is_err(),
+        "nothing opens while paused"
+    );
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let (request, mut render) = fake.opened.recv_timeout(second).unwrap();
+    assert_eq!(request.device.as_deref(), Some("headphones"));
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    assert_eq!(hear(&mut render, 480), counted(4_800, 5_280));
+    assert_eq!(stops_and_starts(&old), (usize::from(MAC), 0));
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+}
+
+/// Makes the fake outputs that were chosen by name open only once they are told to, one for each message.
+fn hold_chosen_outputs(engine: &NativeEngine) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = channel();
+    let released = std::sync::Mutex::new(released);
+    let mut settings = engine.output_settings.as_ref().unwrap().lock().unwrap();
+    let open = settings.test_output.take().unwrap();
+    settings.test_output = Some(Arc::new(move |request, controls| {
+        if request.device.is_some() {
+            let released = released.lock().unwrap();
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        open(request, controls)
+    }));
+    release
+}
+
+/// An output that was still opening at the pause would run on with nobody to hear it. It closes when the one in use goes to
+/// rest, and Play opens it again.
+#[test]
+fn an_output_that_opens_after_the_pause_does_not_keep_a_mac_awake() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    let release = hold_chosen_outputs(&engine);
+    play_window(&mut engine, &[1]);
+    let second = Duration::from_secs(1);
+    let (_, mut render) = fake.opened.recv_timeout(second).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    hear(&mut render, 4_800);
+    engine.select_output_device(Some("headphones".into()));
+    idle(&engine, Duration::ZERO);
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, Duration::ZERO);
+    release.send(()).unwrap();
+    wait(|| fake.alive.load(Ordering::Acquire) == 2);
+
+    idle(&engine, IDLE);
+    assert_eq!(
+        fake.alive.load(Ordering::Acquire),
+        2 - usize::from(MAC),
+        "only the one in use stays open"
+    );
+    release.send(()).unwrap();
+    engine.apply(&PlayerCommand::Play).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    let (request, mut render) = fake.opened.try_iter().last().unwrap();
+    assert_eq!(request.device.as_deref(), Some("headphones"));
+    assert_eq!(hear(&mut render, 480), counted(4_800, 5_280));
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+}
+
+/// The device goes away while it rests, or before it ever ran. Whether its driver says so or it only fails to start, the song
+/// goes on at the same place on another stream, the way it does when that happens while it plays.
+#[test]
+fn a_mac_device_that_goes_away_while_it_rests_is_replaced() {
+    for (played, told) in [(true, true), (true, false), (false, false)] {
+        let files = Fixtures::new();
+        let song = counting(&files, "count.wav", RATE);
+        let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+        let fake = fake_outputs(&engine, None, None);
+        if played {
+            play_window(&mut engine, &[1]);
+        } else {
+            engine.apply(&paused_window(1, 1, 100)).unwrap();
+        }
+        let second = Duration::from_secs(1);
+        let (_, mut render) = fake.opened.recv_timeout(second).unwrap();
+        let device = fake.devices.recv_timeout(second).unwrap();
+        if played {
+            wait(|| engine.controls.playing.load(Ordering::Acquire));
+            hear(&mut render, 4_800);
+            engine.apply(&PlayerCommand::Pause).unwrap();
+        }
+        device.gone.store(told || !played, Ordering::Release);
+        idle(&engine, IDLE);
+        let failed = device.failed.load(Ordering::Acquire);
+        assert!(!failed, "a device that does not stop is left alone");
+        assert!(fake.opened.try_recv().is_err(), "nobody has noticed yet");
+
+        device.gone.store(true, Ordering::Release);
+        // Elsewhere the device still runs, so its driver is what finds out.
+        let told = told || !MAC;
+        if told {
+            device.failed.store(true, Ordering::Release);
+        } else {
+            engine.apply(&PlayerCommand::Play).unwrap();
+        }
+        let (_, mut render) = fake.opened.recv_timeout(second).unwrap();
+        let device = fake.devices.recv_timeout(second).unwrap();
+        if told {
+            idle(&engine, Duration::ZERO);
+            assert_eq!(device.runs.load(Ordering::Acquire), !MAC);
+            engine.apply(&PlayerCommand::Play).unwrap();
+        }
+        wait(|| engine.controls.playing.load(Ordering::Acquire));
+        assert!(device.runs.load(Ordering::Acquire));
+        assert_eq!(hear(&mut render, 480), counted(4_800, 5_280));
+        assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+    }
+}
+
+/// With no other output left, a device that went away while it rested ends in the same report as one that goes away while it
+/// plays.
+#[test]
+fn a_mac_left_without_an_output_while_it_rests_says_so() {
+    let files = Fixtures::new();
+    let song = counting(&files, "count.wav", RATE);
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    play_window(&mut engine, &[1]);
+    let device = fake.devices.recv_timeout(Duration::from_secs(1)).unwrap();
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    idle(&engine, IDLE);
+
+    let tried = Arc::new(AtomicUsize::new(0));
+    let tries = tried.clone();
+    engine
+        .output_settings
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_output = Some(Arc::new(move |_, _| {
+        tries.fetch_add(1, Ordering::AcqRel);
+        None
+    }));
+    device.gone.store(true, Ordering::Release);
+    device.failed.store(!MAC, Ordering::Release);
+    engine.apply(&PlayerCommand::Play).unwrap();
+    // The worker tries for a few seconds, longer each time.
+    wait(|| tried.load(Ordering::Acquire) >= 3);
+    let mut reports = Vec::new();
+    let gone = PlayerReport::Failed {
+        entry: slot(1).entry,
+        reason: UnavailableReason::OutputUnavailable,
+    };
+    wait(|| {
+        reports.extend(engine.drain_reports());
+        reports.contains(&gone)
+    });
+    assert_eq!(count(&reports, &gone), 1);
+    assert!(!engine.controls.playing.load(Ordering::Acquire));
 }
 
 #[test]
