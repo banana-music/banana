@@ -24,8 +24,10 @@ function frame(now) {
  const gap = now - last;
  last = now;
  if (gap > 1 && gap < screen) screen = gap;
- const near = hurried().every / 2;
- for (const [fn, turn] of [...movers]) {
+ const first = hurried(), near = first.every / 2;
+ // While it is busy, the browser answers within the frame that is on screen already. A turn there would come a frame too soon.
+ const early = now < first.due - Math.min(screen, first.every) / 2;
+ for (const [fn, turn] of early ? [] : [...movers]) {
   if (now < turn.due - near) continue;
   const every = take(fn, now);
   if (every) { turn.every = every; turn.due = now + every; } else if (movers.get(fn) === turn) movers.delete(fn);

@@ -9,15 +9,16 @@ export function installScreen() {
   turns: 0,
   get now() { return now; },
   get waiting() { return frames.size + timers.size; },
-  run(ms, hz) {
+  /* `busy`: the browser answers a request between two frames at once, with the time of the frame that is on screen already, as
+     Chromium does while its own part of the work goes on. */
+  run(ms, hz, {busy = false} = {}) {
    const every = 1000 / hz, end = now + ms;
+   const show = at => { const due = [...frames.values()]; frames = new Map(); if (due.length) screen.turns++; for (const f of due) f(at); };
    for (let k = Math.floor(now / every + 1e-6) + 1; k * every <= end; k++) {
     const vsync = k * every;
-    for (const [key, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) if (t.at <= vsync) { timers.delete(key); now = Math.max(now, t.at); t.f(); }
+    for (const [key, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) if (t.at <= vsync) { timers.delete(key); now = Math.max(now, t.at); t.f(); if (busy) show((k - 1) * every); }
     now = vsync;
-    const due = [...frames.values()]; frames = new Map();
-    if (due.length) screen.turns++;
-    for (const f of due) f(now);
+    show(now);
    }
    now = end;
   },
