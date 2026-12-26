@@ -352,15 +352,28 @@ document.addEventListener('dblclick', e => {
  if (browseRowPlay(tr)) return;
  A.playSong(tr.dataset.song, ctxFromEl(tr), +tr.dataset.i);
 });
+/* Control+Return is the menu key of a Mac. macOS turns it into a contextmenu event at the bottom left corner of what has focus,
+   and a row with round corners is not under that point. With that shortcut off in System Settings, the key itself comes here. */
+const macMenuKey = e => e.key === 'Enter' && macRightButton(e) && !e.metaKey && !e.altKey && !e.shiftKey;
+function macMenuTarget(e) {
+ const t = isMacPlatform() && document.activeElement, r = t?.getBoundingClientRect?.();
+ return r && Math.abs(e.clientX - r.left) < 1 && Math.abs(e.clientY - r.bottom) <= 1 ? t : null;
+}
+const openMenuFromKey = t => {
+ const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};
+ // On a Mac the menu stays in the window when what has focus was scrolled out of it.
+ return openContextMenuFor(t, {x: r.left + 24, y: isMacPlatform() ? Math.max(8, Math.min(r.bottom, innerHeight)) : r.bottom}, {returnTo: t});
+};
 /* The browser's native menu stays where text is typed, for copy and paste. Anywhere else, sliders and lists too, it offers
    Reload on a Mac. */
 const TEXTLESS_FIELDS = ['range', 'color', 'select-one'];
 document.addEventListener('contextmenu', e => {
- if (!isNativeContextTarget(e.target) || TEXTLESS_FIELDS.includes(e.target.type)) e.preventDefault();
- // A press on the menu with Control still down on a Mac is a choice, so the menu waits for its click.
- if (macRightButton(e) && e.target.closest('#menu')) return;
+ const focused = macMenuTarget(e), t = focused || e.target;
+ if (!isNativeContextTarget(t) || TEXTLESS_FIELDS.includes(t.type)) e.preventDefault();
+ // A press on the menu with Control still down on a Mac is a choice, so the menu waits for its click. Its key held down is none.
+ if ((focused || macRightButton(e)) && t.closest('#menu')) return;
  // Song and playlist rows open a working options menu at the pointer; an empty area just closes any custom menu.
- if (!openContextMenuFor(e.target, {x: e.clientX, y: e.clientY})) closeMenu();
+ if (!(focused ? openMenuFromKey(t) : openContextMenuFor(t, {x: e.clientX, y: e.clientY}))) closeMenu();
 });
 document.addEventListener('input', e => {
  const t = e.target;
@@ -489,7 +502,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft' ? backInMenu() : on && on.dataset && openSubMenu(on.dataset.mi)) e.preventDefault();
   return;
  }
- if (!$('#menu').hidden && (e.key === 'Enter' || e.key === ' ')) {
+ if (!$('#menu').hidden && (e.key === 'Enter' || e.key === ' ') && !macMenuKey(e)) {
   const cur = document.activeElement;
   if (cur && typeof cur.closest === 'function' && cur.closest('#menu [data-mi]')) { e.preventDefault(); if (typeof cur.click === 'function') cur.click(); return; }
  }
@@ -515,7 +528,7 @@ document.addEventListener('keydown', e => {
   if (Number.isInteger(idx)) movePlaylistTrack(route.id, idx, idx + (e.key === 'ArrowUp' ? -1 : 1));
   return;
  }
- if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter') { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
+ if (t.matches && t.matches('.tt tbody tr') && e.key === 'Enter' && !macMenuKey(e)) { if (t.dataset.unavailable === 'true') return; e.preventDefault(); if (!browseRowPlay(t)) A.playSong(t.dataset.song, ctxFromEl(t), +t.dataset.i); return; }
  if (t.matches && t.matches('.tt tbody tr') && LIST_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
   const rows = tableRows(t.closest('.tt'));
   if (moveRowFocus(rows, rowEntry(t), e.key)) { e.preventDefault(); return; }
@@ -525,10 +538,9 @@ document.addEventListener('keydown', e => {
   const rows = $$('.uprow', upRow.parentElement);
   if (moveRowFocus(rows, upRow, e.key)) { e.preventDefault(); return; }
  }
- if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+ if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10') || macMenuKey(e)) {
   if (!t || isNativeContextTarget(t)) return;
-  const r = typeof t.getBoundingClientRect === 'function' ? t.getBoundingClientRect() : {left: 0, bottom: 0};
-  if (openContextMenuFor(t, {x: r.left + 24, y: r.bottom}, {returnTo: t})) { e.preventDefault(); return; }
+  if (openMenuFromKey(t)) { e.preventDefault(); return; }
  }
  if (isTypingTarget(t)) return;
  // Slider keys ([role=slider] for seek and volume) are left to player/sliders.js; shortcuts.js decides app chords.

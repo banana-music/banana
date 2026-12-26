@@ -25,6 +25,8 @@ const TOKENS = {
  Mod: (mac, spoken) => mac ? (spoken ? 'Command' : '⌘') : (spoken ? 'Ctrl' : 'Ctrl'),
  Alt: (mac, spoken) => mac ? (spoken ? 'Option' : '⌥') : (spoken ? 'Alt' : 'Alt'),
  Shift: (mac, spoken) => mac ? (spoken ? 'Shift' : '⇧') : 'Shift',
+ Ctrl: (mac, spoken) => mac ? (spoken ? 'Control' : '⌃') : 'Ctrl',
+ Enter: mac => mac ? 'Return' : 'Enter',
  Space: () => 'Space',
  Esc: () => 'Esc',
  Menu: () => 'Menu',
@@ -69,7 +71,7 @@ const CATALOG = [
   {id: 'escape', label: 'Close a menu, dialog or search', keys: [['Esc']]},
   {id: 'back', label: 'Go back', keys: [['Alt', '←']]},
   {id: 'fwd', label: 'Go forward', keys: [['Alt', '→']]},
-  {id: 'context', label: 'Open the menu for the focused song or playlist', keys: [['Menu'], ['Shift', 'F10']]}
+  {id: 'context', label: 'Open the menu for the focused song or playlist', keys: mac => mac ? [['Ctrl', 'Enter']] : [['Menu'], ['Shift', 'F10']]}
  ]}
 ];
 
@@ -86,7 +88,7 @@ export function shortcutGroups(mac = isMacPlatform()) {
    id: it.id,
    label: it.label,
    desc: typeof it.desc === 'function' ? it.desc(!!mac) : it.desc || '',
-   keys: localizeKeys(it.keys, !!mac)
+   keys: localizeKeys(typeof it.keys === 'function' ? it.keys(!!mac) : it.keys, !!mac)
   }))
  }));
 }

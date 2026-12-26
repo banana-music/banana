@@ -246,6 +246,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 
 ### Different on a Mac
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
