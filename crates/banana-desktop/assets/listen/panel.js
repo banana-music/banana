@@ -765,11 +765,11 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         },
     });
 
-    // The page's Add to queue asks this whether it is a guest in a Mash and may add.
-    Object.defineProperty(window, "__bananaListenStatus", {
+    // The page's Add to queue asks this whether it is a guest in a Mash and may add, and hands it the songs.
+    Object.defineProperty(window, "__bananaMash", {
         configurable: false,
         writable: false,
-        value: () => status,
+        value: Object.freeze({ status: () => status, add: (song) => send({ do: "add", song }) }),
     });
 
     function seat() {

@@ -21,7 +21,7 @@ import {cancelSoundCloudList, lookUpFirst, prepareSoundCloudList} from '../keptS
 
 /* The Mash status when this Banana is a guest in one, else null. */
 export function mashGuest() {
- const status = typeof window !== 'undefined' && typeof window.__bananaListenStatus === 'function' ? window.__bananaListenStatus() : null;
+ const status = typeof window !== 'undefined' && window.__bananaMash ? window.__bananaMash.status() : null;
  return status && status.state === 'together' && status.role === 'guest' ? status : null;
 }
 /* A song as it goes to the host for its queue: names, length, and which song it is on its service. A song from this PC goes
@@ -46,12 +46,9 @@ export const MASH_ADD_WHY = {
  notFound: "The host can't play this song",
  tooMany: 'You added a lot of songs. Try again in a minute',
 };
-let mashAsk = 0;
-/* The host's answer to the last song: said once. */
-let mashHeard = 0;
+/* The host's answer to a song: the Mash pop-up hands each one over once. */
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('banana-mash-added', e => {
- const a = e.detail; if (!a || typeof a.n !== 'number' || a.n === mashHeard) return;
- mashHeard = a.n;
+ const a = e.detail; if (!a || typeof a.n !== 'number') return;
  toast(a.ok ? "Added to the host's queue" : MASH_ADD_WHY[a.why] || "The host didn't take this song");
 });
 
@@ -393,9 +390,9 @@ export const A = {
   if (!ids.length) return;
   // A guest in a Mash adds to the host's queue, when the host lets guests add songs.
   const mash = mashGuest();
-  if (live && mash && window.ipc) {
+  if (live && mash) {
    if (!mash.can || !mash.can.add) { toast(MASH_ADD_WHY.hostOnly); return; }
-   for (const s of ids.map(mashSong).filter(Boolean)) window.ipc.postMessage(JSON.stringify({v: 1, id: ++mashAsk, sender: 'ui', op: 'listenTogether', payload: {do: 'add', song: s}}));
+   for (const s of ids.map(mashSong).filter(Boolean)) window.__bananaMash.add(s);
    return;
   }
   if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.addToQueue([found], playlist), {queue: true})) return;
