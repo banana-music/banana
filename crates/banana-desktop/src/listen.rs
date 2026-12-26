@@ -221,8 +221,15 @@ pub enum PageRequest {
         add: Option<Who>,
         invite: Option<Who>,
     },
-    /// A guest's Add to queue, for the host's queue.
-    Add(Box<Song>),
+    /// One song of a guest's Add to queue, for the host's queue. `follows`: the next song of the same press comes right
+    /// after it. `left`: with the last one, how many songs of the press the page left out as too many.
+    /// `local`: which song of this PC it is. That stays here: a song named after its file goes nowhere.
+    Add {
+        song: Box<Song>,
+        local: Option<LocalId>,
+        follows: bool,
+        left: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -250,6 +257,12 @@ struct Payload {
     invite: Option<String>,
     #[serde(default)]
     song: Option<Song>,
+    #[serde(default)]
+    local: Option<String>,
+    #[serde(default)]
+    follows: bool,
+    #[serde(default)]
+    left: u32,
 }
 
 /// The page's listen together frame in `body`, if it is one.
@@ -273,8 +286,11 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         add,
         invite,
         song,
+        local,
+        follows,
+        left,
     } = envelope.payload;
-    if what != "add" && body.len() > 512 {
+    if what != "add" && (body.len() > 512 || local.is_some() || follows || left > 0) {
         return None;
     }
     let who = |text: Option<String>| match text.as_deref() {
@@ -303,7 +319,18 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         let ToHost::Add { song, .. } = wire::decode_to_host(&bytes).ok()? else {
             return None;
         };
-        return Some(PageRequest::Add(Box::new(song)));
+        let local = match local {
+            Some(id) if song.service.is_none() => Some(LocalId::parse(&id).ok()?),
+            Some(_) => return None,
+            None => None,
+        };
+        // Only the last song of a press says what was left out.
+        return (!follows || left == 0).then(|| PageRequest::Add {
+            song: Box::new(song),
+            local,
+            follows,
+            left,
+        });
     }
     if song.is_some() {
         return None;
@@ -328,12 +355,15 @@ struct Can {
     add: bool,
 }
 
-/// The host's answer to the guest's last song for its queue: `n` counts the songs asked, `why` is `hostOnly`, `notFound`
-/// or `tooMany` when it wasn't taken.
+/// What became of the guest's last Add to queue, once the host answered for every song of it. `n` counts these
+/// answers in this Mash. The host's queue has `taken` of the `of` songs. `why` is there when all the others stayed out
+/// for one reason: `hostOnly`, `notFound` or `tooMany`, or `untitled` (named after its file) or `unshared`, which this
+/// side found itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct AddAnswer {
     n: u32,
-    ok: bool,
+    of: u32,
+    taken: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<&'static str>,
 }
@@ -505,7 +535,7 @@ struct Status {
     /// The guest: the host's Repeat, `off`, `one` or `all`.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_repeat: Option<&'static str>,
-    /// The guest: the answer to its last song for the host's queue.
+    /// The guest: what became of its last songs for the host's queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     added: Option<AddAnswer>,
     /// The guest plays a song of its own: `title` and `artist` are that song's.
@@ -694,9 +724,111 @@ struct Heard {
     rev: Option<u32>,
     queue: Vec<Option<QueueSong>>,
     repeat: Option<Repeat>,
-    /// The last song this guest asked to add, and the host's answer once it came.
+    adds: OwnAdds,
+}
+
+/// The songs this guest asked to add to the host's queue. The answers of one press are told to the page together: they come
+/// one by one, and the page would hear only the last one of those that come at once.
+#[derive(Default)]
+struct OwnAdds {
+    /// The songs that went to the host in this Mash, and the ones it hasn't answered yet, in whatever order it does.
     asked: u32,
-    answer: Option<(u32, Option<Refused>)>,
+    waiting: BTreeSet<u32>,
+    /// More songs of the same press are on their way from the page.
+    open: bool,
+    /// Since the last answer for the page: the songs, how many the host took, and why not the others.
+    of: u32,
+    taken: u32,
+    refused: Vec<&'static str>,
+    answer: Option<AddAnswer>,
+}
+
+impl OwnAdds {
+    /// One more song from the page, and `left` that it left out as too many.
+    fn song(&mut self, follows: bool, left: u32) {
+        self.open = follows;
+        self.of = self.of.saturating_add(1).saturating_add(left);
+        if left > 0 {
+            self.not_taken(refused_name(Refused::TooMany));
+        }
+    }
+
+    /// It goes to the host: its number there.
+    fn ask(&mut self) -> u32 {
+        self.asked = self.asked.wrapping_add(1);
+        self.waiting.insert(self.asked);
+        self.asked
+    }
+
+    /// What goes to the host for this song. `None` when it stays here: by the host's rule, or because the host's side
+    /// wouldn't share such a song either, see [`share_song`].
+    fn goes(
+        &mut self,
+        song: Song,
+        local: Option<LocalId>,
+        allowed: bool,
+        own: &OwnTitle,
+    ) -> Option<ToHost> {
+        let why = if !allowed {
+            refused_name(Refused::HostOnly)
+        } else {
+            match local {
+                Some(id) if !own(&id, &song.title) => "untitled",
+                None if song.service.is_none() => "unshared",
+                _ => {
+                    return Some(ToHost::Add {
+                        ask: self.ask(),
+                        song,
+                    });
+                }
+            }
+        };
+        self.stays(why);
+        None
+    }
+
+    /// It stays here: nothing goes out.
+    fn stays(&mut self, why: &'static str) {
+        self.not_taken(why);
+        self.settle();
+    }
+
+    fn not_taken(&mut self, why: &'static str) {
+        if !self.refused.contains(&why) {
+            self.refused.push(why);
+        }
+    }
+
+    /// The host's answer to song `ask`. It answers in order, so one that comes late or twice counts for nothing.
+    fn answered(&mut self, ask: u32, refused: Option<Refused>) {
+        if !self.waiting.remove(&ask) {
+            return;
+        }
+        match refused {
+            None => self.taken += 1,
+            Some(why) => self.not_taken(refused_name(why)),
+        }
+        self.settle();
+    }
+
+    /// The answer for the page, once nothing of the press is out any more.
+    fn settle(&mut self) {
+        if self.open || !self.waiting.is_empty() {
+            return;
+        }
+        self.answer = Some(AddAnswer {
+            n: self.answer.map_or(1, |last| last.n.wrapping_add(1)),
+            of: self.of,
+            taken: self.taken,
+            why: match self.refused[..] {
+                [why] => Some(why),
+                _ => None,
+            },
+        });
+        self.of = 0;
+        self.taken = 0;
+        self.refused.clear();
+    }
 }
 
 impl Heard {
@@ -1691,17 +1823,20 @@ impl Listen {
                     }
                 }
             }
-            PageRequest::Add(song) => {
+            PageRequest::Add {
+                song,
+                local,
+                follows,
+                left,
+            } => {
                 if let Role::Following(following) = &mut self.role
                     && following.joined
                 {
-                    following.heard.asked = following.heard.asked.wrapping_add(1);
-                    let ask = following.heard.asked;
-                    if following.add_all {
-                        following.guest.link.send(&ToHost::Add { ask, song: *song });
-                    } else {
-                        // The host's rule says no: the guest hears it at once, nothing goes out.
-                        following.heard.answer = Some((ask, Some(Refused::HostOnly)));
+                    let allowed = following.add_all;
+                    let adds = &mut following.heard.adds;
+                    adds.song(follows, left);
+                    if let Some(add) = adds.goes(*song, local, allowed, &self.own_title) {
+                        following.guest.link.send(&add);
                     }
                 }
             }
@@ -2004,7 +2139,7 @@ impl Listen {
             | Event::WrongTry { .. }
             | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
             Event::Message(ToGuest::Added { ask, refused }) => {
-                following.heard.answer = Some((ask, refused));
+                following.heard.adds.answered(ask, refused);
                 return Vec::new();
             }
             Event::Message(ToGuest::Queue {
@@ -2667,11 +2802,7 @@ impl Listen {
                             })
                             .collect()
                     }),
-                    added: following.heard.answer.map(|(n, refused)| AddAnswer {
-                        n,
-                        ok: refused.is_none(),
-                        why: refused.map(refused_name),
-                    }),
+                    added: following.heard.adds.answer,
                     ..Status::default()
                 };
                 if let Some((own_title, own_artist)) = &following.own {
@@ -2812,7 +2943,8 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
     data_dir.join(MEASURE_FILE)
 }
 
-/// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title").
+/// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title"). A long name
+/// comes cut from the page, so a long title that begins a file name longer than the cut counts as the file's name.
 fn own_title(path: &Path, title: &str) -> bool {
     let fold = |text: &str| -> String {
         text.chars()
@@ -2820,9 +2952,17 @@ fn own_title(path: &Path, title: &str) -> bool {
             .filter(|c| c.is_alphanumeric())
             .collect()
     };
+    let long = title.chars().count() >= wire::MAX_TEXT_CHARS / 2;
     let title = fold(title);
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).map(fold);
-    !title.is_empty() && stem.as_deref() != Some(title.as_str()) && title != "unknowntitle"
+    let file = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| {
+            let cut = long && stem.chars().count() > wire::MAX_TEXT_CHARS;
+            let stem = fold(stem);
+            stem == title || cut && stem.starts_with(&title)
+        });
+    !title.is_empty() && !file && title != "unknowntitle"
 }
 
 /// What the host shares of the song with identity `identity`: `Some(None)` for a song of the PC, `Some(service)` for a
@@ -3077,6 +3217,15 @@ mod tests {
         );
         assert!(!own_title(path, "Unknown Title"));
         assert!(!own_title(path, " "));
+        // A long file name comes cut, from the page and in `Song::bounded`: it is still the file's name.
+        let long = format!("{}.flac", "Holiday at Sam's, 2026. ".repeat(10));
+        let cut = Song::bounded(&long, "", None, None).title;
+        assert!(!own_title(Path::new(&long), &cut));
+        assert!(!own_title(Path::new(&long), &cut[..190]));
+        assert!(
+            own_title(Path::new(&long), "Holiday"),
+            "a short title of its own may begin the file's name"
+        );
         let mut listen = Listen::new(mpsc::channel().0, None);
         let id = LocalId::parse(&format!("l.{}", "a".repeat(32))).unwrap();
         assert!(
@@ -4080,9 +4229,43 @@ mod tests {
         let song = r#"{"title":"Tone","artist":"Band","durationMs":200000,"service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}}"#;
         assert!(matches!(
             page_request(&frame(&format!(r#"{{"do":"add","song":{song}}}"#))),
-            Some(PageRequest::Add(_))
+            Some(PageRequest::Add {
+                follows: false,
+                left: 0,
+                ..
+            })
+        ));
+        // Several songs of one press: each says whether another follows, the last one how many the page left out.
+        assert!(matches!(
+            page_request(&frame(&format!(
+                r#"{{"do":"add","song":{song},"follows":true}}"#
+            ))),
+            Some(PageRequest::Add {
+                follows: true,
+                left: 0,
+                ..
+            })
+        ));
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{song},"left":4}}"#))),
+            Some(PageRequest::Add {
+                follows: false,
+                left: 4,
+                ..
+            })
+        ));
+        // A song of this PC: its id is for this Banana alone, beside the song, and never with a service's.
+        let mine = format!(r#""local":"l.{}""#, "a".repeat(32));
+        let named = r#"{"title":"Tone","artist":"Band"}"#;
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{named},{mine}}}"#))),
+            Some(PageRequest::Add { local: Some(_), .. })
         ));
         for bad in [
+            format!(r#"{{"do":"add","song":{song},{mine}}}"#),
+            format!(r#"{{"do":"add","song":{{"title":"Tone","artist":"Band",{mine}}}}}"#),
+            format!(r#"{{"do":"add","song":{named},"local":"C:\\x.flac"}}"#),
+            format!(r#"{{"do":"leave",{mine}}}"#),
             r#"{"do":"rules","add":"anyone"}"#.to_owned(),
             r#"{"do":"rules"}"#.to_owned(),
             r#"{"do":"add","song":{"title":"","artist":"Band"}}"#.to_owned(),
@@ -4090,9 +4273,105 @@ mod tests {
             format!(r#"{{"do":"add","song":{song},"code":"ABC-DEF"}}"#),
             format!(r#"{{"do":"host","song":{song}}}"#),
             format!(r#"{{"do":"rules","add":"all","song":{song}}}"#),
+            format!(r#"{{"do":"add","song":{song},"follows":true,"left":4}}"#),
+            format!(r#"{{"do":"add","song":{song},"left":-1}}"#),
+            r#"{"do":"leave","left":4}"#.to_owned(),
+            r#"{"do":"more","follows":true}"#.to_owned(),
         ] {
             assert_eq!(page_request(&frame(&bad)), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_songs_of_one_press_are_told_together_with_how_many_the_host_took() {
+        let answer = |n, of, taken, why| Some(AddAnswer { n, of, taken, why });
+        let mut adds = OwnAdds::default();
+        let ask = |adds: &mut OwnAdds, follows, left| {
+            adds.song(follows, left);
+            adds.ask()
+        };
+        // One song, as before.
+        assert_eq!(ask(&mut adds, false, 0), 1);
+        assert_eq!(adds.answer, None);
+        adds.answered(1, None);
+        assert_eq!(adds.answer, answer(1, 1, 1, None));
+        // Fourteen songs: the page sends ten, and the host's limit still holds the first one.
+        for n in 2..=11 {
+            ask(&mut adds, n < 11, if n == 11 { 4 } else { 0 });
+            // The host may answer the first songs before the page's last one is here.
+            if n < 6 {
+                adds.answered(n, None);
+                assert_eq!(adds.answer, answer(1, 1, 1, None), "not yet: {n}");
+            }
+        }
+        for n in 6..=10 {
+            adds.answered(n, None);
+        }
+        assert_eq!(adds.answer, answer(1, 1, 1, None), "one is still out");
+        adds.answered(11, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // An answer that comes twice, or to a song nobody asked for, counts for nothing.
+        adds.answered(11, None);
+        adds.answered(40, None);
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // Two reasons: neither is named for all.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(12, Some(Refused::NotFound));
+        adds.answered(13, None);
+        adds.answered(14, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(3, 3, 1, None));
+        // A host may refuse a later song before it has settled an earlier one.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(16, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(3, 3, 1, None), "one is still out");
+        adds.answered(15, None);
+        assert_eq!(adds.answer, answer(4, 2, 1, Some("tooMany")));
+        // The host's rule changes in the middle: what went out still counts, what stayed here is refused.
+        ask(&mut adds, true, 0);
+        adds.song(false, 0);
+        adds.stays("hostOnly");
+        assert_eq!(
+            adds.answer,
+            answer(4, 2, 1, Some("tooMany")),
+            "one is still out"
+        );
+        adds.answered(17, None);
+        assert_eq!(adds.answer, answer(5, 2, 1, Some("hostOnly")));
+    }
+
+    #[test]
+    fn a_guests_song_named_after_its_file_goes_nowhere_and_the_guest_hears_why() {
+        let id = |n: char| LocalId::parse(&format!("l.{}", String::from(n).repeat(32))).unwrap();
+        // Song `a` has a title of its own; the library named every other one after its file.
+        let titled = id('a');
+        let own: OwnTitle = Box::new(move |id, _| *id == titled);
+        let named = |title: &str| Song::bounded(title, "Band", None, Some(200_000));
+        let file = named("Holiday at Sam's 2026");
+        let mut adds = OwnAdds::default();
+        let mut goes = |song: &Song, local, allowed| {
+            adds.song(false, 0);
+            let sent = adds.goes(song.clone(), local, allowed, &own);
+            let ask = sent.map(|add| {
+                let ToHost::Add { ask, song: sent } = add else {
+                    panic!("a song for the host");
+                };
+                assert_eq!(sent, *song);
+                adds.answered(ask, None);
+                ask
+            });
+            (ask, adds.answer.and_then(|answer| answer.why))
+        };
+        assert_eq!(goes(&file, Some(id('b')), true), (None, Some("untitled")));
+        // Neither a song of this PC nor one of a service, such as an upload to Apple Music.
+        assert_eq!(goes(&file, None, true), (None, Some("unshared")));
+        let tone = named("Blue Monday");
+        assert_eq!(goes(&tone, Some(id('a')), false), (None, Some("hostOnly")));
+        // A song with a title goes, and one of a service by its id.
+        assert_eq!(goes(&tone, Some(id('a')), true), (Some(1), None));
+        assert_eq!(goes(&spotify_wire(1, "Tone"), None, true), (Some(2), None));
     }
 
     #[test]
