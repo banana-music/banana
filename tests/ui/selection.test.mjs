@@ -530,3 +530,70 @@ test('playlist selection follows the stored slots through filtering and reorderi
  assert.deepEqual(selection.selectedIds(), [a, a]);
  selection.clearSel();
 });
+
+test('on a Mac Space plays and pauses after a click on a button of a song, and selects it for who came with the keys', () => {
+ // WebKit there gives a clicked button no focus. The row gets it, and More when its menu closes.
+ const [a, b] = demoIds, toggle = A.toggle, listen = document.addEventListener, on = {mousedown: [], focus: []};
+ const draw = () => page([a, b, a]).map(row => Object.assign(row, {isConnected: true, closest: s => s === selection.ROW ? row : null}));
+ const buttonOf = row => ({closest(s) { return s === selection.ROW ? row : s.startsWith('button') ? this : null; }});
+ const inMenu = {closest: s => s.startsWith('#menu') ? {} : null}, inDialog = {closest: s => s.endsWith('dialog') ? {} : null}, elsewhere = {closest: () => null};
+ const click = (target, mods = {}) => on.mousedown.forEach(fn => fn({target, button: 0, ...mods}));
+ const focus = target => on.focus.forEach(fn => fn({target}));
+ const space = (target, mods = {}) => {
+  let plays = 0, prevented = false;
+  A.toggle = () => { plays++; };
+  selection.clearSel();
+  const handled = batch.batchKeys({key: ' ', target, preventDefault() { prevented = true; }, ...mods});
+  assert.equal(prevented, handled);
+  return plays ? 'plays' : selection.count() ? 'selects' : handled ? 'nothing' : 'left to the button';
+ };
+ document.addEventListener = (type, fn, capture) => { if (capture) on[type]?.push(fn); }; // A focus event reaches no parent.
+ try {
+  batch.initBatch();
+  assert.deepEqual(on, {mousedown: [], focus: []}, 'Windows hears nothing of it');
+  onMac(() => {
+   batch.initBatch();
+   setRoute({name: 'library', source: 'pc'});
+   let [row, next, again] = draw();
+   const play = buttonOf(row), more = buttonOf(row);
+   focus(row);
+   assert.equal(space(row), 'selects');
+   click(play); // The row has the focus already.
+   assert.equal(space(row), 'plays');
+   assert.equal(space(row, {repeat: true}), 'nothing', 'a key that is held down plays or pauses once');
+   for (const mods of [{shiftKey: true}, {ctrlKey: true}]) assert.equal(space(row, mods), 'selects', 'the keys for that');
+   focus(row);
+   assert.equal(space(row), 'plays', 'back from another app');
+   for (const other of [next, again]) {
+    click(play); focus(other);
+    assert.equal(space(other), 'selects', 'the arrows went on');
+    focus(row);
+    assert.equal(space(row), 'selects', 'and came back');
+   }
+   for (const choice of [() => {}, () => click(inMenu)]) {
+    click(more); focus(row); focus(inMenu); choice(); focus(more);
+    assert.equal(space(more), 'plays');
+   }
+   // A dialog too, such as the question whether to keep the queue.
+   for (const answer of [() => {}, () => click(inDialog)]) {
+    click(play); focus(row); focus(inDialog); answer(); focus(row);
+    assert.equal(space(row), 'plays');
+   }
+   batch.batchKeys({key: 'Tab', target: more});
+   focus(more);
+   assert.equal(space(more), 'left to the button', 'who came with Tab');
+   for (const [target, mods] of [[row], [elsewhere], [play, {button: 2}], [play, {ctrlKey: true}], [play, {metaKey: true}], [play, {shiftKey: true}]]) {
+    click(play); click(target, mods); focus(row);
+    assert.equal(space(row), 'selects', 'no click on a button');
+   }
+   // The page is drawn again, and each song has a new row.
+   for (const same of [true, false]) {
+    click(buttonOf(row)); focus(row);
+    row.isConnected = false;
+    [row, next] = draw();
+    focus(same ? row : next);
+    assert.equal(space(same ? row : next), same ? 'plays' : 'selects');
+   }
+  });
+ } finally { A.toggle = toggle; document.addEventListener = listen; selection.clearSel(); }
+});

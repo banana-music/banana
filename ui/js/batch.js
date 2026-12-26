@@ -218,12 +218,34 @@ export function openSelectionMenu(el, at, {btn = null, returnTo = null} = {}) {
  return true;
 }
 
+/* ---------- A click on a button of a song, on a Mac ---------- */
+/* WebKit there gives a clicked button no keyboard focus. The row around it gets that, and the button only when its menu closes.
+   Space would select the song or press the button once more. It plays and pauses instead, until the keyboard moves on. */
+let clicked = null; // {row, button}
+const OVER_PAGE = '#menu, dialog'; // These give the keyboard back when they close.
+function watchClicks() {
+ document.addEventListener('mousedown', e => {
+  if (e.target.closest?.(OVER_PAGE)) return;
+  const button = e.button || e.ctrlKey || e.metaKey || e.shiftKey ? null : e.target.closest?.('button');
+  const row = button?.closest(ROW);
+  clicked = row ? {row, button} : null;
+ }, true);
+ document.addEventListener('focus', e => {
+  const t = e.target;
+  if (!clicked || t === clicked.row || t === clicked.button || t.closest?.(OVER_PAGE)) return;
+  const row = t.closest?.(ROW);
+  // The page was drawn again: the song has a new row.
+  clicked = row && !clicked.row.isConnected && row.dataset.song === clicked.row.dataset.song ? {row, button: t} : null;
+ }, true);
+}
+
 /* ---------- Keys ---------- */
 const typingIn = t => !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 /* Returns true when the key was a selection key and was handled. Called by the page's key handler once menus and dialogs
    have had their say. */
 export function batchKeys(e) {
  const t = e.target;
+ if (e.key === 'Tab') clicked = null;
  if (typingIn(t) || e.altKey) return false;
  const queueRow = t?.closest?.(QUEUE_ROW);
  const row = queueRow || t?.closest?.(ROW);
@@ -246,6 +268,7 @@ export function batchKeys(e) {
  if (remove && count() && removeKind() && !mod) { if (removeSelected()) { e.preventDefault(); return true; } return false; }
  // Shift+Space is the Ctrl+Space of a Mac, where macOS takes that one.
  const macSelect = e.key === ' ' && e.shiftKey && !mod && isMacPlatform();
+ if (clicked && e.key === ' ' && !mod && !e.shiftKey && (t === clicked.row || t === clicked.button)) { e.preventDefault(); if (!e.repeat) A.toggle(); return true; }
  // Keep plain Space on a button for its native action.
  if (row && e.key === ' ' && (mod || macSelect || !t.closest?.('button, a'))) { e.preventDefault(); selectRow(row, {ctrl: true}); return true; }
  // With no song in focus it does nothing: it is no Space, which would pause, and it must not scroll.
@@ -262,6 +285,7 @@ function dismiss() {
  clearSel();
 }
 export function initBatch() {
+ if (isMacPlatform()) watchClicks();
  initSelection();
  watchSelection(drawBar);
  const bar = $('#selbar');
