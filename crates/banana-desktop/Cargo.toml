@@ -81,6 +81,8 @@ rfd.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # Asks macOS, without `unsafe`, for the field that souvlaki reads (media.rs). The release already in the lock file.
 objc2 = "0.6.5"
+# Takes the window off the screen at the end of Banana, without `unsafe` (mac.rs). The release already in the lock file.
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CATransaction"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.

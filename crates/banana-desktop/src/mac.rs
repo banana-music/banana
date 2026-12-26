@@ -33,6 +33,7 @@ use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, PROTOCOL_VERSION, Sender};
 use banana_library::ScanOptions;
 use banana_os::{Frame, MediaControls, OsError};
 use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
+use objc2_quartz_core::CATransaction;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -585,6 +586,12 @@ impl mac_window::Window for Screen {
 
     fn show(&self, shown: bool) {
         self.window.set_visible(shown);
+    }
+
+    fn leave(&self) {
+        self.window.set_visible(false);
+        // By itself macOS does it at the end of this turn of the loop, and Banana is gone by then.
+        CATransaction::flush();
     }
 
     fn restore(&self) {
@@ -1515,6 +1522,7 @@ mod tests {
         let source = source();
         for call in [
             "self.window.set_visible(shown)",
+            "self.window.set_visible(false); CATransaction::flush();",
             "self.window.set_minimized(false)",
             "self.window.set_focus()",
             "self.window.set_background_color(Some(frame.background()))",

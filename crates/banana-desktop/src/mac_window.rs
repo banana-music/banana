@@ -127,6 +127,8 @@ pub trait Window {
     /// Makes the page of `generation`. `focused` says whether Banana may come to the front with it.
     fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<Self::Page>;
     fn show(&self, shown: bool);
+    /// Takes the window off the screen at the end of Banana, where the loop makes no other turn that would do it.
+    fn leave(&self);
     /// Takes the window out of the Dock again.
     fn restore(&self);
     /// Puts the window and Banana in front.
@@ -284,6 +286,10 @@ impl<W: Window> Lifecycle<W> {
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
             Event::LoopDestroyed => {
+                // It no longer answers. In full screen it stays, because macOS would keep its empty space.
+                if !self.window.is_full_screen() && self.place != Place::LeavingFullScreen {
+                    self.window.leave();
+                }
                 let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
                 if !saved {
                     log("the last save did not finish in time");
@@ -1029,5 +1035,141 @@ mod tests {
         assert_eq!(flow(Next::WakeAt(2_000)), ControlFlow::WaitUntil(beat));
         assert_eq!(flow(Next::Exit(0)), ControlFlow::Exit);
         assert_eq!(flow(Next::Exit(7)), ControlFlow::ExitWithCode(7));
+    }
+
+    /// What Banana does at its end, in order.
+    mod at_the_end {
+        use super::*;
+        use banana_host::HostMode;
+        use banana_ipc::Sender;
+        use banana_store::{Preferences, PrefsBackend};
+        use std::{cell::Cell, sync::Mutex, thread};
+
+        type Steps = Arc<Mutex<Vec<&'static str>>>;
+
+        #[derive(Default)]
+        struct TestWindow {
+            full_screen: Cell<bool>,
+            steps: Steps,
+        }
+
+        impl Window for TestWindow {
+            type Page = WebView;
+
+            fn make_page(&self, _: u64, _: bool, _: Frame) -> wry::Result<Self::Page> {
+                unreachable!("this test runs without a page")
+            }
+            fn show(&self, _: bool) {}
+            fn leave(&self) {
+                self.steps.lock().unwrap().push("window");
+            }
+            fn restore(&self) {}
+            fn focus(&self) {}
+            fn paint(&self, _: Frame) {}
+            fn is_minimized(&self) -> bool {
+                false
+            }
+            fn is_focused(&self) -> bool {
+                false
+            }
+            fn is_full_screen(&self) -> bool {
+                self.full_screen.get()
+            }
+            fn leave_full_screen(&self) {
+                // tao says so from the moment it is asked.
+                self.full_screen.set(false);
+            }
+            fn is_resizable(&self) -> bool {
+                true
+            }
+            fn set_resizable(&self, _: bool) {}
+            fn pick_folder(
+                &self,
+                _: Vec<String>,
+                _: impl Fn() + Send + Sync + 'static,
+            ) -> FolderPicker {
+                unreachable!("this test opens no dialog")
+            }
+            fn open_link(&mut self, _: &str) -> io::Result<()> {
+                unreachable!("this test opens no link")
+            }
+            fn open_themes_folder(&mut self) -> io::Result<()> {
+                unreachable!("this test opens no folder")
+            }
+        }
+
+        /// The saved settings, on a slow disk.
+        struct SlowDisk(Steps);
+
+        impl PrefsBackend for SlowDisk {
+            fn read(&self) -> io::Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            fn write_atomic(&mut self, _: &[u8]) -> io::Result<()> {
+                thread::sleep(Duration::from_millis(100));
+                self.0.lock().unwrap().push("save");
+                Ok(())
+            }
+        }
+
+        /// Ends Banana with a new volume to save. The window is on the screen, and `prepare` can change that first.
+        fn steps_at_the_end(prepare: impl FnOnce(&mut Lifecycle<TestWindow>)) -> Vec<&'static str> {
+            let window = TestWindow::default();
+            let steps = Arc::clone(&window.steps);
+            let (core, worker) = CoreHandle::spawn_with_prefs(
+                HostMode::Demo,
+                Preferences::default(),
+                Box::new(SlowDisk(Arc::clone(&steps))),
+                |_| true,
+                |_| {},
+            )
+            .unwrap();
+            let diag = DiagLog::new(&std::env::temp_dir());
+            let mut life = Lifecycle::new(Start {
+                window,
+                frame: Frame::Dark,
+                takes_focus: false,
+                settings_reset: false,
+                folders_reset: false,
+                core,
+                start_log: StartLog::new(diag.clone()),
+                diag,
+                late: None,
+                send: Arc::new(|_| {}),
+                now_ms: Box::new(|| 0),
+            });
+            life.place = Place::Shown;
+            prepare(&mut life);
+            let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
+            let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+            frame.extend_from_slice(body);
+            life.core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+            life.turn(Event::LoopDestroyed);
+            worker.join().unwrap();
+            let steps = steps.lock().unwrap();
+            steps.clone()
+        }
+
+        /// A window that no longer answers should not be what the listener looks at while Banana ends.
+        #[test]
+        fn at_the_end_the_window_goes_first_and_then_the_save_comes() {
+            assert_eq!(steps_at_the_end(|_| {}), ["window", "save"]);
+        }
+
+        /// Without its window macOS would show an empty space there until Banana is gone.
+        #[test]
+        fn a_window_in_full_screen_stays_to_the_end() {
+            for on_its_way_out in [false, true] {
+                let steps = steps_at_the_end(|life| {
+                    life.window.full_screen.set(true);
+                    if on_its_way_out {
+                        life.window_event(&WindowEvent::CloseRequested);
+                        assert_eq!(life.place, Place::LeavingFullScreen);
+                        assert!(!life.window.full_screen.get());
+                    }
+                });
+                assert_eq!(steps, ["save"]);
+            }
+        }
     }
 }
