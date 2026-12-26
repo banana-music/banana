@@ -138,13 +138,20 @@ impl Count {
 
     /// How much was asked since the last call, once nothing is on its way any more.
     fn since(&mut self) -> usize {
-        let mut quiet = Instant::now();
+        // Counted in polls: on a slow computer a time goes by with hardly any.
+        let deadline = Instant::now() + PATIENCE;
+        let mut quiet = 0;
         let mut last = self.asked();
-        while quiet.elapsed() < Duration::from_millis(80) {
+        while quiet < 8 {
+            assert!(Instant::now() < deadline, "requests never settled");
             self.rig.drain(Duration::from_millis(10));
-            if self.asked() != last {
+            quiet += 1;
+            if self.asked() != last
+                || self.rig.worker.catalog.in_flight() > 0
+                || !self.rig.worker.browse.counts.is_empty()
+            {
                 last = self.asked();
-                quiet = Instant::now();
+                quiet = 0;
             }
         }
         let new = last - self.seen;
@@ -252,7 +259,14 @@ fn positions(items: &[AppleBrowseItem]) -> Vec<u32> {
 fn whoever_goes_on_in_a_playlist_gets_the_next_pages_in_one_answer() {
     let mut count = Count::new(&[]);
     sign_in_browse(&mut count.rig);
+    // Leave counts queued past the request log's old quiet window.
+    count.rig.worker.browse.counts_next_start =
+        Some(count.rig.worker.now() + Duration::from_millis(500));
     let list = playlist(&mut count, 0);
+    // Drive any count left behind by playlist() into the request log before checking it.
+    count
+        .rig
+        .until_rig(|rig| rig.worker.browse.counts.is_empty());
     let first = count.read(list.clone(), 1);
     assert_eq!(first.len(), 25);
     assert_eq!(

@@ -1,5 +1,9 @@
 use crate::config::*;
 
+/// How long a test waits for something that must arrive. It only keeps a broken test from hanging forever, so it is
+/// far longer than a slow computer needs. A test that proves speed has its own limit.
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The status the account's and Listen together's scripts get when the core starts, in a build with those features. A
 /// test that counts the core's events leaves it out, so it sees the same events in every build.
 pub(crate) fn feature_status(event: &crate::core_thread::CoreEvent) -> bool {
@@ -17,8 +21,14 @@ pub(crate) fn feature_status(event: &crate::core_thread::CoreEvent) -> bool {
 
 const HTTPS_ROOT: &str = "https://banana.localhost/";
 const CUSTOM_ROOT: &str = "banana://localhost/";
+/// The page's address as this system's web view reports it, then the other system's, which is a stranger here.
+const PAGE_ROOTS: [&str; 2] = if cfg!(target_os = "macos") {
+    [CUSTOM_ROOT, HTTPS_ROOT]
+} else {
+    [HTTPS_ROOT, CUSTOM_ROOT]
+};
 const INVALID_NAV_URLS: &[&str] = &[
-    CUSTOM_ROOT,
+    PAGE_ROOTS[1],
     "http://banana.localhost/",
     "https://banana.localhost",
     "https://banana.localhost/x",
@@ -27,6 +37,14 @@ const INVALID_NAV_URLS: &[&str] = &[
     "https://banana.localhost:443/",
     "https://banana.localhost/?key=value",
     "https://banana.localhost/#fragment",
+    "banana://localhost",
+    "banana://localhost/x",
+    "banana://evil.com/",
+    "banana://localhost.evil.test/",
+    "banana://localhost:443/",
+    "banana://localhost/?key=value",
+    "banana://localhost/#fragment",
+    "banana://LOCALHOST/",
     "about:blank",
     "data:text/html,hello",
     "javascript:void(0)",
@@ -37,8 +55,13 @@ const INVALID_NAV_URLS: &[&str] = &[
 
 #[test]
 fn t_origin_pins_single_https_custom_protocol_origin() {
-    assert_eq!(UI_ORIGIN, "https://banana.localhost");
-    assert_eq!(ORIGIN_ALLOWLIST, &["https://banana.localhost"]);
+    let origin = if cfg!(target_os = "macos") {
+        "banana://localhost"
+    } else {
+        "https://banana.localhost"
+    };
+    assert_eq!(UI_ORIGIN, origin);
+    assert_eq!(ORIGIN_ALLOWLIST, &[origin]);
     assert_eq!(CUSTOM_SCHEME, "banana");
     assert_eq!(INITIAL_URL, CUSTOM_ROOT);
 }
@@ -51,9 +74,10 @@ fn t_window_constants_pin_class_and_title() {
 
 #[test]
 fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
-    assert!(is_navigation_allowed(HTTPS_ROOT));
-    assert!(!is_navigation_allowed(CUSTOM_ROOT));
-    assert!(!is_new_window_allowed(HTTPS_ROOT));
+    let [own, other] = PAGE_ROOTS;
+    assert!(is_navigation_allowed(own));
+    assert!(!is_navigation_allowed(other));
+    assert!(!is_new_window_allowed(own));
     for uri in INVALID_NAV_URLS {
         assert!(!is_navigation_allowed(uri), "{uri}");
         assert!(!is_new_window_allowed(uri), "{uri}");
@@ -104,7 +128,7 @@ fn t_external_links_are_only_the_service_pages_banana_links_to() {
         "https://github.com/banana-music/banana/blob/main/TERMS.md?raw=true",
         "https://github.com/someone/banana/blob/main/TERMS.md",
         "http://github.com/banana-music/banana/blob/main/TERMS.md",
-        HTTPS_ROOT,
+        PAGE_ROOTS[0],
         "https://soundcloud.com",
         "https://www.soundcloud.com/artist/track",
         "https://soundcloud.com/artist/track/",
@@ -254,17 +278,24 @@ fn t_flags_include_chromium_disable_media_features() {
 fn bridge_delivery_requires_exact_root_in_both_checks() {
     use crate::bridge::{guard_delivery_script, is_delivery_url};
 
+    let [own, other] = PAGE_ROOTS;
     let script = "window.__bananaReceive({});";
     assert_eq!(
         guard_delivery_script(script),
-        r#"if (window.location.href === "https://banana.localhost/") { window.__bananaReceive({}); }"#,
+        r#"if (window.location.href === "ROOT") { window.__bananaReceive({}); }"#
+            .replace("ROOT", own),
     );
-    assert!(is_delivery_url("https://banana.localhost/"));
+    assert!(is_delivery_url(own));
     for url in [
+        other,
         "https://banana.localhost",
         "https://banana.localhost/library",
         "https://banana.localhost/?view=library",
         "https://banana.localhost/#library",
+        "banana://localhost",
+        "banana://localhost/library",
+        "banana://localhost/?view=library",
+        "banana://localhost/#library",
         "https://example.com/",
     ] {
         assert!(!is_delivery_url(url), "unexpected delivery URL: {url}");
@@ -812,9 +843,9 @@ fn diag_log_stamps_lines_in_utc_and_starts_over_past_its_limit() {
 fn bridge_core_activates_ticks_while_idle_and_quits_explicitly() {
     use crate::core_thread::{CoreEvent, CoreHandle, CoreMsg};
     use banana_ipc::{IpcError, MAX_FRAME_BYTES, Outbound, Sender, UI_ORIGIN, encode_shell_quit};
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
-    let timeout = Duration::from_secs(3);
+    let timeout = PATIENCE;
     let (events_tx, events_rx) = mpsc::channel();
     let (ticks_tx, ticks_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
@@ -871,9 +902,9 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
     use crate::core_thread::{CoreEvent, CoreHandle};
     use banana_host::HostMode;
     use banana_ipc::TrayActionWire;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
-    let timeout = Duration::from_secs(3);
+    let timeout = PATIENCE;
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
         HostMode::Live,
@@ -896,7 +927,7 @@ fn bridge_core_drops_error_replies_to_shell_frames() {
 fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     use crate::core_thread::{CoreEvent, CoreHandle};
     use banana_host::HostMode;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
     let (events_tx, events_rx) = mpsc::channel();
     let (core, worker) = CoreHandle::spawn(
@@ -907,10 +938,37 @@ fn bridge_core_quits_on_tray_quit_in_demo_mode() {
     .unwrap();
     core.tray_action(banana_ipc::TrayActionWire::Quit).unwrap();
     assert!(matches!(
-        events_rx.recv_timeout(Duration::from_secs(3)),
+        events_rx.recv_timeout(PATIENCE),
         Ok(CoreEvent::Quit)
     ));
     worker.join().unwrap();
+}
+
+#[test]
+fn t_base_data_directory_is_a_full_path_the_system_gives() {
+    let (system, base) = if cfg!(target_os = "macos") {
+        ("/Users/x", "/Users/x/Library/Application Support")
+    } else if cfg!(windows) {
+        (
+            "C:\\Users\\x\\AppData\\Local",
+            "C:\\Users\\x\\AppData\\Local",
+        )
+    } else {
+        ("/home/x", "/home/x")
+    };
+    assert_eq!(base_data_from(Some(system.into())), Some(base.into()));
+    // A relative one would put the files wherever Banana was started.
+    for relative in ["x", ".\\x", "../x", "~", ""] {
+        assert_eq!(base_data_from(Some(relative.into())), None, "{relative:?}");
+    }
+    assert_eq!(base_data_from(None), None);
+    // The folder of whoever runs this test.
+    let system = if cfg!(target_os = "macos") {
+        std::env::home_dir()
+    } else {
+        std::env::var_os("LOCALAPPDATA").map(Into::into)
+    };
+    assert_eq!(base_data_directory(), base_data_from(system));
 }
 
 #[test]
@@ -918,19 +976,32 @@ fn t_app_data_directory_is_local_app_data_banana_with_a_test_only_override() {
     use std::ffi::OsStr;
     use std::path::Path;
 
-    let local = Path::new("C:\\Users\\x\\AppData\\Local");
+    const WINDOWS: [&str; 2] = ["C:\\Users\\x\\AppData\\Local", "C:\\scratch\\banana-test"];
+    const MACOS: [&str; 2] = [
+        "/Users/x/Library/Application Support",
+        "/scratch/banana-test",
+    ];
+    // A full path on one system is a relative one on the other.
+    let ([local, custom], [_, foreign]) = if cfg!(windows) {
+        (WINDOWS, MACOS)
+    } else {
+        (MACOS, WINDOWS)
+    };
+    let local = Path::new(local);
     let default = local.join("Banana");
     assert_eq!(app_data_directory(local, None, false), default);
     assert_eq!(app_data_directory(local, None, true), default);
-    let custom = OsStr::new("C:\\scratch\\banana-test");
+    let custom = OsStr::new(custom);
     // Only a test build honours the override.
     assert_eq!(app_data_directory(local, Some(custom), false), default);
     assert_eq!(
         app_data_directory(local, Some(custom), true),
-        Path::new("C:\\scratch\\banana-test")
+        Path::new(custom)
     );
     // A relative override is never trusted.
-    for relative in ["data", ".\\data", "..\\data", ""] {
+    for relative in [
+        "data", ".\\data", "..\\data", "./data", "../data", "", foreign,
+    ] {
         assert_eq!(
             app_data_directory(local, Some(OsStr::new(relative)), true),
             default,
@@ -950,7 +1021,7 @@ mod settings_wiring {
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
-    const TIMEOUT: Duration = Duration::from_secs(3);
+    const TIMEOUT: Duration = super::PATIENCE;
 
     type Bytes = Arc<Mutex<Option<Vec<u8>>>>;
 

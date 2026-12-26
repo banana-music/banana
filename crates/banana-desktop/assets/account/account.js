@@ -11,11 +11,22 @@
     let nextId = 0x50000000;
     // The like lists as last seen: key -> what the site may hear of the song (null until the library has it).
     let snap = null;
+    // The lists as the page started, until the first look: a like made before that is a change too. They go once the host
+    // says that nobody is signed in or Sync is off, as such likes are not for the website.
+    let atStart = null;
+    let heard = false;
+    const syncing = () => status.state === "signedIn" && !!status.sync;
     const applied = new Set();
 
     const load = () => mods || (mods = Promise.all([
         import("/js/state.js"), import("/js/actions.js"),
-    ]).then(([state, actions]) => ({ state, actions })));
+    ]).then(([state, actions]) => {
+        const m = { state, actions };
+        if (!heard || syncing()) atStart = likesNow(m);
+        // Before each save of the lists, so Banana can end or crash right after a like.
+        state.beforeWrite?.add(() => look(m));
+        return m;
+    }));
 
     function send(payload) {
         const id = nextId;
@@ -62,11 +73,40 @@
         return out;
     }
 
-    function sendChanges(doWhat, changes, extra = {}) {
-        for (let i = 0; i < changes.length || (i === 0 && doWhat === "old"); i += 50) {
-            send({ do: doWhat, ...extra, changes: changes.slice(i, i + 50) });
-            if (doWhat === "old") { doWhat = "likes"; extra = {}; }
+    // At most 50 to a message, and fewer when their names are long, so a message stays small enough for the app to take.
+    function parts(changes) {
+        const out = [];
+        let part = [], size = 0;
+        for (const change of changes) {
+            const long = JSON.stringify(change).length;
+            if (part.length === 50 || (part.length && size + long > 20000)) { out.push(part); part = []; size = 0; }
+            part.push(change);
+            size += long;
         }
+        if (part.length) out.push(part);
+        return out;
+    }
+    function sendChanges(changes) {
+        for (const part of parts(changes)) send({ do: "likes", changes: part });
+    }
+
+    // The likes from before. The app takes 240 messages at once and then 120 a second, and drops the rest without a word,
+    // so they go 50 messages at a time. The answer goes last: should Banana end on the way, the question comes again. So
+    // does it after a sign-out or Sync off on the way: `stops` counts those, and the rest belongs to nobody then.
+    let adding = false, stops = 0;
+    async function addOld(m, old, run) {
+        const list = parts([...old.values()]);
+        const last = list.pop() || [];
+        for (let i = 0; i < list.length; i++) {
+            if (i && i % 50 === 0) await new Promise((r) => setTimeout(r, 500));
+            if (stops !== run) return;
+            send({ do: "oldPart", changes: list[i] });
+        }
+        send({ do: "old", on: true, changes: last });
+        // Unliked while they went: the app hears that last, or the older like would win.
+        const now = likesNow(m), cap = Number(m.state.APPLE_LIKES_MAX) || 500;
+        const gone = [...old].filter(([key, song]) => !now.has(key) && !trimmed(key, song, now, cap));
+        sendChanges(gone.map(([, change]) => ({ ...change, liked: false, at: Date.now() })));
     }
 
     // The Apple Music and SoundCloud like lists keep their newest likes only: a full list drops its oldest one by
@@ -86,18 +126,25 @@
     // Likes and unlikes made in Banana since the last look. Only keys that come and go count, so a library that
     // finishes loading sends nothing.
     async function watchLikes() {
-        if (status.state !== "signedIn" || !status.sync) { snap = null; return; }
         const m = await load().catch(() => null);
-        if (!m) return;
+        if (m) look(m);
+    }
+    function look(m) {
+        if (!syncing()) { snap = null; return; }
         const now = likesNow(m);
-        if (!snap) { snap = now; return; }
+        if (!snap) { snap = atStart || now; atStart = null; }
         const cap = Number(m.state.APPLE_LIKES_MAX) || 500;
         const changes = [];
         for (const [key, song] of now) if (!snap.has(key) && song) changes.push({ ...song, liked: true, at: song.at || Date.now() });
-        for (const [key, song] of snap) if (!now.has(key) && song && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
+        for (const [key, last] of snap) {
+            if (now.has(key)) continue;
+            // Last seen before the library had the song.
+            const song = last || (key.startsWith("p:") ? describe(m.state.Lib.songs.get(key.slice(2)), m.state) : null);
+            if (song && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
+        }
         const before = snap;
         snap = new Map([...now].map(([key, song]) => [key, song ?? before.get(key) ?? null]));
-        if (changes.length) sendChanges("likes", changes);
+        if (changes.length) sendChanges(changes);
     }
 
     const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -115,25 +162,34 @@
         return index;
     }
 
-    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link.
+    // The streamed list a like belongs in: Apple Music by catalog id, SoundCloud by link. A like from the website never
+    // pushes out one that is already there: a full list leaves it out. False when it did.
     function putInList(state, list, key, like, s) {
         const has = !!list[key];
         if (like.liked && !has) {
-            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt: state.nextAppleLikeAt(list) };
+            if (Object.keys(list).length >= (Number(state.APPLE_LIKES_MAX) || 500)) return false;
+            // The day it was liked, not the day it arrived: a like made here later then drops the oldest one, not an own
+            // like that is newer than this one.
+            const likedAt = like.at > 0 ? Math.min(like.at, Date.now()) : state.nextAppleLikeAt(list);
+            const rec = { title: s.title, artist: s.artist, durationMs: s.lengthMs || 0, likedAt };
             list[key] = list === state.store.appleLikes ? { catalog: key, album: text(s.album), ...rec } : rec;
-            state.trimAppleLikes(list);
         } else if (!like.liked && has) delete list[key];
-        else return;
+        else return true;
         if (list === state.store.appleLikes) state.ensureAppleLikeSongs(); else state.ensureScLikeSongs();
         state.save();
+        return true;
     }
 
     // A like from the website goes in Banana's own lists, and nowhere else. Every like handed over is answered: put in
     // place, or with no place on this PC, so none waits in the host for good.
     async function applyIncoming(list) {
+        // The app hands a like over until it hears the answer. One it doesn't hand over now is done, and may come again.
+        const handed = new Set(list.map((like) => like.songId + ":" + !!like.liked));
+        for (const seen of applied) if (!handed.has(seen)) applied.delete(seen);
         if (!list.length) return;
         const m = await load().catch(() => null);
         if (!m || !m.state.Lib.data) return;
+        look(m);
         const { state, actions } = m;
         const done = [];
         let index = null;
@@ -143,14 +199,13 @@
             const s = like.song || {};
             const own = typeof like.key === "string" ? like.key : "";
             let key = null;
+            // A like left out of a full list gets no key: the next look must not take it for one the listener removed.
             if (own.startsWith("soundcloud:")) {
                 const link = own.slice("soundcloud:".length);
-                putInList(state, state.store.scLikes, link, like, s);
-                key = "s:" + link;
+                if (putInList(state, state.store.scLikes, link, like, s)) key = "s:" + link;
             } else if (s.source === "apple" && s.ref) {
-                putInList(state, state.store.appleLikes, s.ref, like, s);
+                if (putInList(state, state.store.appleLikes, s.ref, like, s)) key = "a:" + s.ref;
                 actions.drawHearts(s.ref);
-                key = "a:" + s.ref;
             } else if (own.startsWith("spotify:")) {
                 const id = own.slice("spotify:".length);
                 const found = [...state.store.likes].map((x) => state.Lib.songs.get(x)).find((x) => x && x.identity && x.identity.addon
@@ -162,7 +217,8 @@
                     .find((x) => !s.lengthMs || !x.durationMs || Math.abs(x.durationMs - s.lengthMs) <= 3000);
                 if (found) { actions.setLiked(found.id, !!like.liked); key = "p:" + found.id; }
             }
-            if (key && snap) { if (like.liked) snap.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || snap.get(key) || null); else snap.delete(key); }
+            const known = snap || atStart;
+            if (key && known) { if (like.liked) known.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || known.get(key) || null); else known.delete(key); }
             applied.add(seen);
             done.push(like.songId);
         }
@@ -250,8 +306,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         const rows = [];
         if (status.state === "signedIn") {
             const name = text(status.name) || "Banana account";
+            // Settings inserts the card after this function returns.
+            if (status.pic) queueMicrotask(() => {
+                const tile = document.querySelector("#settings .acct-banana .ktile.who");
+                if (tile && status.state === "signedIn") putPic(tile, status);
+            });
             rows.push(k.row({ k: "acct-main", tile: true, name, line: status.handle ? "@" + status.handle : "",
-                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(Array.from(name.trim())[0] || "?") + "</span>",
+                leadHtml: '<span class="ktile who ' + colour(status.handle || name) + '" aria-hidden="true">' + k.esc(initial(name)) + "</span>",
                 control: k.askHtml("acct-signOut", "Sign out of Banana", "Sign out", "log-out", { acct: "signOut" }) }));
             const d = leaving();
             if (d) rows.push(k.row({ k: "acct-leave", cls: "tiled", lead: "triangle-alert", status: true, name: (over(d) ? "Your account was to be deleted " : "Your account will be deleted ") + leavesOn(d), line: leaveText(d),
@@ -275,7 +336,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     // Settings draws the card with the rest of its window. It is drawn again only when something in the card changed.
     let cardKey = "";
     function drawGroup() {
-        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
+        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.pic, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
         const tab = document.querySelector("#tab-accounts");
         if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
         cardKey = key;
@@ -288,15 +349,30 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         // A press on the word of a question goes on to Settings, which closes the question.
         if (!b.closest(".kask")) event.stopPropagation();
         const what = b.dataset.acct;
-        if (what === "signIn" || what === "cancel" || what === "signOut") send({ do: what });
+        if (what === "signIn" || what === "cancel" || what === "signOut") {
+            if (what === "signOut") stops += 1;
+            send({ do: what });
+        }
         else if (what === "keep") { card.hidden = ""; send({ do: "keep" }); drawLeaving(); }
         else if (what === "notNow") { card.hidden = today(leaving()); drawLeaving(); }
-        else if (what === "sync") send({ do: "sync", on: b.getAttribute("aria-checked") !== "true" });
-        else if (what === "notOld") send({ do: "old", on: false });
-        else if (what === "addOld") {
-            const m = await load().catch(() => null);
-            const all = m ? [...likesNow(m).values()].filter(Boolean).map((s) => ({ ...s, liked: true, at: s.at || Date.now() })) : [];
-            sendChanges("old", all, { on: true });
+        else if (what === "sync") {
+            const on = b.getAttribute("aria-checked") !== "true";
+            if (!on) stops += 1;
+            send({ do: "sync", on });
+        }
+        // Also while they go: the app drops the parts it holds, and the rest is not sent.
+        else if (what === "notOld") { stops += 1; send({ do: "old", on: false }); }
+        else if (what === "addOld" && !adding) {
+            adding = true;
+            const run = stops;
+            try {
+                const m = await load().catch(() => null);
+                if (!m || stops !== run || !syncing() || !status.askOld) return;
+                const old = [...likesNow(m)].filter(([, s]) => s).map(([key, s]) => [key, { ...s, liked: true, at: s.at || Date.now() }]);
+                await addOld(m, new Map(old), run);
+            } finally {
+                adding = false;
+            }
         }
     }
 
@@ -373,7 +449,6 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         blocked: (name) => name + " blocked. You can undo it in Settings on the website.",
         notBlocked: (name) => "Couldn't block " + name + ". Try again.",
         slowDown: () => "Too many requests. Try again later.",
-        newAccount: () => "New accounts can send requests after 3 days.",
         tooManyFriends: () => "You already have 200 friends, the most there can be.",
         failed: () => "Couldn't reach the website. Try again.",
     };
@@ -877,6 +952,8 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         value(next) {
             if (!next || typeof next !== "object" || typeof next.state !== "string") return;
             status = next;
+            heard = true;
+            if (!syncing()) { snap = null; atStart = null; stops += 1; }
             // Only test builds send it.
             if (Array.isArray(next.testHeard)) document.documentElement.dataset.accountHeard = next.testHeard.join(",");
             if (typeof next.testNow === "boolean") document.documentElement.dataset.accountNow = String(next.testNow);
@@ -900,6 +977,7 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         // Should the first status get lost, the page asks again after a moment, and when Settings opens without one.
         const ask = () => { if (!status.available && Date.now() - asked > 2000) { asked = Date.now(); send({ do: "status" }); } };
         if (dialog) new MutationObserver(ask).observe(dialog, { childList: true, subtree: true });
+        load().catch(() => {});
         send({ do: "status" });
         setTimeout(() => send({ do: "status" }), 2000);
         send({ do: "tz", minutes: Math.max(-840, Math.min(840, -new Date().getTimezoneOffset())) });

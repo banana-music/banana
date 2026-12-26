@@ -126,6 +126,27 @@ fn text_is_cleaned_cut_and_needs_a_title_and_artist() {
 }
 
 #[test]
+fn unknown_album_is_left_out_and_keeps_the_same_key() {
+    let bare = Song::new("A", "B", None, Some(1), Source::Pc, None).expect("song");
+    let unknown =
+        Song::new("A", "B", Some("Unknown Album"), Some(1), Source::Pc, None).expect("song");
+    let padded = Song::new(
+        "A",
+        "B",
+        Some(" Unknown  Album "),
+        Some(1),
+        Source::Pc,
+        None,
+    )
+    .expect("song");
+    let real = Song::new("A", "B", Some("Real Album"), Some(1), Source::Pc, None).expect("song");
+    assert_eq!(unknown.album, "");
+    assert_eq!(padded.album, "");
+    assert_eq!(unknown.key(), bare.key());
+    assert_eq!(real.album, "Real Album");
+}
+
+#[test]
 fn the_same_song_written_differently_has_one_key() {
     let a = pc("Neon  Coast!", "Test Artist, Someone", None);
     let b = pc("neon coast", "TEST ARTIST feat. Other", None);
@@ -228,6 +249,64 @@ fn plays_wait_in_order_leave_only_when_confirmed_and_the_oldest_go_past_the_limi
         MAX_PLAYS_WAITING - BATCH,
         "an id waits once"
     );
+}
+
+#[test]
+fn twenty_thousand_likes_all_wait_and_still_one_per_song() {
+    let mut outbox = Outbox::default();
+    let like = |n: usize, op: &str| change(op, apple(&n.to_string()), true, 1);
+    for n in 0..20_000 {
+        outbox.push_like(like(n, &format!("op{n}")));
+    }
+    assert_eq!(outbox.waiting_likes(), 20_000);
+    // A song that waits already is replaced, also after a restart.
+    let mut read = Outbox::from_json(&outbox.to_json());
+    assert_eq!(read, outbox);
+    read.push_like(like(19_999, "again"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    // Past the most, the oldest goes; it is new when it comes again.
+    read.push_like(like(20_000, "more"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    read.push_like(like(0, "back"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    // Confirmed ones are gone for the set of waiting songs too.
+    let first: Vec<String> = read.likes_batch().into_iter().map(|c| c.op_id).collect();
+    read.confirm_likes(&first);
+    read.push_like(like(2, "after"));
+    assert_eq!(read.waiting_likes(), 20_000 - BATCH + 1);
+}
+
+#[test]
+fn repeating_twenty_thousand_likes_keeps_only_the_new_changes() {
+    let mut outbox = Outbox::default();
+    for round in 0..2 {
+        for n in 0..MAX_LIKES_WAITING {
+            outbox.push_like(change(
+                &format!("round-{round}-{n}"),
+                apple(&n.to_string()),
+                round == 0,
+                round + 1,
+            ));
+        }
+        assert_eq!(outbox.waiting_likes(), MAX_LIKES_WAITING);
+    }
+
+    for start in (0..MAX_LIKES_WAITING).step_by(BATCH) {
+        let batch = outbox.likes_batch();
+        let end = (start + BATCH).min(MAX_LIKES_WAITING);
+        assert_eq!(batch.len(), end - start);
+        let ids: Vec<_> = batch
+            .into_iter()
+            .zip(start..end)
+            .map(|(change, n)| {
+                assert_eq!(change.op_id, format!("round-1-{n}"));
+                assert!(!change.liked);
+                change.op_id
+            })
+            .collect();
+        outbox.confirm_likes(&ids);
+    }
+    assert_eq!(outbox.waiting_likes(), 0);
 }
 
 #[test]

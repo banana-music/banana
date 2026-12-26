@@ -9,28 +9,41 @@ import { installEnv } from './env.mjs';
 installEnv();
 const kit = await import('../../ui/js/views/settingsKit.js');
 const { esc } = await import('../../ui/js/ui/dom.js');
+const { Lib: pageLib, addonSong, songFromMeta, store: pageStore } = await import('../../ui/js/state.js');
+const { setLiked } = await import('../../ui/js/actions.js');
 const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
 const LOAD = 'import("/js/state.js"), import("/js/actions.js"),';
 assert.ok(source.includes(LOAD), 'the script loads the page modules this way');
 
-function page() {
+function page(appleLikesMax = 3) {
  const sent = [];
  const intervals = [];
+ const timers = [];
  const store = { likes: new Set(), appleLikes: {}, scLikes: {} };
  const Lib = { data: {}, songs: new Map() };
  const state = {
-  store, Lib, APPLE_LIKES_MAX: 3,
+  store, Lib, APPLE_LIKES_MAX: appleLikesMax, beforeWrite: new Set(),
   artistName: s => s.artistName || '', albumTitle: s => s.albumName || '',
   nextAppleLikeAt: list => Math.max(0, ...Object.values(list).map(r => r.likedAt)) + 1,
   trimAppleLikes(list = store.appleLikes) {
    const keys = Object.keys(list).sort((a, b) => list[a].likedAt - list[b].likedAt);
-   for (const k of keys.slice(0, Math.max(0, keys.length - 3))) delete list[k];
+   for (const k of keys.slice(0, Math.max(0, keys.length - appleLikesMax))) delete list[k];
   },
   ensureAppleLikeSongs() {}, ensureScLikeSongs() {}, save() {}
  };
- const actions = { setLiked(id, on) { if (on) store.likes.add(id); else store.likes.delete(id); }, drawHearts() {} };
+ /* Refuses what the page's setLiked refuses: Banana keeps no like for a song only an add-on can play, such as a Spotify
+    song. */
+ const actions = {
+  setLiked(id, on) {
+   const s = Lib.songs.get(id);
+   if (!s || addonSong(s) || store.likes.has(id) === on) return false;
+   if (on) store.likes.add(id); else store.likes.delete(id);
+   return true;
+  },
+  drawHearts() {}
+ };
  /* Just enough of a page for the card about a deletion. */
  const body = [];
  const node = tag => {
@@ -48,10 +61,10 @@ function page() {
  /* Settings, open on Accounts. */
  const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
-  __modules: [state, actions],
+  queueMicrotask, __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
-  setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
+  setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
   Date, Math, Number, String, JSON, Object, Array, Map, Set, Promise, Infinity, RegExp
  };
@@ -59,7 +72,9 @@ function page() {
  vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib,
+  sent, store, Lib, elements: settings,
+  /* What state.js does right before the lists go to the host. */
+  beforeWrite() { for (const f of state.beforeWrite) f(); },
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
@@ -69,8 +84,11 @@ function page() {
   async pressInSettings(what) { assert.match(this.settingsHtml(), new RegExp('data-acct="' + what + '"')); const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
+  /* The pauses between parts of a long list; other timers stay where they are. */
+  async pause() { const due = timers.filter(t => t.ms === 500); for (const t of due) timers.splice(timers.indexOf(t), 1); for (const t of due) t.f(); await tick(); return due.length; },
+  clickInSettings(what) { const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; listeners[0]({ target, stopPropagation() {} }); return tick(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
-  tick
+  tick, actions
  };
 }
 
@@ -88,6 +106,21 @@ test('a full Apple Music list dropping its oldest like is not an unlike', async 
  assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
 });
 
+test('a like pushed out of a full list is not an unlike, also when a website unlike comes before the next look', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ // Banana likes a fourth song and the list drops its oldest. The website's unlike of another one makes room again.
+ p.store.appleLikes['4'] = apple(4, 40)[1];
+ delete p.store.appleLikes['1'];
+ p.status({ likesIn: [{ songId: 'aaaaaaaaaa', liked: false, at: 50, song: { title: 'Song 2', artist: 'Band', source: 'apple', ref: '2' } }] });
+ await p.tick(); await p.tick();
+ assert.equal(p.store.appleLikes['2'], undefined);
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
+});
+
 test('a real unlike still goes, also of the oldest one', async () => {
  const p = page();
  p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
@@ -97,6 +130,127 @@ test('a real unlike still goes, also of the oldest one', async () => {
  await p.watch();
  assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['1', false]]);
 });
+
+test('a like and an unlike reach the host before the lists are saved, without waiting for the next look', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10)]);
+ p.status({});
+ await p.watch();
+ p.store.appleLikes['2'] = apple(2, 20)[1];
+ p.beforeWrite();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['2', true]]);
+ delete p.store.appleLikes['1'];
+ p.beforeWrite();
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['2', true], ['1', false]], 'each goes once');
+});
+
+test('a change made before the first word on the account still goes, and the likes from before do not', async () => {
+ const p = page();
+ p.store.likes.add('l.1');
+ p.store.appleLikes = Object.fromEntries([apple(1, 10)]);
+ await p.tick();
+ // The library comes after the lists; its song is then unliked, and another one liked.
+ p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', durationMs: 100000, identity: { local: 'l.1' } });
+ p.store.likes.delete('l.1');
+ p.store.appleLikes['2'] = apple(2, 20)[1];
+ p.beforeWrite();
+ assert.deepEqual(p.likes(), [], 'nobody is known to be signed in yet');
+ // A like from the website in that first word is not the listener's own.
+ p.status({ likesIn: [{ songId: 'dddddddddd', liked: true, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }] });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref ?? c.local, c.liked]).sort(), [['2', true], ['l.1', false]]);
+});
+
+test('likes made signed out or with Sync off are not sent later', async () => {
+ for (const off of [{ state: 'signedOut' }, { sync: false }]) {
+  const p = page();
+  await p.tick();
+  p.status(off);
+  p.store.appleLikes = Object.fromEntries([apple(1, 10)]);
+  p.beforeWrite();
+  p.status({ askOld: true });
+  await p.watch();
+  p.beforeWrite();
+  assert.deepEqual(p.likes(), []);
+ }
+});
+
+const siteLike = (songId, ref, at, liked = true) => ({ songId, liked, at, song: { title: 'Song ' + ref, artist: 'Band', source: 'apple', ref: String(ref) } });
+const answered = p => p.sent.filter(m => m.do === 'applied').flatMap(m => m.ids);
+
+test('a like from the website never pushes out one that is already in Banana', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 4, 400)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '2', '3']);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa'], 'left out, and done with');
+ await p.watch();
+ assert.deepEqual(p.likes(), [], 'and not taken for one that was removed here');
+ delete p.store.appleLikes['1'];
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['1', false]], 'nor once the list has room');
+});
+
+test('an unlike from the website still works on a full list', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 2, 400, false)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.keys(p.store.appleLikes), ['1', '3']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
+test('when only some likes from the website fit, the first handed over go in, with the day they were liked there', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 100)]);
+ p.status({});
+ await p.watch();
+ // The app hands them over newest first.
+ p.status({ likesIn: [siteLike('aaaaaaaaaa', 5, 500), siteLike('bbbbbbbbbb', 4, 50), siteLike('cccccccccc', 3, 30)] });
+ await p.tick(); await p.tick();
+ assert.deepEqual(Object.values(p.store.appleLikes).map(r => [r.catalog, r.likedAt]).sort(), [['1', 100], ['4', 50], ['5', 500]]);
+ assert.deepEqual(answered(p), ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc']);
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+});
+
+test('after a sign-out and a new sign-in with Banana open, likes handed over before come in again', async () => {
+ const p = page();
+ const likesIn = [{ songId: 'dddddddddd', liked: true, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ p.status({ state: 'signedOut', likesIn: [] });
+ delete p.store.appleLikes['3'];
+ p.status({ likesIn });
+ await p.tick(); await p.tick();
+ assert.ok(p.store.appleLikes['3']);
+ assert.equal(p.sent.filter(m => m.do === 'applied').length, 2, 'answered both times');
+});
+
+// Banana stays open: a change taken back on the website and made again must count again.
+for (const [name, steps] of [['like, unlike, like', [true, false, true]], ['unlike, like, unlike', [false, true, false]]]) {
+ test(`a website ${name} of one song while Banana is open: each one counts`, async () => {
+  const p = page();
+  if (!steps[0]) p.store.appleLikes = Object.fromEntries([apple(3, 10)]);
+  p.status({});
+  for (const [n, liked] of steps.entries()) {
+   p.status({ likesIn: [{ songId: 'dddddddddd', liked, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }] });
+   await p.tick(); await p.tick();
+   assert.equal(!!p.store.appleLikes['3'], liked, 'change ' + (n + 1));
+  }
+  assert.equal(p.sent.filter(m => m.do === 'applied').length, 3);
+ });
+}
 
 test('every site like handed over is answered, also one with no place on this PC', async () => {
  const p = page();
@@ -120,6 +274,20 @@ test('an unlike on the site of a SoundCloud like made in Banana finds that song 
  await p.tick(); await p.tick();
  assert.equal(p.store.scLikes[link], undefined);
  assert.ok(p.store.likes.has('l.1'), 'the PC song with the same title keeps its like');
+});
+
+test('a Spotify song gets no like: the page refuses it, and so does the stand-in here', async () => {
+ const id = songFromMeta({ identity: { addon: { source: 'spotify', id: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC' } }, title: 'Here', artist: 'Band', durationMs: 100000 });
+ assert.equal(setLiked(id, true), false);
+ assert.equal(pageStore.likes.has(id), false);
+ const p = page();
+ p.Lib.songs.set(id, pageLib.songs.get(id));
+ assert.equal(p.actions.setLiked(id, true), false);
+ // A website like with no Apple Music id and no such file on this PC has no place here: it is answered, and nothing is kept.
+ p.status({ likesIn: [{ songId: 'dddddddddd', liked: true, song: { title: 'Here', artist: 'Band', lengthMs: 100000, source: 'pc' } }] });
+ await p.tick(); await p.tick();
+ assert.equal(p.store.likes.size, 0);
+ assert.deepEqual(p.sent.filter(m => m.do === 'applied').flatMap(m => m.ids), ['dddddddddd']);
 });
 
 test('a waiting deletion is a card over every page: its day, why, and one press to keep the account', async () => {
@@ -358,4 +526,102 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(html, /data-ask="acct-signOut\|/);
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
+});
+
+test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
+ const p = page();
+ // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
+ const long = 'ü'.repeat(200);
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 12600 }, (_, i) => {
+  const [key, rec] = apple(i + 1, i + 1);
+  return [key, i < 100 ? { ...rec, title: long, artist: long, album: long } : rec];
+ }));
+ p.status({ askOld: true });
+ await p.watch();
+ const messages = () => p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'then it waits');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'another press changes nothing');
+ assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
+ for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
+ assert.ok(messages().every(m => m.changes.length <= 50 && Buffer.byteLength(JSON.stringify(m)) < 65000));
+ assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
+ assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
+ assert.equal(messages().at(-1).on, true);
+});
+
+test('"Not now" while the old likes go stops them, and the answer is no', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
+ p.status({ askOld: true });
+ await p.clickInSettings('addOld');
+ await p.clickInSettings('notOld');
+ assert.ok(await p.pause());
+ const messages = p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
+ assert.deepEqual(messages.slice(50), [{ do: 'old', on: false }]);
+});
+
+for (const [name, stop] of [
+ ['sign-out and a different sign-in', p => { p.status({ state: 'signedOut' }); p.status({ handle: 'other', askOld: true }); }],
+ ['turning Sync off and back on during a single pause', p => { p.status({ sync: false }); p.status({ askOld: true }); }],
+]) {
+ test('"Add them" stops after ' + name + ' and can start again', async () => {
+  const p = page();
+  p.store.appleLikes = Object.fromEntries(Array.from({ length: 2600 }, (_, i) => apple(i + 1, i + 1)));
+  p.status({ askOld: true });
+  await p.clickInSettings('addOld');
+  const parts = () => p.sent.filter(m => m.do === 'oldPart');
+  const answers = () => p.sent.filter(m => m.do === 'old');
+  assert.equal(parts().length, 50);
+
+  stop(p);
+  assert.ok(await p.pause());
+  assert.equal(parts().length, 50);
+  assert.deepEqual(answers(), []);
+  assert.match(p.settingsHtml(), /data-acct="addOld"/);
+
+  await p.clickInSettings('addOld');
+  assert.ok(await p.pause());
+  assert.equal(parts().slice(50).flatMap(m => m.changes).length + answers()[0].changes.length, 2600);
+  assert.deepEqual(answers().map(m => m.on), [true]);
+ });
+}
+
+for (const unliked of [true, false]) {
+ test('"Add them" handles a like that ' + (unliked ? 'was unliked' : 'dropped out of a full list') + ' during the send', async () => {
+  const cap = 2600, p = page(cap);
+  p.store.appleLikes = Object.fromEntries(Array.from({ length: cap }, (_, i) => apple(i + 1, i + 1)));
+  p.status({ askOld: true });
+  await p.watch();
+  await p.clickInSettings('addOld');
+
+  if (unliked) {
+   delete p.store.appleLikes['1300'];
+   p.beforeWrite();
+  } else {
+   delete p.store.appleLikes['1'];
+   Object.assign(p.store.appleLikes, Object.fromEntries([apple(2601, 2601)]));
+  }
+  assert.ok(await p.pause());
+  const answer = p.sent.findIndex(m => m.do === 'old' && m.on);
+  assert.ok(answer >= 0);
+  const after = p.sent.slice(answer + 1).filter(m => m.do === 'likes').flatMap(m => m.changes);
+  assert.deepEqual(after.filter(c => !c.liked).map(c => c.ref), unliked ? ['1300'] : []);
+  assert.deepEqual(p.likes().filter(c => !c.liked).map(c => c.ref), unliked ? ['1300', '1300'] : []);
+ });
+}
+
+test('the account tile uses the same faces as friends and falls back to a capital', async () => {
+ const p = page();
+ const tile = { classList: { add() {}, remove() {} } };
+ p.elements['#settings .acct-banana .ktile.who'] = tile;
+ p.status({ name: 'ana', pic: 'face:2' });
+ assert.match(p.settingsHtml(), />A<\/span>/);
+ await p.tick();
+ assert.match(tile.innerHTML, /<svg/);
+ p.status({ state: 'signedOut' });
+ assert.doesNotMatch(p.settingsHtml(), />A<\/span>/);
+ p.status({ name: 'ben' });
+ assert.match(p.settingsHtml(), />B<\/span>/);
 });

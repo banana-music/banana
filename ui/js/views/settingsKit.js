@@ -43,8 +43,10 @@ export function row({k, lead, leadHtml, name, nameHtml, marks = [], line, lineHt
  const leadPart = leadHtml !== undefined ? leadHtml : lead ? '<span class="klead">' + ic(lead) + '</span>' : '';
  return '<div class="krow' + (tall ? ' tall' : '') + (tile ? ' tiled' : '') + (cls ? ' ' + cls : '') + '"' + attrs + '>' + leadPart +
   '<span class="ktx"><span class="klb"><span class="kname" id="lbl-' + esc(k) + '">' + (nameHtml !== undefined ? nameHtml : esc(name)) + '</span>' + shown.map(markHtml).join('') + '</span>' +
-  (second ? '<span class="ksm"' + (status ? ' role="status"' : '') + '>' + second + '</span>' : '') + '</span>' + desc + '<span class="ksp"></span>' + control + '</div>';
+  (second ? '<span class="ksm"' + (status ? ' role="status"' : '') + '>' + second + '</span>' : '') + '</span>' + desc + endHtml(control) + '</div>';
 }
+/* The end of a row: the space, then its controls, in one group so that a narrow window can put them all below the name (settings.css). */
+export const endHtml = control => control ? '<div class="kctl"><span class="ksp"></span>' + control + '</div>' : '<span class="ksp"></span>';
 const describedBy = (k, marks) => marks.length ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(marks.map(m => m.text).join(' ')) + '</span>' : '';
 export const descAttr = (k, marks) => marks && marks.filter(Boolean).length ? ' aria-describedby="dsc-' + esc(k) + '"' : '';
 /* A service's or an app's tile. `face` is its logo at 19. Connected: a yellow check; not connected: the logo faint. The tooltip
@@ -221,6 +223,7 @@ function makeTip(dialog) {
   const win = dialog.querySelector('.setwin') || dialog;
   const z = win.offsetWidth ? win.getBoundingClientRect().width / win.offsetWidth : 1;
   const r = target.getBoundingClientRect(), w = win.getBoundingClientRect();
+  el.style.maxWidth = Math.min(270, w.width / z - 16) + 'px';
   const tw = el.offsetWidth, th = el.offsetHeight;
   let top = r.bottom / z + 8;
   if (top + th > w.bottom / z - 4) top = r.top / z - 8 - th;
@@ -228,7 +231,7 @@ function makeTip(dialog) {
   let left = target.dataset.tip === 'wide' ? r.left / z - 10 : (r.left + r.width / 2) / z - tw / 2;
   left = Math.max(w.left / z + 8, Math.min(left, w.right / z - tw - 8));
   el.style.left = left + 'px';
-  el.style.top = top + 'px';
+  el.style.top = Math.max(w.top / z + 4, Math.min(top, w.bottom / z - th - 4)) + 'px';
  };
  const arm = target => {
   if (target === owner) return;

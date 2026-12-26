@@ -7,6 +7,7 @@
 //! never in the page, a log, a file or an add-on's environment.
 
 mod friends;
+mod leaving;
 #[cfg(feature = "listen-together")]
 mod mash;
 #[cfg(not(feature = "listen-together"))]
@@ -25,6 +26,7 @@ use banana_audio::PathResolver as _;
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_host::{ListenEvent, ListenId, ListenSong, Router, Sources};
 use friends::{Friends, Note, Op};
+use leaving::Leaving;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -176,6 +178,8 @@ pub enum PageRequest {
     Keep,
     /// The answer to "Also add the songs you already like?", with those likes when the answer is yes.
     Old(bool, Vec<PageLike>),
+    /// Some of those likes, when they don't fit one message. The last of them come with [`PageRequest::Old`].
+    OldPart(Vec<PageLike>),
     Likes(Vec<PageLike>),
     /// Site likes the page is done with, by the site's song id: put in Banana's own lists, or with no place on this PC.
     Applied(Vec<String>),
@@ -331,6 +335,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         ("old", Some(add), changes, None, None) => {
             Some(PageRequest::Old(add, changes.unwrap_or_default()))
         }
+        ("oldPart", None, Some(changes), None, None) => Some(PageRequest::OldPart(changes)),
         ("likes", None, Some(changes), None, None) => Some(PageRequest::Likes(changes)),
         ("applied", None, None, Some(ids), None)
             if ids.len() <= INCOMING_PER_STATUS && ids.iter().all(|id| site_id(id)) =>
@@ -359,6 +364,9 @@ struct Incoming {
     song_id: String,
     song: Song,
     liked: bool,
+    /// When it was liked or unliked, in milliseconds since 1970.
+    #[serde(default)]
+    at: u64,
     /// Banana's own key for a song it sent itself (`soundcloud:…`, `spotify:…`), so the page finds that song and not
     /// one with the same title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -397,8 +405,6 @@ struct Saved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Revoke,
-    /// Cancels a key Banana got but doesn't keep. Its answer changes nothing.
-    Discard,
     State,
     SetSync,
     /// `POST /me/keep`: the account stays.
@@ -475,6 +481,8 @@ struct Status<'a> {
     handle: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pic: Option<String>,
     sync: bool,
     history_paused: bool,
     waiting_plays: usize,
@@ -518,12 +526,12 @@ struct Following {
 pub struct Account {
     site: Option<Site>,
     key_target: String,
-    revoke_target: String,
+    /// Keys the site still has to cancel, also after a restart.
+    leaving: Leaving,
     file: Option<PathBuf>,
     jobs: Option<mpsc::Sender<net::Job>>,
     phase: Phase,
     token: Option<Zeroizing<String>>,
-    revoke: Option<Zeroizing<String>>,
     saved: Saved,
     history_paused: bool,
     problem: Option<Problem>,
@@ -532,8 +540,9 @@ pub struct Account {
     /// The sign-in that waits for the browser: its number and its own cancel switch.
     sign_in: Option<(u32, Arc<AtomicBool>)>,
     attempts: u32,
-    /// Keys to cancel on the site that couldn't wait in Credential Manager because one already waits there.
-    discard: Vec<Zeroizing<String>>,
+    /// The parts of the old likes that came before the answer to "Also add the songs you already like?". They count only
+    /// with it: after a quit, a sign-out or Sync off on the way none was added, and the question comes again.
+    old_parts: Vec<PageLike>,
     /// The library's paths, to tell a song named by its tags from one named after its file.
     paths: Option<Arc<Indexes>>,
     pages_in_a_row: u8,
@@ -544,6 +553,8 @@ pub struct Account {
     next_likes_down: Option<Instant>,
     next_state: Option<Instant>,
     sync_told: bool,
+    /// The choice in the last call that tells the site about Sync.
+    sync_sent: Option<bool>,
     /// The website said no to "Keep my account", so asking again is no use.
     keep_refused: bool,
     tracker: Option<ListenId>,
@@ -639,18 +650,18 @@ impl Account {
         data_dir: Option<&Path>,
         paths: Option<Arc<Indexes>>,
     ) -> Self {
-        let site = Site::from_build();
-        let jobs = site
-            .as_ref()
-            .and_then(|site| net::start(site.clone(), back));
-        let mut account = Self::blank(site, jobs, data_dir);
+        let mut account = Self::blank(Site::from_build(), None, data_dir);
         account.paths = paths;
+        account.jobs = account
+            .site
+            .clone()
+            .and_then(|site| net::start(site, back, account.leaving.clone()));
         if account.jobs.is_none() {
             return account;
         }
-        account.revoke = read_text(&account.revoke_target);
+        account.leaving.read();
         account.token = read_text(&account.key_target);
-        if account.token.is_some() && account.revoke.as_deref() == account.token.as_deref() {
+        if (account.token.as_deref()).is_some_and(|token| account.leaving.waits(token)) {
             // A sign-out whose key couldn't be deleted: it stays signed out.
             let _ = delete_key(&account.key_target);
             account.token = None;
@@ -685,11 +696,10 @@ impl Account {
             jobs,
             site,
             key_target: format!("{KEY_TARGET}{suffix}"),
-            revoke_target: format!("{REVOKE_TARGET}{suffix}"),
+            leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}")),
             file: data_dir.map(|dir| dir.join(STATE_FILE)),
             phase: Phase::SignedOut,
             token: None,
-            revoke: None,
             saved: Saved::default(),
             history_paused: false,
             problem: None,
@@ -697,7 +707,7 @@ impl Account {
             busy: None,
             sign_in: None,
             attempts: 0,
-            discard: Vec::new(),
+            old_parts: Vec::new(),
             paths: None,
             pages_in_a_row: 0,
             failures: 0,
@@ -707,6 +717,7 @@ impl Account {
             next_likes_down: None,
             next_state: None,
             sync_told: true,
+            sync_sent: None,
             keep_refused: false,
             tracker: None,
             following: None,
@@ -841,6 +852,7 @@ impl Account {
             PageRequest::Sync(on) if self.signed_in() => {
                 self.saved.sync = on;
                 if !on {
+                    self.old_parts.clear();
                     // Plays that wait go: they were heard for a site that may not hear of them now. Like changes made
                     // before stay and go when Sync is on again; none are made while it is off.
                     self.saved.outbox.clear_plays();
@@ -848,6 +860,7 @@ impl Account {
                 }
                 self.sync_told = false;
                 self.dirty = true;
+                self.save(now, true);
             }
             PageRequest::Sync(_) => {}
             // Also with Sync off: the listener asks for this call. Pressed again, it doesn't wait for the next try.
@@ -860,15 +873,40 @@ impl Account {
             }
             PageRequest::Keep => {}
             // With Sync off the question waits: nothing could be added now.
-            PageRequest::Old(add, likes) if self.signed_in() && self.saved.sync => {
+            PageRequest::Old(add, likes)
+                if self.signed_in() && self.saved.sync && !self.saved.asked_old =>
+            {
                 self.saved.asked_old = true;
+                let mut old = std::mem::take(&mut self.old_parts);
                 if add {
-                    self.likes(likes, now);
+                    old.extend(likes);
+                    self.likes(old, now);
                 }
                 self.dirty = true;
+                // The last part of the old likes: on disk with the answer, so the question is gone only when they are safe.
+                self.save(now, true);
             }
             PageRequest::Old(..) => {}
-            PageRequest::Likes(likes) => self.likes(likes, now),
+            PageRequest::OldPart(likes)
+                if self.signed_in() && self.saved.sync && !self.saved.asked_old =>
+            {
+                self.old_parts.extend(likes);
+                let over = self
+                    .old_parts
+                    .len()
+                    .saturating_sub(banana_account::MAX_LIKES_WAITING);
+                self.old_parts.drain(..over);
+            }
+            PageRequest::OldPart(_) => {}
+            PageRequest::Likes(likes) => {
+                // On disk before the like itself is. A full batch comes from many likes at once: the last batch saves them
+                // all.
+                let last = likes.len() < MAX_PAGE_CHANGES;
+                self.likes(likes, now);
+                if last {
+                    self.save(now, true);
+                }
+            }
             PageRequest::Applied(ids) => {
                 self.saved.incoming.retain(|i| !ids.contains(&i.song_id));
                 self.dirty = true;
@@ -996,10 +1034,11 @@ impl Account {
         }
         self.following = None;
         if let Some(token) = self.token.take() {
-            let _ = delete_key(&self.key_target);
+            // First it waits as signed out, then it goes as signed in: nothing in between can lose it.
             if ask_site {
                 self.cancel_on_site(token);
             }
+            let _ = delete_key(&self.key_target);
         }
         self.stop_sign_in();
         // The next account starts its own times.
@@ -1018,6 +1057,7 @@ impl Account {
         self.now_refused = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
+        self.old_parts.clear();
         self.keep_refused = false;
         self.history_paused = false;
         self.connect_url = None;
@@ -1047,19 +1087,16 @@ impl Account {
         self.phase == Phase::Waiting && self.sign_in.as_ref().is_some_and(|(id, _)| *id == attempt)
     }
 
-    /// A key Banana won't keep is cancelled on the site, so it doesn't stay valid there. The first waits in Credential
-    /// Manager, so a quit doesn't lose it; any further one waits in memory.
+    /// A key Banana won't keep is cancelled on the site, so it doesn't stay valid there.
     fn cancel_on_site(&mut self, token: Zeroizing<String>) {
-        if self.revoke.is_none() {
-            let _ = write_key(
-                &self.revoke_target,
-                "Banana account sign-out",
-                token.as_bytes(),
-            );
-            self.revoke = Some(token);
-        } else if self.discard.len() < 8 {
-            self.discard.push(token);
-        }
+        self.leaving.add(token);
+        self.no_wait();
+    }
+
+    /// The next call goes at once: the site just answered, or the listener signed out.
+    fn no_wait(&mut self) {
+        self.failures = 0;
+        self.next_try = None;
     }
 
     fn done(&mut self, done: Done, router: &mut Router) {
@@ -1100,6 +1137,7 @@ impl Account {
                     ..Saved::default()
                 };
                 self.problem = None;
+                self.no_wait();
                 self.sync_told = false;
                 self.next_state = Some(now);
                 self.next_likes_down = Some(now);
@@ -1143,20 +1181,10 @@ impl Account {
         now: Instant,
     ) {
         if kind == Kind::Revoke {
-            // Done, or the site no longer knows the key: either way it's over.
-            if matches!(status, 200..=299 | 401) {
-                let _ = delete_key(&self.revoke_target);
-                self.revoke = None;
+            // The account's thread has taken the key out when it's over.
+            if net::key_is_over(status) {
+                self.no_wait();
             } else {
-                self.failed(now);
-            }
-            return;
-        }
-        if kind == Kind::Discard {
-            // The key sent is the first; one added while the call was out waits behind it.
-            if matches!(status, 200..=299 | 401) && !self.discard.is_empty() {
-                self.discard.remove(0);
-            } else if !matches!(status, 200..=299 | 401) {
                 self.failed(now);
             }
             return;
@@ -1245,8 +1273,7 @@ impl Account {
             }
             _ => return self.failed(now),
         }
-        self.failures = 0;
-        self.next_try = None;
+        self.no_wait();
         if self.problem == Some(Problem::Offline) {
             self.problem = None;
         }
@@ -1259,7 +1286,6 @@ impl Account {
         }
         match kind {
             Kind::Revoke
-            | Kind::Discard
             | Kind::NowPut
             | Kind::NowClear
             | Kind::FriendsNow
@@ -1289,7 +1315,8 @@ impl Account {
                     self.keep_refused = false;
                 }
                 if kind == Kind::SetSync {
-                    self.sync_told = true;
+                    // Switched again while the call was out: the site gets the newer choice next.
+                    self.sync_told = self.sync_sent.take() == Some(self.saved.sync);
                 }
                 // Only "everyone" and "friends" let the song playing now go; anything else, or none, keeps it here.
                 self.share_now = matches!(
@@ -1529,10 +1556,16 @@ impl Account {
                     song_id: song_id.to_owned(),
                     song,
                     liked,
+                    at,
                     key: own,
                 });
             }
         }
+        // Unlikes first, as they make room, then the newest likes: a full list in Banana takes only those that fit. The
+        // website sends the whole list in no order of time.
+        self.saved
+            .incoming
+            .sort_by_key(|i| (i.liked, std::cmp::Reverse(i.at)));
         if let Some(cursor) = value
             .get("cursor")
             .and_then(serde_json::Value::as_str)
@@ -1575,7 +1608,7 @@ impl Account {
 
     /// When the next call is due, by the same rules as [`Account::step`], ignoring the wait after a failure.
     fn next_call(&self, now: Instant) -> Option<Instant> {
-        if self.revoke.is_some() || !self.discard.is_empty() {
+        if !self.leaving.is_empty() {
             return Some(now);
         }
         if !self.signed_in() {
@@ -1635,22 +1668,11 @@ impl Account {
             return;
         }
         self.next_try = None;
-        if let Some(token) = &self.revoke {
-            let token = token.clone();
+        if let Some(token) = self.leaving.first() {
             return self.send(net::Job::call(
                 Kind::Revoke,
                 "POST",
-                "/api/v1/device/revoke",
-                None,
-                token,
-            ));
-        }
-        if let Some(token) = self.discard.first() {
-            let token = token.clone();
-            return self.send(net::Job::call(
-                Kind::Discard,
-                "POST",
-                "/api/v1/device/revoke",
+                net::REVOKE,
                 None,
                 token,
             ));
@@ -1682,6 +1704,7 @@ impl Account {
             ));
         }
         if !self.sync_told {
+            self.sync_sent = Some(self.saved.sync);
             return self.send(net::Job::call(
                 Kind::SetSync,
                 "PUT",
@@ -1996,7 +2019,14 @@ impl Account {
     /// The status for the page, when it changed.
     pub fn take_status(&mut self) -> Option<String> {
         self.fill_pictures();
+        let pic = match (&self.picture, &mut self.pictures) {
+            (Some(path), Some(pictures)) if self.phase == Phase::SignedIn => {
+                pictures.for_page(path, Instant::now())
+            }
+            _ => None,
+        };
         let status = Status {
+            pic,
             available: self.available(),
             state: match self.phase {
                 Phase::SignedOut => "signedOut",
@@ -2089,16 +2119,10 @@ impl Account {
     /// What the site hears when Banana ends, the most important first. The site forgets the song and that this Banana is
     /// open by itself, and the rest stays on disk until the site has it, so a call left out is made up for later.
     fn last_calls(&mut self) -> Vec<net::LastCall> {
-        let mut calls = Vec::new();
         // A sign-out clears the song playing now too.
-        if let Some(token) = self.revoke.clone().filter(|_| !self.sending(Kind::Revoke)) {
-            calls.push(net::LastCall::new(
-                "POST",
-                "/api/v1/device/revoke",
-                None,
-                token,
-            ));
-        }
+        let mut calls: Vec<_> = (self.leaving.all().into_iter())
+            .map(|token| net::LastCall::new("POST", net::REVOKE, None, token))
+            .collect();
         let Some(token) = self.token.clone() else {
             return calls;
         };
@@ -2108,7 +2132,8 @@ impl Account {
         if self.now_shared.take().is_some() {
             add("DELETE", "/api/v1/me/now", None);
         }
-        if !self.sync_told && !self.sending(Kind::SetSync) {
+        let sent = self.sending(Kind::SetSync) && self.sync_sent == Some(self.saved.sync);
+        if !self.sync_told && !sent {
             add("PUT", "/api/v1/device/state", Some(self.sync_body()));
         }
         if self.mash.close_call().is_some() || self.sending(Kind::MashOpen) {

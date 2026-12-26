@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::PATIENCE;
 use banana_addon::{AccountState, AccountView, AddonView, MANIFEST_FILE};
 use banana_core::ids::EntryId;
 use banana_core::ids::TrackIdentity;
@@ -372,11 +373,10 @@ impl Harness {
         );
     }
 
-    /// Feeds events until `done` holds for what came out, or fails after 30 seconds: a busy runner can take more than five
-    /// to start a test add-on, and a test that passes never waits that long.
+    /// Feeds events until `done` holds for what came out, or fails after `PATIENCE`.
     fn until(&mut self, mut done: impl FnMut(&[Outbound]) -> bool) -> Vec<Outbound> {
         let mut out = Vec::new();
-        let give_up = Instant::now() + Duration::from_secs(30);
+        let give_up = Instant::now() + PATIENCE;
         while !done(&out) {
             let left = give_up.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "timed out; got {out:?}");
@@ -395,7 +395,7 @@ impl Harness {
     fn settled(&mut self) -> Vec<Outbound> {
         let mut out = Vec::new();
         while !self.addons.stopping.is_empty() {
-            let event = self.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            let event = self.events.recv_timeout(PATIENCE).unwrap();
             out.extend(self.addons.event(event, self.now));
         }
         out
@@ -904,6 +904,7 @@ fn a_full_answer_with_the_longest_fields_loses_tracks_from_the_end_until_the_pag
             credits: Vec::new(),
             dates: Vec::new(),
             failed: false,
+            problem: None,
         })
         .unwrap_err(),
         banana_ipc::IpcError::TooLarge
@@ -1274,7 +1275,7 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
             .get("first")
             .is_none()
     );
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now() + PATIENCE;
     while harness.spy.live.load(Ordering::SeqCst) != 1 {
         assert!(
             Instant::now() < give_up,
@@ -1359,7 +1360,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     drop(launched.stdin);
     let mut out = String::new();
     launched.stdout.read_to_string(&mut out).unwrap();
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now() + PATIENCE;
     while !launched.process.exited() {
         assert!(Instant::now() < give_up, "the stand-in did not exit");
         thread::sleep(Duration::from_millis(10));
@@ -1368,7 +1369,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc uploaderVerified]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.
@@ -1469,6 +1470,7 @@ fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "an open file blocks a move only on Windows")]
 fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
     let mut harness = Harness::new("uninstall-in-use", &[("a", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
@@ -1485,6 +1487,7 @@ fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "an open file blocks a move only on Windows")]
 fn an_uninstall_that_cannot_move_the_folder_keeps_the_add_on_from_banana() {
     let mut harness = Harness::new(
         "uninstall-in-use-release",
@@ -1602,6 +1605,9 @@ mod library_tests;
 #[path = "lookup_tests.rs"]
 mod lookup_tests;
 
+#[path = "refused_tests.rs"]
+mod refused_tests;
+
 fn with_account(message: &Value, account: impl FnOnce(u64) -> Value) -> Vec<Value> {
     let answer = match message["type"].as_str() {
         Some("hello") => {
@@ -1641,11 +1647,26 @@ fn never_finishes(message: &Value) -> Vec<Value> {
     })
 }
 
-fn refuses_sign_in(message: &Value) -> Vec<Value> {
+/// Answers a sign-in with an `error`, for a service that needs Premium.
+fn refuses_sign_in(message: &Value, code: &str) -> Vec<Value> {
     let action = message["action"].as_str().unwrap_or_default().to_owned();
     with_account(message, |id| match action.as_str() {
-        "signIn" => json!({"type": "error", "id": id, "code": "offline"}),
-        _ => json!({"type": "account", "id": id, "signedIn": false}),
+        "signIn" => json!({"type": "error", "id": id, "code": code}),
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
+    })
+}
+
+/// The sign-in ends without an account. The first question after it, the third in all, gets `first` when there is one.
+fn lets_nobody_in(message: &Value, first: Option<&str>) -> Vec<Value> {
+    let action = message["action"].as_str().unwrap_or_default().to_owned();
+    with_account(message, |id| match (action.as_str(), first) {
+        ("signIn", _) => waiting_answer(id),
+        ("status", Some("waiting")) if id == 4 => waiting_answer(id),
+        ("status", Some("waiting")) if id == 3 => {
+            json!({"type": "error", "id": id, "code": "offline"})
+        }
+        ("status", Some(code)) if id == 3 => json!({"type": "error", "id": id, "code": code}),
+        _ => json!({"type": "account", "id": id, "signedIn": false, "needs": "premium"}),
     })
 }
 
@@ -1795,18 +1816,86 @@ fn a_sign_in_nobody_finishes_is_given_up_and_can_be_cancelled() {
     assert_eq!(account.problem, Some("signInFailed"));
 }
 
+/// The reason goes to the page only when the add-on gave one. The account has not been looked at by then, so a sign-in that
+/// never started says nothing about Premium.
 #[test]
-fn a_refused_sign_in_says_so() {
-    let (mut harness, _) = signed_out("sign-in-refused", refuses_sign_in);
-    ask(&mut harness, true);
-    let out = harness.until(|out| {
-        account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
-    });
-    let account = account_of(&out, "soundcloud-web").unwrap();
-    assert_eq!(
-        (account.state, account.problem),
-        (AccountState::SignedOut, Some("signInFailed"))
-    );
+fn a_refused_sign_in_says_why() {
+    let refused: [(&str, Behavior, &str); 3] = [
+        (
+            "offline",
+            |m| refuses_sign_in(m, "offline"),
+            "signInOffline",
+        ),
+        (
+            "limited",
+            |m| refuses_sign_in(m, "rateLimited"),
+            "signInLimited",
+        ),
+        ("failed", |m| refuses_sign_in(m, "failed"), "signInFailed"),
+    ];
+    for (tag, behavior, problem) in refused {
+        let (mut harness, _) = signed_out(&format!("sign-in-refused-{tag}"), behavior);
+        ask(&mut harness, true);
+        let out = harness.until(|out| {
+            account_of(out, "soundcloud-web").is_some_and(|account| account.problem.is_some())
+        });
+        let account = account_of(&out, "soundcloud-web").unwrap();
+        assert_eq!(
+            (account.state, account.problem),
+            (AccountState::SignedOut, Some(problem)),
+            "{tag}"
+        );
+    }
+}
+
+/// A sign-in that the service took up and that ends without an account may have ended for want of Premium, unless the add-on
+/// just said that something else was in the way.
+#[test]
+fn a_sign_in_that_ends_without_an_account_says_why_when_the_add_on_knows() {
+    let ends: [(&str, Behavior, &str); 5] = [
+        ("premium", |m| lets_nobody_in(m, None), "signInPremium"),
+        (
+            "offline",
+            |m| lets_nobody_in(m, Some("offline")),
+            "signInOffline",
+        ),
+        (
+            "limited",
+            |m| lets_nobody_in(m, Some("rateLimited")),
+            "signInLimited",
+        ),
+        (
+            "failed",
+            |m| lets_nobody_in(m, Some("failed")),
+            "signInPremium",
+        ),
+        // It was only a moment: the sign-in still waited after it.
+        (
+            "over",
+            |m| lets_nobody_in(m, Some("waiting")),
+            "signInPremium",
+        ),
+    ];
+    for (tag, behavior, problem) in ends {
+        let (mut harness, _) = signed_out(&format!("sign-in-ends-{tag}"), behavior);
+        ask(&mut harness, true);
+        harness.until(has_account(AccountState::SigningIn));
+        let mut said = None;
+        for poll in 1..=4 {
+            harness.addons.tick(harness.now + SIGN_IN_POLL * poll);
+            while let Ok(event) = harness.events.recv_timeout(Duration::from_millis(100)) {
+                let out = harness.addons.event(event, harness.now);
+                if let Some(account) = account_of(&out, "soundcloud-web") {
+                    said = Some((account.state, account.problem));
+                }
+            }
+        }
+        assert_eq!(
+            said,
+            Some((AccountState::SignedOut, Some(problem))),
+            "{tag}"
+        );
+    }
 }
 
 fn spotify_signed_out(tag: &str, behavior: Behavior) -> (Harness, Vec<Outbound>) {
@@ -2271,7 +2360,7 @@ fn a_late_answer_to_an_older_search_leaves_the_newer_covers_alone() {
             .is_none()
     );
     drop(go);
-    let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+    let event = told.recv_timeout(PATIENCE).expect("a cover");
     let EventKind::Cover(arrived) = event.kind else {
         panic!("not a cover");
     };
@@ -2313,7 +2402,7 @@ fn a_catalog_request_does_not_drop_the_covers_of_the_songs_nor_a_search_those_of
     drop(go);
     let mut seen: Vec<_> = (0..2)
         .map(|_| {
-            let event = told.recv_timeout(Duration::from_secs(5)).expect("a cover");
+            let event = told.recv_timeout(PATIENCE).expect("a cover");
             let EventKind::Cover(arrived) = event.kind else {
                 panic!("not a cover");
             };
@@ -2566,7 +2655,7 @@ fn reports_until(
     done: impl Fn(&[PlayerReport]) -> bool,
 ) -> Vec<PlayerReport> {
     let mut reports = harness.addons.take_reports();
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now() + PATIENCE;
     while !done(&reports) {
         let left = give_up.saturating_duration_since(Instant::now());
         assert!(!left.is_zero(), "timed out; got {reports:?}");

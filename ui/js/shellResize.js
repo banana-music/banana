@@ -22,6 +22,8 @@
  *   // later: left.setWidth(280) / left.destroy()
  */
 
+import {isMacPlatform} from './shortcuts.js';
+
 export const RESIZE = {
   handleWidth: 14,            // invisible hit area, centered on the divider line
   rubber: { max: 28, falloff: 90 },   // shown overshoot = max * (1 - e^(-pulled / falloff)), in px
@@ -88,7 +90,8 @@ export function createResizer({ handle, side, min, max, initial, onWidth, onComm
   }
 
   function onDown(e) {
-    if (e.button !== 0) return;
+    // Control+click is the right button on a Mac.
+    if (e.button !== 0 || e.ctrlKey && isMacPlatform()) return;
     e.preventDefault();
     stopAnim();
     handle.setPointerCapture(e.pointerId);

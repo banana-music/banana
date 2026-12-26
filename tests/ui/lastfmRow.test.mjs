@@ -28,7 +28,7 @@ const show = (addon, flags = {}) => {
 const page = () => sectionHtml('integrations');
 // What the page sent, without the Spotify add-on's own question that every add-ons message brings.
 const sent = () => env.take().filter(([op]) => op !== 'soloistState');
-const row = () => (/<div class="krow tall tiled" data-addon-row="lastfm"[\s\S]*?<\/button><\/div>/.exec(page()) || [''])[0];
+const row = () => (/<div class="krow tall tiled" data-addon-row="lastfm"[\s\S]*?<\/button><\/div><\/div>/.exec(page()) || [''])[0];
 // What the row says: a state on the second line, else who is connected after the name, else what the mark says it sends.
 const line = () => {
  const html = row(), state = /<span class="igstatus" role="status">([\s\S]*?)<\/span><a /.exec(html);
@@ -232,4 +232,18 @@ test('a sign-in that did not work says only that, never the update check\'s answ
  // Host text is escaped.
  show(lastfm({account: {state: 'signedIn', display: '<b>x</b>'}}));
  assert.equal(line(), 'Connected as &lt;b&gt;x&lt;/b&gt;');
+});
+
+test('a sign-in that Last.fm did not answer, or asked to slow down, names Last.fm', () => {
+ for (const [problem, words] of [
+  ['signInOffline', 'Couldn&#39;t reach Last.fm. Check your connection, then try again.'],
+  ['signInLimited', 'Last.fm asked Banana to slow down. Try again in a few minutes.']
+ ]) {
+  resetAddons();
+  show(signedOut({problem}));
+  assert.equal(line(), words);
+  assert.match(sw(), /aria-checked="false"/);
+  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener', problem}}));
+  assert.ok(row().includes(words), problem);
+ }
 });

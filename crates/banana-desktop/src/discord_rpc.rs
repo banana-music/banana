@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
     io::{self, Read, Write},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -284,7 +284,7 @@ pub(crate) fn presence_from_snapshot(
         .album
         .as_ref()
         .map(|a| a.as_str().trim().to_owned())
-        .filter(|a| !a.is_empty());
+        .filter(|a| !a.is_empty() && a != "Unknown Album");
     let art_path = art_path_of(entry);
     let link = open_song(
         card.open_song_in,
@@ -1048,23 +1048,42 @@ impl DiscordPresence {
     }
 
     /// Shows what the queue is at. While a song is still starting the card stays as it is: the song is not heard yet, and
-    /// calling it paused would be wrong.
+    /// calling it paused would be wrong. When its player starts again in the middle of it, the card shows no time until it
+    /// is heard, because Discord counts a time on by itself.
     pub(crate) fn show(
         &self,
         enabled: bool,
         snapshot: Option<&QueueSnapshot>,
         track: Option<PresenceTrack>,
     ) {
-        let starting = matches!(
-            snapshot,
+        let starting = match snapshot {
             Some(QueueSnapshot::Open {
                 play_pending: true,
+                current,
+                position_ms,
                 ..
-            })
-        );
-        if !(enabled && starting) {
-            self.update(enabled, track);
+            }) if enabled => current.as_ref().map(|view| (view.entry.id, *position_ms)),
+            _ => return self.update(enabled, track),
+        };
+        // From its beginning it is a new start, as with Repeat one.
+        if let Some((entry, 1..)) = starting
+            && let Some(shown) = self.shown().filter(|shown| shown.entry == entry)
+            && shown.playing
+        {
+            self.update(
+                true,
+                Some(PresenceTrack {
+                    elapsed_ms: None,
+                    ..shown
+                }),
+            );
         }
+    }
+
+    /// The card as it was last handed in.
+    fn shown(&self) -> Option<PresenceTrack> {
+        let state = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.track.clone()
     }
 
     /// Updates the desired state without ever blocking on the pipe.
@@ -1353,6 +1372,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::PATIENCE;
     use banana_core::{
         discord::LineOrder,
         ids::{EntryId, LocalId, TrackIdentity},
@@ -1412,6 +1432,33 @@ mod tests {
             has_history: false,
             ever_advanced: false,
         }
+    }
+
+    #[test]
+    fn unknown_album_is_left_out_of_discord_presence() {
+        let unknown = sample_snapshot(
+            "Midnight City",
+            "M83",
+            Some("Unknown Album"),
+            true,
+            0,
+            Some(200_000),
+        );
+        let presence =
+            presence_from_snapshot(&unknown, DiscordCard::default(), |_| None, |_| None).unwrap();
+        assert_eq!(presence.album, None);
+
+        let real = sample_snapshot(
+            "Midnight City",
+            "M83",
+            Some("Real Album"),
+            true,
+            0,
+            Some(200_000),
+        );
+        let presence =
+            presence_from_snapshot(&real, DiscordCard::default(), |_| None, |_| None).unwrap();
+        assert_eq!(presence.album.as_deref(), Some("Real Album"));
     }
 
     #[test]
@@ -2237,7 +2284,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_millis(50),
         );
-        let next = || rx.recv_timeout(Duration::from_secs(10)).expect("activity");
+        let next = || rx.recv_timeout(PATIENCE).expect("activity");
 
         // The full card is refused, so the song goes out alone and that is what Discord shows.
         presence.update(true, Some(song()));
@@ -2335,9 +2382,7 @@ mod tests {
                 duration_ms: Some(180_000),
             }),
         );
-        let first = rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("playing msg");
+        let first = rx.recv_timeout(PATIENCE).expect("playing msg");
         assert_eq!(first["args"]["activity"]["details"], "Track One");
         assert_eq!(first["args"]["activity"]["type"], 2);
         assert_eq!(first["args"]["activity"]["state"], "Artist One");
@@ -2360,7 +2405,7 @@ mod tests {
                 duration_ms: Some(180_000),
             }),
         );
-        let second = rx.recv_timeout(Duration::from_secs(3)).expect("paused msg");
+        let second = rx.recv_timeout(PATIENCE).expect("paused msg");
         assert_eq!(
             second["args"]["activity"]["state"],
             "Artist One \u{00b7} Paused"
@@ -2369,7 +2414,7 @@ mod tests {
 
         // Switching off clears the activity.
         presence.update(false, None);
-        let third = rx.recv_timeout(Duration::from_secs(3)).expect("clear msg");
+        let third = rx.recv_timeout(PATIENCE).expect("clear msg");
         assert!(third["args"]["activity"].is_null());
 
         drop(presence);
@@ -2491,7 +2536,7 @@ mod tests {
     #[test]
     fn the_card_stays_as_it_is_while_the_next_song_starts() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let wait = Duration::from_secs(10);
+        let wait = PATIENCE;
         presence.update(true, Some(numbered(1)));
         assert_eq!(
             updates.recv_timeout(wait).expect("first")["details"],
@@ -2513,6 +2558,46 @@ mod tests {
             updates.recv_timeout(wait).expect("next")["details"],
             "Song 2"
         );
+    }
+
+    #[test]
+    fn the_card_shows_no_time_while_the_songs_player_starts_again() {
+        let (presence, updates) = paced(Duration::from_secs(2));
+        let next = || {
+            updates
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a card")
+        };
+        let starting = |position_ms| {
+            let mut snapshot = sample_snapshot("Song 1", "Artist", None, false, position_ms, None);
+            if let QueueSnapshot::Open { play_pending, .. } = &mut snapshot {
+                *play_pending = true;
+            }
+            let track = presence_from_snapshot(&snapshot, DiscordCard::default(), no_art, |_| None);
+            (snapshot, track.expect("a song"))
+        };
+        let (_, song) = starting(42_000);
+        let plays = PresenceTrack {
+            playing: true,
+            elapsed_ms: Some(42_000),
+            ..song
+        };
+        presence.update(true, Some(plays.clone()));
+        assert!(next()["timestamps"]["start"].is_u64());
+        // From its beginning, as with Repeat one, the card stays as it is.
+        let (snapshot, track) = starting(0);
+        presence.show(true, Some(&snapshot), Some(track));
+        assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
+        for _ in 0..2 {
+            let (snapshot, track) = starting(42_000);
+            presence.show(true, Some(&snapshot), Some(track));
+        }
+        let card = next();
+        assert_eq!(card["details"], "Song 1");
+        assert_eq!(card.get("timestamps"), None);
+        assert!(!card.to_string().contains("Paused"));
+        presence.show(true, None, Some(plays));
+        assert!(next()["timestamps"]["start"].is_u64());
     }
 
     #[test]
@@ -2548,7 +2633,7 @@ mod tests {
                 ..numbered(1)
             }),
         );
-        let wait = Duration::from_secs(10);
+        let wait = PATIENCE;
         assert_eq!(rx.recv_timeout(wait).expect("first"), "Song 1");
         assert_eq!(rx.recv_timeout(wait).expect("again"), "Song 1");
     }
@@ -2597,11 +2682,7 @@ mod tests {
     #[test]
     fn skipping_fast_sends_five_updates_and_then_only_the_newest() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             assert_eq!(next()["details"], format!("Song {number}"));
@@ -2618,11 +2699,7 @@ mod tests {
     #[test]
     fn a_held_back_update_still_says_when_the_song_started() {
         let (presence, updates) = paced(Duration::from_secs(2));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2672,11 +2749,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_secs(2),
         );
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         // The fifth card takes the last slot and is refused, so its second try has to wait.
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
@@ -2717,11 +2790,7 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_secs(2),
         );
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(10))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=4 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2741,7 +2810,7 @@ mod tests {
             if let Ok(card) = updates.recv_timeout(Duration::from_millis(100)) {
                 break card;
             }
-            assert!(began.elapsed() < Duration::from_secs(10), "never sent");
+            assert!(began.elapsed() < PATIENCE, "never sent");
         };
         assert_eq!(plain["details"], "Song 5");
         assert!(plain["assets"].is_null(), "{plain}");
@@ -2850,11 +2919,7 @@ mod tests {
     #[test]
     fn turning_off_or_quitting_clears_the_card_without_waiting_for_a_slot() {
         let (presence, updates) = paced(Duration::from_secs(60));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(3))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2864,11 +2929,7 @@ mod tests {
         assert!(next().is_null());
 
         let (presence, updates) = paced(Duration::from_secs(60));
-        let next = || {
-            updates
-                .recv_timeout(Duration::from_secs(3))
-                .expect("update")
-        };
+        let next = || updates.recv_timeout(PATIENCE).expect("update");
         for number in 1..=5 {
             presence.update(true, Some(numbered(number)));
             next();
@@ -2916,7 +2977,7 @@ mod tests {
             }),
         );
         accepted_rx
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(PATIENCE)
             .expect("client connected");
         let started = Instant::now();
         drop(presence);
