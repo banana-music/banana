@@ -144,9 +144,41 @@ test('Disconnect from a menu keeps the focus on its question', () => {
   assert.match(main, /pick\(mi\.dataset\.mi, e\.isTrusted\); if \(backSel && pickMovedFocus\(\)\) return; if \(backTo/, 'asked before focus goes back to the menu button');
 });
 
-test('a held Enter asks the question but does not answer it', () => {
-  const src = read('ui/js/views/settingsKit.js');
-  assert.match(src, /if \(e\.key === 'Enter' && e\.repeat && e\.target\.closest\?\.\('\.kask \.go'\)\) \{ e\.preventDefault\(\); return; \}/);
+/* The real handlers of bindKit on a stand-in dialog: `press` and `key` send an event to an element that matches `on`. */
+function kitDialog() {
+  const handlers = {}, calls = [];
+  kit.bindKit({ addEventListener: (type, f) => { (handlers[type] ||= []).push(f); }, querySelector: () => null, querySelectorAll: () => [], append() {} }, { redraw: () => calls.push('redraw'), choose() {} });
+  const target = on => ({ closest: s => s === on ? { dataset: {} } : null });
+  const fire = (type, on, more = {}) => {
+    const e = { target: target(on), stopped: false, prevented: false, stopPropagation() { e.stopped = true; }, preventDefault() { e.prevented = true; }, ...more };
+    for (const f of handlers[type] || []) f(e);
+    return e;
+  };
+  return { calls, press: on => fire('click', on), key: (on, key, repeat) => fire('keydown', on, { key, repeat }) };
+}
+
+test('one question gives one action, however often its word is pressed', () => {
+  const d = kitDialog();
+  kit.setAsking('removeFolder', { index: 0, path: 'D:\\A' });
+  assert.equal(d.press('.kask .go').stopped, false, 'the first press goes on to the page, which removes the folder');
+  assert.equal(kit.isAsking(), false);
+  assert.equal(d.press('.kask .go').stopped, true, 'the word is still drawn, and a second press goes nowhere');
+  assert.equal(d.press('.kask .go').stopped, true);
+  // An answer that never comes: the x still takes the word away, and a new question counts again.
+  assert.equal(d.press('[data-kit="keep"]').stopped, true);
+  assert.deepEqual(d.calls, ['redraw']);
+  kit.setAsking('removeFolder', { index: 0, path: 'D:\\A' });
+  assert.equal(d.press('.kask .go').stopped, false);
+  kit.setAsking(null);
+});
+
+test('a held Enter or Space asks the question but does not answer it', () => {
+  const d = kitDialog();
+  for (const key of ['Enter', ' ']) {
+    assert.equal(d.key('.kask .go', key, true).prevented, true, JSON.stringify(key) + ' held');
+    assert.equal(d.key('.kask .go', key, false).prevented, false, JSON.stringify(key) + ' pressed again');
+    assert.equal(d.key('.kask .no', key, true).prevented, false, 'only the word');
+  }
 });
 
 test('the Last.fm and Live lyrics switches point to their help text', () => {
