@@ -192,6 +192,21 @@ test('when only some likes from the website fit, the first handed over go in, wi
  assert.deepEqual(p.likes(), []);
 });
 
+// Banana stays open: a change taken back on the website and made again must count again.
+for (const [name, steps] of [['like, unlike, like', [true, false, true]], ['unlike, like, unlike', [false, true, false]]]) {
+ test(`a website ${name} of one song while Banana is open: each one counts`, async () => {
+  const p = page();
+  if (!steps[0]) p.store.appleLikes = Object.fromEntries([apple(3, 10)]);
+  p.status({});
+  for (const [n, liked] of steps.entries()) {
+   p.status({ likesIn: [{ songId: 'dddddddddd', liked, song: { title: 'Song 3', artist: 'Band', source: 'apple', ref: '3' } }] });
+   await p.tick(); await p.tick();
+   assert.equal(!!p.store.appleLikes['3'], liked, 'change ' + (n + 1));
+  }
+  assert.equal(p.sent.filter(m => m.do === 'applied').length, 3);
+ });
+}
+
 test('every site like handed over is answered, also one with no place on this PC', async () => {
  const p = page();
  p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', durationMs: 100000, identity: { local: 'l.1' } });

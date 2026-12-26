@@ -187,6 +187,7 @@
             const known = snap || atStart;
             if (key && known) { if (like.liked) known.set(key, describe(state.Lib.songs.get(key.slice(2)), state) || known.get(key) || null); else known.delete(key); }
             applied.add(seen);
+            applied.delete(like.songId + ":" + !like.liked);
             done.push(like.songId);
         }
         if (done.length) send({ do: "applied", ids: done });
