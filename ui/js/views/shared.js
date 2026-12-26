@@ -39,7 +39,8 @@ export function trackTable(ids, ctx, opts = {}) {
  const key = opts.listKey || ctx.key;
  const fieldsOf = id => { const s = song(id); return {title: s ? s.title : '', artist: artistName(s), album: albumTitle(s), time: s && s.durationMs ? s.durationMs : 0}; };
  const textOf = id => { const s = song(id); return [s ? s.title : '', artistName(s), albumTitle(s)].join(' '); };
- const info = arrangeListFor(key, ids, {textOf, fieldsOf});
+ // A saved list can hold ids the library no longer has. They get no row, number or place in the count; `ids` keeps them for the slots below.
+ const info = arrangeListFor(key, ids.filter(id => song(id)), {textOf, fieldsOf});
  const visibleIds = info.items;
  // Map each visible row back to its slot in the playlist record so remove and reorder target the right track even
  // when this local playlist is sorted or filtered.
