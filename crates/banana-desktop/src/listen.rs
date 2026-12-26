@@ -12,10 +12,9 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use banana_audio::PathResolver as _;
 use banana_core::ids::{CatalogId, EntryId, LocalId, TrackIdentity};
 use banana_core::queue::{Origin, RepeatMode};
 use banana_core::session::{Command, QueueSnapshot};
@@ -40,8 +39,10 @@ use crate::diag_log::DiagLog;
 
 mod internet;
 mod party;
+mod titles;
 
 use party::{Gone, Party};
+use titles::Titles;
 
 /// The panel and its styles, run in the main page next to the bridge.
 pub const PANEL_SCRIPT: &str = include_str!("../assets/listen/panel.js");
@@ -733,6 +734,8 @@ struct Heard {
 /// one by one, and the page would hear only the last one of those that come at once.
 #[derive(Default)]
 struct OwnAdds {
+    /// The songs from the page that haven't been looked at yet, in their order: the first one waits for its file's tag.
+    held: VecDeque<HeldAdd>,
     /// The songs that went to the host in this Mash, and the ones it hasn't answered yet, in whatever order it does.
     asked: u32,
     waiting: BTreeSet<u32>,
@@ -743,6 +746,14 @@ struct OwnAdds {
     taken: u32,
     refused: Vec<&'static str>,
     answer: Option<AddAnswer>,
+}
+
+/// One song of [`PageRequest::Add`].
+struct HeldAdd {
+    song: Song,
+    local: Option<LocalId>,
+    follows: bool,
+    left: u32,
 }
 
 impl OwnAdds {
@@ -1550,6 +1561,7 @@ pub struct Listen {
     next_lookup: u32,
     /// Whether a song from this PC has a title of its own; see [`Listen::read_titles_from`].
     own_title: OwnTitle,
+    titles: Arc<Titles>,
     /// Whether the core holds the queue still, as it does while this Banana follows a host.
     held: bool,
     /// This side's name, and with a Banana account its handle and picture in the site's form.
@@ -1647,6 +1659,24 @@ fn now_of(router: &Router, now: Instant) -> Now {
     Now { entry, head }
 }
 
+/// Where the current song stands while its player starts again in the middle of it. From its beginning it is a new start,
+/// as with Repeat one.
+fn stands_at(router: &Router) -> Option<Head> {
+    match router.current_only() {
+        QueueSnapshot::Open {
+            play_pending: true,
+            position_ms: position_ms @ 1..,
+            ..
+        } => Some(Head {
+            heard_ms: position_ms,
+            since: Duration::ZERO,
+            playing: false,
+            now_ms: i64::from(position_ms),
+        }),
+        _ => None,
+    }
+}
+
 impl Listen {
     /// This side's name for the people in a Mash, and with a Banana account its handle and picture (site form). A
     /// running Mash hears the change.
@@ -1708,6 +1738,7 @@ impl Listen {
             next_lookup: 0,
             // Until the library's paths are given, no song from this PC goes.
             own_title: Box::new(|_, _| false),
+            titles: Arc::default(),
             held: false,
             me: None,
             // Until the account gives its fetcher, only the drawn faces show.
@@ -1716,19 +1747,13 @@ impl Listen {
         }
     }
 
-    /// The library's paths, to tell a song named by its tags from one named after its file. The library names a song
-    /// without a title tag after its file, and a file name may say anything, so such a song is never sent: the same rule
-    /// as for the plays sent to the website. Without a library there are no songs from this PC to send.
-    pub fn read_titles_from(
-        &mut self,
-        paths: Option<std::sync::Arc<crate::library_worker::Indexes>>,
-    ) {
-        self.own_title = Box::new(move |id, title| {
-            paths
-                .as_ref()
-                .and_then(|paths| paths.resolve(id))
-                .is_some_and(|path| own_title(&path, title))
-        });
+    /// The library's songs, to tell one named by its tags from one named after its file. The library names a song
+    /// without a title tag after its file, and a file name may say anything, so such a song is never sent. Without a
+    /// library there are no songs from this PC to send.
+    pub fn read_titles_from(&mut self, paths: Option<Arc<crate::library_worker::Indexes>>) {
+        let titles = Arc::new(Titles::new(paths));
+        self.titles = Arc::clone(&titles);
+        self.own_title = Box::new(move |id, title| titles.own(id, title));
     }
 
     fn micros(&self, at: Instant) -> u64 {
@@ -1760,6 +1785,7 @@ impl Listen {
     fn close(&mut self) {
         // The next Mash has its own pictures: those of earlier ones don't take their place.
         self.pictures.clear();
+        self.titles.forget();
         match std::mem::replace(&mut self.role, Role::Off) {
             Role::Leading(leading) => leading.party.close(),
             Role::Following(following) => following.guest.link.close(Some(&ToHost::Bye)),
@@ -1838,12 +1864,19 @@ impl Listen {
                 if let Role::Following(following) = &mut self.role
                     && following.joined
                 {
-                    let allowed = following.add_all;
-                    let adds = &mut following.heard.adds;
-                    adds.song(follows, left);
-                    if let Some(add) = adds.goes(*song, local, allowed, &self.own_title) {
-                        following.guest.link.send(&add);
+                    if let Some(id) = &local
+                        && following.add_all
+                    {
+                        self.titles.again(id);
+                        self.titles.ask(id, &song.title);
                     }
+                    following.heard.adds.held.push_back(HeldAdd {
+                        song: *song,
+                        local,
+                        follows,
+                        left,
+                    });
+                    self.send_held_adds();
                 }
             }
             // Needs the player: see `handle`.
@@ -2225,8 +2258,31 @@ impl Listen {
         self.follow(router, Instant::now())
     }
 
+    /// The guest's songs for the host's queue, in their order, up to one whose file is still being asked for its title.
+    fn send_held_adds(&mut self) {
+        let Role::Following(following) = &mut self.role else {
+            return;
+        };
+        let allowed = following.add_all;
+        let adds = &mut following.heard.adds;
+        while let Some(next) = adds.held.pop_front() {
+            if let Some(id) = &next.local
+                && allowed
+                && self.titles.ask(id, &next.song.title)
+            {
+                adds.held.push_front(next);
+                return;
+            }
+            adds.song(next.follows, next.left);
+            if let Some(add) = adds.goes(next.song, next.local, allowed, &self.own_title) {
+                following.guest.link.send(&add);
+            }
+        }
+    }
+
     /// One look at both players; called after every message and on every wake.
     pub fn step(&mut self, router: &mut Router, now: Instant) -> Vec<Outbound> {
+        self.send_held_adds();
         let mut out = match &self.role {
             Role::Leading(_) => {
                 self.lead(router, now);
@@ -2260,6 +2316,13 @@ impl Listen {
         };
         let entry = current.entry.as_ref().map(|(id, _)| *id);
         if entry != leading.entry || !leading.announced {
+            // The guests hear of the song once its file said where the title came from.
+            if let Some((_, track)) = &current.entry
+                && let TrackIdentity::Local(id) = &track.identity
+                && self.titles.ask(id, track.title.as_str())
+            {
+                return;
+            }
             if entry != leading.entry {
                 leading.n = leading.n.wrapping_add(1);
             }
@@ -2284,12 +2347,16 @@ impl Listen {
                 };
             }
         }
+        // The guests heard where this song was, and count on from there: they wait with it while its player starts again.
+        let head = current
+            .head
+            .or_else(|| leading.sent.and_then(|_| stands_at(router)));
         if let Some(Head {
             now_ms: pos,
             playing,
             since,
             ..
-        }) = current.head
+        }) = head
         {
             if leading.joined && leading.song.is_some() {
                 let news = match leading.sent {
@@ -2344,7 +2411,7 @@ impl Listen {
                 .is_none_or(|at| now.saturating_duration_since(at) >= QUEUE_EVERY)
             {
                 leading.share.looked = Some(now);
-                let (queue, repeat) = host_queue(router, own);
+                let (queue, repeat) = host_queue(router, &self.titles.own_in_queue());
                 leading.share.queue(queue, now);
                 let rules = ToGuest::Rules {
                     add: leading.add,
@@ -2962,12 +3029,7 @@ pub fn measure_path(data_dir: &Path) -> PathBuf {
 /// Whether `title` is a song's own and not the name of its file `path` (or the library's "Unknown Title"). A long name
 /// comes cut from the page, so a long title that begins a file name longer than the cut counts as the file's name.
 fn own_title(path: &Path, title: &str) -> bool {
-    let fold = |text: &str| -> String {
-        text.chars()
-            .flat_map(char::to_lowercase)
-            .filter(|c| c.is_alphanumeric())
-            .collect()
-    };
+    let fold = |text: &str| banana_library::plain_letters(text).collect::<String>();
     let long = title.chars().count() >= wire::MAX_TEXT_CHARS / 2;
     let title = fold(title);
     let file = path
@@ -3186,6 +3248,58 @@ mod tests {
             .expect("heard once it plays");
         assert!(head.playing);
         assert_eq!(head.heard_ms, 1000);
+    }
+
+    /// The host's player starts again under the song. The guests count its time on by themselves, so they hear at once that
+    /// it stands still, and where, and again once it plays.
+    #[test]
+    fn the_guests_wait_while_the_hosts_player_starts_again() {
+        use banana_core::player::PlayerReport;
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting_on(&mut listen, false);
+        listen.host_event(0, Event::Joined, &mut router);
+        click(&mut router, &spotify_track(1, "Night Drive"));
+        let entry = now_of(&router, Instant::now()).entry.expect("a song").0;
+        let told = |listen: &mut Listen, router: &Router, ms| {
+            let now = Instant::now() + Duration::from_millis(ms);
+            listen.lead(router, now);
+            match &listen.role {
+                Role::Leading(leading) => leading.sent.map(|(playing, pos, _)| (playing, pos)),
+                _ => panic!("not hosting"),
+            }
+        };
+        let plays_at = |router: &mut Router, position_ms| {
+            router.report_addon(PlayerReport::Started { entry });
+            router.report_addon(PlayerReport::Position { entry, position_ms });
+        };
+        assert_eq!(
+            told(&mut listen, &router, 0),
+            None,
+            "a new song: not heard yet"
+        );
+        plays_at(&mut router, 42_000);
+        assert!(matches!(
+            told(&mut listen, &router, 0),
+            Some((true, 42_000..43_000))
+        ));
+        router.report_addon(PlayerReport::Loading { entry });
+        assert_eq!(told(&mut listen, &router, 0), Some((false, 42_000)));
+        assert_eq!(told(&mut listen, &router, 9_000), Some((false, 42_000)));
+        router.relay(Inbound::Command(Command::SeekCommit {
+            position_ms: 90_000,
+        }));
+        assert_eq!(told(&mut listen, &router, 9_500), Some((false, 90_000)));
+        plays_at(&mut router, 90_000);
+        assert!(matches!(
+            told(&mut listen, &router, 0),
+            Some((true, 90_000..91_000))
+        ));
+        // Repeat one starts from the beginning: the guests hear of it once it plays, as before.
+        router.relay(Inbound::Command(Command::SeekCommit { position_ms: 0 }));
+        router.report_addon(PlayerReport::Loading { entry });
+        assert!(stands_at(&router).is_none());
     }
 
     /// A Mash kept playing the same song again and again until somebody skipped. A guest's copy that ended a few seconds
@@ -3603,7 +3717,7 @@ mod tests {
         assert_eq!(queues(&mut listen), [0, next]);
     }
 
-    fn hosting(listen: &mut Listen) {
+    pub(super) fn hosting(listen: &mut Listen) {
         hosting_on(listen, true);
     }
 
