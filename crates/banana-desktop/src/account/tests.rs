@@ -1548,18 +1548,20 @@ fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usi
 }
 
 #[test]
-fn the_last_calls_share_a_connection_and_stop_once_the_site_is_gone() {
+fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() {
     use std::io::Write;
     let all = [
-        "POST /api/v1/me/keep",
         "DELETE /api/v1/me/now",
+        "PUT /api/v1/device/state",
+        "POST /api/v1/me/keep",
         "POST /api/v1/me/plays",
     ];
     // How many calls the site answers, and which ones it then hears of: the one after the last answer gets none.
-    for (answers, heard) in [(9, 3), (1, 2), (0, 1)] {
+    for (answers, heard) in [(9, 4), (1, 2), (0, 1)] {
         let (mut account, _jobs) = signed_in();
         let mut router = router();
         account.saved.keep = true;
+        account.sync_told = false;
         account.now_shared = Some(1);
         playing(&mut account, 0);
         let play = account.following.as_mut().unwrap().play.hear(200_000);
@@ -1567,8 +1569,18 @@ fn the_last_calls_share_a_connection_and_stop_once_the_site_is_gone() {
         account.following = None;
         let (site, server) = quit_site(answers);
         let port = site.base.rsplit(':').next().unwrap().to_owned();
+        let (back, gone) = mpsc::channel();
+        account.jobs = net::start(site.clone(), back);
         account.site = Some(site);
-        account.shut(&mut router);
+        // Nobody reads the account thread's answers any more once Banana ends.
+        drop(gone);
+        account.save_last(&mut router);
+        let (telling, told) = mpsc::channel();
+        account.tell_last(telling);
+        assert_eq!(
+            told.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
         std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
             .unwrap()
             .write_all(b"STOP\n")
@@ -1580,6 +1592,46 @@ fn the_last_calls_share_a_connection_and_stop_once_the_site_is_gone() {
         assert!(account.saved.keep);
         assert_eq!(account.saved.outbox.waiting_plays(), 1);
     }
+}
+
+#[test]
+fn banana_ends_at_once_unless_the_site_has_something_to_hear() {
+    let last = |account: &mut Account, jobs: &mpsc::Receiver<net::Job>| {
+        let (telling, told) = mpsc::channel();
+        account.tell_last(telling);
+        match jobs.try_recv() {
+            Ok(net::Job::Last { calls, .. }) => Some(calls.iter().map(|c| c.path).collect()),
+            Ok(job) => panic!("{job:?}"),
+            Err(_) => {
+                assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+                None::<Vec<_>>
+            }
+        }
+    };
+    // Signed out, signed in with nothing to say, and while Banana only reads something.
+    let (mut account, jobs) = signed_in();
+    account.token = None;
+    account.phase = Phase::SignedOut;
+    assert_eq!(last(&mut account, &jobs), None);
+    let (mut account, jobs) = signed_in();
+    assert_eq!(last(&mut account, &jobs), None);
+    account.busy = Some(Kind::LikesDown);
+    assert_eq!(last(&mut account, &jobs), None);
+    // A song paused a moment ago: the call that says so is still out.
+    account.busy = Some(Kind::NowClear);
+    assert_eq!(last(&mut account, &jobs), Some(vec![]));
+    // A song sent a moment ago: the word that it ended comes after it.
+    account.busy = Some(Kind::NowPut);
+    account.now_shared = Some(1);
+    assert_eq!(last(&mut account, &jobs), Some(vec!["/api/v1/me/now"]));
+    // Signed out a moment ago: the key goes, and the song with it.
+    let (mut account, jobs) = signed_in();
+    account.revoke = account.token.take();
+    account.phase = Phase::SignedOut;
+    assert_eq!(
+        last(&mut account, &jobs),
+        Some(vec!["/api/v1/device/revoke"])
+    );
 }
 
 #[test]
