@@ -511,8 +511,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function songRow(m) {
         const row = el("div", "uprow");
         const cur = m && m.state.curSong();
-        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)").
-        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)", an accent after its letter).
+        const fold = (t) => String(t || "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         const a = fold(cur && cur.title), b = fold(status.title);
         const mine = cur && !status.missing && a && b && (a.startsWith(b) || b.startsWith(a));
         // The cover comes from Banana's own cover code: this side's copy of the song, with the page's colours from it.
@@ -531,7 +531,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function keepCover() {
         const cur = M && M.state.curSong();
         if (!cur || status.state !== "together" || status.role === "host" || status.own === true || status.missing || !status.title) return;
-        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const fold = (t) => String(t || "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         // "Love Story" is not the host's "Love": the artist has to match as well.
         const same = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
         if (same(fold(cur.title), fold(status.title)) && same(fold(M.state.artistName(cur)), fold(status.artist))) hostCover = { key: hostKey(status), src: M.art.songCover(cur.id) };
