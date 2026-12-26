@@ -91,14 +91,18 @@ const NOTICE_TEXT = {
 
 const ACCOUNT_PROBLEM_TEXT = {
  signInFailed: 'Sign-in did not work. Try again.',
+ signInOffline: name => 'Couldn\'t reach ' + name + '. Check your connection, then try again.',
+ signInLimited: name => name + ' asked Banana to slow down. Try again in a few minutes.',
+ // A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
+ signInPremium: 'Sign-in did not work. Check that your account has Premium, then try again.',
  signOutFailed: 'Sign-out did not work. Try again.',
  reconnect: 'Last.fm needs you to connect again.',
  sessionRestoreFailed: 'The saved SoundCloud sign-in could not be restored.'
 };
-// A service that needs Premium does not say why it turned an account away, so the row names the likely reason.
-const accountProblemText = account => account.problem === 'signInFailed' && account.needsPremium
- ? 'Sign-in did not work. Check that your account has Premium, then try again.'
- : ACCOUNT_PROBLEM_TEXT[account.problem];
+const accountProblemText = (account, name) => {
+ const text = ACCOUNT_PROBLEM_TEXT[account.problem];
+ return typeof text === 'function' ? text(name) : text;
+};
 
 // `canCheck` is true while the host offers a manual update check, `checking` while one runs.
 export const ADDONS = {list: [], canCheck: false, checking: false};
@@ -132,7 +136,6 @@ function cleanAccount(raw) {
  return {
   state: raw.state,
   display: cleanText(raw.display, 80),
-  needsPremium: raw.needs === 'premium',
   url,
   code,
   // True while the sign-in waits in a window of Banana's own, which has no address or code to show.
@@ -784,12 +787,12 @@ function rowModel(addon, label) {
   // The check on the tile says that it is connected.
   model.status = account.display;
   // A Disconnect that did not work leaves the account connected; the row says so and keeps Disconnect to try again.
-  if (account.problem) model.lines.push({kind: 'note', text: accountProblemText(account)});
+  if (account.problem) model.lines.push({kind: 'note', text: accountProblemText(account, label)});
   accountMain = canAct ? [{...rowBtn('addonSignOut', 'Disconnect', id), name: 'Disconnect ' + label, ask: 'Disconnect'}] : [];
   accountItem = canAct ? {id: 'disconnect', label: 'Disconnect'} : null;
   if (showsLibraryChoice(addon)) libraryItem = {id: 'spotifyLibrary', icon: spotifyLibraryChosen() ? 'eye-off' : 'eye', label: spotifyLibraryChosen() ? 'Hide my Spotify library' : 'Show my Spotify library'};
  } else {
-  model.status = account.problem ? accountProblemText(account) : '';
+  model.status = account.problem ? accountProblemText(account, label) : '';
   accountMain = [{...rowBtn('addonSignIn', 'Connect', id, {disabled: !canAct}), name: 'Connect ' + label}];
   accountItem = canAct ? {id: 'connect', label: 'Connect'} : null;
  }
@@ -922,13 +925,13 @@ export function lastfmView() {
   const name = account.display ? 'Connected as ' + account.display : 'Connected';
   // Disconnect from the menu asks first: its word and x stand before the switch.
   const ask = askingSignOut(addon.id) && hasOp('addonAccount') ? askHtml('addonSignOut', 'Disconnect Last.fm', 'Disconnect', accountButton('addonSignOut', 'Disconnect').icon, {addon: addon.id}) : '';
-  return {...view, on: true, connected: true, ask, account: account.display || '', sub: account.problem ? accountProblemText(account) : name};
+  return {...view, on: true, connected: true, ask, account: account.display || '', sub: account.problem ? accountProblemText(account, 'Last.fm') : name};
  }
  // Signed out: while the sign-in just asked for has no answer yet, it is opening (a failed answer ends it in lastfmAdvance).
  const asked = lastfmPending?.askedAt;
  if (lastfmPending && (!asked || now - asked < LASTFM_ASK_MS)) return {...view, on: true, sub: 'Opening Last.fm...', disabled: !hasOp('addonAccount')};
  lastfmPending = null;
- return {...view, on: false, sub: account.problem ? accountProblemText(account) : lastfmSends(), disabled: !hasOp('addonAccount')};
+ return {...view, on: false, sub: account.problem ? accountProblemText(account, 'Last.fm') : lastfmSends(), disabled: !hasOp('addonAccount')};
 }
 
 /* The next step of a connect the listener started, as the add-on gets there. `heard` is true for an add-ons message that
