@@ -443,6 +443,85 @@ fn bridge_probe_never_rebuilds_a_page_that_answers_late_while_covered() {
 }
 
 #[test]
+fn bridge_probe_waits_longer_for_a_page_nobody_sees_and_afresh_once_it_is_back() {
+    use crate::bridge::{Probe, ProbeAction, RebuildReason, UNSEEN_LIMIT_MS};
+
+    assert_eq!(UNSEEN_LIMIT_MS, 120_000);
+    let mut probe = Probe::default();
+    probe.in_sight(false);
+    for now in (2000..122_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+    }
+    // The window comes back right before the limit. The page has 30 seconds from then.
+    probe.in_sight(true);
+    for now in (122_000..152_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(0), "at {now} ms");
+        probe.in_sight(true);
+    }
+    assert_eq!(
+        probe.deadline(152_000),
+        ProbeAction::Rebuild {
+            generation: 1,
+            count: 1,
+            reason: RebuildReason::Unanswered { waited_ms: 30_000 }
+        }
+    );
+
+    // A page that is stuck out of sight is still rebuilt.
+    probe.in_sight(false);
+    for now in (154_000..274_000).step_by(2000) {
+        assert_eq!(probe.deadline(now), ProbeAction::Send(1), "at {now} ms");
+    }
+    assert_eq!(
+        probe.deadline(274_000),
+        ProbeAction::Rebuild {
+            generation: 2,
+            count: 2,
+            reason: RebuildReason::Unanswered { waited_ms: 120_000 }
+        }
+    );
+}
+
+#[test]
+fn bridge_a_page_nobody_sees_gets_the_last_place_in_the_song_when_it_is_back() {
+    use crate::bridge::UnseenPage;
+    use banana_core::{ids::EntryId, session::QueueSnapshot};
+    use banana_ipc::Outbound;
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let song = EntryId::from_raw(1);
+    let place = |position_ms, age_ms| Outbound::Position {
+        entry: song,
+        position_ms,
+        age_ms,
+    };
+    let waits = |page: &UnseenPage, ms| match page.place(at(ms)) {
+        Some(Outbound::Position {
+            entry,
+            position_ms,
+            age_ms,
+        }) => Some((entry, position_ms, age_ms)),
+        _ => None,
+    };
+    let mut page = UnseenPage::default();
+    assert_eq!(waits(&page, 0), None);
+    assert!(!page.gets(&place(10_000, 0), at(0)));
+    assert!(!page.gets(&place(10_250, 30), at(250)));
+    // The page counts from the moment the sound was there, so the wait makes the place older.
+    assert_eq!(waits(&page, 400), Some((song, 10_250, 180)));
+    assert_eq!(waits(&page, 60_000), Some((song, 10_250, 1000)));
+    // Everything else goes out. The last levels say that none follow, so the page must get them.
+    assert!(page.gets(&Outbound::AudioLevels(None), at(60_000)));
+    assert!(waits(&page, 60_000).is_some());
+    // A snapshot brings a newer place.
+    let snapshot = Outbound::Snapshot(QueueSnapshot::Locked { rev: 1 });
+    assert!(page.gets(&snapshot, at(60_000)));
+    assert_eq!(waits(&page, 60_000), None);
+}
+
+#[test]
 fn bridge_probe_counts_only_the_load_deadline_while_a_page_loads() {
     use crate::bridge::{
         FIRST_LOAD_DEADLINE_MS, PAGE_LOAD_DEADLINE_MS, Probe, ProbeAction, RebuildReason,
@@ -1216,7 +1295,18 @@ mod settings_wiring {
         assert_eq!(load_prefs(&store).0.volume, 53);
         worker.join().unwrap();
         assert!(core.save_and_stop(TIMEOUT), "nothing left to wait for");
+        assert!(core.wait_told(TIMEOUT));
         assert_eq!(store.writes(), 1);
+
+        // After Quit the core thread ends by itself, and the wait is for the same save.
+        let store = CountingBackend::default();
+        let (core, worker, _events) = start(Preferences::default(), Box::new(store.clone()));
+        core.send(volume_frame(59)).unwrap();
+        core.quit().unwrap();
+        assert!(core.save_and_stop(TIMEOUT));
+        assert_eq!(store.writes(), 1);
+        assert!(core.wait_told(TIMEOUT));
+        worker.join().unwrap();
 
         // A disk that hangs must not hold Windows up.
         struct Stuck(mpsc::Receiver<()>);

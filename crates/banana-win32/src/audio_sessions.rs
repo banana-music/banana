@@ -27,9 +27,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
-use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, implement};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, implement};
 
 /// How long to let a burst of changes settle, for example when a dock with several outputs is plugged in.
 const SETTLE: Duration = Duration::from_millis(50);
@@ -79,8 +80,10 @@ fn run(names: &[HelperName], icon: &HSTRING) {
     let mut outputs = Vec::new();
     watch_outputs(&devices, &created, &mut outputs);
     loop {
+        // Listing all processes takes 20 ms on a busy PC, and there can be ten outputs. One list does for all of them.
+        let mut processes = None;
         for output in &outputs {
-            let _ = name_sessions(output, names, icon);
+            let _ = name_sessions(output, names, icon, &mut processes);
         }
         match next_change(&rx) {
             None => return,
@@ -135,11 +138,11 @@ fn name_sessions(
     output: &IAudioSessionManager2,
     names: &[HelperName],
     icon: &HSTRING,
+    processes: &mut Option<HashMap<u32, Process>>,
 ) -> Result<()> {
     // SAFETY: plain calls on live COM objects. The strings outlive the calls, which copy them, and no event context is given.
     unsafe {
         let sessions = output.GetSessionEnumerator()?;
-        let mut processes = None;
         for at in 0..sessions.GetCount()? {
             let Ok(session) = sessions
                 .GetSession(at)
@@ -150,7 +153,8 @@ fn name_sessions(
             let Ok(process) = session.GetProcessId() else {
                 continue;
             };
-            if process == 0 {
+            // Most sessions are other programs'. Their own name is enough to pass them over.
+            if process == 0 || !program_of(process).is_some_and(|name| is_helper(&name, names)) {
                 continue;
             }
             let processes = processes.get_or_insert_with(running_processes);
@@ -181,6 +185,12 @@ fn shown_name(session: &IAudioSessionControl2) -> Option<String> {
 struct Process {
     parent: u32,
     program: String,
+}
+
+fn is_helper(program: &str, names: &[HelperName]) -> bool {
+    names
+        .iter()
+        .any(|known| known.program.eq_ignore_ascii_case(program))
 }
 
 /// The name for `process` when it is one of the listed programs and this process started it.
@@ -231,6 +241,21 @@ impl Drop for Owned {
         // SAFETY: the handle is owned by this value and closed once, here.
         let _ = unsafe { CloseHandle(self.0) };
     }
+}
+
+/// The file name of the program that `process` runs. `None` also for a path of more than 1,024 characters, which no helper has.
+#[allow(unsafe_code)]
+fn program_of(process: u32) -> Option<String> {
+    let mut path = [0; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: the handle is closed by `Owned`; `path` is live and `length` holds its size, as the call requires.
+    unsafe {
+        let process = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?);
+        let path = PWSTR(path.as_mut_ptr());
+        QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, path, &mut length).ok()?;
+    }
+    let path = String::from_utf16_lossy(path.get(..length as usize)?);
+    path.rsplit('\\').next().map(str::to_owned)
 }
 
 #[allow(unsafe_code)]
@@ -366,5 +391,21 @@ mod tests {
         let own = processes.get(&std::process::id()).expect("listed");
         assert!(own.program.to_ascii_lowercase().ends_with(".exe"));
         assert!(started_at(std::process::id()).is_some());
+        // Asked alone it gives the same name, so a session is passed over only when the list would have done so too.
+        assert_eq!(
+            program_of(std::process::id()).as_deref(),
+            Some(own.program.as_str())
+        );
+        assert_eq!(program_of(0), None);
+    }
+
+    #[test]
+    fn a_helper_is_known_by_its_file_name_in_any_case() {
+        let names = [HelperName {
+            program: "BananaMusicPlayer.exe",
+            name: "Banana Music Player",
+        }];
+        assert!(is_helper("bananamusicplayer.EXE", &names));
+        assert!(!is_helper("chrome.exe", &names));
     }
 }
