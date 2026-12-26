@@ -66,9 +66,11 @@ fn cached_files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
     };
     entries
         .filter_map(|entry| {
-            let path = entry.ok()?.path();
+            let entry = entry.ok()?;
+            let path = entry.path();
             route_for(&path)?;
-            let metadata = fs::symlink_metadata(&path).ok()?;
+            // On Windows this comes with the listing, so no cover is opened for it.
+            let metadata = entry.metadata().ok()?;
             metadata.is_file().then(|| {
                 (
                     metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
