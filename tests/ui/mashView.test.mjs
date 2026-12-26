@@ -59,7 +59,7 @@ test("the host's controls and Add people show only to whom they belong", () => {
   const menu = panel.slice(panel.indexOf('function rulesMenu'), panel.indexOf('function morePart'));
   assert.match(menu, /"Add songs"/);
   assert.match(menu, /"Invite people"/);
-  assert.match(menu, /filter\(\(\[key\]\) => now\[key\] === "host" \|\| now\[key\] === "all"\)/, 'a rule the core does not send is not offered');
+  assert.match(menu, /const shown = \(key\) => \(now\[key\] === "host" \|\| now\[key\] === "all"\) && [\s\S]*filter\(\(\[key\]\) => shown\(key\)\)/, 'a rule the core does not send is not offered');
   assert.match(menu, /const next = \{ do: "rules" \}/);
 });
 
@@ -124,8 +124,44 @@ test('the split cover has a gap between its halves and names the host\'s song on
 test("a guest's Add to queue goes through the pop-up, and the page itself names nothing of a build without the Mash", () => {
   const page = readFileSync(new URL('../../ui/js/host/commands.js', import.meta.url), 'utf8');
   assert.doesNotMatch(page, /listenTogether|__bananaListen/);
-  assert.match(page, /ids\.map\(mashSong\)\.filter\(Boolean\)\) window\.__bananaMash\.add\(s\);/);
-  assert.match(panel, /"__bananaMash"[\s\S]{0,160}status: \(\) => status, add: \(song\) => send\(\{ do: "add", song \}\)/);
+  assert.match(page, /const songs = ids\.map\(mashSong\)\.filter\(Boolean\);\s+if \(songs\.length\) window\.__bananaMash\.add\(songs\);/);
+  assert.match(panel, /"__bananaMash"[\s\S]{0,160}status: \(\) => status, add: addSongs \}/);
   // Each Mash counts its answers from 1, so the page keeps no last number.
   assert.doesNotMatch(page, /mashHeard/);
+});
+
+// A piece of the panel's own code, run alone.
+const piece = (from, to, args, rest) => new Function(...args, panel.slice(panel.indexOf(from), panel.indexOf(to)) + rest);
+
+test('one press sends at most ten songs, as many as a host takes in a minute, and says how many it left out', () => {
+  const run = piece('const ADD_MOST', '// The page\'s Add to queue asks', ['send'], 'return addSongs;');
+  const add = n => { const sent = []; run(x => sent.push(x))(Array.from({ length: n }, (_, i) => ({ title: 'T' + i }))); return sent; };
+  assert.deepEqual(add(1), [{ do: 'add', song: { title: 'T0' } }]);
+  assert.deepEqual(add(3), [{ do: 'add', song: { title: 'T0' }, follows: true }, { do: 'add', song: { title: 'T1' }, follows: true }, { do: 'add', song: { title: 'T2' } }]);
+  const many = add(14);
+  assert.equal(many.length, 10);
+  assert.ok(many.slice(0, 9).every(x => x.follows === true && !('left' in x)));
+  assert.deepEqual(many[9], { do: 'add', song: { title: 'T9' }, left: 4 });
+  assert.deepEqual(add(0), []);
+  const core = readFileSync(new URL('../../crates/banana-desktop/src/listen.rs', import.meta.url), 'utf8');
+  assert.equal(/const ADD_MOST = (\d+);/.exec(panel)[1], /const ADDS_PER_GUEST: usize = (\d+);/.exec(core)[1], 'the page and the host agree');
+});
+
+test('"Invite people" shows only in a Mash over the internet', () => {
+  const src = /const shown = (\(key\) => .*);/.exec(panel)[1];
+  const shown = status => ['add', 'invite'].filter(new Function('now', 'status', 'return ' + src)(status.rules, status));
+  const rules = { add: 'all', invite: 'host' };
+  assert.deepEqual(shown({ rules, overInternet: true }), ['add', 'invite']);
+  assert.deepEqual(shown({ rules }), ['add'], 'the core leaves the field out on this network only');
+  assert.deepEqual(shown({ rules: { add: 'all' }, overInternet: true }), ['add']);
+});
+
+test('a host without an account is named once', () => {
+  const src = /const names = sorted\.map\((.*)\);/.exec(panel)[1], name = new Function('return ' + src)();
+  assert.equal(name({ name: 'Host', host: true }), 'Host');
+  assert.equal(name({ name: 'Nate', handle: 'nate', host: true }), 'Nate (host)');
+  assert.equal(name({ name: 'Host', handle: 'host', host: true }), 'Host (host)', 'somebody whose account is named Host');
+  assert.equal(name({ name: 'Host', host: true, me: true }), 'You (host)');
+  assert.equal(name({ name: 'Guest 1' }), 'Guest 1');
+  assert.equal(name({ name: 'Guest 1', me: true }), 'You');
 });

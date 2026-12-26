@@ -223,7 +223,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         const shown = sorted.length > 5 ? sorted.slice(0, 4) : sorted;
         for (const p of shown) row.append(personPic(p));
         if (sorted.length > shown.length) row.append(el("span", "lt-pic lt-plus", "+" + (sorted.length - shown.length)));
-        const names = sorted.map((p) => (p.me ? "You" : p.name) + (p.host ? " (host)" : ""));
+        // A host without a Banana account is just "Host".
+        const names = sorted.map((p) => p.me ? (p.host ? "You (host)" : "You") : p.name + (p.host && !(p.name === "Host" && !p.handle) ? " (host)" : ""));
         line.title = names.join(", ");
         line.append(row, el("span", "lt-count", sorted.length === 1 ? "Just you" : sorted.length + " people"), el("span", "sr", ": " + names.join(", ")));
         return line;
@@ -266,8 +267,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         box.setAttribute("aria-label", "Guests can");
         box.append(el("div", "mh", "Guests can"));
         const kit = M && M.kit;
-        // Only the rules this side's Banana knows; a Mash core without one sends none for it.
-        for (const [key, head, face] of [["add", "Add songs", ADD_SONGS], ["invite", "Invite people", INVITE]].filter(([key]) => now[key] === "host" || now[key] === "all")) {
+        // Only the rules this side's Banana knows; a Mash core without one sends none for it. Inviting needs the internet.
+        const shown = (key) => (now[key] === "host" || now[key] === "all") && (key !== "invite" || status.overInternet === true);
+        for (const [key, head, face] of [["add", "Add songs", ADD_SONGS], ["invite", "Invite people", INVITE]].filter(([key]) => shown(key))) {
             if (!kit) break;
             const row = el("div", "lt-rule");
             row.innerHTML = face;
@@ -752,7 +754,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                     if (isOpen()) draw(true); else if (!covered()) open();
                 } else draw(false);
                 notify();
-                // The host's answer to a song this guest added, for the page to say.
+                // What became of the songs this guest added, for the page to say.
                 if (next.added && (!before || !before.added || before.added.n !== next.added.n)) {
                     window.dispatchEvent(new CustomEvent("banana-mash-added", { detail: next.added }));
                 }
@@ -765,11 +767,19 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         },
     });
 
+    // One press adds at most this many songs, as many as a host takes from one guest in a minute (ADDS_PER_GUEST in listen.rs).
+    // The others are only counted, so that the answer can say how many went in.
+    const ADD_MOST = 10;
+    function addSongs(songs) {
+        const now = songs.slice(0, ADD_MOST), left = songs.length - now.length;
+        now.forEach((song, i) => send({ do: "add", song, ...(i < now.length - 1 ? { follows: true } : left ? { left } : {}) }));
+    }
+
     // The page's Add to queue asks this whether it is a guest in a Mash and may add, and hands it the songs.
     Object.defineProperty(window, "__bananaMash", {
         configurable: false,
         writable: false,
-        value: Object.freeze({ status: () => status, add: (song) => send({ do: "add", song }) }),
+        value: Object.freeze({ status: () => status, add: addSongs }),
     });
 
     function seat() {

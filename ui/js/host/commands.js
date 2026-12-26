@@ -24,6 +24,24 @@ export function mashGuest() {
  const status = typeof window !== 'undefined' && window.__bananaMash ? window.__bananaMash.status() : null;
  return status && status.state === 'together' && status.role === 'guest' ? status : null;
 }
+/* The most characters of a name that cross in a Mash (MAX_TEXT_CHARS in wire.rs), and the longest song. */
+const MASH_TEXT = 200, MASH_LONGEST_MS = 24 * 60 * 60 * 1000;
+/* A name as the host takes it: no control characters, and a long one cut between two letters, never inside one (an emoji or
+   an accent can be several characters). */
+export function mashText(value) {
+ const text = String(value ?? '').replace(/[\p{Cc}\p{Cs}]/gu, '').trim();
+ const all = Array.from(text);
+ if (all.length <= MASH_TEXT) return text;
+ let out = '', used = 0;
+ for (const {segment} of new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text)) {
+  used += Array.from(segment).length;
+  if (used > MASH_TEXT) break;
+  out += segment;
+ }
+ return (out || all.slice(0, MASH_TEXT).join('')).trim();
+}
+/* Which song it is on its service, in the only forms the host takes (ServiceSong in wire.rs). */
+const MASH_ID = {soundcloud: id => id.length <= 300, spotify: id => /^spotify:track:[0-9A-Za-z]{22}$/.test(id), apple: id => /^[0-9]{1,20}$/.test(id)};
 /* A song as it goes to the host for its queue: names, length, and which song it is on its service. A song from this PC goes
    by its names only, and the host looks for its own copy. */
 export function mashSong(id) {
@@ -34,10 +52,10 @@ export function mashSong(id) {
   : ident.addon && ident.addon.source === 'spotify' ? {source: 'spotify', id: ident.addon.id}
   : typeof ident.spotify === 'string' ? {source: 'spotify', id: ident.spotify}
   : typeof ident.catalog === 'string' ? {source: 'apple', id: ident.catalog} : null;
- const title = String(m.title ?? s.title ?? '').trim(); if (!title) return null;
- const out = {title, artist: String(m.artist ?? s.artistName ?? '')};
- if (m.album) out.album = m.album;
- if (m.durationMs > 0) out.durationMs = Math.round(m.durationMs);
+ const title = mashText(m.title ?? s.title); if (!title || service && !MASH_ID[service.source](String(service.id))) return null;
+ const out = {title, artist: mashText(m.artist ?? s.artistName)}, album = mashText(m.album);
+ if (album) out.album = album;
+ if (m.durationMs > 0 && m.durationMs <= MASH_LONGEST_MS) out.durationMs = Math.round(m.durationMs);
  if (service) out.service = service;
  return out;
 }
@@ -46,10 +64,18 @@ export const MASH_ADD_WHY = {
  notFound: "The host can't play this song",
  tooMany: 'You added a lot of songs. Try again in a minute',
 };
-/* The host's answer to a song: the Mash pop-up hands each one over once. */
+/* What became of the songs of one Add to queue: `taken` of the `of` songs are in the host's queue. */
+const MASH_REST = {hostOnly: '. Only the host adds songs now', notFound: ". The host can't play the rest", tooMany: '. Try the rest in a minute'};
+export function mashAddText({of, taken, why}) {
+ if (taken >= of) return of === 1 ? "Added to the host's queue" : 'Added ' + of + " songs to the host's queue";
+ if (taken > 0) return 'Added ' + taken + ' of ' + of + ' songs' + (MASH_REST[why] || '');
+ if (of > 1 && why === 'notFound') return "The host can't play these songs";
+ return MASH_ADD_WHY[why] || "The host didn't take " + (of === 1 ? 'this song' : 'these songs');
+}
+/* The host's answer: the Mash pop-up hands each one over once. */
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('banana-mash-added', e => {
- const a = e.detail; if (!a || typeof a.n !== 'number') return;
- toast(a.ok ? "Added to the host's queue" : MASH_ADD_WHY[a.why] || "The host didn't take this song");
+ const a = e.detail; if (!a || !(a.of > 0) || !(a.taken >= 0)) return;
+ toast(mashAddText(a));
 });
 
 // Commands read the bridge exports only when invoked, after host.js has initialized.
@@ -392,7 +418,8 @@ export const A = {
   const mash = mashGuest();
   if (live && mash) {
    if (!mash.can || !mash.can.add) { toast(MASH_ADD_WHY.hostOnly); return; }
-   for (const s of ids.map(mashSong).filter(Boolean)) window.__bananaMash.add(s);
+   const songs = ids.map(mashSong).filter(Boolean);
+   if (songs.length) window.__bananaMash.add(songs); else toast(mashAddText({of: ids.length, taken: 0, why: 'notFound'}));
    return;
   }
   if (live && ids.length === 1 && lookUpFirst(ids[0], found => A.addToQueue([found], playlist), {queue: true})) return;

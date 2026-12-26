@@ -219,8 +219,13 @@ pub enum PageRequest {
         add: Option<Who>,
         invite: Option<Who>,
     },
-    /// A guest's Add to queue, for the host's queue.
-    Add(Box<Song>),
+    /// One song of a guest's Add to queue, for the host's queue. `follows`: the next song of the same press comes right
+    /// after it. `left`: with the last one, how many songs of the press the page left out as too many.
+    Add {
+        song: Box<Song>,
+        follows: bool,
+        left: u32,
+    },
 }
 
 #[derive(Deserialize)]
@@ -248,6 +253,10 @@ struct Payload {
     invite: Option<String>,
     #[serde(default)]
     song: Option<Song>,
+    #[serde(default)]
+    follows: bool,
+    #[serde(default)]
+    left: u32,
 }
 
 /// The page's listen together frame in `body`, if it is one.
@@ -271,8 +280,10 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         add,
         invite,
         song,
+        follows,
+        left,
     } = envelope.payload;
-    if what != "add" && body.len() > 512 {
+    if what != "add" && (body.len() > 512 || follows || left > 0) {
         return None;
     }
     let who = |text: Option<String>| match text.as_deref() {
@@ -301,7 +312,12 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         let ToHost::Add { song, .. } = wire::decode_to_host(&bytes).ok()? else {
             return None;
         };
-        return Some(PageRequest::Add(Box::new(song)));
+        // Only the last song of a press says what was left out.
+        return (!follows || left == 0).then(|| PageRequest::Add {
+            song: Box::new(song),
+            follows,
+            left,
+        });
     }
     if song.is_some() {
         return None;
@@ -325,12 +341,14 @@ struct Can {
     add: bool,
 }
 
-/// The host's answer to the guest's last song for its queue: `n` counts the songs asked, `why` is `hostOnly`, `notFound`
-/// or `tooMany` when it wasn't taken.
+/// What became of the guest's last Add to queue, once the host answered for every song of it. `n` counts these
+/// answers in this Mash. The host's queue has `taken` of the `of` songs. `why` is `hostOnly`, `notFound` or `tooMany` when all the
+/// others weren't taken for that one reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct AddAnswer {
     n: u32,
-    ok: bool,
+    of: u32,
+    taken: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     why: Option<&'static str>,
 }
@@ -454,7 +472,7 @@ struct Status {
     /// The guest: the host's Repeat, `off`, `one` or `all`.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_repeat: Option<&'static str>,
-    /// The guest: the answer to its last song for the host's queue.
+    /// The guest: what became of its last songs for the host's queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     added: Option<AddAnswer>,
 }
@@ -611,9 +629,84 @@ struct Heard {
     rev: Option<u32>,
     queue: Vec<Option<QueueSong>>,
     repeat: Option<Repeat>,
-    /// The last song this guest asked to add, and the host's answer once it came.
+    adds: Adds,
+}
+
+/// The songs this guest asked to add to the host's queue. The answers of one press are told to the page together: they come
+/// one by one, and the page would hear only the last one of those that come at once.
+#[derive(Default)]
+struct Adds {
+    /// The songs that went to the host in this Mash, and the last one it answered.
     asked: u32,
-    answer: Option<(u32, Option<Refused>)>,
+    heard: u32,
+    /// More songs of the same press are on their way from the page.
+    open: bool,
+    /// Since the last answer for the page: the songs, how many the host took, and why not the others.
+    of: u32,
+    taken: u32,
+    refused: Vec<Refused>,
+    answer: Option<AddAnswer>,
+}
+
+impl Adds {
+    /// One more song from the page, and `left` that it left out as too many.
+    fn song(&mut self, follows: bool, left: u32) {
+        self.open = follows;
+        self.of = self.of.saturating_add(1).saturating_add(left);
+        if left > 0 {
+            self.not_taken(Refused::TooMany);
+        }
+    }
+
+    /// It goes to the host: its number there.
+    fn ask(&mut self) -> u32 {
+        self.asked = self.asked.wrapping_add(1);
+        self.asked
+    }
+
+    /// It stays here, because the host's rule says no.
+    fn refused_here(&mut self) {
+        self.not_taken(Refused::HostOnly);
+        self.settle();
+    }
+
+    fn not_taken(&mut self, why: Refused) {
+        if !self.refused.contains(&why) {
+            self.refused.push(why);
+        }
+    }
+
+    /// The host's answer to song `ask`. It answers in order, so one that comes late or twice counts for nothing.
+    fn answered(&mut self, ask: u32, refused: Option<Refused>) {
+        if ask <= self.heard || ask > self.asked {
+            return;
+        }
+        self.heard = ask;
+        match refused {
+            None => self.taken += 1,
+            Some(why) => self.not_taken(why),
+        }
+        self.settle();
+    }
+
+    /// The answer for the page, once nothing of the press is out any more.
+    fn settle(&mut self) {
+        if self.open || self.heard != self.asked {
+            return;
+        }
+        self.answer = Some(AddAnswer {
+            n: self.answer.map_or(1, |last| last.n.wrapping_add(1)),
+            of: self.of,
+            taken: self.taken,
+            why: match self.refused[..] {
+                [why] => Some(refused_name(why)),
+                _ => None,
+            },
+        });
+        self.of = 0;
+        self.taken = 0;
+        self.refused.clear();
+    }
 }
 
 impl Heard {
@@ -1524,17 +1617,21 @@ impl Listen {
                     leading.share.looked = None;
                 }
             }
-            PageRequest::Add(song) => {
+            PageRequest::Add {
+                song,
+                follows,
+                left,
+            } => {
                 if let Role::Following(following) = &mut self.role
                     && following.joined
                 {
-                    following.heard.asked = following.heard.asked.wrapping_add(1);
-                    let ask = following.heard.asked;
+                    following.heard.adds.song(follows, left);
                     if following.add_all {
+                        let ask = following.heard.adds.ask();
                         following.guest.link.send(&ToHost::Add { ask, song: *song });
                     } else {
                         // The host's rule says no: the guest hears it at once, nothing goes out.
-                        following.heard.answer = Some((ask, Some(Refused::HostOnly)));
+                        following.heard.adds.refused_here();
                     }
                 }
             }
@@ -1809,7 +1906,7 @@ impl Listen {
             | Event::WrongTry { .. }
             | Event::Message(ToGuest::Welcome { .. } | ToGuest::Bye) => {}
             Event::Message(ToGuest::Added { ask, refused }) => {
-                following.heard.answer = Some((ask, refused));
+                following.heard.adds.answered(ask, refused);
                 return Vec::new();
             }
             Event::Message(ToGuest::Queue {
@@ -2460,11 +2557,7 @@ impl Listen {
                     off_ms: following.off_ms,
                     queue: following.heard.rev.map(|_| following.heard.items()),
                     host_repeat: following.heard.repeat.map(repeat_name),
-                    added: following.heard.answer.map(|(n, refused)| AddAnswer {
-                        n,
-                        ok: refused.is_none(),
-                        why: refused.map(refused_name),
-                    }),
+                    added: following.heard.adds.answer,
                     ..Status::default()
                 }
             }
@@ -3327,7 +3420,30 @@ mod tests {
         let song = r#"{"title":"Tone","artist":"Band","durationMs":200000,"service":{"source":"spotify","id":"spotify:track:4cOdK2wGLETKBW3PvgPWqT"}}"#;
         assert!(matches!(
             page_request(&frame(&format!(r#"{{"do":"add","song":{song}}}"#))),
-            Some(PageRequest::Add(_))
+            Some(PageRequest::Add {
+                follows: false,
+                left: 0,
+                ..
+            })
+        ));
+        // Several songs of one press: each says whether another follows, the last one how many the page left out.
+        assert!(matches!(
+            page_request(&frame(&format!(
+                r#"{{"do":"add","song":{song},"follows":true}}"#
+            ))),
+            Some(PageRequest::Add {
+                follows: true,
+                left: 0,
+                ..
+            })
+        ));
+        assert!(matches!(
+            page_request(&frame(&format!(r#"{{"do":"add","song":{song},"left":4}}"#))),
+            Some(PageRequest::Add {
+                follows: false,
+                left: 4,
+                ..
+            })
         ));
         for bad in [
             r#"{"do":"rules","add":"anyone"}"#.to_owned(),
@@ -3337,9 +3453,67 @@ mod tests {
             format!(r#"{{"do":"add","song":{song},"code":"ABC-DEF"}}"#),
             format!(r#"{{"do":"host","song":{song}}}"#),
             format!(r#"{{"do":"rules","add":"all","song":{song}}}"#),
+            format!(r#"{{"do":"add","song":{song},"follows":true,"left":4}}"#),
+            format!(r#"{{"do":"add","song":{song},"left":-1}}"#),
+            r#"{"do":"leave","left":4}"#.to_owned(),
+            r#"{"do":"more","follows":true}"#.to_owned(),
         ] {
             assert_eq!(page_request(&frame(&bad)), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_songs_of_one_press_are_told_together_with_how_many_the_host_took() {
+        let answer = |n, of, taken, why| Some(AddAnswer { n, of, taken, why });
+        let mut adds = Adds::default();
+        let ask = |adds: &mut Adds, follows, left| {
+            adds.song(follows, left);
+            adds.ask()
+        };
+        // One song, as before.
+        assert_eq!(ask(&mut adds, false, 0), 1);
+        assert_eq!(adds.answer, None);
+        adds.answered(1, None);
+        assert_eq!(adds.answer, answer(1, 1, 1, None));
+        // Fourteen songs: the page sends ten, and the host's limit still holds the first one.
+        for n in 2..=11 {
+            ask(&mut adds, n < 11, if n == 11 { 4 } else { 0 });
+            // The host may answer the first songs before the page's last one is here.
+            if n < 6 {
+                adds.answered(n, None);
+                assert_eq!(adds.answer, answer(1, 1, 1, None), "not yet: {n}");
+            }
+        }
+        for n in 6..=10 {
+            adds.answered(n, None);
+        }
+        assert_eq!(adds.answer, answer(1, 1, 1, None), "one is still out");
+        adds.answered(11, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // An answer that comes twice, or to a song nobody asked for, counts for nothing.
+        adds.answered(11, None);
+        adds.answered(40, None);
+        assert_eq!(adds.answer, answer(2, 14, 9, Some("tooMany")));
+        // Two reasons: neither is named for all.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(12, Some(Refused::NotFound));
+        adds.answered(13, None);
+        adds.answered(14, Some(Refused::TooMany));
+        assert_eq!(adds.answer, answer(3, 3, 1, None));
+        // A lost answer doesn't keep the next ones back.
+        ask(&mut adds, true, 0);
+        ask(&mut adds, false, 0);
+        adds.answered(16, None);
+        assert_eq!(adds.answer, answer(4, 2, 1, None));
+        // The host's rule changes in the middle: what went out still counts, what stayed here is refused.
+        ask(&mut adds, true, 0);
+        adds.song(false, 0);
+        adds.refused_here();
+        assert_eq!(adds.answer, answer(4, 2, 1, None), "one is still out");
+        adds.answered(17, None);
+        assert_eq!(adds.answer, answer(5, 2, 1, Some("hostOnly")));
     }
 
     #[test]
