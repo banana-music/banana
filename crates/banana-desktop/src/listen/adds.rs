@@ -352,7 +352,11 @@ mod tests {
         for (looked, outcome) in [
             (Looked::NotHere, Outcome::Refused(Refused::NotFound)),
             (
-                Looked::Candidates(vec![(real(2), None)]),
+                Looked::Candidates(vec![crate::addons::FoundSong {
+                    track: real(2),
+                    isrc: None,
+                    verified: false,
+                }]),
                 Outcome::Refused(Refused::NotFound),
             ),
             (Looked::NoService, Outcome::AsAsked),
