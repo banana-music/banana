@@ -1865,7 +1865,17 @@ impl Addons {
                 },
                 now,
             ),
-            AddonMessage::Error { id: request, .. } if self.play_error(&id, request) => Vec::new(),
+            AddonMessage::Error {
+                id: request, code, ..
+            } if self.play_error(&id, request) => {
+                let settled = code == ErrorCode::SignedOut
+                    && self
+                        .slots
+                        .get_mut(&id)
+                        .and_then(|slot| slot.running.as_mut())
+                        .is_some_and(|running| running.doubt_sign_in(now));
+                if settled { self.views() } else { Vec::new() }
+            }
             AddonMessage::Error {
                 id: request, code, ..
             } => self.answer(&id, request, Reply::Error(code), now),

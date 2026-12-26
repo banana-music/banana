@@ -139,6 +139,32 @@ fn a_sign_in_refused_in_the_middle_reaches_the_page_once_and_the_song_plays_on()
     });
 }
 
+fn refuses_to_play(message: &Value) -> Vec<Value> {
+    if message["type"] == "play" {
+        return vec![json!({"type": "error", "id": message["id"], "code": "signedOut"})];
+    }
+    forgets_it(message)
+}
+
+#[test]
+fn a_song_that_is_refused_settles_the_account_too() {
+    let (mut harness, window) = loaded("refused-play", refuses_to_play, true);
+    command(&mut harness, PlayerCommand::LoadWindow(window));
+    let mut out = harness.until(|out| accounts(out).contains(&AccountState::SignedOut));
+    out.extend(rest(&mut harness));
+    assert_eq!(accounts(&out), [AccountState::SignedOut], "said once");
+    assert_eq!(questions(&harness), 2);
+    assert!(
+        harness
+            .addons
+            .take_reports()
+            .contains(&PlayerReport::Failed {
+                entry: ENTRY(),
+                reason: UnavailableReason::AddonUnavailable,
+            })
+    );
+}
+
 #[test]
 fn a_hiccup_or_a_slow_down_says_nothing_about_the_sign_in() {
     let (mut harness, _) = loaded("refused-hiccup", forgets_it, true);
