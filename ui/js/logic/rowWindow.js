@@ -72,6 +72,8 @@ export function holdRows(ctx, key, spec) {
  lists.set(ctx, list);
  return list;
 }
+/* The page shows only these long tables now. The others are let go: a page that comes back lists its songs again. */
+export function keepLists(names) { for (const name of [...lists.keys()]) if (!names.includes(name)) lists.delete(name); }
 /* The list of a table: by the name in its data-long, or by its context. */
 export const listOf = table => table?.dataset?.long === undefined ? null : lists.get(table.dataset.long || table.dataset.ctx) || null;
 

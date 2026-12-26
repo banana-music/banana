@@ -175,15 +175,18 @@ function land(d, to) {
 }
 /* A row let go over another row of its own table was meant to move there. Says why it can't, when the list could be reordered
    but for its sorting, its filter or its length. */
-function blockedMove(src, x, y) {
+function blockedMove({src, table}, x, y) {
  const over = document.elementFromPoint(x, y)?.closest?.(ROW);
- return over && over !== src && over.closest('.tt') === src.closest('.tt') ? reorderBlock(src) : '';
+ // In a long table the row that was picked up can have left the page, or be there again as a new element. An Apple Music row
+ // says its place in data-fk, any other in data-i.
+ const place = r => r.dataset.fk ?? r.dataset.i;
+ return over && place(over) !== place(src) && over.closest('.tt') === table ? reorderBlock(over) : '';
 }
 function drop(ev) {
  const d = cleanup(), t = d.target, ids = d.p.ids;
  if (!valid(t, ids)) {
   land(d, null);
-  const why = t ? (t.kind === 'refuse' ? 'Only your own playlists take songs.' : '') : blockedMove(d.src, ev.clientX, ev.clientY);
+  const why = t ? (t.kind === 'refuse' ? 'Only your own playlists take songs.' : '') : blockedMove(d, ev.clientX, ev.clientY);
   if (why) toast(why);
   return;
  }
@@ -260,7 +263,7 @@ export function transferRow(row, e) {
 function followPointer(src, p, e, immediate = false) {
   const x0 = e.clientX, y0 = e.clientY, b = src.getBoundingClientRect();
   let started = false;
-  const state = {p, src, home: {x: b.left, y: b.top}};
+  const state = {p, src, table: src.closest('.tt'), home: {x: b.left, y: b.top}};
   const move = ev => {
    if (!started) {
     if (!immediate && Math.hypot(ev.clientX - x0, ev.clientY - y0) < MOTION.dragThreshold) return;

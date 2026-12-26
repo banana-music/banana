@@ -16,7 +16,7 @@ use lofty::{
 };
 use std::{
     fs::{self, File},
-    io::{Read, Seek},
+    io::{BufReader, Read, Seek},
     panic::catch_unwind,
     path::Path,
 };
@@ -82,7 +82,8 @@ fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
         .read_properties(false)
         .read_cover_art(false)
         .parsing_mode(ParsingMode::Relaxed);
-    let tagged = Probe::new(&mut file)
+    // Lofty reads many tags a few bytes at a time.
+    let tagged = Probe::new(BufReader::new(&mut file))
         .guess_file_type()
         .ok()?
         .options(options)
@@ -121,6 +122,7 @@ fn embedded(path: &Path) -> Option<LyricsText> {
 fn format_specific(file: &mut File, kind: FileType, options: ParseOptions) -> Option<LyricsText> {
     let comments = |tag: Option<&VorbisComments>| lyrics::parse(tag?.get("SYNCEDLYRICS")?);
     file.rewind().ok()?;
+    let file = &mut BufReader::new(file);
     match kind {
         FileType::Mpeg => timed_frame(MpegFile::read_from(file, options).ok()?.id3v2()),
         FileType::Wav => timed_frame(WavFile::read_from(file, options).ok()?.id3v2()),
