@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
@@ -36,21 +36,23 @@ const assertMenuIcons = (html, label) => {
  return buttons.map(m => m[1]);
 };
 
-/* The page wiring in main.js: capture its document listeners once, with the browser globals it expects to start. */
-const handlers = new Map();
+/* The page wiring in main.js: capture its document and window listeners once, with the browser globals it expects to start. */
+const handlers = new Map(), onWindow = [];
 const realAdd = document.addEventListener, realQuery = document.querySelector;
 document.addEventListener = (type, fn) => { if (!handlers.has(type)) handlers.set(type, []); handlers.get(type).push(fn); };
 document.querySelector = selector => selector === '.side' ? null : realQuery(selector);
 const savedGlobals = { ResizeObserver: globalThis.ResizeObserver, addEventListener: globalThis.addEventListener,
   setInterval: globalThis.setInterval, setTimeout: globalThis.setTimeout };
-Object.assign(globalThis, { ResizeObserver: class { observe() {} }, addEventListener() {}, setInterval() {}, setTimeout() {} });
+Object.assign(globalThis, { ResizeObserver: class { observe() {} }, addEventListener: (type, fn, capture) => onWindow.push({ type, fn, capture }), setInterval() {}, setTimeout() {} });
 try { await import('../../ui/js/main.js'); }
 finally { document.addEventListener = realAdd; document.querySelector = realQuery; Object.assign(globalThis, savedGlobals); }
 const fire = (type, ev) => {
- let prevented = false;
- const e = { preventDefault() { prevented = true; }, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, isTrusted: true, ...ev };
- for (const fn of handlers.get(type) || []) fn(e);
- return { prevented, e };
+ let prevented = false, stopped = false, heard = 0;
+ const e = { preventDefault() { prevented = true; }, stopImmediatePropagation() { stopped = true; }, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, isTrusted: true, ...ev };
+ // A capture listener on the window comes before every other one in the page.
+ for (const l of onWindow) if (l.type === type && l.capture === true && !stopped) l.fn(e);
+ for (const fn of handlers.get(type) || []) if (!stopped) { heard += 1; fn(e); }
+ return { prevented, heard, e };
 };
 const fakeRow = (id, extra = {}) => {
  const row = {
@@ -227,12 +229,86 @@ test('context menu opens at the pointer with roles and viewport clamping; text f
  res = fire('contextmenu', { target: title, clientX: 10, clientY: 10 });
  assert.equal(res.prevented, false);
  assert.equal(menu.hidden, true);
- // An empty area closes any custom menu and keeps the native one.
+ // An empty area closes any custom menu and opens none: the native one offers Reload on a Mac.
  fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
+ assert.equal(menu.hidden, false);
  const blank = { closest: () => null };
  res = fire('contextmenu', { target: blank, clientX: 10, clientY: 10 });
- assert.equal(res.prevented, false);
+ assert.equal(res.prevented, true);
  assert.equal(menu.hidden, true);
+ // So do a slider, a color and a list: nobody types text there. Every kind of text field keeps copy and paste.
+ for (const [types, prevented] of [[['range', 'color', 'select-one'], true], [['search', 'text', 'textarea', 'password'], false]]) {
+  for (const type of types) {
+   fire('contextmenu', { target: row, clientX: 100, clientY: 200 });
+   assert.equal(menu.hidden, false);
+   res = fire('contextmenu', { target: { ...input, type }, clientX: 50, clientY: 60 });
+   assert.equal(res.prevented, prevented, type);
+   assert.equal(menu.hidden, true, type);
+  }
+ }
+});
+
+test('on a Mac a press with Control leaves a native slider and a list alone; on Windows it still acts', () => {
+ const stopped = (type, how) => fire('mousedown', { target: { type, closest: () => null }, ...how }).prevented;
+ onMac(() => {
+  for (const type of ['range', 'select-one']) {
+   assert.equal(stopped(type, { ctrlKey: true }), true, type);
+   assert.equal(stopped(type, {}), false, type + ' without the key');
+  }
+  assert.equal(stopped('text', { ctrlKey: true }), false, 'a text field keeps its press');
+ });
+ for (const type of ['range', 'select-one']) assert.equal(stopped(type, { ctrlKey: true }), false, type);
+ fire('mousedown', { target: { closest: () => null } });
+});
+
+test('on a Mac a click with Control is the right button and only the menu acts; on Windows it stays a click', () => {
+ resetDemo();
+ menu.offsetWidth = 208; menu.offsetHeight = 180;
+ const row = fakeRow('d101');
+ // What is under the pointer: a button that opens a playlist, and an item of the menu.
+ const button = { dataset: { act: 'go', route: 'playlist', id: 'pl.golden-hour' }, closest: sel => sel === '[data-act]' ? button : null };
+ const item = { dataset: { mi: 'next' }, closest: sel => sel === '#menu' || sel === '#menu [data-mi]' ? item : null };
+ // WebKit sends the contextmenu event when the button goes down, and the click when it comes up.
+ const press = target => { fire('contextmenu', { target, clientX: 100, clientY: 200, ctrlKey: true }); return !menu.hidden; };
+ const opened = how => { fire('pointerdown', { target: button, ...how }); fire('click', { target: button, detail: 1, ...how }); return menu.hidden && router.route.name === 'playlist'; };
+ onMac(() => {
+  assert.equal(press(row), true);
+  const res = fire('click', { target: button, ctrlKey: true, detail: 1 });
+  assert.deepEqual([res.prevented, res.heard], [true, 0], 'nothing in the page hears the release');
+  assert.equal(menu.hidden, false, 'the menu stays open');
+  assert.deepEqual(router.route, { name: 'home' });
+  // So does the second of two quick clicks, one with Shift too, and one whose key is let go before the button.
+  for (const how of [{ ctrlKey: true, detail: 2 }, { ctrlKey: true, shiftKey: true }, {}]) {
+   fire('pointerdown', { target: button, shiftKey: !!how.shiftKey, ctrlKey: true });
+   fire('pointerup', { target: button, ...how });
+   assert.equal(fire('click', { target: button, detail: 1, ...how }).heard, 0, JSON.stringify(how));
+  }
+  assert.equal(press({ ...row, dataset: {}, closest: () => null }), false, 'with the menu open, a press elsewhere is heard');
+  press(row);
+  // Whoever still holds Control can choose from the menu.
+  env.take();
+  assert.equal(press(item), true, 'the menu waits for the click');
+  assert.equal(fire('contextmenu', { target: item, ctrlKey: true }).prevented, true, 'and the native one stays away');
+  for (const how of [{ ctrlKey: true, detail: 2 }, { detail: 2 }, { ctrlKey: true, detail: 3 }]) assert.equal(fire('click', { target: item, ...how }).heard, 0, 'a quick second click is no choice: ' + JSON.stringify(how));
+  assert.equal(menu.hidden, false);
+  fire('click', { target: item, ctrlKey: true, detail: 1 });
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(env.take().map(([op, p]) => [op, p.track.identity]), [['playNext', metaOf('d101').identity]]);
+  // A plain click, one with Command and one from the keyboard, which has no detail, are clicks as before.
+  for (const how of [{}, { metaKey: true }, { ctrlKey: true, detail: 0 }]) {
+   setRoute({ name: 'home' }); press(row);
+   assert.equal(opened(how), true, JSON.stringify(how));
+  }
+  // A press with Control whose release never reached the page does not eat the next click: that press has only a mousedown.
+  setRoute({ name: 'home' }); press(row);
+  fire('pointerdown', { target: button, ctrlKey: true }); fire('mousedown', { target: button });
+  assert.ok(fire('click', { target: button, detail: 1 }).heard > 0);
+ });
+ setRoute({ name: 'home' }); press(row);
+ assert.equal(press(item), false, 'on Windows a press on the menu closes it');
+ press(row);
+ assert.equal(opened({ ctrlKey: true }), true);
+ resetDemo();
 });
 
 test('context menu keyboard navigation selects with Enter, closes with Esc, and Shift+F10 opens at the row', () => {
