@@ -36,29 +36,33 @@ let gtaMode = null;
 let gtaBrand = null;
 let gtaWatch = null;
 let gtaWanted = false;
+let gtaDrawable = false;
 
 /* Both brand easter eggs move the same layers, so one starts only after the other has left. GTA VI wins over Sonic. */
 function syncSonicBrand(track) {
  const info = track && {title: track.title, artist: artistName(track), album: albumTitle(track)};
  // While the next song is still starting, a GTA logo that is already wanted stays; a pause or stop takes it away.
  gtaWanted = !!((S.playing || (S.playPending && gtaWanted)) && isGtaTrack(info));
+ if (gtaWanted) mountGtaBrand();
  const sonicGone = !sonicMode || (sonicMode.state === 'off' && !sonicMode.busy);
  sonicMode?.set(S.playing && !gtaWanted && (!gtaMode || gtaMode.phase === 'off') && isSonicTrack(info));
- gtaMode?.set(gtaWanted && sonicGone);
+ gtaMode?.set(gtaWanted && gtaDrawable && sonicGone);
 }
 
-export function mountGtaBrand() {
+/* The GTA VI logo is built with the first GTA VI song, because its pictures would hold up every start. The normal logo stays
+   until the new one can be drawn. */
+function mountGtaBrand() {
  if (gtaMode) return;
  const brand = $('.bn-brand');
  if (!brand?.querySelector('.bn-brand__layer')) return;
  gtaBrand = brand;
- gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
+ const mode = gtaMode = createGtaMode(brand, {assets: '/img/', reducedMotion: motionReduced});
  // A Sonic song waiting behind the GTA logo starts once the logo has gone.
  if (typeof MutationObserver === 'function') {
   gtaWatch = new MutationObserver(() => { if (gtaMode?.phase === 'off') syncSonicBrand(curSong()); });
   gtaWatch.observe(brand, {attributes: true, attributeFilter: ['data-gta']});
  }
- syncSonicBrand(curSong());
+ $('.bn-gta__art', brand).decode().then(() => { if (gtaMode === mode) { gtaDrawable = true; syncSonicBrand(curSong()); } }, () => {});
 }
 
 export function unmountGtaBrand() {
@@ -69,7 +73,7 @@ export function unmountGtaBrand() {
  gtaBrand.dataset.gta = 'off';
  $('.bn-gta', gtaBrand)?.classList.remove('is-sweeping');
  gtaMode = gtaBrand = gtaWatch = null;
- gtaWanted = false;
+ gtaWanted = gtaDrawable = false;
 }
 
 export function mountSonicBrand() {
