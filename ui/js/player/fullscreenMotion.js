@@ -1,4 +1,4 @@
-import {move, rest} from '../beat.js';
+import {move, moves, rest} from '../beat.js';
 import {send} from '../host.js';
 import {artPath} from '../logic/clean.js';
 import {parseColor} from '../logic/color.js';
@@ -101,14 +101,13 @@ export function onAudioLevels(p) {
 }
 /* A local song (not Apple Music, SoundCloud or another service) on a host that measures what it plays. */
 export const liveSong = s => !!s && heard && !s.apple && !s.sc && !s.service;
-export const motionState = () => ({levels, heard, running, breath: M.breath, bars: M.bars.slice()});
+export const motionState = () => ({levels, heard, running: moves(tick), breath: M.breath, bars: M.bars.slice()});
 
 /* ---------- The open view ---------- */
 const M = {root: null, live: false, breath: 0, bars: [WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN, WAVE_MIN], peaks: [], at: 0, written: {}, cover: undefined, painted: undefined};
 const TURN_MS = 40;
 /* The animations of nowplaying-views.css that the page moves on. */
 const TIMED = /^fs(Drift[123]|Breathe|Glow|Bar)$/;
-let running = false;
 
 export function backgroundHtml() {
  const copy = k => '<div class="fs-copy c' + k + '"></div>';
@@ -217,12 +216,11 @@ function paintCopies(r, src, art, key) {
 
 /* Turns come while the view is open and motion is allowed. */
 function wake() {
- if (running || !M.root || pageHidden() || motionReduced()) return;
- running = true;
+ if (moves(tick) || !M.root || pageHidden() || motionReduced()) return;
  M.at = performance.now();
  move(tick);
 }
-function halt() { rest(tick); running = false; }
+const halt = () => rest(tick);
 whenMotionChanges(() => { if (motionReduced()) halt(); else wake(); });
 /* The timed animations, by as much as has passed. One that has just begun is taken over from the browser here. All of them are
    read before the first is moved, or the browser would work out the whole view's styles once for each. */
@@ -234,7 +232,7 @@ function moveOn(r, dt) {
 function write(name, value, apply) { if (Math.abs((M.written[name] ?? -1) - value) < 0.002) return; M.written[name] = value; apply(value); }
 function tick(now) {
  const r = M.root;
- if (!r || motionReduced()) { running = false; return 0; }
+ if (!r || motionReduced()) return 0;
  const dt = now - M.at; M.at = now;
  moveOn(r, dt);
  if (M.live) follow(r, dt);

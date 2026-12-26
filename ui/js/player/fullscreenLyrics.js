@@ -1,4 +1,4 @@
-import {move, rest as drop} from '../beat.js';
+import {move, moves, rest as drop} from '../beat.js';
 import {fslLayers} from '../logic/fullscreenLyricsMotion.js';
 import {focusLines} from '../logic/fullscreenLyricsLines.js';
 import {wordLayer} from '../logic/lyricWords.js';
@@ -23,8 +23,9 @@ export const HOLD_MS = 1000, IDLE_MS = 2500;
 const AWAY_MS = 600;
 /* Longer than the first line's wait and way in: a paused song still gets its line, then everything holds still. */
 const ENTER_MS = 1300;
-/* The board is drawn for 60 frames a second. A faster screen gets no more of them: the rest would only cost power. */
-const FRAME_MS = 1000 / 60;
+/* The board is drawn for 60 frames a second. A faster screen gets no more of them, as the rest would only cost power, but one
+   with 90 gets them all: every second one would be too few. */
+const FRAME_MS = 15.5;
 /* A paused song sends no redraw when it is moved, so the resting line looks this often. */
 const REST_MS = 150;
 /* The host corrects the song's clock a few times a second. A correction smaller than JUMP_S is worked in over about EASE_S, so
@@ -34,7 +35,7 @@ const JUMP_S = 0.25, EASE_S = 0.25;
 export const BOARD = {width: 1920, height: 1080, side: 200, edge: 84, line: 1360, font: 76};
 
 /* view: 'player', 'list' (lyrics.js beside the cover) or 'line' (this mode). */
-const V = {root: null, box: null, wanted: false, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, running: false, look: 0, song: 0, read: 0};
+const V = {root: null, box: null, wanted: false, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, look: 0, song: 0, read: 0};
 export const lineModeOn = () => !!V.root && V.view === 'line';
 /* The mode's timing control, made when full screen first opens. */
 let timing = null;
@@ -157,18 +158,17 @@ function draw(now) {
 
 /* One loop, only while something moves: a playing song, the first line on its way in, or a line on its way out. */
 const moving = now => V.scenes.some(s => s.off !== null || S.playing || now - s.on < ENTER_MS);
-function wake() { if (V.running || !V.root || !V.scenes.length) return; V.running = true; move(tick); }
+function wake() { if (!moves(tick) && V.root && V.scenes.length) move(tick); }
 function tick() {
  const now = performance.now();
  draw(now);
  if (V.scenes.length && moving(now)) return FRAME_MS;
- V.running = false;
  if (V.scenes.length) rested();
  return 0;
 }
 function rested() {
  clearTimeout(V.look);
- V.look = timer(() => { if (!V.root || V.running || !V.scenes.length) return; if (S.playing || lyricsTime() / 1000 !== V.song) wake(); else rested(); }, REST_MS);
+ V.look = timer(() => { if (!V.root || moves(tick) || !V.scenes.length) return; if (S.playing || lyricsTime() / 1000 !== V.song) wake(); else rested(); }, REST_MS);
 }
 
 /* ---------- Drawing a line ---------- */
@@ -302,10 +302,10 @@ export function stopLineMode() {
  for (const t of [V.hold, V.away, V.idle, V.look]) clearTimeout(t);
  if (sizes) { sizes.disconnect(); sizes = null; }
  if (timing) timing.update(false);
- Object.assign(V, {root: null, box: null, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, running: false, look: 0});
+ Object.assign(V, {root: null, box: null, view: 'player', scenes: [], room: 0, hold: 0, waited: false, away: 0, idle: 0, look: 0});
 }
 export function clearLineMode(root) { if (root.classList) root.classList.remove('lyr', 'fsl', 'fsl-idle', 'fsl-ready'); }
-export const lineModeState = () => ({view: V.view, scenes: V.scenes.length, running: V.running});
+export const lineModeState = () => ({view: V.view, scenes: V.scenes.length, running: moves(tick)});
 
 whenLyricsChange(choose);
 whenMotionReduced(wake);
