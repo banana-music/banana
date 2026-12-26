@@ -437,6 +437,11 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
     let mut roots = present;
     let missing = away.iter().map(|(listed, _)| listed.clone()).collect();
     roots.extend(away.into_iter().map(|(_, canonical)| canonical));
+    (outermost(roots), aliases, missing)
+}
+
+/// The folders that are not inside another one of the list, in order.
+fn outermost(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots.sort_by_cached_key(|path| path.components().count());
     let mut unique: Vec<PathBuf> = Vec::new();
     for root in roots {
@@ -445,7 +450,7 @@ fn resolve_roots(listed: &[PathBuf], previous: &ScanCache, skipped: &mut Skipped
         }
     }
     unique.sort_unstable();
-    (unique, aliases, missing)
+    unique
 }
 
 /// A file a scan or the player reads: music, a folder cover or a lyrics file.

@@ -1246,6 +1246,27 @@ fn a_missing_folder_keeps_its_songs_until_it_returns_or_is_removed() {
 
     let unplugged = temp.0.join("unplugged");
     fs::rename(&drive, &unplugged).unwrap();
+    // The saved library shows at once, before a scan has asked for the folders. Another list of folders waits for one.
+    let shown = first.cache.snapshot(&roots, &art).unwrap().0;
+    assert_eq!(shown, first.library);
+    assert!(
+        first
+            .cache
+            .snapshot(std::slice::from_ref(&here), &art)
+            .is_none()
+    );
+    // A folder inside a listed one adds nothing to the list.
+    let inner = here.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let both = scan(
+        &[here.clone(), inner.clone()],
+        &first.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    let shown = both.cache.snapshot(&[inner, here.clone()], &art).unwrap().0;
+    assert_eq!(shown, both.library);
     // A file deleted from a folder that is there still goes.
     fs::remove_file(here.join("02.wav")).unwrap();
     let away = scan(&roots, &first.cache, &art, &cancel, |_| {});

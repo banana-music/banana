@@ -219,14 +219,22 @@ impl ScanCache {
         result
     }
 
-    /// Reconstitutes a snapshot without opening media files when the saved
+    /// Reconstitutes a snapshot without opening media files or asking for the folders when the saved
     /// roots still match. A changed folder configuration needs a fresh scan.
     pub fn snapshot(
         &self,
         roots: &[PathBuf],
         art_dir: &Path,
     ) -> Option<(LocalLibrary, PathIndex, ArtIndex)> {
-        let (roots, ..) = crate::resolve_roots(roots, self, &mut Skipped::default());
+        // The start must not wait for a drive that sleeps or a share that does not answer. The scan after it asks them.
+        let seen: Option<Vec<_>> = roots
+            .iter()
+            .map(|root| self.aliases.get(root).cloned())
+            .collect();
+        let roots = match seen {
+            Some(seen) => crate::outermost(seen),
+            None => crate::resolve_roots(roots, self, &mut Skipped::default()).0,
+        };
         (self.roots == roots).then(|| snapshot::build(self, art_dir))
     }
 
