@@ -1,5 +1,4 @@
-import {drawAllRows} from './listRows.js';
-import {forgetRows} from './logic/rowWindow.js';
+import {forgetRows, listOf, rowElement, rowEntry, tableRows} from './logic/rowWindow.js';
 import {clearListQuery, nextSortState, rowTypeText, setListQuery, sortStateOf, typeAhead} from './logic/listTools.js';
 import {save, store} from './state.js';
 import {renderView} from './views/index.js';
@@ -85,7 +84,7 @@ export function listFilterKey(e, t) {
   if (e.key === 'Enter') {
     const bar = typeof t.closest === 'function' ? t.closest('.listtools') : null;
     const next = bar && bar.nextElementSibling;
-    const row = next && typeof next.querySelector === 'function' ? next.querySelector('tbody tr') : null;
+    const row = listOf(next) ? rowElement(tableRows(next)[0]) : next && typeof next.querySelector === 'function' ? next.querySelector('tbody tr') : null;
     if (row && typeof row.focus === 'function') {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       row.focus();
@@ -112,14 +111,13 @@ export function rowTypeAheadKey(t, e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return false;
   const raw = typeof e.key === 'string' ? e.key : '';
   if ([...raw].length !== 1 || raw === ' ' || raw === '/' || /\s/.test(raw)) return false;
-  drawAllRows();
   const table = typeof t.closest === 'function' ? t.closest('table') : null;
-  const rows = table && typeof table.querySelectorAll === 'function' ? [...table.querySelectorAll('tbody tr')] : [];
+  const rows = tableRows(table);
   if (!rows.length) return false;
-  const labels = rows.map(r => rowTypeText(r));
-  const current = rows.indexOf(t);
+  const labels = listOf(table)?.labels || rows.map(r => rowTypeText(r));
+  const current = rows.indexOf(rowEntry(t));
   const idx = typeAhead.step(labels, current, raw);
   if (typeof e.preventDefault === 'function') e.preventDefault();
-  if (idx >= 0 && idx !== current && typeof rows[idx].focus === 'function') rows[idx].focus();
+  if (idx >= 0 && idx !== current) rowElement(rows[idx])?.focus?.();
   return true;
 }

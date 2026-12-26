@@ -485,6 +485,8 @@ pub struct EarlyAnswers {
     /// The web view whose page has sent a message. Before its first one, a page has no listener.
     listens: Option<u64>,
     waiting: Vec<Outbound>,
+    /// Each with the function in `window` that hears it.
+    statuses: Vec<(&'static str, String)>,
 }
 
 impl EarlyAnswers {
@@ -494,6 +496,7 @@ impl EarlyAnswers {
             self.listens = Some(generation);
             // What is left was for the page of a web view that is gone.
             self.waiting.clear();
+            self.statuses.clear();
         }
     }
 
@@ -509,10 +512,29 @@ impl EarlyAnswers {
         }
     }
 
+    /// Keeps a status of the account or of Listen together, whose scripts ask for it as soon as they run. Without the
+    /// first answer they ask again only after two seconds.
+    pub fn keep_status(&mut self, generation: u64, hears: &'static str, status: String) {
+        if self.listens == Some(generation) {
+            // A status tells everything, so only the newest counts.
+            self.statuses.retain(|(other, _)| *other != hears);
+            self.statuses.push((hears, status));
+        }
+    }
+
     /// The page of `generation` has loaded: what waited for it, in the order it came.
     pub fn take(&mut self, generation: u64) -> Vec<Outbound> {
         if self.listens == Some(generation) {
             std::mem::take(&mut self.waiting)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The same for the statuses.
+    pub fn take_statuses(&mut self, generation: u64) -> Vec<(&'static str, String)> {
+        if self.listens == Some(generation) {
+            std::mem::take(&mut self.statuses)
         } else {
             Vec::new()
         }

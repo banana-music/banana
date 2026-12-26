@@ -6,7 +6,7 @@
 //! Integration surface for `main.rs`:
 //!
 //! 1. Call [`Tray::new`] once on the main thread, after the window exists and
-//!    while the tao event loop is about to run. The tray window needs this
+//!    while the tao event loop runs or is about to. The tray window needs this
 //!    thread's message loop.
 //! 2. Keep the returned [`Tray`] alive for the whole run. Dropping it removes
 //!    the icon.

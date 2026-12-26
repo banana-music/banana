@@ -2,6 +2,7 @@ import {hasOp} from './host.js';
 import {savePlaylistGenre} from './ui/playlistGenre.js';
 import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, PLAYLIST_TITLE_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, cleanPlaylistTitle, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {sortStateOf} from './logic/listTools.js';
+import {listOf, rowElement, tableRows} from './logic/rowWindow.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, loadLibrary, save, store} from './state.js';
@@ -19,9 +20,9 @@ const folders = () => Array.isArray(store.plFolders) ? store.plFolders : (store.
 const announce = text => { const n = $('#announce'); if (n) n.textContent = text; };
 const rowTitle = songId => { const s = Lib.songs.get(songId); return s && s.title ? s.title : 'Song'; };
 function focusPlaylistRow(index) {
-  const rows = $$('#view .tt tbody tr');
+  const table = $('#view .tt'), rows = listOf(table) ? tableRows(table) : $$('#view .tt tbody tr');
   if (rows.length) {
-    const row = rows[Math.min(Math.max(0, index), rows.length - 1)];
+    const row = rowElement(rows[Math.min(Math.max(0, index), rows.length - 1)]);
     if (row && typeof row.focus === 'function') { row.focus(); return true; }
   }
   const heading = $('#view h1');
