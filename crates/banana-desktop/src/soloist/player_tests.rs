@@ -914,7 +914,7 @@ fn a_report_from_before_a_seek_does_not_move_the_time_back() {
         hears(&mut player, &started.each_ref().map(String::as_str), 0),
         [42_000]
     );
-    assert_eq!(hears(&mut player, &[&at(100, NOW_MS + 100)], 200), []);
+    assert!(hears(&mut player, &[&at(100, NOW_MS + 100)], 200).is_empty());
     assert_eq!(
         hears(&mut player, &[&at(42_050, NOW_MS + 300)], 300),
         [42_050]
@@ -941,7 +941,7 @@ fn a_report_from_before_a_seek_does_not_move_the_time_back() {
             );
             places(&mut player)
         };
-        assert_eq!(hears(from + 50, ms + 50), []);
+        assert!(hears(from + 50, ms + 50).is_empty());
         assert_eq!(hears(u64::from(to) + 100, ms + 200), [to + 100]);
     }
 }
