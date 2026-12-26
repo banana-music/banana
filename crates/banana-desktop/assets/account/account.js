@@ -157,6 +157,7 @@
         if (!list.length) return;
         const m = await load().catch(() => null);
         if (!m || !m.state.Lib.data) return;
+        look(m);
         const { state, actions } = m;
         const done = [];
         let index = null;

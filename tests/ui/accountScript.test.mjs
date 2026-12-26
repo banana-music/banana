@@ -90,6 +90,21 @@ test('a full Apple Music list dropping its oldest like is not an unlike', async 
  assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
 });
 
+test('a like pushed out of a full list is not an unlike, also when a website unlike comes before the next look', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ // Banana likes a fourth song and the list drops its oldest. The website's unlike of another one makes room again.
+ p.store.appleLikes['4'] = apple(4, 40)[1];
+ delete p.store.appleLikes['1'];
+ p.status({ likesIn: [{ songId: 'aaaaaaaaaa', liked: false, at: 50, song: { title: 'Song 2', artist: 'Band', source: 'apple', ref: '2' } }] });
+ await p.tick(); await p.tick();
+ assert.equal(p.store.appleLikes['2'], undefined);
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
+});
+
 test('a real unlike still goes, also of the oldest one', async () => {
  const p = page();
  p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
