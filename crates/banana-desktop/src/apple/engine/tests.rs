@@ -57,6 +57,7 @@ impl HelperPort for FakeHelper {
     fn retry(&mut self) {
         self.retries += 1;
     }
+    fn rest_after(&mut self, _: Option<Duration>) {}
 }
 
 impl FakeHelper {

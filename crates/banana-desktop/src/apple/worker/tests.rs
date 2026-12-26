@@ -54,6 +54,7 @@ mod playlist_counts;
 mod queue_covers;
 mod refresh;
 mod requests;
+mod rest;
 mod scheduling;
 mod shared_art;
 mod song_lyrics;
@@ -62,7 +63,7 @@ mod thumbnails;
 mod writes;
 
 #[derive(Clone, Default)]
-struct Port(Arc<Mutex<Vec<String>>>);
+struct Port(Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>);
 
 impl Port {
     fn take(&self) -> Vec<String> {
@@ -79,6 +80,12 @@ impl HelperPort for Port {
         Ok(())
     }
     fn retry(&mut self) {}
+    fn rest_after(&mut self, idle: Option<Duration>) {
+        self.1.lock().unwrap().push(match idle {
+            Some(idle) => format!("rest after {}", idle.as_secs()),
+            None => "no rest".to_owned(),
+        });
+    }
 }
 
 /// How one fake browse read answers.

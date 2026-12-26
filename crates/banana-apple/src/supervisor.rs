@@ -39,6 +39,8 @@ const DIAGNOSTIC_RING: usize = 100;
 const POLL: Duration = Duration::from_millis(50);
 /// The same while the helper runs and nothing is waited for. Its messages and the end of its output wake the loop at once.
 const QUIET_POLL: Duration = Duration::from_millis(250);
+/// Commands kept for a resting helper. The catalog has four requests at most, the engine sends a handful.
+const MAX_PARKED: usize = 32;
 /// Ids at or above this belong to the supervisor (`configure`, queue restore, `retryCdm`); callers get the ids below it.
 const INTERNAL_ID_BASE: u32 = 0x8000_0000;
 
@@ -153,7 +155,11 @@ enum Msg {
         /// The requested helper level when this is a `volume` command; that level is kept and synced on every page.
         volume: Option<f64>,
         output: Option<banana_playback::WebOutput>,
+        /// The volume, the output or the equalizer: worth no helper of its own.
+        setting: bool,
     },
+    /// See [`Commander::rest_after`].
+    RestAfter(Option<Duration>),
     RestoreTarget(Option<RestoreTarget>),
     Retry,
     Shutdown,
@@ -217,9 +223,20 @@ impl Commander {
                     Command::Output(output) => Some(output.clone()),
                     _ => None,
                 },
+                setting: matches!(
+                    command,
+                    Command::Volume { .. } | Command::Output(_) | Command::Equalizer { .. }
+                ),
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
+    }
+
+    /// Lets the helper rest once this much time has passed since now and since the last command. `None` means that somebody
+    /// needs it, or soon will: a resting helper starts at once. It also starts for any command that is not a setting, and that
+    /// command waits for it.
+    pub fn rest_after(&self, idle: Option<Duration>) {
+        let _ = self.tx.send(Msg::RestAfter(idle));
     }
 
     /// See [`Handle::set_restore_target`].
@@ -370,6 +387,9 @@ fn build<T: TokenSource>(config: SupervisorConfig, tokens: T) -> (Core<T>, Handl
         volume_given_up: false,
         volume_ids: VecDeque::new(),
         held: VecDeque::new(),
+        parked: VecDeque::new(),
+        rest_after: None,
+        needed_at: Instant::now(),
         #[cfg(test)]
         ungated: false,
         #[cfg(test)]
@@ -437,6 +457,12 @@ struct Core<T: TokenSource> {
     volume_ids: VecDeque<u32>,
     /// Plays waiting for the page's volume to settle: user plays and machine plays, in arrival order.
     held: VecDeque<Held>,
+    /// Commands for a resting helper, in arrival order. They go out once it is ready, or are dropped like any other command
+    /// when it does not come back.
+    parked: VecDeque<Msg>,
+    /// See [`Commander::rest_after`], and when a command or a change of it last came.
+    rest_after: Option<Duration>,
+    needed_at: Instant,
     /// Test builds only: start the helper even though the gate is closed.
     #[cfg(test)]
     ungated: bool,
@@ -477,6 +503,8 @@ impl<T: TokenSource> Core<T> {
                 self.drive(Input::Exited(code));
             }
             self.drive(Input::Tick);
+            self.rest_when_due();
+            self.send_parked();
             self.expire_in_flight();
             self.pump_volume();
             self.pump_held();
@@ -485,6 +513,23 @@ impl<T: TokenSource> Core<T> {
             }
         }
         self.process = None;
+    }
+
+    fn rest_when_due(&mut self) {
+        let due = self
+            .rest_after
+            .is_some_and(|idle| self.needed_at.elapsed() >= idle);
+        if due && self.in_flight.is_empty() && self.held.is_empty() && self.machine.can_rest() {
+            self.drive(Input::Rest);
+        }
+    }
+
+    fn send_parked(&mut self) {
+        while self.machine.status() != Status::Resting
+            && let Some(msg) = self.parked.pop_front()
+        {
+            self.on_msg(msg);
+        }
     }
 
     /// Whether only a message or a deadline of the machine can bring the next thing to do.
@@ -499,6 +544,20 @@ impl<T: TokenSource> Core<T> {
 
     fn on_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::RestAfter(idle) => {
+                self.rest_after = idle;
+                self.needed_at = Instant::now();
+                if idle.is_none() {
+                    self.drive(Input::Wake);
+                }
+            }
+            Msg::User { setting: false, .. }
+                if self.machine.status() == Status::Resting && self.parked.len() < MAX_PARKED =>
+            {
+                self.needed_at = Instant::now();
+                self.parked.push_back(msg);
+                self.drive(Input::Wake);
+            }
             Msg::User {
                 id,
                 command,
@@ -506,7 +565,11 @@ impl<T: TokenSource> Core<T> {
                 serial,
                 volume,
                 output,
+                setting,
             } => {
+                if !setting {
+                    self.needed_at = Instant::now();
+                }
                 self.expire_in_flight();
                 if let Some(output) = output {
                     // Kept also while the helper is not ready: configure sends it on the next page.
@@ -520,6 +583,10 @@ impl<T: TokenSource> Core<T> {
                     self.volume_retry_at = None;
                     self.volume_failures = 0;
                     self.volume_given_up = false;
+                }
+                if setting && self.machine.status() == Status::Resting {
+                    // The next page gets it: the volume and the output from the machine, the equalizer from its owner.
+                    return;
                 }
                 let reason = if !self.machine.accepts_commands() {
                     Some(DropReason::NotReady)

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, extname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const UI = resolve(dirname(fileURLToPath(import.meta.url)), '../../ui');
 const files = [];
@@ -28,6 +29,36 @@ const BANNED = [
   [/document\.write/, 'document.write'],
   [/<(?:iframe|object|embed|base)\b/i, 'embedding element']
 ];
+
+test('only trusted input in the top-level Banana page reports listener activity', () => {
+  const shell = readFileSync(join(UI, '../crates/banana-desktop/src/main.rs'), 'utf8');
+  const script = shell.match(/const ACTIVITY_SCRIPT: &str = r#"([\s\S]*?)"#;/)?.[1];
+  assert.ok(script, 'the shell installs an activity listener');
+  const run = (origin, topLevel = true) => {
+    const events = new Map(), messages = [];
+    let now = 0;
+    const window = {
+      ipc: {postMessage: message => messages.push(message)},
+      addEventListener: (type, callback) => events.set(type, callback)
+    };
+    window.top = topLevel ? window : {};
+    runInNewContext(script, {window, location: {origin}, performance: {now: () => now}});
+    return {events, messages, at: ms => { now = ms; }};
+  };
+  assert.equal(run('https://example.com').events.size, 0);
+  assert.equal(run('https://banana.localhost', false).events.size, 0);
+  const local = run('https://banana.localhost');
+  local.events.get('pointermove')({isTrusted: false});
+  assert.deepEqual(local.messages, []);
+  local.events.get('pointermove')({isTrusted: true});
+  local.events.get('pointerdown')({isTrusted: true});
+  local.at(59_999);
+  local.events.get('keydown')({isTrusted: true});
+  assert.deepEqual(local.messages, ['banana:listener-active']);
+  local.at(60_000);
+  local.events.get('keydown')({isTrusted: true});
+  assert.deepEqual(local.messages, ['banana:listener-active', 'banana:listener-active']);
+});
 
 test('the page files contain no inline code, style attributes or navigation', () => {
   assert.ok(text.length > 30, 'page files found');
