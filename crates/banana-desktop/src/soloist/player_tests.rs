@@ -885,6 +885,68 @@ fn a_song_loaded_paused_waits_for_play_and_starts_where_the_queue_was() {
 }
 
 #[test]
+fn a_report_from_before_a_seek_does_not_move_the_time_back() {
+    let places = |player: &mut SoloistPlayer| -> Vec<u32> {
+        let reports = player.take_reports().into_iter();
+        reports
+            .filter_map(|report| match report {
+                PlayerReport::Position { position_ms, .. } => Some(position_ms),
+                _ => None,
+            })
+            .collect()
+    };
+    // A song that goes on at 42 s: Soloist starts it from its beginning, and may say so after the seek.
+    let mut player = SoloistPlayer::new(50);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.player(
+        &load(window_with(1, 1, "spotify", A, true, 42_000)),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    let mut hears = |player: &mut SoloistPlayer, texts: &[&str], ms: i64| {
+        player.heard(events(texts), &mut sent, now, NOW_MS + ms);
+        places(player)
+    };
+    let started = [track(A), status("playing"), at(0, NOW_MS)];
+    assert_eq!(
+        hears(&mut player, &started.each_ref().map(String::as_str), 0),
+        [42_000]
+    );
+    assert_eq!(hears(&mut player, &[&at(100, NOW_MS + 100)], 200), []);
+    assert_eq!(
+        hears(&mut player, &[&at(42_050, NOW_MS + 300)], 300),
+        [42_050]
+    );
+    // It never got there: what Soloist says later counts.
+    assert_eq!(
+        hears(&mut player, &[&at(5_000, NOW_MS + 5_000)], 5_000),
+        [5_000]
+    );
+    // The listener's own seek, there and back.
+    for (from, to, ms) in [(5_100, 90_000, 5_100), (90_100, 20_000, 9_000)] {
+        player.player(
+            &PlayerCommand::Seek { position_ms: to },
+            &mut Sent::default(),
+            now,
+            NOW_MS + ms,
+        );
+        let mut hears = |place, ms| {
+            player.heard(
+                events(&[&at(place, NOW_MS + ms)]),
+                &mut Sent::default(),
+                now,
+                NOW_MS + ms,
+            );
+            places(&mut player)
+        };
+        assert_eq!(hears(from + 50, ms + 50), []);
+        assert_eq!(hears(u64::from(to) + 100, ms + 200), [to + 100]);
+    }
+}
+
+#[test]
 fn a_song_that_does_not_start_in_time_or_is_refused_fails() {
     let mut player = SoloistPlayer::new(50);
     let mut sent = Sent::default();
@@ -1272,8 +1334,17 @@ fn a_login_lost_under_a_song_leaves_a_paused_one_alone_and_takes_a_playing_one_t
             Instant::now() + Duration::from_secs(11),
         );
         assert_eq!(route.view().soloist.state, State::NotPaired);
-        assert_eq!(route.take_reports(), [], "it did not fail");
-        if !playing {
+        let reports = route.take_reports();
+        if playing {
+            assert!(
+                matches!(
+                    reports[..],
+                    [PlayerReport::Position { .. }, PlayerReport::Loading { .. }]
+                ),
+                "it waits, it did not fail: {reports:?}"
+            );
+        } else {
+            assert_eq!(reports, [], "it did not fail");
             assert_eq!(addons.0, [], "nothing plays a paused song");
             route.player(&PlayerCommand::Play, &mut addons, Instant::now());
         }
@@ -1723,6 +1794,7 @@ fn a_start_once_more_that_goes_wrong_fails_the_song_without_the_add_on() {
     let (setup, mut route, mut addons) = playing_at_42("route-gone-twice");
     setup.runs.end_last(1);
     pass(&mut route, &mut addons, Instant::now());
+    route.take_reports();
     let ran = setup.runs.count();
     setup.runs.end_last(1);
     pass(&mut route, &mut addons, Instant::now());
