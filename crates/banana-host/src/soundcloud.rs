@@ -331,6 +331,7 @@ impl Router {
         let entry = match report {
             PlayerReport::Accepted { entry, .. }
             | PlayerReport::Started { entry }
+            | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
             | PlayerReport::Duration { entry, .. }
             | PlayerReport::Sound { entry, .. }
@@ -1219,6 +1220,36 @@ mod handoff_tests {
         router.report_soundcloud(PlayerReport::Started { entry });
         router.tick(250);
         (router, entry)
+    }
+
+    #[test]
+    fn a_song_that_stops_by_itself_has_no_place_until_it_goes_on() {
+        let (mut router, entry) = playing_a_link();
+        let at = |router: &mut Router, position_ms| {
+            router.report_soundcloud(PlayerReport::Position { entry, position_ms });
+        };
+        // Whether it plays or starts, whether its clock waits, and its place.
+        let shown = |router: &Router| match router.snapshot() {
+            QueueSnapshot::Open {
+                playing,
+                play_pending,
+                held,
+                position_ms,
+                ..
+            } => (playing, play_pending, held, position_ms),
+            other => panic!("{other:?}"),
+        };
+        at(&mut router, 42_000);
+        assert_eq!(shown(&router), (true, false, false, 42_000));
+        assert!(router.playhead().is_some_and(|head| head.playing));
+        router.report_soundcloud(PlayerReport::Loading { entry });
+        assert_eq!(shown(&router), (false, true, false, 42_000));
+        assert!(router.playhead().is_none(), "no place to tell a guest");
+        router.report_soundcloud(PlayerReport::Started { entry });
+        assert_eq!(shown(&router), (true, false, true, 42_000));
+        at(&mut router, 42_210);
+        assert_eq!(shown(&router), (true, false, false, 42_210));
+        assert_eq!(router.playhead().map(|head| head.position_ms), Some(42_210));
     }
 
     fn length(entry: EntryId) -> PlayerReport {
