@@ -1591,7 +1591,7 @@ impl Listen {
             }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             // One guest leaving or losing the connection leaves the others alone; the last one ends it, as before.
-            Event::Ended(end) => match {
+            Event::Ended(end) => {
                 // Each guest's end in the log, so that more than the last one is known later. No codes, no names.
                 let silent = leading.party.silent_for(room, Instant::now());
                 let gone = leading.party.ended(room);
@@ -1604,12 +1604,12 @@ impl Listen {
                         ),
                     );
                 }
-                gone
-            } {
-                Gone::Unknown => {}
-                Gone::One => leading.joined = leading.party.any_joined(),
-                Gone::Last => self.role = Role::Ended("host", end),
-            },
+                match gone {
+                    Gone::Unknown => {}
+                    Gone::One => leading.joined = leading.party.any_joined(),
+                    Gone::Last => self.role = Role::Ended("host", end),
+                }
+            }
         }
     }
 
