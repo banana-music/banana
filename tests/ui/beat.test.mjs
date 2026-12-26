@@ -90,6 +90,19 @@ test('a mover that fails rests alone, its error is reported, and it can be asked
  clear(mark);
 });
 
+test('a frame that comes too soon is passed over, so the turns stay even while the browser is busy', () => {
+ const words = mover(15.5), slow = mover(40);
+ move(slow); move(words);
+ run(6000, 180, {busy: true});
+ words.at.length = slow.at.length = 0;
+ run(2000, 180, {busy: true});
+ assert.ok(Math.abs(words.at.length - 120) <= 1, words.at.length + ' turns');
+ const gaps = words.at.slice(1).map((t, k) => Math.round((t - words.at[k]) * 180 / 1000));
+ assert.deepEqual([...new Set(gaps)], [3], 'every third frame');
+ assert.ok(slow.at.length >= 38 && slow.at.length <= 61, slow.at.length + ' turns of the slow one');
+ clear(words, slow);
+});
+
 test('a mover may start or stop another in its turn', () => {
  const other = mover(40), first = at => { first.at.push(at); if (first.at.length === 1) move(other); if (first.at.length === 3) rest(other); return 40; };
  first.at = [];
