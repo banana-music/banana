@@ -106,6 +106,8 @@ struct Spy {
     removed: Mutex<Vec<String>>,
     /// Every `hello` Banana sent, as the add-on read it.
     hellos: Mutex<Vec<Value>>,
+    /// The same for every `collection` request.
+    collections: Mutex<Vec<Value>>,
     /// The `action` of every `account` request, in the order the add-on read them.
     account_actions: Mutex<Vec<String>>,
     /// Every message about playback, as a listening add-on read it.
@@ -203,6 +205,9 @@ impl Launcher for FakeLauncher {
                     .is_some_and(|kind| kind.starts_with("listen"))
                 {
                     spy.heard.lock().unwrap().push(message.clone());
+                }
+                if message["type"] == "collection" {
+                    spy.collections.lock().unwrap().push(message.clone());
                 }
                 if message["type"] == "account" {
                     let action = message["action"].as_str().unwrap_or_default();
@@ -1368,7 +1373,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let _ = banana_win32::sandbox::delete_sandbox(&container_name(&id));
 
     assert!(
-        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc]"),
+        out.contains("[1] [artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc coverOnly]"),
         "{out}"
     );
     // Nothing of Banana's own environment is passed on.

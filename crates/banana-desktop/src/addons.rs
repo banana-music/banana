@@ -398,6 +398,8 @@ struct Running {
     allowed: Vec<Capability>,
     /// What the add-on said in its `hello`. Empty until then.
     capabilities: Vec<Capability>,
+    /// Its `hello` said `coverOnly`: it is told which `collection` requests are for a cover alone.
+    takes_cover_only: bool,
     writer: mpsc::Sender<HostMessage>,
     process: Box<dyn AddonProcess>,
     /// Set until the add-on answered `hello`.
@@ -1701,6 +1703,7 @@ impl Addons {
             AddonMessage::Hello {
                 protocol,
                 capabilities,
+                cover_only,
                 ..
             } => {
                 let fits = protocol == PROTOCOL
@@ -1713,6 +1716,7 @@ impl Addons {
                 }
                 running.hello_by = None;
                 running.capabilities = capabilities;
+                running.takes_cover_only = cover_only;
                 if running.capabilities.contains(&Capability::Account) {
                     running.account = Some(Account {
                         window_ok: running.sign_in_window,
@@ -2703,6 +2707,7 @@ impl Addons {
             verified,
             allowed,
             capabilities: Vec::new(),
+            takes_cover_only: false,
             writer,
             process,
             // Counted from here, after the process exists: checking its files and making its sandbox can take long on
@@ -2999,7 +3004,12 @@ impl Addons {
         if running.searches_out() >= MAX_IN_FLIGHT {
             return vec![failed_collection(source, query_id, None)];
         }
-        let message = |id| HostMessage::Collection { id, target };
+        let marked = cover_only && running.takes_cover_only;
+        let message = |id| HostMessage::Collection {
+            id,
+            target,
+            cover_only: marked,
+        };
         let request = Request::Collection {
             query_id,
             cover_only,

@@ -534,7 +534,8 @@ fn frames_carry_one_known_message_each_within_their_limits() {
         AddonMessage::Hello {
             protocol: 1,
             capabilities: vec![Capability::Search],
-            name: None
+            name: None,
+            cover_only: false,
         }
     );
     assert_eq!(hello.answers(), None);
@@ -775,10 +776,21 @@ fn browse_messages_validate_and_clean_artist_and_collection_views() {
     assert_eq!(
         serde_json::to_value(HostMessage::Collection {
             id: 8,
-            target: "https://soundcloud.com/uploader/sets/ep".into()
+            target: "https://soundcloud.com/uploader/sets/ep".into(),
+            cover_only: false,
         })
         .unwrap(),
-        json!({"type": "collection", "id": 8, "ref": "https://soundcloud.com/uploader/sets/ep"})
+        json!({"type": "collection", "id": 8, "ref": "https://soundcloud.com/uploader/sets/ep"}),
+        "as before the field: left out, not false"
+    );
+    assert_eq!(
+        serde_json::to_value(HostMessage::Collection {
+            id: 9,
+            target: "spotify:playlist:x".into(),
+            cover_only: true,
+        })
+        .unwrap(),
+        json!({"type": "collection", "id": 9, "ref": "spotify:playlist:x", "coverOnly": true})
     );
 
     let artist_msg = AddonMessage::decode(

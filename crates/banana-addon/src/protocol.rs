@@ -38,8 +38,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `artistBanner`: `bannerUrl` on the `artist` of an `artist` answer.
 /// - `outputReason`: the reasons `outputBusy` and `noOutput` on a `failed` `playback` event, with `playbackReason`.
 /// - `isrc`: `isrc` on a track.
-pub const FEATURES: &str =
-    "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc";
+/// - `coverOnly`: `coverOnly` on the add-on's `hello`. Banana then marks its cover reads: see [`HostMessage::Collection`].
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc coverOnly";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -182,6 +182,11 @@ pub enum HostMessage {
         id: u32,
         #[serde(rename = "ref")]
         target: String,
+        /// True when Banana wants the picture alone and nobody opened the page, so the add-on asks its service for nothing
+        /// else. Sent only as `true`, and only to an add-on whose `hello` said `coverOnly`: released add-ons end on a field
+        /// they do not know.
+        #[serde(skip_serializing_if = "is_false")]
+        cover_only: bool,
     },
     /// Songs similar to one track, named by its link. Only for an add-on whose `hello` listed `related`. Answered with
     /// `results`.
@@ -354,6 +359,9 @@ pub enum AddonMessage {
         capabilities: Vec<Capability>,
         #[serde(default)]
         name: Option<String>,
+        /// The add-on reads `coverOnly` on a `collection` request.
+        #[serde(default)]
+        cover_only: bool,
     },
     Results {
         id: u32,
