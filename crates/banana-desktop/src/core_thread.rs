@@ -4,7 +4,7 @@ use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_core::{
     ids::{EntryId, TrackIdentity},
     lyrics::{Lyrics, SongNames},
-    session::ResumeState,
+    session::{QueueSnapshot, ResumeState},
     soundcloud::Permalink,
 };
 use banana_host::{
@@ -108,7 +108,69 @@ impl AppleLeft {
     }
 }
 
+/// How often the core looks at its players and timers while something plays or just happened.
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
+/// The same while Banana only waits: nothing plays and nothing came in for [`QUIET_AFTER`]. A message wakes the core at once.
+const QUIET_TICK_INTERVAL: Duration = Duration::from_secs(1);
+/// Longer than everything that follows a message or a stopped song by itself: saving, retries, the next song.
+const QUIET_AFTER: Duration = Duration::from_secs(10);
+
+/// When the core's next tick is due.
+#[derive(Debug)]
+struct Beat {
+    next: Instant,
+    busy_until: Instant,
+}
+
+impl Beat {
+    fn new(now: Instant) -> Self {
+        Self {
+            next: now + TICK_INTERVAL,
+            busy_until: now + QUIET_AFTER,
+        }
+    }
+
+    /// Something plays or happened: the ticks come at the fast pace for a while.
+    fn busy(&mut self, now: Instant) {
+        self.busy_until = now + QUIET_AFTER;
+        self.next = self.next.min(now + TICK_INTERVAL);
+    }
+
+    fn ticked(&mut self, now: Instant) {
+        self.next = now
+            + if now < self.busy_until {
+                TICK_INTERVAL
+            } else {
+                QUIET_TICK_INTERVAL
+            };
+    }
+}
+
+/// Whether something may follow `message` that only a tick does. The account needs no tick: it takes its turn after every
+/// message and sets its own time to wake. Signed in, the site answers it every 10 seconds, which would never let the ticks
+/// slow down.
+#[cfg(all(feature = "accounts", windows))]
+fn stirs(message: &CoreMsg) -> bool {
+    !matches!(message, CoreMsg::Account(_))
+}
+
+#[cfg(not(all(feature = "accounts", windows)))]
+fn stirs(_: &CoreMsg) -> bool {
+    true
+}
+
+/// Whether the current song plays or is about to.
+fn plays(router: &Router) -> bool {
+    matches!(
+        router.current_only(),
+        QueueSnapshot::Open { playing: true, .. }
+            | QueueSnapshot::Open {
+                play_pending: true,
+                ..
+            }
+    )
+}
+
 /// The Discord card's preview in Settings: the song it shows (the last one played, else a sample), and what the page was
 /// last sent and when.
 #[derive(Default)]
@@ -1346,7 +1408,7 @@ fn run(
     // What the main thread was last told about the Spotify sign-in window.
     let mut sign_in_window: Option<SignInWindowInfo> = None;
     let clock = Instant::now();
-    let mut next_tick = clock + TICK_INTERVAL;
+    let mut beat = Beat::new(clock);
     let mut fade_step: Option<Instant> = None;
     let mut prefs_save = PrefsSave::new(router.preferences().clone());
     let mut updates: Option<UpdateChecker> = None;
@@ -1381,7 +1443,7 @@ fn run(
 
     loop {
         // A streaming song that fades needs its volume moved between two ticks.
-        let wake = fade_step.map_or(next_tick, |step| step.min(next_tick));
+        let wake = fade_step.map_or(beat.next, |step| step.min(beat.next));
         #[cfg(all(feature = "accounts", windows))]
         let wake = account.wake(Instant::now()).map_or(wake, |at| at.min(wake));
         let wake = router
@@ -1391,7 +1453,11 @@ fn run(
         let wake = listen
             .wake(Instant::now())
             .map_or(wake, |step| step.min(wake));
-        match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+        let received = rx.recv_timeout(wake.saturating_duration_since(Instant::now()));
+        if received.as_ref().is_ok_and(stirs) {
+            beat.busy(Instant::now());
+        }
+        match received {
             Ok(CoreMsg::Frame(sender, bytes)) => {
                 let mut messages = router.handle(sender, &bytes);
                 if let (Some((art, tx)), Some(request)) =
@@ -1845,7 +1911,7 @@ fn run(
             }
         }
         let now = Instant::now();
-        if now >= next_tick {
+        if now >= beat.next {
             #[cfg(windows)]
             if let Some(runtime) = library.as_mut()
                 && runtime.watch_for_changes(router.preferences().watch_folders, now)
@@ -1961,7 +2027,15 @@ fn run(
                     last_discord_on = discord_on;
                 }
             }
-            next_tick = now + TICK_INTERVAL;
+            beat.ticked(now);
+            if !messages.is_empty()
+                || plays(&router)
+                || spotify_route
+                    .as_deref()
+                    .is_some_and(SpotifyRoute::soloist_runs)
+            {
+                beat.busy(now);
+            }
             if !messages.is_empty() && !sink(CoreEvent::Deliver(messages)) {
                 break;
             }
@@ -2354,6 +2428,64 @@ fn run(
     // The other side hears that the session ended, and the ports close.
     #[cfg(feature = "listen-together")]
     listen.shut();
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+
+    fn ticks(beat: &mut Beat, from: Instant, length: Duration, playing: bool) -> u32 {
+        let mut count = 0;
+        while beat.next <= from + length {
+            let now = beat.next;
+            beat.ticked(now);
+            if playing {
+                beat.busy(now);
+            }
+            count += 1;
+        }
+        count
+    }
+
+    #[test]
+    fn the_core_ticks_slowly_only_while_banana_waits() {
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut beat = Beat::new(start);
+        assert_eq!(ticks(&mut beat, start, minute, true), 240, "a song plays");
+        // The song stopped: the pace stays for what follows, then it slows down.
+        let stopped = start + minute;
+        assert_eq!(ticks(&mut beat, stopped, QUIET_AFTER, false), 40);
+        let quiet = stopped + QUIET_AFTER;
+        assert_eq!(ticks(&mut beat, quiet, minute, false), 60);
+        // A message brings the next tick forward, and the ones after it.
+        let message = quiet + minute + Duration::from_millis(100);
+        beat.busy(message);
+        assert_eq!(beat.next, message + TICK_INTERVAL);
+        assert_eq!(ticks(&mut beat, message, Duration::from_secs(5), false), 20);
+    }
+
+    #[cfg(all(feature = "accounts", windows))]
+    #[test]
+    fn answers_for_the_account_do_not_keep_the_ticks_fast() {
+        use crate::account::AccountMsg;
+
+        let answer = CoreMsg::Account(AccountMsg::Picture(String::new(), None));
+        let start = Instant::now();
+        let mut beat = Beat::new(start);
+        ticks(&mut beat, start, QUIET_AFTER, false);
+        // Signed in, the site answers every 10 seconds.
+        let mut count = 0;
+        for answered in 1..=6 {
+            let now = start + QUIET_AFTER * answered;
+            if stirs(&answer) {
+                beat.busy(now);
+            }
+            count += ticks(&mut beat, now, QUIET_AFTER, false);
+        }
+        assert_eq!(count, 60, "a quiet minute");
+        assert!(stirs(&CoreMsg::PickerClosed), "every other message counts");
+    }
 }
 
 #[cfg(test)]
