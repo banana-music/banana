@@ -894,8 +894,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         document.addEventListener("click", onClick, true);
         const dialog = document.querySelector("#settings");
         let asked = 0;
-        // A status sent before the page finished loading is dropped by the window, so the page asks again when
-        // Settings opens without one.
+        // Should the first status get lost, the page asks again after a moment, and when Settings opens without one.
         const ask = () => { if (!status.available && Date.now() - asked > 2000) { asked = Date.now(); send({ do: "status" }); } };
         if (dialog) new MutationObserver(ask).observe(dialog, { childList: true, subtree: true });
         send({ do: "status" });

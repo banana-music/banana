@@ -639,6 +639,40 @@ fn bridge_answers_wait_for_the_page_that_asked_until_it_has_loaded() {
 }
 
 #[test]
+fn bridge_statuses_wait_for_the_page_that_asked_too() {
+    use crate::bridge::EarlyAnswers;
+
+    let status = |n: u32| format!("{{\"n\":{n}}}");
+    let mut early = EarlyAnswers::default();
+    early.keep_status(0, "__bananaAccount", status(1));
+    early.page_spoke(0);
+    assert!(early.take_statuses(0).is_empty(), "nobody listened yet");
+
+    // Only the newest of each goes out: a status tells everything.
+    early.keep_status(0, "__bananaAccount", status(2));
+    early.keep_status(0, "__bananaListen", status(3));
+    early.keep_status(0, "__bananaAccount", status(4));
+    assert!(
+        early.take_statuses(1).is_empty(),
+        "another web view's page asks for its own"
+    );
+    assert_eq!(
+        early.take_statuses(0),
+        [
+            ("__bananaListen", status(3)),
+            ("__bananaAccount", status(4)),
+        ]
+    );
+    assert!(early.take_statuses(0).is_empty());
+
+    // The page of a new web view gets nothing that was for the old one.
+    early.keep_status(0, "__bananaAccount", status(5));
+    early.page_spoke(1);
+    early.keep_status(1, "__bananaListen", status(6));
+    assert_eq!(early.take_statuses(1), [("__bananaListen", status(6))]);
+}
+
+#[test]
 fn bridge_rebuild_reasons_read_plainly_in_the_log() {
     use crate::bridge::RebuildReason;
 
