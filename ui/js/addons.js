@@ -168,6 +168,7 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ refusedSources.clear();
  listed = false;
  removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
@@ -280,6 +281,7 @@ export function onAddons(payload) {
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  const spotifyStoppedWas = stopped('spotify'), listedWas = listed;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ refusedSources.clear();
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  // Every stopped source, not only the first: `some` would stop at the first that had songs.
@@ -388,11 +390,15 @@ export function searchAddonFor(source) {
  return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('search')) || null;
 }
 
-/* Whether the add-on of `source` would only answer that nobody is signed in. Banana hands that answer to the page as a plain
-   failure, so such an add-on is not asked. SoundCloud is searched signed out: its account is for the listener's library. */
+/* Sources whose add-on just answered a search with `signedOut` while its account still shows signed in. The host then asks the
+   add-on and sends `addons` in any case, which settles it. */
+const refusedSources = new Set();
+
+/* Whether the add-on of `source` would only answer that nobody is signed in, so it is not asked. SoundCloud is searched
+   signed out: its account is for the listener's library. */
 export function searchSignedOut(source) {
  const account = source !== 'soundcloud' && searchAddonFor(source)?.account?.state;
- return account === 'signedOut' || account === 'signingIn';
+ return account === 'signedOut' || account === 'signingIn' || (!!account && refusedSources.has(source));
 }
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source) && !searchSignedOut(source);
@@ -1193,6 +1199,7 @@ export function onProviderSearchResults(payload) {
  entry.dates = datesOf(payload);
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
+ else if (payload.problem === 'signedOut') refusedSources.add(payload.source);
  paceOf(payload.source).settled();
  if (route.name === 'search') renderView({keepFocus: true});
 }
