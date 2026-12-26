@@ -104,7 +104,7 @@ test('nothing about Apple Music shows until the host sends appleStatus', () => {
 
 const ROWS = [
   ['notSetUp', {}, 'Apple Music isn\'t set up on this PC', [], words.SETUP_NOTE],
-  ['notInstalled', {}, 'The Apple Music player isn\'t installed', []],
+  ['notInstalled', {}, 'The Apple Music player isn\'t installed. Install Banana again.', []],
   ['starting', {}, 'Starting Apple Music…', ['waiting']],
   ['recovering', {}, 'Starting Apple Music…', ['waiting']],
   ['cdmUnavailable', {}, 'Apple Music\'s protected playback isn\'t ready', ['appleRetry']],
@@ -332,6 +332,15 @@ test('Retry and Sign out go out once, only in the statuses that have them, and w
     assert.deepEqual(acts(card()), ['appleRetry']);
   });
   env.take();
+});
+
+test('a player whose files are gone has the warning triangle, and no other status does', () => {
+  for (const [state, extra] of ROWS) {
+    status(state, extra);
+    assert.equal(/class="kmark w"/.test(card()), state === 'notInstalled', state);
+  }
+  status('notInstalled');
+  assert.match(card(), /class="kmark w" aria-label="The Apple Music player isn&#39;t installed\. Install Banana again\."/);
 });
 
 // ---------- the search section ----------
