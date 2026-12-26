@@ -745,6 +745,44 @@ fn covers_nobody_uses_rest_and_the_ones_in_use_do_not() {
 }
 
 #[test]
+fn a_cover_that_is_needed_again_stays_and_one_shown_as_playing_too() {
+    let memory = MemoryArt::default();
+    let start = Instant::now();
+    let source = |n: usize| format!("https://i1.sndcdn.com/{n}.jpg");
+    let paths: Vec<String> = (0..20)
+        .map(|n| memory.insert(&source(n), ArtKind::Jpeg, vec![1]))
+        .collect();
+    // Two old songs play again, so they are the newest now.
+    assert_eq!(memory.adopt(&source(0)), Some(paths[0].clone()));
+    let again = memory.insert(&source(1), ArtKind::Jpeg, vec![1]);
+    assert_eq!(again, paths[1]);
+    let listed = memory.insert_cover(&source(99), ArtKind::Jpeg, vec![1]);
+    memory.rest(start + ART_REST_AFTER * 2);
+    assert!(memory.has_bytes(&paths[0]) && memory.has_bytes(&paths[1]));
+    assert!(!memory.has_bytes(&paths[2]) && !memory.has_bytes(&listed));
+    assert!(memory.holds(&listed));
+}
+
+#[test]
+fn nothing_rests_at_once_when_the_pc_wakes_up() {
+    let memory = Arc::new(MemoryArt::default());
+    let sources = ArtSources::new(Arc::new(ArtMap::default()), Arc::clone(&memory));
+    let path = memory.insert_cover("https://i1.sndcdn.com/a.jpg", ArtKind::Jpeg, vec![1]);
+    let now = Instant::now() + ART_REST_AFTER;
+    assert_eq!(look(&sources, None, now), None);
+    let soon = Some(now + Duration::from_secs(5));
+    assert_eq!(look(&sources, soon, now), soon);
+    // Eight hours late: the PC slept.
+    let woke = now + Duration::from_secs(8 * 3600);
+    let due = look(&sources, Some(now), woke);
+    assert_eq!(due, Some(woke + ART_REST_AFTER));
+    assert!(memory.has_bytes(&path));
+    // Nobody asked for it in the ten minutes after that.
+    assert_eq!(look(&sources, due, woke + ART_REST_AFTER), None);
+    assert!(!memory.has_bytes(&path) && memory.holds(&path));
+}
+
+#[test]
 fn a_sign_out_forgets_the_rested_covers_of_the_account() {
     let memory = MemoryArt::default();
     let source = "https://is1-ssl.mzstatic.com/a.jpg";

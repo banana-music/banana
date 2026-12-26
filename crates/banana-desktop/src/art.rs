@@ -223,6 +223,9 @@ pub const ART_REST_AFTER: Duration = Duration::from_secs(10 * 60);
 const MAIN_KEPT: usize = 8;
 /// The shortest wait between two looks for images nobody uses, so many covers that end one by one cause one look.
 const REST_PAUSE: Duration = Duration::from_secs(30);
+/// A look this late means that the PC slept. Waking up is no reason to let every image rest at once: the network often comes
+/// a little later.
+const SLEPT: Duration = Duration::from_secs(60);
 
 /// Ends the name of every picture server of Apple's.
 const APPLE_PICTURES: &str = ".mzstatic.com";
@@ -329,6 +332,15 @@ impl MemoryArtState {
             .iter()
             .chain(self.thumbs.iter())
             .chain(self.hires.iter())
+    }
+
+    /// Makes the image at `at` the newest of the main list, as its song plays again, and gives its path.
+    fn renew(&mut self, at: usize, now: u64) -> Option<String> {
+        let entry = self.entries.remove(at)?;
+        entry.used.store(now, Ordering::Relaxed);
+        let path = route_path(&entry.key, entry.kind);
+        self.entries.push_back(entry);
+        Some(path)
     }
 
     /// Gives a rested entry its bytes, unless its list has no room for them now.
@@ -686,6 +698,34 @@ impl MemoryArt {
             })
     }
 
+    /// Whether the main or cover list has the bytes of the image at `path` in memory now.
+    pub(crate) fn has_bytes(&self, path: &str) -> bool {
+        let Some((key, kind)) = parse_path(path) else {
+            return false;
+        };
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .any(|entry| entry.key == key && entry.kind == kind && entry.bytes.is_some())
+    }
+
+    /// The image at `path` is needed now, though nobody asks for its bytes: the cover of the song that plays.
+    pub(crate) fn touch(&self, path: &str) {
+        let Some((key, kind)) = parse_path(path) else {
+            return;
+        };
+        let now = self.at(Instant::now());
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state
+            .all()
+            .find(|entry| entry.key == key && entry.kind == kind)
+        {
+            entry.used.store(now, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn wake(&self, key: &ArtKey, kind: ArtKind, bytes: &[u8]) {
         let now = self.at(Instant::now());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -803,8 +843,8 @@ impl MemoryArt {
     /// later search cannot push out the artwork of the song that is playing. `None` when nothing is held for `source`.
     pub fn adopt(&self, source: &str) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = state.entries.iter().find(|entry| entry.source == source) {
-            return Some(route_path(&found.key, found.kind));
+        if let Some(at) = state.entries.iter().position(|e| e.source == source) {
+            return state.renew(at, self.at(Instant::now()));
         }
         let (kind, bytes, len, origin, apple) = state
             .thumbs
@@ -855,16 +895,15 @@ impl MemoryArt {
         apple: bool,
     ) -> String {
         let now = self.at(Instant::now());
-        if let Some(found) = state
-            .entries
-            .iter_mut()
-            .find(|entry| entry.source == source && entry.kind == kind)
-        {
+        let known = |entry: &MemoryArtEntry| entry.source == source && entry.kind == kind;
+        if let Some(at) = state.entries.iter().position(known) {
+            let found = &mut state.entries[at];
             found.apple &= apple;
             let key = found.key;
             if let Some(bytes) = bytes {
                 state.wake(&key, kind, bytes, now);
             }
+            state.renew(at, now);
             return route_path(&key, kind);
         }
         let key = self.fresh_key(state);
@@ -1260,6 +1299,15 @@ fn make_small_covers(covers: mpsc::Receiver<PathBuf>, shrink: Shrink, pause: Dur
     }
 }
 
+/// Lets the images nobody uses rest when that is due, and says when to look again.
+pub(crate) fn look(source: &dyn ArtSource, due: Option<Instant>, now: Instant) -> Option<Instant> {
+    match due {
+        Some(at) if at <= now && now - at >= SLEPT => Some(now + ART_REST_AFTER),
+        Some(at) if at <= now => source.rest(now).map(|wait| now + wait.max(REST_PAUSE)),
+        due => due,
+    }
+}
+
 /// One reader thread for artwork. Requests queue here, so file reads never run
 /// on the window thread. A rested cover is downloaded on threads of its own, so no other picture waits for it. Dropping the
 /// reader stops the thread, and the one that makes the small copies.
@@ -1297,9 +1345,7 @@ impl ArtReader {
                 let mut due: Option<Instant> = None;
                 loop {
                     let now = Instant::now();
-                    if due.is_some_and(|due| due <= now) {
-                        due = source.rest(now).map(|wait| now + wait.max(REST_PAUSE));
-                    }
+                    due = look(&*source, due, now);
                     let job = match due {
                         Some(due) => match queue.recv_timeout(due.saturating_duration_since(now)) {
                             Err(mpsc::RecvTimeoutError::Timeout) => continue,
