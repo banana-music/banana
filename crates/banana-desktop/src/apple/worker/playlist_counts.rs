@@ -3,7 +3,8 @@
 use super::*;
 
 /// A bounded background count read for one library playlist card that came without Apple's trackCount. Reads at most
-/// ten 100-track pages and reports a count only when the list is exhausted within that bound.
+/// ten 100-track pages and reports a count only when the list is exhausted within that bound. One that Apple says is longer
+/// ends after its first page.
 pub(crate) const PLAYLIST_COUNT_PAGE_LIMIT: u8 = 100;
 pub(crate) const PLAYLIST_COUNT_MAX_PAGES: u8 = 10;
 pub(crate) const PLAYLIST_COUNT_MAX_SONGS: u32 = 1000;
@@ -132,6 +133,10 @@ impl<P: HelperPort> Worker<P> {
                     if page.unsupported != 0 || page.unplayable != 0 || page.malformed != 0 {
                         continue;
                     }
+                    // Apple says it holds more than is ever counted: reading on would end without a number too.
+                    if page.total.is_some_and(|all| all > PLAYLIST_COUNT_MAX_SONGS) {
+                        continue;
+                    }
                     job.offset = job.offset.saturating_add(page.tracks.len() as u32);
                     job.pages = job.pages.saturating_add(1);
                     job.count = job.count.saturating_add(page.tracks.len() as u32);
@@ -206,12 +211,7 @@ impl<P: HelperPort> Worker<P> {
             return;
         };
         let job = &mut self.browse.counts[index];
-        match self.catalog.library_playlist_tracks(
-            &job.playlist_id,
-            PLAYLIST_COUNT_PAGE_LIMIT,
-            job.offset,
-            None,
-        ) {
+        match (self.catalog).library_playlist_count(&job.playlist_id, job.offset) {
             Ok(pending) => {
                 job.pending = Some(pending);
                 // Paced: the next count page starts no sooner than this, so a large library is counted at a steady
