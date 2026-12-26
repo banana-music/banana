@@ -168,6 +168,25 @@ test('scrolling draws what comes near and drops what is far, and the list never 
  rowsDrawn.delete(count); assert.equal(fresh, 0);
 });
 
+test('scrolling back reuses the same rows, then lets distant ones go at rest', t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ forgetRows('library');
+ const p = show(table(ids.slice(0, 150)));
+ p.scroll(3000);
+ const far = p.row(80);
+ assert.ok(far);
+ p.scroll(0);
+ assert.equal(p.row(80), far);
+ t.mock.timers.tick(300);
+ p.scroll(3000);
+ t.mock.timers.tick(300);
+ p.scroll(0);
+ assert.equal(p.row(80), far);
+ t.mock.timers.tick(1000);
+ assert.equal(p.row(80), null);
+ assert.equal(p.height(), 150 * ROW);
+});
+
 test('a block with taller rows keeps its height when it leaves, also over a redraw', () => {
  forgetRows('library'); table();
  const list = held(), full = list.top(list.blocks);
