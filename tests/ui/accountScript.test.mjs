@@ -12,7 +12,7 @@ const { esc } = await import('../../ui/js/ui/dom.js');
 const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
-const LOAD = 'import("/js/state.js"), import("/js/actions.js"),';
+const LOAD = 'import("/js/state.js"), import("/js/actions.js"), import("/js/host.js"),';
 assert.ok(source.includes(LOAD), 'the script loads the page modules this way');
 
 function page(appleLikesMax = 3) {
@@ -21,6 +21,7 @@ function page(appleLikesMax = 3) {
  const timers = [];
  const store = { likes: new Set(), appleLikes: {}, scLikes: {} };
  const Lib = { data: {}, songs: new Map() };
+ const host = { pending: false, libraryPending: () => host.pending };
  const state = {
   store, Lib, APPLE_LIKES_MAX: appleLikesMax, beforeWrite: new Set(),
   artistName: s => s.artistName || '', albumTitle: s => s.albumName || '',
@@ -49,7 +50,7 @@ function page(appleLikesMax = 3) {
  /* Settings, open on Accounts. */
  const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
  const context = {
-  queueMicrotask, __modules: [state, actions],
+  queueMicrotask, __modules: [state, actions, host],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
@@ -57,10 +58,10 @@ function page(appleLikesMax = 3) {
   Date, Math, Number, String, JSON, Object, Array, Map, Set, Promise, Infinity, RegExp
  };
  context.window = context;
- vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]),'), context);
+ vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]), Promise.resolve(__modules[2]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib, elements: settings,
+  sent, store, Lib, host, elements: settings,
   /* What state.js does right before the lists go to the host. */
   beforeWrite() { for (const f of state.beforeWrite) f(); },
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
@@ -504,8 +505,9 @@ test('the account card in Settings: who is signed in, Sync, the question about o
 
 test('"Add them" waits for liked PC songs to load before answering', async () => {
  const p = page();
- p.Lib.data = { loading: true };
+ p.host.pending = true;
  p.store.likes.add('l.1');
+ p.store.likes.add('l.removed');
  p.store.appleLikes = Object.fromEntries([apple(1, 10)]);
  p.status({ askOld: true });
  const uploads = () => p.sent.filter(m => m.do === 'oldPart' || m.do === 'old');
@@ -514,8 +516,10 @@ test('"Add them" waits for liked PC songs to load before answering', async () =>
  assert.deepEqual(uploads(), [], 'the answer stays open while the library loads');
  assert.match(p.settingsHtml(), /data-acct="addOld"/);
 
+ await p.watch();
+ assert.deepEqual(uploads(), [], 'the scan results are still pending');
  p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', identity: { local: 'l.1' } });
- p.Lib.data = {};
+ p.host.pending = false;
  await p.watch();
  await p.watch();
  assert.deepEqual(uploads().map(m => [m.do, m.on, m.changes.map(s => s.title)]), [
@@ -530,14 +534,14 @@ for (const [name, stop, answers] of [
 ]) {
  test('"Add them" forgets a pending choice after ' + name, async () => {
   const p = page();
-  p.Lib.data = { loading: true };
+  p.host.pending = true;
   p.store.likes.add('l.1');
   p.status({ askOld: true });
   await p.clickInSettings('addOld');
   await stop(p);
 
   p.Lib.songs.set('l.1', { id: 'l.1', title: 'Here', artistName: 'Band', identity: { local: 'l.1' } });
-  p.Lib.data = {};
+  p.host.pending = false;
   await p.watch();
   assert.deepEqual(p.sent.filter(m => m.do === 'oldPart' || m.do === 'old'), answers);
  });

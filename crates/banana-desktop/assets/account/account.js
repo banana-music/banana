@@ -19,9 +19,9 @@
     const applied = new Set();
 
     const load = () => mods || (mods = Promise.all([
-        import("/js/state.js"), import("/js/actions.js"),
-    ]).then(([state, actions]) => {
-        const m = { state, actions };
+        import("/js/state.js"), import("/js/actions.js"), import("/js/host.js"),
+    ]).then(([state, actions, host]) => {
+        const m = { state, actions, host };
         if (!heard || syncing()) atStart = likesNow(m);
         // Before each save of the lists, so Banana can end or crash right after a like.
         state.beforeWrite?.add(() => look(m));
@@ -97,10 +97,13 @@
     async function tryAddOld(m, run) {
         waitingForLibrary = null;
         if (adding || stops !== run || !syncing() || !status.askOld) return;
-        // The first library can arrive after the account status, in several pages.
-        if (m.state.store.likes.size && (!m.state.Lib.data || m.state.Lib.data.loading)) {
-            waitingForLibrary = run;
-            return;
+        // A saved PC like can be missing until the first library or a scan's replacement has arrived.
+        if (m.host.libraryPending()) {
+            for (const id of m.state.store.likes) {
+                if (m.state.Lib.songs.has(id)) continue;
+                waitingForLibrary = run;
+                return;
+            }
         }
         adding = true;
         try {
