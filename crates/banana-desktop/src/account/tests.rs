@@ -1499,6 +1499,89 @@ fn only_a_picture_in_the_site_s_own_form_is_asked_for() {
     assert!(!pictures::is_picture(b"<svg onload=x>"));
 }
 
+/// A site on this PC that answers `answers` requests on the first connection and closes each connection after that.
+/// Gives the request lines it read, and how many connections came.
+fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usize)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Not "localhost", which is tried as `::1` first.
+    let site = Site {
+        base: format!("http://127.0.0.1:{port}"),
+        local: true,
+    };
+    let server = std::thread::spawn(move || {
+        let (mut lines, mut connections) = (Vec::new(), 0);
+        while let Ok((stream, _)) = listener.accept() {
+            connections += 1;
+            let mut reader = BufReader::new(stream);
+            loop {
+                let (mut first, mut length) = (String::new(), 0);
+                if reader.read_line(&mut first).unwrap_or(0) == 0 {
+                    break;
+                }
+                if first.starts_with("STOP") {
+                    return (lines, connections - 1);
+                }
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(n) = line.strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let _ = reader.read_exact(&mut vec![0; length]);
+                lines.push(first.trim().trim_end_matches(" HTTP/1.1").to_owned());
+                if lines.len() > answers {
+                    break;
+                }
+                let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+        }
+        (lines, connections)
+    });
+    (site, server)
+}
+
+#[test]
+fn the_last_calls_share_a_connection_and_stop_once_the_site_is_gone() {
+    use std::io::Write;
+    let all = [
+        "POST /api/v1/me/keep",
+        "DELETE /api/v1/me/now",
+        "POST /api/v1/me/plays",
+    ];
+    // How many calls the site answers, and which ones it then hears of: the one after the last answer gets none.
+    for (answers, heard) in [(9, 3), (1, 2), (0, 1)] {
+        let (mut account, _jobs) = signed_in();
+        let mut router = router();
+        account.saved.keep = true;
+        account.now_shared = Some(1);
+        playing(&mut account, 0);
+        let play = account.following.as_mut().unwrap().play.hear(200_000);
+        account.saved.outbox.push_play(play.expect("a play"));
+        account.following = None;
+        let (site, server) = quit_site(answers);
+        let port = site.base.rsplit(':').next().unwrap().to_owned();
+        account.site = Some(site);
+        account.shut(&mut router);
+        std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+            .unwrap()
+            .write_all(b"STOP\n")
+            .unwrap();
+        let (lines, connections) = server.join().unwrap();
+        assert_eq!(lines, all[..heard], "{answers} answered");
+        assert_eq!(connections, 1, "{answers} answered");
+        // Nothing is taken as sent: what the site didn't hear goes out at the next start.
+        assert!(account.saved.keep);
+        assert_eq!(account.saved.outbox.waiting_plays(), 1);
+    }
+}
+
 #[test]
 fn a_picture_reaches_the_page_as_a_local_path_and_a_failed_one_is_not_asked_for_at_once() {
     let (mut account, _jobs) = signed_in();
