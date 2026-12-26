@@ -480,6 +480,8 @@ const QUEUE_EVERY: Duration = Duration::from_secs(1);
 /// One part of the queue goes at most this often, so that the queue and the states together stay well under the server's
 /// 20 messages a second.
 const QUEUE_PART_GAP: Duration = Duration::from_millis(250);
+/// The list of people goes at most this often.
+const PEOPLE_GAP: Duration = Duration::from_secs(2);
 
 /// What the host told its guests about its queue and rules.
 #[derive(Default)]
@@ -728,6 +730,7 @@ struct Leading {
     invite: Who,
     /// The people list as the guests last heard it.
     people_sent: Option<Vec<Person>>,
+    people_at: Option<Instant>,
 }
 
 /// The guest's side.
@@ -1547,6 +1550,7 @@ impl Listen {
                         add: Who::All,
                         invite: Who::Host,
                         people_sent: None,
+                        people_at: None,
                     })),
                     Err(end) => Role::Ended("host", end),
                 };
@@ -1775,7 +1779,10 @@ impl Listen {
                     person.pic = following.pics.keep(person.pic.take());
                 }
                 // Somebody came: the code this guest showed is used, and the next one is asked for anew.
-                if people.len() > following.people.len() && !following.people.is_empty() {
+                let came = people
+                    .iter()
+                    .any(|person| following.people.iter().all(|before| before.id != person.id));
+                if came && !following.people.is_empty() {
                     following.more = None;
                 }
                 following.people = people;
@@ -2010,7 +2017,14 @@ impl Listen {
                 .into_iter()
                 .map(|(person, _)| person)
                 .collect();
-            if leading.people_sent.as_ref() != Some(&now_people) {
+            // A guest that changes its name again and again costs the others no more than one list each time: the server ends
+            // a Mash past 20 messages a second. The newest list goes once the gap is over.
+            if leading.people_sent.as_ref() != Some(&now_people)
+                && leading
+                    .people_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= PEOPLE_GAP)
+            {
+                leading.people_at = Some(now);
                 for id in leading.party.guest_ids() {
                     let people = leading
                         .party
@@ -2962,6 +2976,7 @@ mod tests {
             add: Who::All,
             invite: Who::Host,
             people_sent: None,
+            people_at: None,
         }));
     }
 
@@ -2985,7 +3000,7 @@ mod tests {
             &mut router,
         );
         party(&mut listen).heard.clear();
-        listen.lead(&router, Instant::now());
+        listen.lead(&router, Instant::now() + PEOPLE_GAP);
         let heard: Vec<_> = party(&mut listen)
             .heard
             .drain(..)
@@ -3019,13 +3034,54 @@ mod tests {
             "a site picture waits for the account's fetcher"
         );
         // Nothing changed: the list doesn't go again.
-        listen.lead(&router, Instant::now());
+        listen.lead(&router, Instant::now() + 2 * PEOPLE_GAP);
         assert!(
             !party(&mut listen)
                 .heard
                 .iter()
                 .any(|(_, kind)| *kind == "people")
         );
+    }
+
+    /// The server ends a Mash past 20 messages a second, so one guest's many names must not reach the others one by one.
+    #[test]
+    fn a_guest_that_keeps_changing_its_name_costs_the_others_one_list_in_two_seconds() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        let start = Instant::now() + PEOPLE_GAP;
+        listen.lead(&router, start);
+        party(&mut listen).heard.clear();
+        for n in 0..40 {
+            listen.host_event(
+                0,
+                Event::Message(ToHost::Me {
+                    name: format!("Name {n}"),
+                    handle: None,
+                    pic: None,
+                }),
+                &mut router,
+            );
+            listen.lead(&router, start + Duration::from_millis(25 * n));
+        }
+        let lists = |listen: &mut Listen| {
+            let heard = &party(listen).heard;
+            heard.iter().filter(|(_, kind)| *kind == "people").count()
+        };
+        assert!(lists(&mut listen) <= 1, "{}", lists(&mut listen));
+        party(&mut listen).heard.clear();
+        listen.lead(&router, start + 2 * PEOPLE_GAP);
+        assert_eq!(
+            lists(&mut listen),
+            1,
+            "the last name goes once the gap is over"
+        );
+        let Role::Leading(leading) = &listen.role else {
+            panic!("hosting");
+        };
+        let sent = leading.people_sent.as_ref().expect("a list");
+        assert!(sent.iter().any(|person| person.name == "Name 39"));
     }
 
     #[test]
@@ -4026,6 +4082,16 @@ mod tests {
             ListenMsg::Guest(now, Event::Message(people(3))),
             &mut router,
         );
+        assert_eq!(listen.status().more, None);
+        // Also when another guest left in the same moment, so that the list is as long as before.
+        let next = ToGuest::Code {
+            code: "K7MQ4-XP2RT9".into(),
+        };
+        listen.handle(ListenMsg::Guest(now, Event::Message(next)), &mut router);
+        let changed = ToGuest::People {
+            people: vec![person(0, true), person(1, false), person(3, false)],
+        };
+        listen.handle(ListenMsg::Guest(now, Event::Message(changed)), &mut router);
         assert_eq!(listen.status().more, None);
     }
 
