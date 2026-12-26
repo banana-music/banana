@@ -10,7 +10,7 @@
 
 use super::catalog::{
     Catalog, CatalogConfig, CatalogError, HelperLink, LinkRecv, MAX_IN_FLIGHT, MAX_LOOKUP_IDS,
-    MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Pending, REQUEST_TIMEOUT,
+    MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Notices, Pending, Polled, REQUEST_TIMEOUT,
 };
 use banana_api::apple_json::{BrowseItem, BrowseTrack, SongList};
 use banana_apple::machine::Status;
@@ -72,7 +72,7 @@ struct Script {
     closed: bool,
     send_error: Option<fn() -> CommandError>,
     echo: Option<Echo>,
-    /// How long `try_notice` holds a notice back after taking it, as a drain thread that woke up late would.
+    /// How long the link holds a notice back after taking it, as a drain thread that woke up late would.
     stall: Duration,
 }
 
@@ -133,20 +133,23 @@ impl HelperLink for ScriptedLink {
         Ok(id)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        let mut s = self.script();
-        match s.inbox.pop_front() {
-            Some(notice) => {
-                let stall = s.stall;
-                drop(s);
-                if !stall.is_zero() {
-                    std::thread::sleep(stall);
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let link = self.clone();
+        Box::new(Polled(move || {
+            let mut s = link.script();
+            match s.inbox.pop_front() {
+                Some(notice) => {
+                    let stall = s.stall;
+                    drop(s);
+                    if !stall.is_zero() {
+                        std::thread::sleep(stall);
+                    }
+                    LinkRecv::Notice(notice)
                 }
-                LinkRecv::Notice(notice)
+                None if s.closed => LinkRecv::Closed,
+                None => LinkRecv::Empty,
             }
-            None if s.closed => LinkRecv::Closed,
-            None => LinkRecv::Empty,
-        }
+        }))
     }
 }
 
@@ -1209,6 +1212,93 @@ fn dropping_the_catalog_fails_what_waits() {
     assert_eq!(settle(waiting).map(drop), Err(CatalogError::Stopped));
 }
 
+/// A link whose notices come through a channel, as the real one's do. It counts how often they are waited for, and with what.
+struct Counted {
+    notices: Option<std::sync::mpsc::Receiver<Notice>>,
+    waits: Arc<Mutex<Vec<Duration>>>,
+}
+
+struct CountedNotices(std::sync::mpsc::Receiver<Notice>, Arc<Mutex<Vec<Duration>>>);
+
+impl Notices for CountedNotices {
+    fn next(&mut self, wait: Duration) -> LinkRecv {
+        self.1.lock().expect("waits").push(wait);
+        self.0.next(wait)
+    }
+}
+
+impl HelperLink for Counted {
+    fn send(&self, _: &Command) -> Result<u32, CommandError> {
+        Ok(1)
+    }
+
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let notices = self.notices.take().expect("asked for once");
+        Box::new(CountedNotices(notices, Arc::clone(&self.waits)))
+    }
+}
+
+#[test]
+fn a_quiet_link_lets_the_drain_thread_sleep_and_a_notice_or_a_deadline_wakes_it() {
+    let (to_link, notices) = std::sync::mpsc::channel();
+    let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let (tell, forwarded) = std::sync::mpsc::channel();
+    let catalog = Catalog::with_config(
+        Counted {
+            notices: Some(notices),
+            waits: Arc::clone(&waits),
+        },
+        move |_| {
+            let _ = tell.send(Instant::now());
+        },
+        || {},
+        CatalogConfig {
+            max_in_flight: MAX_IN_FLIGHT,
+            timeout: Duration::from_millis(1_500),
+        },
+    )
+    .expect("starts");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(*waits.lock().expect("waits"), [Duration::from_secs(1)]);
+
+    // A notice is passed on while the thread sleeps, not at its end.
+    let sent = Instant::now();
+    to_link.send(Notice::RestartSoon).expect("listening");
+    let seen = forwarded
+        .recv_timeout(Duration::from_millis(400))
+        .expect("woken");
+    assert!(seen.duration_since(sent) < Duration::from_millis(400));
+
+    // A request that is sent while it sleeps ends at its own deadline.
+    let lost = catalog.storefront().expect("sent");
+    let started = Instant::now();
+    assert_eq!(settle(lost).map(drop), Err(CatalogError::Timeout));
+    assert!(started.elapsed() < Duration::from_millis(2_400));
+    let asked = waits.lock().expect("waits").len();
+    assert!(asked < 10, "{asked} looks in two seconds");
+}
+
+#[test]
+fn dropping_the_catalog_lets_its_link_go_at_once() {
+    let (_to_link, notices) = std::sync::mpsc::channel();
+    let alive = Arc::new(Mutex::new(Vec::new()));
+    let catalog = Catalog::new(
+        Counted {
+            notices: Some(notices),
+            waits: Arc::clone(&alive),
+        },
+        |_| {},
+        || {},
+    )
+    .expect("starts");
+    // The test, the link and its notices.
+    assert_eq!(Arc::strong_count(&alive), 3);
+    let started = Instant::now();
+    drop(catalog);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert_eq!(Arc::strong_count(&alive), 2, "only the sleeping thread");
+}
+
 #[test]
 fn error_text_carries_no_request_or_response_content() {
     for e in [
@@ -1855,7 +1945,7 @@ mod wire {
     struct PipeLink {
         stdin: Mutex<File>,
         next_id: AtomicU32,
-        notices: Mutex<Receiver<Notice>>,
+        notices: Option<Receiver<Notice>>,
         _child: banana_win32::ChildProcess,
         _job: KillOnCloseJob,
     }
@@ -1872,12 +1962,8 @@ mod wire {
             Ok(id)
         }
 
-        fn try_notice(&self) -> LinkRecv {
-            match self.notices.lock().expect("notices").try_recv() {
-                Ok(notice) => LinkRecv::Notice(notice),
-                Err(mpsc::TryRecvError::Empty) => LinkRecv::Empty,
-                Err(mpsc::TryRecvError::Disconnected) => LinkRecv::Closed,
-            }
+        fn notices(&mut self) -> Box<dyn Notices> {
+            Box::new(self.notices.take().expect("asked for once"))
         }
     }
 
@@ -1927,7 +2013,7 @@ mod wire {
             PipeLink {
                 stdin: Mutex::new(started.stdin),
                 next_id: AtomicU32::new(1),
-                notices: Mutex::new(rx),
+                notices: Some(rx),
                 _child: started.process,
                 _job: job,
             }

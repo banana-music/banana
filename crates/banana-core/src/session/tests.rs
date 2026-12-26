@@ -2644,6 +2644,40 @@ fn the_resume_revision_moves_with_every_change_and_not_without_one() {
     assert!(!session().has_queue());
 }
 
+#[test]
+fn the_state_revision_stays_while_only_the_place_moves() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let position = |position_ms| {
+        Input::Player(PlayerReport::Position {
+            entry: current,
+            position_ms,
+        })
+    };
+    s.handle(Input::Player(PlayerReport::Started { entry: current }));
+    let (state, all) = (s.state_revision(), s.resume_revision());
+    s.handle(position(250));
+    s.handle(position(500));
+    assert_eq!(s.state_revision(), state);
+    assert_eq!(s.resume_revision(), all + 2);
+    // Everything that is saved beside the place moves it.
+    for change in [
+        Command::TogglePlay,
+        Command::SetShuffle { on: true },
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+        Command::PlayNext { track: track("P") },
+        Command::Next,
+    ] {
+        let before = s.state_revision();
+        command(&mut s, change.clone());
+        assert_ne!(s.state_revision(), before, "{change:?}");
+        assert_eq!(s.state_revision(), s.resume_revision(), "{change:?}");
+    }
+}
+
 fn metas(names: &[&str]) -> Vec<TrackMeta> {
     names.iter().map(|name| track(name)).collect()
 }

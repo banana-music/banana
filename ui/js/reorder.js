@@ -1,8 +1,9 @@
 import {SORTED_BLOCK, appleOrderBlock, appleOrderList, dropAppleRow, isAppleOrderRow, stepAppleRow} from './appleReorder.js';
 import {AB, regOf} from './browse/collections.js';
 import {A} from './host.js';
-import {drawAllRows} from './listRows.js';
+import {rowsDrawn} from './listRows.js';
 import {sortStateOf} from './logic/listTools.js';
+import {listOf, rowElement, tableRows} from './logic/rowWindow.js';
 import {moveItems, stepItems} from './logic/selection.js';
 import {fsOpen} from './player/fullscreen.js';
 import {route} from './router.js';
@@ -11,7 +12,7 @@ import {Lib, S, loadLibrary, save, song, store, upTotal} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
-import {bindListDrag} from './views/sidebarMotion.js';
+import {bindListDrag, spreadDrag} from './views/sidebarMotion.js';
 
 /* ---------- Drag and keyboard reorder: Up next and a local playlist's tracks (backlog item 38) ----------
    Both lists use the sidebar playlists' drag exactly as built (views/sidebarMotion.js bindListDrag: the 4px threshold, the lift,
@@ -80,17 +81,14 @@ export function reorderBlock(row) {
  const p = localPlaylist();
  return p && listSorted() && row && row.closest && row.closest('.tt[data-ctx="playlist:' + p.id + '"]') ? SORTED_BLOCK : '';
 }
-const rowsOf = box => [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
+/* The rows of the table that holds `box`. A long table names all of them, also those that are not drawn. */
+const rowsOf = box => listOf(box.closest?.('.tt'))?.rows || [...box.children].filter(r => r.dataset && r.dataset.i !== undefined);
 /* dataset.i is the visible row number used by playback and focus; a sorted or filtered playlist also records the
    track's slot in the stored list, which is what reordering writes back. Test rows without that field fall back to i. */
 const slotOf = r => r.dataset.playlistIndex !== undefined ? +r.dataset.playlistIndex : +r.dataset.i;
 const slotsOf = box => rowsOf(box).map(slotOf);
-const groupOf = (box, base) => {
- const g = new Set();
- for (const r of box.children) if (r.dataset && r.dataset.i !== undefined && isSelected(r)) g.add(base.indexOf(slotOf(r)));
- return g;
-};
-/* Writes the new order of the tracks that are drawn (`order` lists their old indices in the new order) back into the playlist. */
+const groupOf = box => new Set(rowsOf(box).flatMap((r, k) => isSelected(r) ? [k] : []));
+/* Writes the new order of the table's tracks (`order` lists their old indices in the new order) back into the playlist. */
 function applyOrder(p, base, order) {
  const old = p.songIds, out = old.slice();
  base.forEach((slot, k) => { out[slot] = old[order[k]]; });
@@ -104,7 +102,7 @@ export function dropTrack(box, info) {
  const base = slotsOf(box);
  if (!base.length) return;
  const row = rowsOf(box)[info.from];
- const group = row && isSelected(row) ? groupOf(box, base) : null;
+ const group = row && isSelected(row) ? groupOf(box) : null;
  // Dropped where it was: nothing moves, unless it is one of several selected tracks, which still gather there.
  if (info.from === info.to && !(group && group.size > 1)) return;
  const r = moveItems(base, info.from, info.to, group);
@@ -116,31 +114,51 @@ function stepTrack(row, delta) {
  const p = localPlaylist(), box = row.parentElement; if (!p || !box || listSorted()) return false;
  const base = slotsOf(box), from = base.indexOf(slotOf(row));
  if (from < 0) return false;
- const group = isSelected(row) ? groupOf(box, base) : null;
+ const group = isSelected(row) ? groupOf(box) : null;
  const r = stepItems(base, from, delta, group);
  if (!r) return false;
  applyOrder(p, base, r.list);
- const again = $$('#view .tt tbody tr').find(tr => tr.dataset && slotOf(tr) === base[r.at[0]]);
- if (again) again.focus();
+ const table = $('#view .tt');
+ const again = (listOf(table) ? tableRows(table) : $$('#view .tt tbody tr')).find(tr => tr.dataset && slotOf(tr) === base[r.at[0]]);
+ if (again) rowElement(again)?.focus();
  const s = song(p.songIds[base[r.at[0]]]);
  announce((group && group.size > 1 ? group.size + ' songs' : s ? s.title : 'Song') + ' moved to position ' + (r.at[0] + 1) + ' of ' + base.length);
  return true;
 }
 
 /* While a selected track is dragged, a count badge rides on it and the other selected tracks dim. */
+let marked = null;
 function markGroup(row, rows) {
- const group = isSelected(row) ? rows.filter(r => isSelected(r)) : [];
+ const list = listOf(row.closest('.tt')), group = isSelected(row) ? (list?.rows || rows).filter(r => isSelected(r)) : [];
  if (group.length < 2) return;
- for (const r of group) if (r !== row) r.classList.add('dd-with');
+ marked = row;
+ for (const r of rows) if (r && r !== row && isSelected(r)) r.classList.add('dd-with');
  const host = row.querySelector('.ti') || row.cells[0];
  if (host) { const b = document.createElement('span'); b.className = 'dgbadge'; b.textContent = String(group.length); b.setAttribute('aria-hidden', 'true'); host.appendChild(b); }
 }
+/* What a drag needs of a long table: all its rows' places and the ones that are drawn at the moment. */
+function longPart(row) {
+ const table = row.closest('.tt'), list = listOf(table);
+ if (!list) return null;
+ return {
+  ids: list.rows.map(r => r.dataset.i),
+  tops: list.rows.map(r => list.rowTop(r.i)), heights: list.rows.map(() => list.height),
+  els: () => { const els = new Array(list.total); for (const r of table.querySelectorAll(TRACK)) els[+r.dataset.i] = r; return els; }
+ };
+}
+/* Rows that come into the page during a drag make way like the others. */
+function joinDrag(bodies) {
+ if (marked) for (const body of bodies) for (const r of body.rows) if (r !== marked && isSelected(r)) r.classList.add('dd-with');
+ spreadDrag();
+}
 function unmarkGroup() {
+ marked = null;
  for (const r of $$('.dd-with')) r.classList.remove('dd-with');
  for (const b of $$('.dgbadge')) b.remove();
 }
 
 export function initReorder(transfer) {
+ rowsDrawn.add(joinDrag);
  const np = $('#np'), view = $('#view');
  bindListDrag(np, {
   row: '.uprow', handle: '.uprow', ignore: queueControls, pitch: 60,
@@ -174,8 +192,7 @@ export function initReorder(transfer) {
   scroller: () => $('#main'),
   inset: () => ({top: ($('#topbar') ? $('#topbar').getBoundingClientRect().height : 0)}),
   transfer,
-  // The dragged track can be dropped anywhere in the list, so all of it is there first.
-  prepare: drawAllRows,
+  part: longPart,
   begin: (row, rows) => { if (!isAppleOrderRow(row)) markGroup(row, rows); },
   finish: unmarkGroup,
   onDrop: (ids, box, info) => { if (appleOrderList()) dropAppleRow(ids, info); else dropTrack(box, info); }

@@ -409,6 +409,7 @@ These differ from the first design on purpose and will change when the work that
 - A folder with `addon.json` as above, including your own disclaimer.
 - A Windows x64 `.exe` that speaks the protocol on standard input and output: answer `hello` within 5 seconds, serve what it declared, and exit on `shutdown` or when its input ends.
 - It must work inside an AppContainer with only internet access. It cannot read user files, so keep state in `BANANA_ADDON_DATA`.
+- It runs without a console. If it starts a console program, it must do that with `CREATE_NO_WINDOW`, or Windows opens a window for it.
 - An add-on with `account` answers `signIn` straight away and finishes the sign-in in the background.
 - An add-on with `play` answers controls quickly and reports the position from its player, not from a timer of its own.
 - A SoundCloud add-on sends every track with a public `permalink`, a title and the uploader. Banana plays it through the widget.

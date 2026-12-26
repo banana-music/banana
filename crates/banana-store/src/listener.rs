@@ -187,8 +187,10 @@ impl ListenerFile {
         let damaged = matches!(main, Found::Damaged);
         match main {
             Found::Good(bytes, data) => {
-                // The run starts with two good copies. A failed copy only means the older backup stays.
-                if self.backup.write_atomic(&bytes).is_ok() {
+                // The run starts with two good copies. The window waits for this, so a backup that holds the document
+                // already is not written again. A failed copy only means the older backup stays.
+                let kept = matches!(self.backup.read(), Ok(Some(copy)) if copy == bytes);
+                if kept || self.backup.write_atomic(&bytes).is_ok() {
                     self.backed_up = Some(Instant::now());
                 }
                 self.current = Some(bytes);
@@ -410,6 +412,27 @@ mod tests {
             save(&mut file, "{}", Instant::now()),
             Err(ListenerSaveError::Off)
         );
+    }
+
+    #[test]
+    fn a_start_writes_the_backup_only_when_it_holds_something_else() {
+        let dir = Scratch::new("same-backup");
+        let backup = dir.0.join(BACKUP_FILE);
+        let (mut file, ..) = ListenerFile::open(&dir.0);
+        save(&mut file, r#"{"likes":["1"]}"#, Instant::now()).unwrap();
+        drop(ListenerFile::open(&dir.0));
+        assert_eq!(dir.read(BACKUP_FILE), dir.read(FILE));
+        // A file that is written again loses this date.
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let held = fs::File::options().write(true).open(&backup).unwrap();
+        held.set_modified(old).unwrap();
+        drop(held);
+        let (mut file, ..) = ListenerFile::open(&dir.0);
+        assert_eq!(fs::metadata(&backup).unwrap().modified().unwrap(), old);
+        save(&mut file, r#"{"likes":["2"]}"#, Instant::now()).unwrap();
+        assert_ne!(dir.read(BACKUP_FILE), dir.read(FILE));
+        drop(ListenerFile::open(&dir.0));
+        assert_eq!(dir.read(BACKUP_FILE), dir.read(FILE));
     }
 
     #[test]

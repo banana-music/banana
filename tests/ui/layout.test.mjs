@@ -592,3 +592,10 @@ test('selected nav icons are filled and the Library bookshelf animates only when
   // The brand SVG is the supplied medium 7-bar cut, replacing the old two static marks.
   assert.doesNotMatch(readFileSync(join(ROOT, 'ui/index.html'), 'utf8'), /mark-yellow|mark-dark/);
 });
+
+test('no :has() rule restyles the whole page after a change', () => {
+  // `~*` beside :has() restyled every element after any change: with a long list drawn, each tick of the play time took a second.
+  for (const [file, src] of Object.entries(css)) assert.doesNotMatch(src, /:has\([^{}]*~\s*\*/, file);
+  // Rules that look for one part of the page look only where it is, not through every row of a list.
+  for (const file of ['artist.css', 'selection.css', 'search.css']) assert.doesNotMatch(css[file], /\.app:has\((?!>)(?!\.find\b)/, file);
+});

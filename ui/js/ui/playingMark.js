@@ -107,12 +107,13 @@ function stop(el) {
 }
 
 /* Starts and stops the marks to match the page: those of the song that plays bounce (is-playing, nowplaying.js), but not with
-   less motion, and not under the full-screen view, which makes everything behind it inert. */
+   less motion, and not where nobody sees them: under the full-screen view, which makes everything behind it inert, or under the
+   GTA logo once it stands in the logo's place (gta-mode.css). */
 export function syncMarks() {
  const still = motionReduced();
  for (const el of marks.keys()) if (!el.isConnected) stop(el);
  for (const el of $$('.bn-np')) {
-  const on = !still && el.classList.contains('is-playing') && !el.closest('[inert]'), mark = marks.get(el);
+  const on = !still && el.classList.contains('is-playing') && !el.closest('[inert],[data-gta="on"]'), mark = marks.get(el);
   if (on && !mark) start(el); else if (!on && mark) stop(el);
   // The accent may follow the song's cover, and a theme may have changed.
   else if (mark) mark.colour = null;

@@ -235,6 +235,10 @@ const NAMED_FIELDS = ['artist', 'title', 'album'];
 /* Whether a parsed query can have suggestions at all: not for lyrics:, and not for a year or genre search. */
 export const canSuggest = parsed => !parsed.lyrics && parsed.fields.every(t => NAMED_FIELDS.includes(t.field));
 
+/* The rows whose name does not suit the last text typed. The page asks again for every answer that comes in, with the same rows for
+   the songs on this PC (views/search.js). */
+let unsuited = new WeakSet(), unsuitedFor = '';
+
 /* Real title/name suggestions from loaded local and Apple items. Never invents queries or completions. With
    artist:, album: or title: tags only the items that match them are offered; a year or genre search offers none. */
 export function suggestions(data, raw, limit = 5, source = 'all') {
@@ -244,10 +248,12 @@ export function suggestions(data, raw, limit = 5, source = 'all') {
  if (!q && !parsed.fields.length) return [];
  // What lands after the songs (`scOnly`) adds no suggestion: that row is above the results and would push them down.
  const sourceOk = x => !x.scOnly && (source === 'all' || (x.srcs ? x.srcs.includes(source) : x.src === source));
+ if (unsuitedFor !== q) { unsuitedFor = q; unsuited = new WeakSet(); }
  const candidates = [];
  const add = (kind, item, label, pop) => {
+  if (unsuited.has(item)) return;
   const text = String(label ?? '').trim();
-  if (text && matchesAllFields(kind, item, parsed.fields)) candidates.push({kind, label: text, pop: Number(pop) || 0});
+  if (text && matchesAllFields(kind, item, parsed.fields)) candidates.push({kind, item, label: text, pop: Number(pop) || 0});
  };
  for (const x of data?.songs || []) if (sourceOk(x)) add('song', x, x.title, x.pop);
  for (const x of data?.artists || []) if (sourceOk(x)) add('artist', x, x.name, x.pop);
@@ -258,7 +264,7 @@ export function suggestions(data, raw, limit = 5, source = 'all') {
   const key = fold(item.label);
   if (!key || seen.has(key)) continue;
   const rank = q ? suggestionRank(item.label, q, qWords) : 1;
-  if (!rank) continue;
+  if (!rank) { unsuited.add(item.item); continue; }
   seen.add(key);
   out.push({...item, rank});
  }

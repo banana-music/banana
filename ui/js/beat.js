@@ -16,16 +16,20 @@ let request = 0, wait = 0;
 
 const ask = () => { request = requestAnimationFrame(frame); };
 const hurried = () => [...movers.values()].reduce((a, b) => b.every < a.every ? b : a);
+/* A mover that fails comes to rest, and the others go on. The error shows up in the console as it would without this. */
+function take(fn, now) { try { return fn(now); } catch (error) { setTimeout(() => { throw error; }, 0); } }
 
 function frame(now) {
  request = 0;
  const gap = now - last;
  last = now;
  if (gap > 1 && gap < screen) screen = gap;
- const near = hurried().every / 2;
- for (const [fn, turn] of [...movers]) {
+ const first = hurried(), near = first.every / 2;
+ // While it is busy, the browser answers within the frame that is on screen already. A turn there would come a frame too soon.
+ const early = now < first.due - Math.min(screen, first.every) / 2;
+ for (const [fn, turn] of early ? [] : [...movers]) {
   if (now < turn.due - near) continue;
-  const every = fn(now);
+  const every = take(fn, now);
   if (every) { turn.every = every; turn.due = now + every; } else if (movers.get(fn) === turn) movers.delete(fn);
  }
  if (movers.size && !request) next(now);
@@ -46,6 +50,8 @@ export function move(fn) {
  wait = 0;
  ask();
 }
+/* Whether `fn` still gets turns. */
+export const moves = fn => movers.has(fn);
 export function rest(fn) {
  if (!movers.delete(fn) || movers.size) return;
  cancelAnimationFrame(request);

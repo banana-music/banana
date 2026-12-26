@@ -1070,8 +1070,10 @@ impl Addons {
             Ok(Some(bytes)) => Enabled::parse(&bytes),
             _ => Enabled::default(),
         };
-        let mut out = self.refresh();
+        let mut out = self.read_folders();
         self.start_ready(now);
+        // After the start: a running add-on's files were read for it just now, so only the others are read here.
+        self.find_unsigned();
         // On a thread of its own: nothing here waits for the network. `tick` asks again later.
         if self.auto_checks {
             self.check_updates(false, now);
@@ -2057,6 +2059,13 @@ impl Addons {
     /// Reads the add-on folders again. An add-on whose folder is gone is stopped and forgotten, and its sandbox with the
     /// data in it is removed. Returns a save failure, if any.
     fn refresh(&mut self) -> Vec<Outbound> {
+        let out = self.read_folders();
+        self.find_unsigned();
+        out
+    }
+
+    /// [`Addons::refresh`] without [`Addons::find_unsigned`].
+    fn read_folders(&mut self) -> Vec<Outbound> {
         let found = discover(&self.dir);
         let gone: Vec<String> = self
             .slots
@@ -2114,7 +2123,15 @@ impl Addons {
                 Ok(_) => {}
             }
         }
-        self.unsigned = found
+        self.found = found;
+        out
+    }
+
+    /// Finds the add-ons with an official id whose files are not the signed release. Reads every file of the ones that
+    /// don't run.
+    fn find_unsigned(&mut self) {
+        self.unsigned = self
+            .found
             .iter()
             .filter(|one| official(&one.id).is_some())
             .filter(|one| {
@@ -2129,8 +2146,6 @@ impl Addons {
             })
             .map(|one| one.id.clone())
             .collect();
-        self.found = found;
-        out
     }
 
     fn save(&mut self) -> Vec<Outbound> {
@@ -2593,18 +2608,22 @@ impl Addons {
         }
     }
 
-    /// Starts add-on `id` if it may start. `verified` is its executable when the caller just hashed it and pinned that
+    /// Starts add-on `id` if it may start. `hashed` is its executable when the caller just hashed it and pinned that
     /// hash, so it is not hashed a second time.
-    fn try_start(&mut self, id: &str, verified: Option<PathBuf>, now: Instant) {
+    fn try_start(&mut self, id: &str, hashed: Option<PathBuf>, now: Instant) {
         if self.stopping.contains_key(id) {
             return;
         }
         let Some(found) = self.found.iter().find(|one| one.id == id) else {
             return;
         };
-        let check = match verified {
-            Some(exe) => Check::Ready(exe),
-            None => self.enabled.check(found),
+        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
+        let (check, verified) = match hashed {
+            Some(exe) => (
+                Check::Ready(exe),
+                self.enabled.is_verified(id, &found.folder),
+            ),
+            None => self.enabled.check_start(found),
         };
         let state = match check {
             Check::Invalid(problem) => SlotState {
@@ -2627,7 +2646,7 @@ impl Addons {
                 if taken {
                     SlotState::failed(SOURCE_TAKEN)
                 } else {
-                    match self.launch(found.clone(), &exe, source, now) {
+                    match self.launch(found.clone(), &exe, source, verified, now) {
                         Some(running) => {
                             let slot = self.slots.entry(id.to_owned()).or_default();
                             slot.running = Some(running);
@@ -2647,10 +2666,9 @@ impl Addons {
         found: Discovered,
         exe: &Path,
         source: String,
+        verified: bool,
         now: Instant,
     ) -> Option<Running> {
-        // Checked before the process exists, against every file in the folder: what it loads is then the signed release.
-        let verified = self.enabled.is_verified(&found.id, &found.folder);
         let allowed = found
             .manifest
             .as_ref()

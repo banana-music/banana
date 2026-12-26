@@ -2,7 +2,7 @@ import {A, L, live, send} from '../host.js';
 import {fmt, plural} from '../logic/util.js';
 import {cardsPerRow, cleanPlayFrom, normalize, search} from '../logic/searchRanking.js';
 import {appleText, canSuggest, fieldTag, fold, localGenres, lyricHolds, lyricText, parseSearchQuery, removeFieldTag, suggestions} from '../logic/searchDiscovery.js';
-import {PILLS, PILL_MIN_VALUES, emptyPills, pillTags, pillValues} from '../logic/searchPills.js';
+import {PILLS, emptyPills, offersPill, pillTags, pillValues} from '../logic/searchPills.js';
 import {sources} from '../logic/searchSources.js';
 import {go, route, setRoute} from '../router.js';
 import {Lib, addonSong, albumTitle, artist, artistName, artistSongs, song, songFromMeta, store} from '../state.js';
@@ -147,6 +147,7 @@ export function evictLeftSongs() {
  purgeLeftSongs();
  if (keptSongs) evictProviderSearchSongs(null, keptSongs);
  keptSongs = null;
+ if (route.name !== 'search') pcRows = null;
 }
 /* The lines found for what is typed. An answer to the start of the text stays on screen until the next one arrives. */
 function lyricHits(q) {
@@ -172,28 +173,46 @@ function resumeLyrics(q) {
  if (!line || !live || line === lyricsDue || L.lyricsAsked?.text === line || L.lyricsAnswers?.get(line)?.done) return;
  L.lyricsAsked = {id: send('lyricsSearch', {query: line}), text: line};
 }
-function catalog(q) {
- const lyrics = lyricHits(q);
- const ids = new Set([...Lib.songs.values()].filter(s => !s.transient && !s.service).map(s => s.id));
- if (L.term === q) for (const id of L.results || []) ids.add(id);
- const popularity = new Map();
- const songs = [], albums = [], artists = [], playlists = [];
- const genresOf = songIds => [...new Set((songIds || []).map(id => { const s = song(id); const al = s && Lib.albums.get(s.albumId); return al && typeof al.genre === 'string' ? al.genre.trim() : ''; }).filter(Boolean))];
- const artistGenres = new Map();
+/* The songs on this PC as rows of the catalog, and what they and their albums say of an artist or album. The page is drawn again
+   for every answer that comes in, and all of this is the same each time. It is made anew for another library or play count, and
+   let go when the listener leaves the search. The rows are shared between drawings, so nothing changes them. */
+let pcRows = null;
+const pcSong = s => !!s && !s.apple && !s.sc && !s.service && !s.unplayable;
+const playsOf = s => Math.min(30, Math.max(0, Number(store.songPlays[s.id]) || 0));
+function pcRow(s) {
+ const al = Lib.albums.get(s.albumId);
+ return {id:s.id, title:s.title, artist:artistName(s), albumArtist:s.performer ? artist(s.artistId)?.name : '', album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop:playsOf(s),
+  genre:al && typeof al.genre === 'string' ? al.genre.trim() : '', year:al ? yearOf(al) : ''};
+}
+function localRows() {
+ const plays = Object.values(store.songPlays).reduce((n, x) => n + (Number(x) || 0), 0);
+ if (pcRows && pcRows.data === Lib.data && pcRows.counts === store.songPlays && pcRows.plays === plays) return pcRows;
+ const rows = [], popularity = new Map(), artistGenres = new Map();
  for (const al of Lib.albums.values()) {
   if (!al.artistId || typeof al.genre !== 'string' || !al.genre.trim()) continue;
   if (!artistGenres.has(al.artistId)) artistGenres.set(al.artistId, new Set());
   artistGenres.get(al.artistId).add(al.genre.trim());
  }
- for (const id of ids) {
-  const s = song(id);
-  if (!s || s.apple || s.sc || s.service || s.unplayable) continue;
-  const pop = Math.min(30, Math.max(0, Number(store.songPlays[id]) || 0));
-  const al = Lib.albums.get(s.albumId);
+ for (const s of Lib.songs.values()) {
+  if (s.transient || !pcSong(s)) continue;
+  const pop = playsOf(s);
   for (const k of ['artist:'+s.artistId,'album:'+s.albumId]) popularity.set(k, Math.max(popularity.get(k)||0,pop));
-  songs.push({id, lyric: lyrics?.get(id), title:s.title, artist:artistName(s), albumArtist:s.performer ? artist(s.artistId)?.name : '', album:albumTitle(s), time:fmt(s.durationMs), len:lenOf(s), src:'local', pop,
-   genre:al && typeof al.genre === 'string' ? al.genre.trim() : '', year:al ? yearOf(al) : ''});
+  rows.push(pcRow(s));
  }
+ return pcRows = {data: Lib.data, counts: store.songPlays, plays, rows, popularity, artistGenres};
+}
+/* The songs the host found for this text that are not in the library. */
+const foundOutside = q => [...new Set(L.term === q ? L.results : [])].map(song).filter(s => pcSong(s) && s.transient);
+/* What the host's answers put on the page for the text in the field, to tell whether a new one changes anything. */
+export function hostAnswers() {
+ const q = (route.q || '').trim();
+ return JSON.stringify([foundOutside(q).map(s => s.id), lyricStatus(q), [...(lyricHits(q) || [])]]);
+}
+function catalog(q) {
+ const {rows, popularity, artistGenres} = localRows(), lyrics = lyricHits(q);
+ const songs = [...rows, ...foundOutside(q).map(pcRow)], albums = [], artists = [], playlists = [];
+ if (lyrics?.size) songs.forEach((s, i) => { if (lyrics.has(s.id)) songs[i] = {...s, lyric: lyrics.get(s.id)}; });
+ const genresOf = songIds => [...new Set((songIds || []).map(id => { const s = song(id); const al = s && Lib.albums.get(s.albumId); return al && typeof al.genre === 'string' ? al.genre.trim() : ''; }).filter(Boolean))];
  for (const a of Lib.albums.values()) albums.push({...a, artist:artistName(a), year:yearOf(a), src:'local', pop:popularity.get('album:'+a.id)||0});
  for (const a of Lib.artists.values()) artists.push({...a, srcs:['local'], pop:popularity.get('artist:'+a.id)||0, genres:[...(artistGenres.get(a.id) || [])]});
  for (const p of Lib.playlists.values()) playlists.push({...p, name:p.title, songs:p.songIds, total:p.songIds.length, genres:genresOf(p.songIds), src:'library', pop:6});
@@ -600,7 +619,7 @@ function songByline(x, s, top = false) {
  const icons = ids.map(id => {
   const page = pages.get(id);
   return page ? artistButton(id, page, logo(id,size), id === src ? 'artistSource preferred' : 'artistSource')
-   : `<span role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
+   : `<span class="artistOff" role="img" aria-label="${esc(sourceName(id))}">${logo(id,size)}</span>`;
  }).join('');
  return `<span class="artistChip"><span class="ellipsis">${names}</span>${logos(x,size,icons)}</span>` +
   (year ? '<span class="artistYear">' + year + '</span>' : '');
@@ -613,7 +632,7 @@ function artistServices(x, label, size) {
  const routes = {local: 'artist', apple: 'appleArtist', soundcloud: 'scArtist'};
  const icons = x.srcs.map(src => ids[src] && (src === 'local' || canProviderBrowse(src) || src === 'apple')
   ? artistButton(src, {name: x.name, route: routes[src], id: ids[src]}, logo(src, size), 'artistSource')
-  : `<span role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
+  : `<span class="artistOff" role="img" aria-label="${esc(sourceName(src))}">${logo(src, size)}</span>`).join('');
  return `<span class="artistChip">${label}${logos(x, size, icons)}</span>`;
 }
 // A merged song names all its versions, so the row shows as playing while any of them plays (see markPlaying).
@@ -720,12 +739,15 @@ function pillsHtml(data, q, filter, preferred, r, extra) {
   return memo.get(key);
  };
  const out = PILLS.map(p => {
-  const cur = pills[p.field];
-  const rf = without(pillTags(pills, p.field));
-  let values = pillValues(p.field, [...rf.songs, ...rf.albums]);
+  const cur = pills[p.field], open = pillMenu === p.field;
+  let values = [];
+  if (open || !cur) {
+   const rf = without(pillTags(pills, p.field)), items = [...rf.songs, ...rf.albums];
+   if (!cur && !offersPill(p.field, items)) return '';
+   // Counting what every value matches takes a while, and only the open menu shows it.
+   if (open) values = pillValues(p.field, items);
+  }
   if (cur && !values.some(v => fold(v.value) === fold(cur))) values = [{value: cur, count: 0}, ...values];
-  if (!cur && values.length < PILL_MIN_VALUES) return '';
-  const open = pillMenu === p.field;
   const state = 'data-act="findPill" data-id="' + p.field + '" data-fk="pill-' + p.field + '" aria-haspopup="listbox" aria-expanded="' + open + '"' + (open ? ' aria-controls="pillMenu-' + p.field + '"' : '');
   const main = cur
    ? '<span class="fpill set' + (open ? ' open' : '') + '"><button class="fval" ' + state + '>' + icon(p.icon, 2) + '<span>' + esc(cur) + '</span></button>'

@@ -33,7 +33,7 @@ function mark(cut, ...classes) {
  const has = new Set(['bn-np', 'bn-np--' + cut, 'is-playing', ...classes]);
  return {has, canvas: null, isConnected: true, covered: false, classList: {contains: c => has.has(c), add: c => has.add(c), remove: c => has.delete(c)},
   querySelector(s) { return s === 'svg' ? {getAttribute: () => NP_CUTS[cut].viewBox} : s === 'svg g' ? {} : null; },
-  closest(s) { return s === '[inert]' && this.covered ? this : null; }, append(c) { c.parentNode = this; this.canvas = c; }};
+  closest(s) { return s.split(',').includes('[inert]') && this.covered ? this : null; }, append(c) { c.parentNode = this; this.canvas = c; }};
 }
 let page = [];
 document.querySelectorAll = s => s === '.bn-np' ? page : [];
@@ -104,6 +104,33 @@ test('the still mark is back when the song pauses, with less motion, and under t
  assert.deepEqual(moving(), [true, true], 'and back');
  logo.has.delete('is-playing'); row.has.delete('is-playing'); syncMarks();
  assert.deepEqual(moving(), [false, false]);
+});
+
+test('the logo\'s mark rests while the GTA logo stands in its place, and bounces again as that one leaves', async t => {
+ const player = await import('../../ui/js/player/nowplaying.js');
+ const {Lib, S} = await import('../../ui/js/state.js');
+ t.mock.timers.enable({apis: ['setTimeout', 'setInterval']});
+ let changed = null;
+ globalThis.MutationObserver = class { constructor(f) { changed = f; } observe(el, how) { assert.deepEqual([el, how.attributeFilter], [brand, ['data-gta']]); } disconnect() {} };
+ const brand = Object.assign(env.el('.bn-brand'), {querySelector: () => ({classList: {toggle() {}, remove() {}}, decode: async () => {}})});
+ const logo = mark('m', 'brand-mark'), row = mark('s');
+ logo.closest = s => s.split(',').includes('[data-gta="' + brand.dataset.gta + '"]') ? brand : null;
+ row.closest = s => s === 'tr[data-song]' ? {classList: {contains: () => true}} : null;
+ for (const m of [logo, row]) m.classList.toggle = (c, on) => { if (on) m.has.add(c); else m.has.delete(c); };
+ page = [logo, row];
+ const moving = () => page.map(m => !!m.canvas);
+ Lib.songs.set('gta', {id: 'gta', title: 'Hot Together', artistName: 'The Pointer Sisters', albumName: '', durationMs: 1000, transient: true});
+ S.cur = {key: 1, song: 'gta'}; S.playing = true;
+ try {
+  // The GTA logo is built at the start, or with the first GTA song once its picture can be drawn.
+  player.onPlayerChange(); player.mountGtaBrand?.(); await null;
+  assert.deepEqual([brand.dataset.gta, moving()], ['in', [true, true]], 'it is still seen while the GTA logo comes');
+  t.mock.timers.tick(6000); changed();
+  assert.deepEqual([brand.dataset.gta, moving()], ['on', [false, true]]);
+  Lib.songs.set('next', {id: 'next', title: 'Another', artistName: 'Someone', albumName: '', durationMs: 1000, transient: true});
+  S.cur = {key: 2, song: 'next'}; player.onPlayerChange(); changed();
+  assert.deepEqual([brand.dataset.gta, moving()], ['out', [true, true]]);
+ } finally { player.unmountGtaBrand(); S.cur = null; S.playing = false; player.onPlayerChange(); delete globalThis.MutationObserver; }
 });
 
 test('a row that was drawn anew leaves nothing running', () => {
