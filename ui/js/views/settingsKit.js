@@ -181,6 +181,8 @@ export function bindKit(dialog, {redraw, choose, alone = () => false}) {
  // A press on another control takes a question back.
  dialog.addEventListener('pointerdown', e => { if (asking && !e.target.closest('.kask')) { asking = null; queueMicrotask(redraw); } }, true);
  dialog.addEventListener('keydown', e => {
+  // Enter still held from the press that asked doesn't answer the question: that takes a press of its own.
+  if (e.key === 'Enter' && e.repeat && e.target.closest?.('.kask .go')) { e.preventDefault(); return; }
   if (e.key !== 'Escape') return;
   tip.hide();
   // Esc takes the question back and leaves Settings open.

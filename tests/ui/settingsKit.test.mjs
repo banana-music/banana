@@ -144,6 +144,11 @@ test('Disconnect from a menu keeps the focus on its question', () => {
   assert.match(main, /pick\(mi\.dataset\.mi, e\.isTrusted\); if \(backSel && pickMovedFocus\(\)\) return; if \(backTo/, 'asked before focus goes back to the menu button');
 });
 
+test('a held Enter asks the question but does not answer it', () => {
+  const src = read('ui/js/views/settingsKit.js');
+  assert.match(src, /if \(e\.key === 'Enter' && e\.repeat && e\.target\.closest\?\.\('\.kask \.go'\)\) \{ e\.preventDefault\(\); return; \}/);
+});
+
 test('the Last.fm and Live lyrics switches point to their help text', () => {
   const src = read('ui/js/views/integrations.js');
   assert.match(src, /aria-label="Send what I play to Last\.fm" aria-describedby="dsc-lastfm"/);
