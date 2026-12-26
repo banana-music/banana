@@ -66,7 +66,8 @@ export function persistResume() { if (!store.settings.resume || !S.cur) return; 
    join too, each song once however the page holds it; local songs and service songs each keep RECENT_MAX. The service songs
    are saved only once the listener said Yes (state.js); until then they show for this run only. */
 export const RECENT_MAX = 50;
-export function played(id) {
+/* `counted`: this play is in the counts already, so the song only joins the list. */
+export function played(id, counted = false) {
  const s = song(id); if (!s) return;
  const every = RECENT_SONGS.on;
  if (!every && (s.sc || s.apple)) return;
@@ -78,7 +79,9 @@ export function played(id) {
  delete s.playedBefore;
  // Play counts stay with local songs: nothing of an add-on song is saved.
  if (every ? serviceSong(s) : s.identity?.addon) { if (every && store.settings.keepRecent === true) save(); return; }
- if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
- store.songPlays[id] = songPlays(id) + 1;
+ if (!counted) {
+  if (s.artistId) store.plays[s.artistId] = (store.plays[s.artistId] || 0) + 1;
+  store.songPlays[id] = songPlays(id) + 1;
+ }
  save();
 }
