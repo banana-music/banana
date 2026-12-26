@@ -176,6 +176,8 @@ pub enum PageRequest {
     Keep,
     /// The answer to "Also add the songs you already like?", with those likes when the answer is yes.
     Old(bool, Vec<PageLike>),
+    /// Some of those likes, when they don't fit one message. The last of them come with [`PageRequest::Old`].
+    OldPart(Vec<PageLike>),
     Likes(Vec<PageLike>),
     /// Site likes the page is done with, by the site's song id: put in Banana's own lists, or with no place on this PC.
     Applied(Vec<String>),
@@ -331,6 +333,7 @@ pub fn page_request(body: &str) -> Option<PageRequest> {
         ("old", Some(add), changes, None, None) => {
             Some(PageRequest::Old(add, changes.unwrap_or_default()))
         }
+        ("oldPart", None, Some(changes), None, None) => Some(PageRequest::OldPart(changes)),
         ("likes", None, Some(changes), None, None) => Some(PageRequest::Likes(changes)),
         ("applied", None, None, Some(ids), None)
             if ids.len() <= INCOMING_PER_STATUS && ids.iter().all(|id| site_id(id)) =>
@@ -539,6 +542,9 @@ pub struct Account {
     attempts: u32,
     /// Keys to cancel on the site that couldn't wait in Credential Manager because one already waits there.
     discard: Vec<Zeroizing<String>>,
+    /// The parts of the old likes that came before the answer to "Also add the songs you already like?". They count only
+    /// with it: after a quit, a sign-out or Sync off on the way none was added, and the question comes again.
+    old_parts: Vec<PageLike>,
     /// The library's paths, to tell a song named by its tags from one named after its file.
     paths: Option<Arc<Indexes>>,
     pages_in_a_row: u8,
@@ -705,6 +711,7 @@ impl Account {
             sign_in: None,
             attempts: 0,
             discard: Vec::new(),
+            old_parts: Vec::new(),
             paths: None,
             pages_in_a_row: 0,
             failures: 0,
@@ -849,6 +856,7 @@ impl Account {
             PageRequest::Sync(on) if self.signed_in() => {
                 self.saved.sync = on;
                 if !on {
+                    self.old_parts.clear();
                     // Plays that wait go: they were heard for a site that may not hear of them now. Like changes made
                     // before stay and go when Sync is on again; none are made while it is off.
                     self.saved.outbox.clear_plays();
@@ -869,17 +877,34 @@ impl Account {
             }
             PageRequest::Keep => {}
             // With Sync off the question waits: nothing could be added now.
-            PageRequest::Old(add, likes) if self.signed_in() && self.saved.sync => {
+            PageRequest::Old(add, likes)
+                if self.signed_in() && self.saved.sync && !self.saved.asked_old =>
+            {
                 self.saved.asked_old = true;
+                let mut old = std::mem::take(&mut self.old_parts);
                 if add {
-                    self.likes(likes, now);
+                    old.extend(likes);
+                    self.likes(old, now);
                 }
                 self.dirty = true;
+                // The last part of the old likes: on disk with the answer, so the question is gone only when they are safe.
+                self.save(now, true);
             }
             PageRequest::Old(..) => {}
+            PageRequest::OldPart(likes)
+                if self.signed_in() && self.saved.sync && !self.saved.asked_old =>
+            {
+                self.old_parts.extend(likes);
+                let over = self
+                    .old_parts
+                    .len()
+                    .saturating_sub(banana_account::MAX_LIKES_WAITING);
+                self.old_parts.drain(..over);
+            }
+            PageRequest::OldPart(_) => {}
             PageRequest::Likes(likes) => {
-                // On disk before the like itself is. A full batch comes from the many old likes added at once: the last
-                // batch saves them all.
+                // On disk before the like itself is. A full batch comes from many likes at once: the last batch saves them
+                // all.
                 let last = likes.len() < MAX_PAGE_CHANGES;
                 self.likes(likes, now);
                 if last {
@@ -1035,6 +1060,7 @@ impl Account {
         self.now_refused = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
+        self.old_parts.clear();
         self.keep_refused = false;
         self.history_paused = false;
         self.connect_url = None;
