@@ -29,9 +29,9 @@ export function entryOf(v) {
 /* The last place the core named for the current queue entry, to tell news of the clock from a snapshot that came for something
    else, such as Shuffle, and only repeats that place. `at` is when the clock was set to it. */
 let sample = {key: null, ms: null, at: 0};
-/* A playing song names a place at least once a second. A repeated one that is older than this says that places are missing:
-   the page was minimized and the song began anew, or the sound stalled. */
-const REPEAT_MS = 2000;
+/* A playing song names a place at least about once a second, so an older one than this says little. A repeated place counts again
+   by then, because places are missing: the page was minimized and the song began anew, or the sound stalled. */
+const OLDEST_PLACE_MS = 2000;
 /* Up next is one flat list, but the core only reorders inside a group: Play next picks, one collection source, and the
    Add to queue tail. Each live entry remembers its zone so the row arrows disable exactly where Move would be refused. */
 function upEntry(v, zone) { const e = entryOf(v); if (e) e.zone = zone; return e; }
@@ -50,7 +50,7 @@ function setClock(ms, was, now, snapshot = false) {
  const plays = S.playing && !S.playPending, ran = was.playing && !was.pending;
  // The clock ran on since the page heard this very place, and the place is as old as that by now. A new place, back or forward,
  // always counts. So does the same place in a `position`, when the sound stands still; Apple's player says that with `held`.
- if (plays && ran && repeats && (was.apple || snapshot && (was.held || now - sample.at <= REPEAT_MS))) return;
+ if (plays && ran && repeats && (was.apple || snapshot && (was.held || now - sample.at <= OLDEST_PLACE_MS))) return;
  sample = {key, ms, at: now};
  // Apple's first confirmation after pending, or Play after a pause: start from the held position, never a stale zero.
  // While Apple Music starts, the clock does not rise before confirmation, and a new occurrence of the same item may start
@@ -63,8 +63,9 @@ function setClock(ms, was, now, snapshot = false) {
 export function applyPosition(p) {
  const ms = +field(p || {}, 'positionMs', 'position_ms');
  if (S.locked || !S.cur || !p || S.cur.key !== p.entry || !(ms >= 0) || seekDrag) return;
- // A local song's report can wait up to a quarter second before it gets here; it says how long, and the clock counts from then.
- const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), 1000);
+ // A local song's report can wait up to a quarter second before it gets here, and a place that waited for the window longer. It
+ // says how long, and the clock counts from then.
+ const age = Math.min(Math.max(+field(p, 'ageMs', 'age_ms') || 0, 0), OLDEST_PLACE_MS);
  setClock(ms, {apple: !!(curSong() && curSong().apple), playing: S.playing, pending: S.playPending, pos: position()}, performance.now() - age);
  tickProgress();
  // A cover that fades with the sound follows the same clock.

@@ -328,8 +328,9 @@ impl RebuildReason {
     }
 }
 
-/// No place in the song is older than this for the page. It takes an older one as this old.
-const OLDEST_PLACE_MS: u128 = 1000;
+/// No place in the song is older than this for the page (`OLDEST_PLACE_MS` in `ui/js/host/snapshot.js`). It takes an older one
+/// as this old. A playing song names a place at least about once a second, so the last one is that old at most.
+const OLDEST_PLACE_MS: u128 = 2000;
 
 /// Holds the place in the song back from a page that nobody can see, which would draw nothing with it. The last one waits
 /// until the page is back in sight. Everything else goes out as always.

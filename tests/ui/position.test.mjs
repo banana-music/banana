@@ -44,7 +44,7 @@ test('a position that says how old it is counts from when the sound was there', 
   assert.equal(position(), 1000, 'a bad age counts as none: ' + age);
  }
  onBridge({op: 'position', payload: {entry: 1, position_ms: 1000, age_ms: 60000}});
- assert.equal(position(), 2000, 'never more than a second');
+ assert.equal(position(), 3000, 'never more than two seconds');
 });
 
 test('a position of another song, of nothing or during a drag is ignored', () => {

@@ -511,7 +511,8 @@ fn bridge_a_page_nobody_sees_gets_the_last_place_in_the_song_when_it_is_back() {
     assert!(!page.gets(&place(10_250, 30), at(250)));
     // The page counts from the moment the sound was there, so the wait makes the place older.
     assert_eq!(waits(&page, 400), Some((song, 10_250, 180)));
-    assert_eq!(waits(&page, 60_000), Some((song, 10_250, 1000)));
+    assert_eq!(waits(&page, 1_500), Some((song, 10_250, 1_280)));
+    assert_eq!(waits(&page, 60_000), Some((song, 10_250, 2000)));
     // Everything else goes out. The last levels say that none follow, so the page must get them.
     assert!(page.gets(&Outbound::AudioLevels(None), at(60_000)));
     assert!(waits(&page, 60_000).is_some());
