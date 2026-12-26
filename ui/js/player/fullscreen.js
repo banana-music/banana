@@ -13,6 +13,7 @@ import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
+import {syncMarks} from '../ui/playingMark.js';
 import {albumLinkHtml, appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {scCredit} from '../soundcloud.js';
 import {heartBtn, likeableSong} from '../views/shared.js';
@@ -160,7 +161,11 @@ const root = () => $('#fs');
 const part = name => { const r = root(); return r && typeof r.querySelector === 'function' ? r.querySelector('[data-fs="' + name + '"]') : null; };
 /* Everything behind the view stops taking focus and clicks while it is open. */
 const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
-function setInert(on) { for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); } }
+function setInert(on) {
+ for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); }
+ // The marks under the view stop, and go on once it is gone.
+ syncMarks();
+}
 
 const songKey = s => JSON.stringify([s && s.id, s && s.title, s ? artistName(s) : '', s ? albumTitle(s) : '', s && s.art && !s.apple ? artKey(s.art) : '', s && s.apple ? appleCreditKey(s) : spotifyCreditKey(s), s && s.sc ? [s.sc.sound, s.artistName] : 0, S.cur && S.cur.key, S.cur && S.cur.unavailable, S.cur && S.cur.unavailable && S.canNext]);
 
