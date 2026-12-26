@@ -2,7 +2,7 @@
 
 ## Status
 
-Apple Music support is on in every build. When the helper is installed next to Banana, it starts with Banana if somebody may be signed in, and otherwise when the listener presses Sign in. It is closed again after half a minute when nobody is signed in, and after ten minutes in which Banana was minimized or in the tray and no Apple song was current or among the next two. It starts again when the window comes back, when an Apple song gets that near, or for the next request, and the account stays as it was meanwhile. Without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
+Apple Music support is on in every build. When the helper is installed next to Banana, it starts with Banana if somebody may be signed in, and otherwise when the listener presses Sign in. The helper closes after ten minutes without input or Apple requests, even if the window is still open. It stays open while an Apple song is current (including when paused) or among the next two, or while signing in or out. Showing or focusing Banana, using its window or controls, opening a link or Mash, or waking Windows starts it again. The account and cached rows stay available. The first Apple request may wait a few seconds while the helper starts. Without the helper, the Apple side reports that it is not installed. The tests use fakes and synthetic Apple data, and CI does not play music with a live Apple Music account.
 
 The pieces:
 

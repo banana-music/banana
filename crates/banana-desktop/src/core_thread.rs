@@ -82,8 +82,8 @@ pub trait AppleSide: Send {
     fn wants_local(&self) -> bool;
     /// Work the router queued for the Apple worker, in order.
     fn send(&mut self, requests: Vec<AppleRequest>);
-    /// Banana's window went to the tray or was minimized, or it is back on screen.
-    fn page_seen(&mut self, _seen: bool) {}
+    /// The listener returned to Banana.
+    fn listener_active(&mut self) {}
 }
 
 /// Builds the Apple side, given the way back into the core thread's queue for its events and log lines.
@@ -312,8 +312,8 @@ pub enum CoreMsg {
     /// The folder dialog is closed, whatever the outcome. Until then a repeat
     /// request for it is ignored.
     PickerClosed,
-    /// Whether Banana's window is on screen: not minimized and not in the tray.
-    PageSeen(bool),
+    /// The listener returned to Banana.
+    ListenerActive,
     /// From the scan worker.
     Scan(WorkerEvent),
     /// From the lyrics search thread: local songs whose lyrics hold the text of one search.
@@ -1630,9 +1630,9 @@ fn run(
                 }
             }
             Ok(CoreMsg::PickerClosed) => gate.picker_closed(),
-            Ok(CoreMsg::PageSeen(seen)) => {
+            Ok(CoreMsg::ListenerActive) => {
                 if let Some(side) = apple.as_mut() {
-                    side.page_seen(seen);
+                    side.listener_active();
                 }
             }
             Ok(CoreMsg::Apple(AppleEvent::PreviewPicture { address, path })) => {
@@ -1858,6 +1858,16 @@ fn run(
             Ok(CoreMsg::Account(message)) => account.handle(message, &mut router),
             #[cfg(feature = "listen-together")]
             Ok(CoreMsg::Listen(message)) => {
+                use crate::listen::{ListenMsg, PageRequest};
+
+                if matches!(
+                    &message,
+                    ListenMsg::Link(_)
+                        | ListenMsg::Page(PageRequest::Host { .. } | PageRequest::Join(_))
+                ) && let Some(side) = apple.as_mut()
+                {
+                    side.listener_active();
+                }
                 if !deliver(&mut sink, listen.handle(message, &mut router)) {
                     break;
                 }
@@ -1879,9 +1889,15 @@ fn run(
         {
             account.set_mash_able(listen.internet_able());
             if account.take_host_wish() {
+                if let Some(side) = apple.as_mut() {
+                    side.listener_active();
+                }
                 listen.mash_host();
             }
             if let Some(code) = account.take_mash_join() {
+                if let Some(side) = apple.as_mut() {
+                    side.listener_active();
+                }
                 listen.mash_join(&code);
             }
             account.mash_phase(listen.mash_phase());

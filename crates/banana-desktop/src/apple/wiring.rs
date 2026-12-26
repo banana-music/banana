@@ -103,8 +103,8 @@ impl AppleSide for Live {
         let _ = self.tx.send(WorkerMsg::Requests(requests));
     }
 
-    fn page_seen(&mut self, seen: bool) {
-        let _ = self.tx.send(WorkerMsg::PageSeen(seen));
+    fn listener_active(&mut self) {
+        let _ = self.tx.send(WorkerMsg::ListenerActive);
     }
 }
 
@@ -188,10 +188,10 @@ impl AppleSide for Waiting {
         }
     }
 
-    fn page_seen(&mut self, seen: bool) {
+    fn listener_active(&mut self) {
         // A Sign in starts the helper, and that is pressed in a window on screen.
         if let Some(running) = &mut self.running {
-            running.page_seen(seen);
+            running.listener_active();
         }
     }
 }

@@ -99,6 +99,22 @@ mod desktop {
 
     const BACKGROUND: (u8, u8, u8, u8) = window_chrome::DARK_BACKGROUND;
     const PROBE_INTERVAL: Duration = Duration::from_secs(2);
+    // This private window signal carries no keys, coordinates, or page data.
+    const ACTIVITY_SCRIPT: &str = r#"
+        (() => {
+            if (window !== window.top || location.origin !== "https://banana.localhost") return;
+            let last = -Infinity;
+            const activity = event => {
+                const now = performance.now();
+                if (!event.isTrusted || now - last < 1000) return;
+                last = now;
+                window.ipc.postMessage("banana:listener-active");
+            };
+            for (const type of ["pointermove", "pointerdown", "wheel", "keydown"]) {
+                window.addEventListener(type, activity, {capture: true, passive: true});
+            }
+        })();
+    "#;
     /// How long the last save may take. Windows gives a program about five seconds at sign out.
     const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
     /// How long the website and a Mash may take after that to hear that Banana ends. The window is gone by then.
@@ -421,6 +437,7 @@ mod desktop {
             let core = self.core.clone();
             let proxy = self.proxy.clone();
             let local_proxy = self.proxy.clone();
+            let last_activity = Cell::new(None::<Instant>);
             let art_reader = Arc::clone(&self.art);
             let saved = self.saved.clone();
             let themes = self.themes.clone();
@@ -489,22 +506,31 @@ mod desktop {
                 })
                 .with_ipc_handler(move |request| {
                     if active_generation.get() == generation {
+                        let uri = request.uri().to_string();
+                        if request.body() == "banana:listener-active" {
+                            let now = Instant::now();
+                            if is_ui_page(&uri)
+                                && last_activity.get().is_none_or(|last| {
+                                    now.duration_since(last) >= Duration::from_secs(1)
+                                })
+                            {
+                                last_activity.set(Some(now));
+                                let _ = core.send(CoreMsg::ListenerActive);
+                            }
+                            return;
+                        }
                         early.borrow_mut().page_spoke(generation);
                         let local_proxy = local_proxy.clone();
-                        ipc.receive_local(
-                            &request.uri().to_string(),
-                            request.body(),
-                            &core,
-                            move |frame| {
-                                let _ = local_proxy.send_event(match frame {
-                                    LocalFrame::Theme(frame) => UserEvent::WindowTheme(frame),
-                                    LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
-                                });
-                            },
-                        );
+                        ipc.receive_local(&uri, request.body(), &core, move |frame| {
+                            let _ = local_proxy.send_event(match frame {
+                                LocalFrame::Theme(frame) => UserEvent::WindowTheme(frame),
+                                LocalFrame::Window(mode) => UserEvent::WindowMode(mode),
+                            });
+                        });
                     }
                 })
-                .with_initialization_script(BRIDGE_INIT_SCRIPT);
+                .with_initialization_script(BRIDGE_INIT_SCRIPT)
+                .with_initialization_script(ACTIVITY_SCRIPT);
             // The Banana account's page script, only in builds with the feature.
             #[cfg(all(feature = "accounts", windows))]
             let builder = builder.with_initialization_script(banana_desktop::account::PAGE_SCRIPT);
@@ -818,7 +844,9 @@ mod desktop {
                 .take()
                 .and_then(|page| page.place(Instant::now()));
             self.unseen = (!seen).then(UnseenPage::default);
-            let _ = self.core.send(CoreMsg::PageSeen(seen));
+            if seen {
+                let _ = self.core.send(CoreMsg::ListenerActive);
+            }
             if let Some(webview) = &self.webview {
                 let _ = webview.set_memory_usage_level(if seen {
                     MemoryUsageLevel::Normal
@@ -857,6 +885,7 @@ mod desktop {
                     }
                 }
                 TrayRoute::Core(wire) => {
+                    let _ = self.core.send(CoreMsg::ListenerActive);
                     let _ = self.core.tray_action(wire);
                 }
             }
@@ -1167,6 +1196,12 @@ mod desktop {
             start.failed("core", "");
             StartupError::Setup("core thread")
         })?;
+        let resume_core = core.clone();
+        if !banana_win32::watch_resume(&window, move || {
+            let _ = resume_core.send(CoreMsg::ListenerActive);
+        }) {
+            log("Windows resume notifications unavailable");
+        }
         // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
@@ -1632,7 +1667,10 @@ mod desktop {
                     // Whatever the outcome, the core may accept the next request.
                     let _ = view.core.send(CoreMsg::PickerClosed);
                 }
-                Event::UserEvent(UserEvent::OpenLink(link)) => open_link(&link, &mut last_link),
+                Event::UserEvent(UserEvent::OpenLink(link)) => {
+                    let _ = view.core.send(CoreMsg::ListenerActive);
+                    open_link(&link, &mut last_link);
+                }
                 Event::UserEvent(UserEvent::OpenReleasePage(version)) => {
                     open_release_page(&version, &mut last_link);
                 }
@@ -1777,6 +1815,7 @@ mod desktop {
                     event: WindowEvent::Focused(true),
                     ..
                 } if window_id == view.active_window().id() => {
+                    let _ = view.core.send(CoreMsg::ListenerActive);
                     if let Some(webview) = &view.webview {
                         let _ = webview.focus();
                     }

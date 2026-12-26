@@ -165,7 +165,7 @@ pub(crate) enum WorkerMsg {
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
     /// Whether Banana's window is on screen: not minimized and not in the tray.
-    PageSeen(bool),
+    ListenerActive,
     Stop,
 }
 
@@ -628,7 +628,7 @@ impl<P: HelperPort> Worker<P> {
                     path,
                 }));
             }
-            WorkerMsg::PageSeen(seen) => self.page_seen(seen),
+            WorkerMsg::ListenerActive => self.listener_active(),
             WorkerMsg::Answered | WorkerMsg::Stop => {}
         }
     }
