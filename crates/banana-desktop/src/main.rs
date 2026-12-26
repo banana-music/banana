@@ -1,30 +1,39 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use std::io::{self, Write};
+use banana_desktop::shell::exit_code;
+use std::io;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => ExitCode::from(code),
-        Err(error) => {
-            let message = error.message();
-            let _ = writeln!(io::stderr().lock(), "{message}");
-            #[cfg(windows)]
-            banana_win32::message_box("Banana", &message);
-            ExitCode::from(error.exit_code())
-        }
-    }
+    ExitCode::from(exit_code(run(), &mut io::stderr(), show))
 }
 
-#[cfg(not(windows))]
+/// Shows why Banana did not start. Returns once the message is closed.
+#[cfg(windows)]
+fn show(message: &str) {
+    banana_win32::message_box("Banana", message);
+}
+
+#[cfg(target_os = "macos")]
+use banana_desktop::mac_alert::show;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn show(_: &str) {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn run() -> Result<u8, banana_desktop::shell::StartupError> {
     Err(banana_desktop::shell::StartupError::Setup(
-        "Banana Desktop requires Windows",
+        "Banana Desktop requires Windows or macOS",
     ))
 }
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 #[cfg(windows)]
 use desktop::run;
+#[cfg(target_os = "macos")]
+use mac::run;
 
 #[cfg(windows)]
 mod desktop {

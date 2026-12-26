@@ -1,0 +1,1020 @@
+//! Banana's window on macOS and the page in it: when the window is shown, what the page is told, when it is asked whether
+//! it still runs, and when Banana ends. Neither of the two can open in a unit test, so both are behind a trait here.
+//! `mac.rs` has the real ones and passes every event of its loop to [`Lifecycle`].
+
+use crate::{
+    bridge::{
+        Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage, guard_delivery_script, is_delivery_url,
+    },
+    core_thread::{CoreHandle, CoreMsg},
+    diag_log::DiagLog,
+    mac_folder::FolderPicker,
+    shell::{EXIT_FATAL, StartupError},
+    start_watch::{StartLog, StartWatch},
+};
+use banana_ipc::{Outbound, to_ui_script};
+use banana_os::Frame;
+use std::{
+    fmt,
+    io::{self, Write},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+use tao::{
+    event::{Event, StartCause, WindowEvent},
+    event_loop::ControlFlow,
+};
+use wry::WebView;
+
+/// How often the page is asked whether it still runs, the same as on Windows.
+const BEAT_MS: u64 = 2_000;
+/// How long the last save may hold up the end of Banana, the same as on Windows.
+const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
+/// How long the website and a Mash may take after the save to hear that Banana ends, the same as on Windows.
+const LAST_WORD_LIMIT: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+pub enum UserEvent {
+    /// The core's messages for the page.
+    Deliver(Vec<Outbound>),
+    PageLoad {
+        generation: u64,
+        finished: bool,
+    },
+    /// The page takes the core's messages from here on.
+    PageListens {
+        generation: u64,
+    },
+    /// The page answered the watch. `page` is what it says of itself: `visible`, `hidden` (covered, minimized or closed) or
+    /// `unknown`.
+    ProbeCallback {
+        generation: u64,
+        page: &'static str,
+    },
+    /// The process of the page of `generation` is gone.
+    PageProcessEnded {
+        generation: u64,
+    },
+    /// The page has not loaded in the time a start may take.
+    PageLate,
+    /// The page switched its theme; paint the window to match.
+    WindowTheme(Frame),
+    /// The page went into its mini player, which has no window here yet.
+    CloseMini,
+    /// The page asked for a folder. Carries the saved folders to check the pick against.
+    PickFolder(Vec<String>),
+    /// The folder dialog closed; the picker has the answer.
+    FolderDialogClosed,
+    /// The listener asked for the folder of their own color themes.
+    OpenThemesFolder,
+    /// A link of the page that already passed `config::external_link`.
+    OpenLink(String),
+    /// Banana was opened again, by a click in the Dock for example.
+    Show,
+    Quit,
+}
+
+/// The page, as far as [`Lifecycle`] needs it.
+pub trait Page {
+    fn run(&self, script: &str);
+    /// Runs `question` and passes on what comes of it, as JSON.
+    fn ask(&self, question: &str, answer: impl Fn(String) + Send + 'static);
+    /// Where the page is. `None` when it cannot say.
+    fn address(&self) -> Option<String>;
+    fn show(&self, shown: bool);
+    /// Puts the keyboard in the page.
+    fn focus_here(&self);
+    /// Paints what is behind the page.
+    fn paint(&self, frame: Frame) -> wry::Result<()>;
+}
+
+impl Page for WebView {
+    fn run(&self, script: &str) {
+        let _ = self.evaluate_script(script);
+    }
+
+    fn ask(&self, question: &str, answer: impl Fn(String) + Send + 'static) {
+        let _ = self.evaluate_script_with_callback(question, answer);
+    }
+
+    fn address(&self) -> Option<String> {
+        self.url().ok()
+    }
+
+    fn show(&self, shown: bool) {
+        let _ = self.set_visible(shown);
+    }
+
+    fn focus_here(&self) {
+        let _ = self.focus();
+    }
+
+    fn paint(&self, frame: Frame) -> wry::Result<()> {
+        self.set_background_color(frame.background())
+    }
+}
+
+/// The window, as far as [`Lifecycle`] needs it.
+pub trait Window {
+    type Page: Page;
+
+    /// Makes the page of `generation`. `focused` says whether Banana may come to the front with it.
+    fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<Self::Page>;
+    fn show(&self, shown: bool);
+    /// Takes the window out of the Dock again.
+    fn restore(&self);
+    /// Puts the window and Banana in front.
+    fn focus(&self);
+    fn paint(&self, frame: Frame);
+    fn is_minimized(&self) -> bool;
+    fn is_focused(&self) -> bool;
+    fn is_full_screen(&self) -> bool;
+    fn leave_full_screen(&self);
+    fn is_resizable(&self) -> bool;
+    fn set_resizable(&self, resizable: bool);
+    /// Opens the folder dialog. `closed` runs when it has an answer.
+    fn pick_folder(
+        &self,
+        roots: Vec<String>,
+        closed: impl Fn() + Send + Sync + 'static,
+    ) -> FolderPicker;
+    /// Opens a link in the listener's browser.
+    fn open_link(&mut self, link: &str) -> io::Result<()>;
+    /// Shows the themes folder in the Finder.
+    fn open_themes_folder(&mut self) -> io::Result<()>;
+}
+
+/// What the loop does after a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// It sleeps until something happens.
+    Wait,
+    /// It sleeps no longer than to this time, in milliseconds from the start.
+    WakeAt(u64),
+    /// Banana ends with this exit code.
+    Exit(u8),
+}
+
+impl Next {
+    /// The same for tao. `clock` is the start.
+    pub fn control_flow(self, clock: Instant) -> ControlFlow {
+        match self {
+            Self::Wait => ControlFlow::Wait,
+            Self::WakeAt(ms) => ControlFlow::WaitUntil(clock + Duration::from_millis(ms)),
+            Self::Exit(code) => ControlFlow::ExitWithCode(code.into()),
+        }
+    }
+}
+
+/// What [`Lifecycle`] starts with.
+pub struct Start<W> {
+    pub window: W,
+    /// The theme until the page says its own.
+    pub frame: Frame,
+    /// Whether Banana comes to the front when it starts and when it is opened again.
+    pub takes_focus: bool,
+    /// The settings could not be read. The page is told once it listens: what comes before that is lost.
+    pub settings_reset: bool,
+    pub core: CoreHandle,
+    pub diag: DiagLog,
+    pub start_log: StartLog,
+    /// Dropped when the page has loaded. When it is late the window shows without it, so there is something to close.
+    pub late: Option<StartWatch>,
+    /// Brings an event back in a later turn of the loop, from any thread.
+    pub send: Arc<dyn Fn(UserEvent) + Send + Sync>,
+    /// The milliseconds since the start.
+    pub now_ms: Box<dyn Fn() -> u64>,
+}
+
+impl<W> fmt::Debug for Start<W> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Start").finish_non_exhaustive()
+    }
+}
+
+/// The window, the page in it and what is known of both. It is told everything that happens in the loop and does what
+/// that asks for.
+pub struct Lifecycle<W: Window> {
+    // Dropped before the window it is in. `None` only until a new page is made.
+    page: Option<W::Page>,
+    window: W,
+    place: Place,
+    /// Set while nobody can see the page: its window is closed or minimized.
+    unseen: Option<UnseenPage>,
+    watch: Watch,
+    /// The page's theme, so a page that is made anew starts in the right color.
+    frame: Frame,
+    /// The page has loaded and is not loading again.
+    loaded: bool,
+    /// The page takes messages. In WebKit it can have loaded some time before that.
+    listens: bool,
+    /// A page that has to be made anew waits ([`ProbeAction::Held`]), so the log says so once.
+    held: bool,
+    /// Not even the first page could be made.
+    no_page: bool,
+    settings_reset: bool,
+    /// The open folder dialog.
+    dialog: Option<FolderPicker>,
+    takes_focus: bool,
+    core: CoreHandle,
+    diag: DiagLog,
+    start_log: StartLog,
+    late: Option<StartWatch>,
+    send: Arc<dyn Fn(UserEvent) + Send + Sync>,
+    now_ms: Box<dyn Fn() -> u64>,
+}
+
+impl<W: Window> fmt::Debug for Lifecycle<W> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Lifecycle")
+            .field("place", &self.place)
+            .field("watch", &self.watch)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<W: Window> Lifecycle<W> {
+    pub fn new(start: Start<W>) -> Self {
+        Self {
+            page: None,
+            window: start.window,
+            place: Place::default(),
+            unseen: None,
+            watch: Watch::default(),
+            frame: start.frame,
+            loaded: false,
+            listens: false,
+            held: false,
+            no_page: false,
+            settings_reset: start.settings_reset,
+            dialog: None,
+            takes_focus: start.takes_focus,
+            core: start.core,
+            diag: start.diag,
+            start_log: start.start_log,
+            late: start.late,
+            send: start.send,
+            now_ms: start.now_ms,
+        }
+    }
+
+    /// One turn of the loop.
+    pub fn turn(&mut self, event: Event<'_, UserEvent>) -> Next {
+        let mut exit = None;
+        match event {
+            // Not before the loop: macOS lets go of what it borrowed at the end of each turn, and there is none before the
+            // first. The first page would then stay for good when a new one takes its place, and a stuck one would keep
+            // the processor busy.
+            Event::NewEvents(StartCause::Init) => exit = self.make_first_page(),
+            Event::NewEvents(_) => exit = self.beat(),
+            Event::UserEvent(event) => exit = self.hear(event),
+            Event::WindowEvent { event, .. } => self.window_event(&event),
+            Event::Reopen { .. } => self.dock_clicked(),
+            // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
+            // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
+            Event::LoopDestroyed => {
+                let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
+                if !saved {
+                    log("the last save did not finish in time");
+                }
+                // No wait at all when there was nobody to tell.
+                self.core.wait_told(LAST_WORD_LIMIT);
+            }
+            _ => {}
+        }
+        match (exit, self.watch.next_ms) {
+            (Some(code), _) => Next::Exit(code),
+            (None, Some(next_ms)) => Next::WakeAt(next_ms),
+            (None, None) => Next::Wait,
+        }
+    }
+
+    /// The end of Banana after the loop, which gave back `status`. `show` tells the listener why, and waits for them.
+    pub fn end(self, status: i32, show: impl FnOnce(&str)) -> Result<u8, StartupError> {
+        if self.no_page {
+            // Not "web view": that one's message is about WebView2.
+            return Err(StartupError::Setup("web page"));
+        }
+        if status == i32::from(EXIT_FATAL) {
+            // The message waits, so the empty window goes first.
+            self.window.show(false);
+            show("Banana stopped because its web view kept failing. Start Banana again.");
+        }
+        Ok(u8::try_from(status).unwrap_or(1))
+    }
+
+    /// The page, for a scripted run, and whether it has loaded.
+    #[cfg(feature = "cdp-test")]
+    pub fn page(&self) -> Option<(&W::Page, bool)> {
+        self.page.as_ref().map(|page| (page, self.loaded))
+    }
+
+    fn make_first_page(&mut self) -> Option<u8> {
+        self.start_log.step("web view");
+        match self.make_page(self.watch.probe.generation(), self.takes_focus) {
+            Ok(()) => {
+                self.start_log.step("page");
+                self.watch.resume((self.now_ms)(), true);
+                None
+            }
+            Err(error) => {
+                log(&format!("web view failed: {error}"));
+                self.start_log.failed("web view", "");
+                self.no_page = true;
+                Some(0)
+            }
+        }
+    }
+
+    /// Makes the page of `generation`, at the start and every time the one before it failed. That one is let go first: two
+    /// at once would both write to the core. What it still had to say comes with its own number and no longer counts.
+    fn make_page(&mut self, generation: u64, focused: bool) -> wry::Result<()> {
+        drop(self.page.take());
+        // What waited for that one is not for the new one, which nobody sees either.
+        if let Some(unseen) = &mut self.unseen {
+            *unseen = UnseenPage::default();
+        }
+        let page = self.window.make_page(generation, focused, self.frame)?;
+        // The keyboard is in the page whenever the window has it. This does not bring Banana to the front.
+        page.focus_here();
+        self.page = Some(page);
+        Ok(())
+    }
+
+    /// Asks the page whether it still runs, or makes a new one, when that is due.
+    fn beat(&mut self) -> Option<u8> {
+        let now_ms = (self.now_ms)();
+        if !self.watch.is_due(now_ms) {
+            return None;
+        }
+        // tao does not say when the window is minimized or comes back from there.
+        self.follow_window();
+        self.watch.probe.in_sight(self.unseen.is_none());
+        match self.watch.beat(now_ms, self.place == Place::Hidden) {
+            ProbeAction::Send(generation) => {
+                self.held = false;
+                self.ask_page(generation);
+            }
+            ProbeAction::Rebuild {
+                generation,
+                count,
+                reason,
+            } => {
+                self.held = false;
+                (self.loaded, self.listens) = (false, false);
+                let why = reason.describe();
+                self.note(&format!("webview rebuild count={count} {why}"));
+                // Without the focus, which may be in another app.
+                if let Err(error) = self.make_page(generation, false) {
+                    log(&format!("web view failed: {error}"));
+                    // No page can be made at all: that is the one failure Banana stops for.
+                    self.note(&format!("webview rebuild failed count={count}, exiting"));
+                    return Some(EXIT_FATAL);
+                }
+                self.watch.probe.expect_load(now_ms);
+            }
+            ProbeAction::Held {
+                generation,
+                until_ms,
+                reason,
+            } => {
+                // Three came close together. The music plays on, and the next one waits.
+                if !self.held {
+                    self.held = true;
+                    let wait_ms = until_ms.saturating_sub(now_ms);
+                    let why = reason.describe();
+                    self.note(&format!("webview rebuild held wait_ms={wait_ms} {why}"));
+                }
+                self.ask_page(generation);
+            }
+        }
+        None
+    }
+
+    fn hear(&mut self, event: UserEvent) -> Option<u8> {
+        match event {
+            UserEvent::Deliver(messages) if self.listens => self.deliver(&messages),
+            UserEvent::PageLoad {
+                generation,
+                finished,
+            } if generation == self.watch.probe.generation() => {
+                self.loaded = finished;
+                if finished {
+                    self.page_loaded(generation);
+                }
+            }
+            UserEvent::PageListens { generation }
+                if generation == self.watch.probe.generation() =>
+            {
+                self.page_listens();
+            }
+            UserEvent::ProbeCallback { generation, page } => {
+                if let Some(waited_ms) = self.watch.probe.callback(generation, (self.now_ms)())
+                    && waited_ms >= SLOW_ANSWER_MS
+                {
+                    self.note(&format!(
+                        "webview slow answer waited_ms={waited_ms} page={page}"
+                    ));
+                }
+            }
+            UserEvent::PageProcessEnded { generation } => {
+                let current = self.watch.page_ended(generation, (self.now_ms)());
+                if current {
+                    (self.loaded, self.listens) = (false, false);
+                }
+                // The same line as on Windows. macOS does not say how the process ended.
+                self.note(&format!(
+                    "webview process failed kind=render_exited exit_code=none current={current}"
+                ));
+            }
+            UserEvent::PageLate if !self.loaded => {
+                if self.place.start_is_over() {
+                    self.window.show(true);
+                    self.note("webview page late, window shown without it");
+                }
+            }
+            UserEvent::WindowTheme(frame) => self.paint(frame),
+            // Back to the full window at once, or the page would stay small in a big one.
+            UserEvent::CloseMini => {
+                self.run_in_page("document.dispatchEvent(new Event('banana:close-mini'))");
+            }
+            // One dialog at a time. The core asks for the next one only after the answer to this one.
+            UserEvent::PickFolder(roots) if self.dialog.is_none() => {
+                let send = Arc::clone(&self.send);
+                let closed = move || send(UserEvent::FolderDialogClosed);
+                self.dialog = Some(self.window.pick_folder(roots, closed));
+            }
+            UserEvent::FolderDialogClosed => self.folder_dialog_closed(),
+            UserEvent::OpenThemesFolder => {
+                if let Err(error) = self.window.open_themes_folder() {
+                    log(&format!("themes folder open failed: {error}"));
+                }
+            }
+            UserEvent::OpenLink(link) => {
+                if let Err(error) = self.window.open_link(&link) {
+                    log(&format!("link open failed: {error}"));
+                }
+            }
+            UserEvent::Show => {
+                if self.place.reopen() {
+                    self.bring_back();
+                }
+            }
+            UserEvent::Quit => return Some(0),
+            // From a page that is gone or does not listen yet.
+            _ => {}
+        }
+        None
+    }
+
+    fn window_event(&mut self, event: &WindowEvent<'_>) {
+        match event {
+            WindowEvent::CloseRequested => {
+                let _ = self.core.window_closed();
+                match self.place.close(self.window.is_full_screen()) {
+                    Closing::GoesAway => self.put_away(),
+                    Closing::LeavesFullScreen => {
+                        // tao has no event for the end of that. It holds this change back until then, so a window that can no
+                        // longer be resized is out of full screen.
+                        self.window.set_resizable(false);
+                        self.window.leave_full_screen();
+                    }
+                    Closing::Nothing => {}
+                }
+            }
+            WindowEvent::Resized(_) => {
+                if !self.window.is_resizable() {
+                    self.window.set_resizable(true);
+                    if self.place.left_full_screen() {
+                        self.put_away();
+                    }
+                }
+                // tao puts the keyboard in its own view whenever it changes the style of the window, as at the end of full
+                // screen, and only the size after that says so. No key would reach the page until a click in it.
+                if let Some(page) = &self.page {
+                    page.focus_here();
+                }
+            }
+            // It mostly comes with one that is minimized or back from there, and sooner than the next beat.
+            WindowEvent::Focused(_) => self.follow_window(),
+            _ => {}
+        }
+    }
+
+    /// Notes when nobody can see the page any more, because its window is closed or minimized, and when it is back in sight.
+    /// Then it gets the place in the song at once.
+    fn follow_window(&mut self) {
+        let seen = self.place != Place::Hidden && !self.window.is_minimized();
+        if seen == self.unseen.is_none() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.unseen, (!seen).then(UnseenPage::default));
+        if self.listens
+            && let Some(place) = before.and_then(|page| page.place(Instant::now()))
+        {
+            self.deliver(&[place]);
+        }
+    }
+
+    /// Only passes it on. tao runs the loop for this one without its guard against being called again. Showing the window
+    /// right here could do just that, and Banana would freeze.
+    fn dock_clicked(&self) {
+        (self.send)(UserEvent::Show);
+    }
+
+    fn page_loaded(&mut self, generation: u64) {
+        drop(self.late.take());
+        if self.place.start_is_over() {
+            self.window.show(true);
+        }
+        if let Some(load_ms) = self.watch.probe.page_loaded(generation, (self.now_ms)()) {
+            self.note(&format!(
+                "webview page loaded generation={generation} load_ms={load_ms}"
+            ));
+        }
+    }
+
+    fn page_listens(&mut self) {
+        self.listens = true;
+        if std::mem::take(&mut self.settings_reset) {
+            let _ = self.core.send(CoreMsg::SettingsReset);
+        }
+        // The core answers with the song that is on.
+        let _ = self.core.activate();
+        if self.place.is_closed() {
+            self.hide_page();
+        }
+    }
+
+    fn folder_dialog_closed(&mut self) {
+        let Some(answer) = self.dialog.as_mut().and_then(FolderPicker::poll) else {
+            return;
+        };
+        self.dialog = None;
+        for message in answer {
+            if let CoreMsg::RootRefused(reason) = &message {
+                log(&format!("folder not added reason={reason:?}"));
+            }
+            let _ = self.core.send(message);
+        }
+    }
+
+    /// Asks the page whether it still runs. The answer comes as an event, and none comes from a page that is gone.
+    fn ask_page(&self, generation: u64) {
+        if let Some(page) = &self.page {
+            let send = Arc::clone(&self.send);
+            page.ask("document.visibilityState", move |answer| {
+                if let Some(page) = page_answer(&answer) {
+                    send(UserEvent::ProbeCallback { generation, page });
+                }
+            });
+        }
+    }
+
+    /// Takes the window off the screen, and with it the watch: nobody looks at the page now. Banana stays in the Dock.
+    fn put_away(&mut self) {
+        self.window.show(false);
+        self.hide_page();
+        self.watch.pause();
+        self.follow_window();
+    }
+
+    /// Stops the page drawing while nobody can see it, and tells it so, as on Windows.
+    fn hide_page(&self) {
+        if let Some(page) = &self.page {
+            page.show(false);
+        }
+        self.run_in_page("document.dispatchEvent(new Event('banana:tray-hidden'))");
+    }
+
+    /// Puts the window in front again, also out of the Dock when it is minimized, with the keyboard in the page and the
+    /// song that is on.
+    fn bring_back(&mut self) {
+        if let Some(page) = &self.page {
+            page.show(true);
+            // Before the window is there. In one that comes up without the keyboard in anything, macOS picks the first
+            // button of the page for it, and Space would press that.
+            page.focus_here();
+        }
+        self.window.restore();
+        self.window.show(true);
+        if self.takes_focus {
+            self.window.focus();
+        }
+        self.follow_window();
+        self.run_in_page("document.dispatchEvent(new Event('banana:tray-shown'))");
+        self.watch.resume((self.now_ms)(), !self.loaded);
+        let _ = self.core.activate();
+    }
+
+    /// Paints the window and what is behind the page in the page's theme.
+    fn paint(&mut self, frame: Frame) {
+        self.frame = frame;
+        self.window.paint(frame);
+        if let Some(page) = &self.page
+            && let Err(error) = page.paint(frame)
+        {
+            log(&format!("page background failed: {error}"));
+        }
+    }
+
+    /// Hands the core's messages to the page, unless another document is in its place. While nobody can see the page, it does
+    /// without the place in the song.
+    fn deliver(&mut self, messages: &[Outbound]) {
+        let address = self.page.as_ref().and_then(Page::address);
+        if !address.is_some_and(|address| is_delivery_url(&address)) {
+            log(&format!(
+                "webview delivery dropped count={}",
+                messages.len()
+            ));
+            return;
+        }
+        for message in messages {
+            if let Some(unseen) = &mut self.unseen
+                && !unseen.gets(message, Instant::now())
+            {
+                continue;
+            }
+            if let Ok(Some(script)) = to_ui_script(message) {
+                self.run_in_page(&script);
+            }
+        }
+    }
+
+    /// Runs `script` in the page. It checks the address again where it runs, because that can change without a navigation.
+    fn run_in_page(&self, script: &str) {
+        if let Some(page) = &self.page {
+            page.run(&guard_delivery_script(script));
+        }
+    }
+
+    /// Logs a web view line with how the window stands.
+    fn note(&self, line: &str) {
+        let shown = if self.place.is_closed() {
+            "hidden"
+        } else if self.window.is_minimized() {
+            "minimized"
+        } else {
+            "shown"
+        };
+        let focused = if self.window.is_focused() {
+            "yes"
+        } else {
+            "no"
+        };
+        log_both(
+            &self.diag,
+            &format!("{line} window={shown} focused={focused}"),
+        );
+    }
+}
+
+/// Where the window is. Closing it only takes it off the screen, so the music plays on, and only the Dock brings it back:
+/// a page that loads again must not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Place {
+    /// Not shown yet. It waits for the page, so nobody sees it empty.
+    #[default]
+    Waiting,
+    Shown,
+    /// Closed in full screen, and still on its way out of there.
+    LeavingFullScreen,
+    Hidden,
+}
+
+/// What a window does when it is closed.
+#[derive(Debug, PartialEq, Eq)]
+enum Closing {
+    GoesAway,
+    /// macOS keeps the empty space of a window that goes away in full screen, so it leaves that first.
+    LeavesFullScreen,
+    /// It is leaving already.
+    Nothing,
+}
+
+impl Place {
+    /// The page has loaded, or it is late. True only the first time, when the window comes up for it.
+    fn start_is_over(&mut self) -> bool {
+        let first = *self == Self::Waiting;
+        if first {
+            *self = Self::Shown;
+        }
+        first
+    }
+
+    fn close(&mut self, full_screen: bool) -> Closing {
+        let (place, closing) = match self {
+            Self::LeavingFullScreen => return Closing::Nothing,
+            _ if full_screen => (Self::LeavingFullScreen, Closing::LeavesFullScreen),
+            _ => (Self::Hidden, Closing::GoesAway),
+        };
+        *self = place;
+        closing
+    }
+
+    /// The window is out of full screen. True when it goes away now, unless the Dock has brought it back meanwhile.
+    fn left_full_screen(&mut self) -> bool {
+        let closed = *self == Self::LeavingFullScreen;
+        if closed {
+            *self = Self::Hidden;
+        }
+        closed
+    }
+
+    /// Banana was opened again. True when the window comes up now: before its first time it still waits for the page.
+    fn reopen(&mut self) -> bool {
+        let started = *self != Self::Waiting;
+        if started {
+            *self = Self::Shown;
+        }
+        started
+    }
+
+    fn is_closed(self) -> bool {
+        matches!(self, Self::LeavingFullScreen | Self::Hidden)
+    }
+}
+
+/// Watches that the page still runs, with the same [`Probe`] as on Windows. Times are in milliseconds from the start.
+#[derive(Debug, Default)]
+struct Watch {
+    probe: Probe,
+    /// The next beat. There is none while the window is hidden: nobody looks at the page then.
+    next_ms: Option<u64>,
+}
+
+impl Watch {
+    /// The window is there, or there again. From here the page has its full time to load or to answer.
+    fn resume(&mut self, now_ms: u64, loading: bool) {
+        // It never stopped, so a click in the Dock does not give a stuck page more time.
+        if self.next_ms.is_some() {
+            return;
+        }
+        if loading {
+            self.probe.expect_load(now_ms);
+        } else {
+            // What it was asked before no longer counts.
+            let _ = self.probe.callback(self.probe.generation(), now_ms);
+        }
+        self.next_ms = Some(now_ms + BEAT_MS);
+    }
+
+    fn pause(&mut self) {
+        self.next_ms = None;
+    }
+
+    fn is_due(&self, now_ms: u64) -> bool {
+        self.next_ms.is_some_and(|next_ms| now_ms >= next_ms)
+    }
+
+    fn beat(&mut self, now_ms: u64, hidden: bool) -> ProbeAction {
+        self.next_ms = (!hidden).then_some(now_ms + BEAT_MS);
+        self.probe.deadline(now_ms)
+    }
+
+    /// The process of the page of `generation` is gone. True when that is the page in the window. It is made anew at once,
+    /// also while the window is hidden, so it is ready when the window comes back.
+    fn page_ended(&mut self, generation: u64, now_ms: u64) -> bool {
+        let current = generation == self.probe.generation();
+        if current {
+            self.probe.process_exited(generation);
+            self.next_ms = Some(now_ms);
+        }
+        current
+    }
+}
+
+/// What the page says of itself when the watch asks, as a fixed word for the log. `None` is no answer: wry gives an empty
+/// text for a page whose process is gone.
+fn page_answer(answer: &str) -> Option<&'static str> {
+    match answer {
+        "" => None,
+        "\"visible\"" => Some("visible"),
+        "\"hidden\"" => Some("hidden"),
+        _ => Some("unknown"),
+    }
+}
+
+pub fn log(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "{line}");
+}
+
+/// Writes a line to stderr and to the log file (diag_log.rs).
+pub fn log_both(diag: &DiagLog, line: &str) {
+    log(line);
+    diag.write(SystemTime::now(), line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::RebuildReason;
+
+    #[test]
+    fn a_window_that_was_closed_comes_back_only_from_the_dock() {
+        let mut place = Place::default();
+        assert!(place.start_is_over(), "it comes up when its page is there");
+        assert_eq!(place, Place::Shown);
+        assert_eq!(place.close(false), Closing::GoesAway);
+        assert_eq!(place, Place::Hidden);
+        // The page loads again, or a late start is reported.
+        assert!(!place.start_is_over());
+        assert_eq!(place, Place::Hidden);
+        assert!(place.reopen());
+        assert_eq!(place, Place::Shown);
+        assert!(!place.start_is_over(), "it is on the screen already");
+        assert!(place.reopen(), "a click in the Dock brings it to the front");
+        assert_eq!(place.close(false), Closing::GoesAway);
+    }
+
+    #[test]
+    fn a_window_is_not_shown_before_its_page() {
+        let mut place = Place::default();
+        assert!(!place.reopen());
+        assert_eq!(place, Place::Waiting);
+        assert!(!place.left_full_screen());
+        assert!(place.start_is_over());
+    }
+
+    #[test]
+    fn a_window_closed_in_full_screen_goes_away_once_it_is_out_of_there() {
+        let mut place = Place::Shown;
+        assert_eq!(place.close(true), Closing::LeavesFullScreen);
+        assert_eq!(place, Place::LeavingFullScreen);
+        // tao says that it is no longer in full screen from the moment it is asked to leave.
+        for full_screen in [false, true] {
+            assert_eq!(place.close(full_screen), Closing::Nothing);
+        }
+        assert!(!place.start_is_over());
+        assert!(place.left_full_screen());
+        assert_eq!(place, Place::Hidden);
+        assert!(!place.left_full_screen());
+
+        let mut place = Place::LeavingFullScreen;
+        assert!(place.reopen());
+        assert!(!place.left_full_screen(), "the Dock brought it back");
+        assert_eq!(place, Place::Shown);
+    }
+
+    #[test]
+    fn a_closed_window_is_the_one_that_is_hidden_or_about_to_be() {
+        let closed = [
+            Place::Waiting,
+            Place::Shown,
+            Place::LeavingFullScreen,
+            Place::Hidden,
+        ]
+        .map(Place::is_closed);
+        assert_eq!(closed, [false, false, true, true]);
+    }
+
+    #[test]
+    fn an_empty_text_is_no_answer_of_the_page() {
+        assert_eq!(page_answer("\"visible\""), Some("visible"));
+        assert_eq!(page_answer("\"hidden\""), Some("hidden"));
+        // What wry gives for a page whose process is gone.
+        assert_eq!(page_answer(""), None);
+        // Strange, but only a page that runs can say it. None of it goes to the log as it is.
+        for strange in ["\"\"", "null", "\"prerender\"", "visible", "{\"a\":1}", " "] {
+            assert_eq!(page_answer(strange), Some("unknown"), "{strange:?}");
+        }
+    }
+
+    /// A page that has loaded, on the screen, with the first beat due at two seconds.
+    fn watched_page() -> Watch {
+        let mut watch = Watch::default();
+        watch.resume(0, true);
+        assert_eq!(watch.probe.page_loaded(0, 300), Some(300));
+        watch
+    }
+
+    #[test]
+    fn the_page_is_asked_every_two_seconds_and_not_while_the_window_is_hidden() {
+        let mut watch = watched_page();
+        for beat in [2_000, 4_000] {
+            assert_eq!(watch.next_ms, Some(beat));
+            assert!(!watch.is_due(beat - 1));
+            assert!(watch.is_due(beat));
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0));
+            assert_eq!(watch.probe.callback(0, beat + 1), Some(1));
+        }
+        watch.pause();
+        assert_eq!(watch.next_ms, None);
+        assert!(!watch.is_due(u64::MAX));
+        watch.resume(500_000, false);
+        assert_eq!(watch.next_ms, Some(502_000));
+    }
+
+    #[test]
+    fn a_page_that_does_not_answer_is_made_anew_after_half_a_minute() {
+        let mut watch = watched_page();
+        for beat in (2_000..32_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0), "{beat}");
+        }
+        assert_eq!(
+            watch.beat(32_000, false),
+            ProbeAction::Rebuild {
+                generation: 1,
+                count: 1,
+                reason: RebuildReason::Unanswered { waited_ms: 30_000 },
+            }
+        );
+        assert_eq!(watch.next_ms, Some(34_000));
+    }
+
+    #[test]
+    fn a_window_that_comes_back_gives_its_page_the_full_time_again() {
+        // The page was asked at two seconds and never answered. The window is away for a moment only.
+        let mut watch = watched_page();
+        for beat in (2_000..=30_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0));
+        }
+        watch.pause();
+        watch.resume(31_000, false);
+        for beat in (33_000..63_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0), "{beat}");
+        }
+        assert!(matches!(
+            watch.beat(63_000, false),
+            ProbeAction::Rebuild { .. }
+        ));
+
+        // The same for a page that is still loading. The first one has a minute for it.
+        let mut watch = Watch::default();
+        watch.resume(0, true);
+        for beat in (2_000..=58_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0));
+        }
+        watch.pause();
+        watch.resume(59_000, true);
+        for beat in (61_000..119_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0), "{beat}");
+        }
+        assert!(matches!(
+            watch.beat(119_000, false),
+            ProbeAction::Rebuild { .. }
+        ));
+    }
+
+    #[test]
+    fn a_click_in_the_dock_gives_a_stuck_page_no_more_time() {
+        let mut watch = watched_page();
+        for beat in (2_000..32_000).step_by(2_000) {
+            assert_eq!(watch.beat(beat, false), ProbeAction::Send(0));
+            watch.resume(beat + 500, false);
+            assert_eq!(watch.next_ms, Some(beat + 2_000));
+        }
+        assert!(matches!(
+            watch.beat(32_000, false),
+            ProbeAction::Rebuild { .. }
+        ));
+    }
+
+    #[test]
+    fn a_page_whose_process_is_gone_is_made_anew_at_once_also_behind_a_hidden_window() {
+        for hidden in [false, true] {
+            let mut watch = watched_page();
+            if hidden {
+                watch.pause();
+            }
+            assert!(watch.page_ended(0, 1_000));
+            assert!(watch.is_due(1_000));
+            assert_eq!(
+                watch.beat(1_000, hidden),
+                ProbeAction::Rebuild {
+                    generation: 1,
+                    count: 1,
+                    reason: RebuildReason::ProcessExited,
+                }
+            );
+            // One beat for that, and then the window decides again.
+            assert_eq!(watch.next_ms, (!hidden).then_some(3_000));
+        }
+    }
+
+    #[test]
+    fn what_an_older_page_still_says_does_not_count() {
+        let mut watch = watched_page();
+        assert!(watch.page_ended(0, 1_000));
+        let _ = watch.beat(1_000, false);
+        watch.probe.expect_load(1_000);
+        assert!(!watch.page_ended(0, 1_100));
+        assert_eq!(watch.next_ms, Some(3_000));
+        assert_eq!(watch.probe.callback(0, 1_200), None);
+        assert_eq!(watch.probe.page_loaded(0, 1_300), None);
+        assert_eq!(watch.beat(3_000, false), ProbeAction::Send(1));
+        assert_eq!(watch.probe.page_loaded(1, 3_100), Some(2_100));
+    }
+
+    #[test]
+    fn the_loop_sleeps_until_the_next_beat_or_ends() {
+        let start = Instant::now();
+        let flow = |next: Next| next.control_flow(start);
+        assert_eq!(flow(Next::Wait), ControlFlow::Wait);
+        let beat = start + Duration::from_secs(2);
+        assert_eq!(flow(Next::WakeAt(2_000)), ControlFlow::WaitUntil(beat));
+        assert_eq!(flow(Next::Exit(0)), ControlFlow::Exit);
+        assert_eq!(flow(Next::Exit(7)), ControlFlow::ExitWithCode(7));
+    }
+}
