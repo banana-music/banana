@@ -100,8 +100,8 @@ test('an unavailable current song shows its reason with Skip and Retry', () => {
 test('settings say what Banana really does', () => {
   assert.doesNotMatch(sectionHtml('playback') + sectionHtml('audio'), /Saved for later/, 'no control pretends to save a setting the engine ignores');
   const lib = sectionHtml('library');
-  assert.match(lib, /id="dsc-watchFolders">Not available on this PC\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-  assert.match(lib, /id="dsc-preferEmbedded">Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-watchFolders">Not available on this PC\.<\/span><div class="kctl"><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+  assert.match(lib, /id="dsc-preferEmbedded">Used before cover\.jpg; changing this rescans your library\. Always on for now\.<\/span><div class="kctl"><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded" aria-checked="true"[^>]* disabled data-locked="true">/);
   const sys = sectionHtml('system');
   assert.match(sys, /data-set="keepInTray" aria-checked="true"/, 'the host owns keep in tray');
   assert.match(sys, /data-set="openAtStartup" aria-checked="false"[^>]* disabled data-locked="true"/);
@@ -390,7 +390,7 @@ test('the artwork choice belongs to the host: live when the host sends it, hones
   assert.match(control(), /aria-checked="true"/);
   assert.doesNotMatch(control(), /disabled|data-locked/);
   assert.match(sectionHtml('library'), /changing this rescans your library\.<\/span>/);
-  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/span><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded"/);
+  assert.doesNotMatch(sectionHtml('library'), /Always on for now\.<\/span><div class="kctl"><span class="ksp"><\/span><button type="button" class="ksw" role="switch" data-set="preferEmbedded"/);
   // A click asks the host and the page does not move until the host answers.
   settingControl({ dataset: { set: 'preferEmbedded' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   assert.deepEqual(env.take(), [['setSetting', { key: 'preferEmbedded', value: false }]]);

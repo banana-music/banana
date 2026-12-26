@@ -1,5 +1,5 @@
 import {esc} from '../ui/dom.js';
-import {askHtml, btnHtml, ic, row} from '../views/settingsKit.js';
+import {askHtml, btnHtml, endHtml, ic, row} from '../views/settingsKit.js';
 
 /* What the theme gallery shows. The host has checked every theme; the page still takes only what it can draw safely. */
 const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/, COLOR = /^#[0-9a-f]{6}$/;
@@ -42,7 +42,7 @@ const PROBLEMS = {full: 'Your themes folder is full.', notWritten: 'Windows woul
 /* One row per theme: its picture, its name, who made it, and what can be done with it. */
 export function galleryGroup(g, busy) {
  const wrap = rows => '<div class="ksub kgal" role="group" aria-label="Theme gallery" tabindex="-1">' + rows + '</div>';
- const line = (name, control = '') => '<div class="krow tall gline"><span class="ktx"><span class="klb" role="status">' + esc(name) + '</span></span><span class="ksp"></span>' + control + '</div>';
+ const line = (name, control = '') => '<div class="krow tall gline"><span class="ktx"><span class="klb" role="status">' + esc(name) + '</span></span>' + endHtml(control) + '</div>';
  const working = (act, id, name) => btnHtml(act, name, 'download', {state: 'working', keep: true, data: {gid: id}});
 
  const theme = t => {

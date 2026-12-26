@@ -28,7 +28,7 @@ const show = (addon, flags = {}) => {
 const page = () => sectionHtml('integrations');
 // What the page sent, without the Spotify add-on's own question that every add-ons message brings.
 const sent = () => env.take().filter(([op]) => op !== 'soloistState');
-const row = () => (/<div class="krow tall tiled" data-addon-row="lastfm"[\s\S]*?<\/button><\/div>/.exec(page()) || [''])[0];
+const row = () => (/<div class="krow tall tiled" data-addon-row="lastfm"[\s\S]*?<\/button><\/div><\/div>/.exec(page()) || [''])[0];
 // What the row says: a state on the second line, else who is connected after the name, else what the mark says it sends.
 const line = () => {
  const html = row(), state = /<span class="igstatus" role="status">([\s\S]*?)<\/span><a /.exec(html);
