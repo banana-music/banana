@@ -4,7 +4,9 @@
 //! changed since then is not started until the user turns it on again.
 
 use crate::catalog::{Official, official};
-use crate::discover::{Discovered, Problem, executable_path, folder_digest, hash_file};
+use crate::discover::{
+    Discovered, Problem, digest_of, executable_path, folder_digest, folder_files, hash_file,
+};
 use crate::manifest::{Capability, Kind};
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -174,8 +176,41 @@ pub struct Removed {
 }
 
 impl Enabled {
+    /// [`Enabled::check`] and [`Enabled::is_verified`] for a start, from one read of the files. The second value is true
+    /// only together with [`Check::Ready`].
+    pub fn check_start(&self, found: &Discovered) -> (Check, bool) {
+        // Only an add-on that Banana installed and that is pinned to that release has files to compare.
+        let release = self
+            .verified
+            .get(&found.id)
+            .filter(|release| self.pinned(&found.id) == Some(&release.executable));
+        let files = release.and_then(|_| folder_files(&found.folder));
+        let check = self.check_with(found, |exe| {
+            match files
+                .as_deref()
+                .and_then(|files| hash_in(files, &found.folder, exe))
+            {
+                Some(hash) => Ok(hash),
+                None => hash_file(exe),
+            }
+        });
+        let verified = matches!(check, Check::Ready(_))
+            && release
+                .zip(files.as_deref().and_then(digest_of))
+                .is_some_and(|(release, digest)| digest == release.package);
+        (check, verified)
+    }
+
     /// Whether `found` may start now: turned on, valid, and its executable is the one the user agreed to.
     pub fn check(&self, found: &Discovered) -> Check {
+        self.check_with(found, hash_file)
+    }
+
+    fn check_with(
+        &self,
+        found: &Discovered,
+        hash: impl FnOnce(&Path) -> std::io::Result<String>,
+    ) -> Check {
         let manifest = match &found.manifest {
             Ok(manifest) => manifest,
             Err(problem) => return Check::Invalid(*problem),
@@ -186,12 +221,23 @@ impl Enabled {
         let Ok(exe) = executable_path(&found.folder, manifest) else {
             return Check::Invalid(Problem::Executable);
         };
-        match hash_file(&exe) {
+        match hash(&exe) {
             Ok(hash) if hash == pinned => Check::Ready(exe),
             Ok(_) => Check::Changed,
             Err(_) => Check::Invalid(Problem::Executable),
         }
     }
+}
+
+/// The hash that `files` of `folder` have for `exe`, which is a full path with links followed. `None` when it isn't one of
+/// them.
+fn hash_in(files: &[(PathBuf, String)], folder: &Path, exe: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(folder).ok()?;
+    let inside = exe.strip_prefix(root).ok()?;
+    files
+        .iter()
+        .find(|(path, _)| path == inside)
+        .map(|(_, hash)| hash.clone())
 }
 
 /// The outcome of [`Enabled::check`].
