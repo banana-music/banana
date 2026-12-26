@@ -26,7 +26,7 @@ flowchart LR
     shell -.-> apple
 ```
 
-Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. A playlist link is read in that view first (`crates/banana-host/src/soundcloud/playlist.rs`), then queued as one entry for each song, each credited to its own uploader before it can play. The Apple Music helper is a separate Electron process. Its two gates are on, and it starts when the helper is installed next to Banana (see [apple-music.md](apple-music.md)).
+Two more pieces sit beside the main path. SoundCloud links play in a separate, low-privilege web view. It closes after ten idle minutes and reopens for the next song or playlist. A paused song, a crossfade, a song loaded ahead or a playlist still loading keeps it open. A playlist link is read in that view first (`crates/banana-host/src/soundcloud/playlist.rs`), then queued as one entry for each song, each credited to its own uploader before it can play. The Apple Music helper is a separate Electron process. Its two gates are on, and it starts when the helper is installed next to Banana (see [apple-music.md](apple-music.md)).
 
 ## Crates
 
