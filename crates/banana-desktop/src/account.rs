@@ -870,6 +870,8 @@ impl Account {
                     self.likes(likes, now);
                 }
                 self.dirty = true;
+                // The last part of the old likes: on disk with the answer, so the question is gone only when they are safe.
+                self.save(now, true);
             }
             PageRequest::Old(..) => {}
             PageRequest::Likes(likes) => {

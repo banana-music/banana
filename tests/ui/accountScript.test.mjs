@@ -18,6 +18,7 @@ assert.ok(source.includes(LOAD), 'the script loads the page modules this way');
 function page() {
  const sent = [];
  const intervals = [];
+ const timers = [];
  const store = { likes: new Set(), appleLikes: {}, scLikes: {} };
  const Lib = { data: {}, songs: new Map() };
  const state = {
@@ -51,7 +52,7 @@ function page() {
   __modules: [state, actions],
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
-  setInterval: f => { intervals.push(f); return 0; }, setTimeout: () => 0,
+  setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
   Date, Math, Number, String, JSON, Object, Array, Map, Set, Promise, Infinity, RegExp
  };
@@ -71,6 +72,9 @@ function page() {
   async pressInSettings(what) { assert.match(this.settingsHtml(), new RegExp('data-acct="' + what + '"')); const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; await listeners[0]({ target, stopPropagation() {} }); await tick(); },
   day(now) { context.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }; },
   everyMinute() { for (const f of intervals.slice(1)) if (/card\.hidden/.test(String(f))) f(); },
+  /* The pauses between parts of a long list; other timers stay where they are. */
+  async pause() { const due = timers.filter(t => t.ms === 500); for (const t of due) timers.splice(timers.indexOf(t), 1); for (const t of due) t.f(); await tick(); return due.length; },
+  clickInSettings(what) { const target = { dataset: { acct: what }, closest: sel => sel === '.kask' ? null : target }; listeners[0]({ target, stopPropagation() {} }); return tick(); },
   likes: () => sent.filter(p => p.do === 'likes').flatMap(p => p.changes),
   tick
  };
@@ -145,6 +149,30 @@ test('likes made signed out or with Sync off are not sent later', async () => {
   p.beforeWrite();
   assert.deepEqual(p.likes(), []);
  }
+});
+
+test('"Add them" sends every like, in parts the app takes, and the answer goes last', async () => {
+ const p = page();
+ // More than the 240 messages the app takes at once, some with names long enough to fill a message on their own.
+ const long = 'ü'.repeat(200);
+ p.store.appleLikes = Object.fromEntries(Array.from({ length: 12600 }, (_, i) => {
+  const [key, rec] = apple(i + 1, i + 1);
+  return [key, i < 100 ? { ...rec, title: long, artist: long, album: long } : rec];
+ }));
+ p.status({ askOld: true });
+ await p.watch();
+ const messages = () => p.sent.filter(m => m.do === 'likes' || m.do === 'old');
+ await p.clickInSettings('addOld');
+ assert.equal(messages().length, 50, 'then it waits');
+ await p.clickInSettings('addOld');
+ await p.clickInSettings('notOld');
+ assert.equal(messages().length, 50, 'another press changes nothing');
+ assert.ok(!messages().some(m => m.do === 'old'), 'the question is not answered yet');
+ for (let had = 50; await p.pause(); had = messages().length) assert.ok(messages().length - had <= 50);
+ assert.ok(messages().every(m => m.changes.length <= 50 && Buffer.byteLength(JSON.stringify(m)) < 65000));
+ assert.equal(new Set(messages().flatMap(m => m.changes.map(c => c.ref))).size, 12600);
+ assert.deepEqual(messages().filter(m => m.do === 'old'), [messages().at(-1)]);
+ assert.equal(messages().at(-1).on, true);
 });
 
 test('every site like handed over is answered, also one with no place on this PC', async () => {
