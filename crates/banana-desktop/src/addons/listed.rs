@@ -1,5 +1,6 @@
 //! The tracks of an add-on's answer once they are checked, each with what the page gets beside it.
 
+use super::FoundSong;
 use super::covers::{Size, Wanted};
 use banana_addon::{AddonTrack, ProviderCredit, ProviderDate, to_credits, to_date, to_track_meta};
 use banana_core::track::TrackMeta;
@@ -11,14 +12,19 @@ pub(super) struct Listed {
     credits: Vec<ProviderCredit>,
     date: Option<ProviderDate>,
     pub(super) picture: Option<String>,
-    /// The code of its recording, for Listen together only.
+    /// The code of its recording, and whether the service verified its uploader. Both for Listen together only.
     isrc: Option<String>,
+    verified: bool,
 }
 
 impl Listed {
-    /// The track and the code of its recording.
-    pub(super) fn with_isrc(self) -> (TrackMeta, Option<String>) {
-        (self.track, self.isrc)
+    /// The track as Listen together compares it with the host's.
+    pub(super) fn into_found(self) -> FoundSong {
+        FoundSong {
+            track: self.track,
+            isrc: self.isrc,
+            verified: self.verified,
+        }
     }
 }
 
@@ -33,6 +39,7 @@ pub(super) fn from_addon(source: &str, tracks: &[AddonTrack], plays: bool) -> Ve
                 date: to_date(track),
                 picture: track.artwork_url.clone(),
                 isrc: track.checked_isrc().map(str::to_owned),
+                verified: track.uploader_verified,
             })
         })
         .collect()

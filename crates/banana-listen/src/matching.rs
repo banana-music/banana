@@ -170,6 +170,8 @@ pub struct Found<'a> {
     pub duration_ms: Option<u32>,
     /// In [`crate::wire::isrc`]'s form, when the service gave one.
     pub isrc: Option<&'a str>,
+    /// The service verified the account that uploaded it.
+    pub verified: bool,
 }
 
 /// Words in a bracket or after a dash that make another recording of a song, each with the one name it counts as.
@@ -466,9 +468,9 @@ pub fn upload_isrc<'a>(
     })
 }
 
-/// How well a recording that passes fits, the first that differs deciding: the ISRC, the artist's own account, the album,
-/// the rating, the length.
-type Rank = (bool, bool, bool, bool, u32);
+/// How well a recording that passes fits, the first that differs deciding: a verified account with the artist's name, the
+/// ISRC, any account with that name, the album, the rating, the length.
+type Rank = (bool, bool, bool, bool, bool, u32);
 
 /// Which of `found` is the host's recording, or `None` when none surely is.
 ///
@@ -477,9 +479,10 @@ type Rank = (bool, bool, bool, bool, u32);
 ///   as the songs name themselves or as "Artist - Title" or "Title - Artist". An account of the artist's own counts as
 ///   the artist, however it writes its name. Both lengths must be known and agree within
 ///   [`LENGTH_SLACK_MS`], or within [`TWICE_SLACK_MS`] when both have an ISRC and the two differ.
-/// - Among several that pass: the same ISRC first, then one from the artist's own account, then the host's album, then
-///   the same "explicit" or "clean" when both titles name one, then the closest length. On a tie the first one the
-///   service gave wins.
+/// - Among several that pass: one from the artist's own account first when that is verified, as anyone can type a code in
+///   or take a name. Then the same ISRC, then another account with the artist's name, then the host's album, then the
+///   same "explicit" or "clean" when both titles name one, then the closest length. On a tie the first one the service
+///   gave wins. A verified account of another name counts for nothing more: a remixer can be verified too.
 pub fn pick_recording<'a, T>(
     wanted: &Song,
     found: impl IntoIterator<Item = (T, Found<'a>)>,
@@ -529,6 +532,7 @@ pub fn pick_recording<'a, T>(
         }
         let song_rating = rating(song.title);
         let rank = (
+            own_account && song.verified,
             same_code == Some(true),
             own_account,
             album.is_some() && song.album.map(album_name) == album,
@@ -734,6 +738,7 @@ mod tests {
             album: None,
             duration_ms: Some(ms),
             isrc,
+            verified: false,
         }
     }
 
@@ -1063,6 +1068,49 @@ mod tests {
         // The account of the artist doesn't make another version the recording.
         let live = found("Bohemian Rhapsody (Live)", "Queen", 354_320, None);
         assert_eq!(pick_recording(&wanted, [(1, live), (2, fan)]), Some(2));
+    }
+
+    #[test]
+    fn of_two_accounts_with_the_artists_name_the_verified_one_wins() {
+        const CODE: &str = "GBUM71029604";
+        let mut wanted = song(
+            "Bohemian Rhapsody",
+            "Queen",
+            Some("A Night At The Opera"),
+            Some(354_320),
+        );
+        wanted.isrc = Some(CODE.into());
+        let verified = |mut upload: Found<'static>| {
+            upload.verified = true;
+            upload
+        };
+        // The copy has the album and the closer length, and SoundCloud names it first.
+        let mut copy = found("Bohemian Rhapsody", "Queen", 354_320, None);
+        copy.album = Some("A Night At The Opera");
+        for own in ["Queen", "Queen Official", "QueenVEVO"] {
+            let real = verified(found("Bohemian Rhapsody", own, 356_000, None));
+            assert_eq!(
+                pick_recording(&wanted, [(1, copy), (2, real)]),
+                Some(2),
+                "{own}"
+            );
+        }
+        // Verified under another name, it stands behind the artist's name, and among such uploads it changes nothing.
+        let named = "Queen - Bohemian Rhapsody";
+        let other = verified(found(named, "Yet Another DJ", 356_000, None));
+        assert_eq!(pick_recording(&wanted, [(1, other), (2, copy)]), Some(2));
+        let fan = found(named, "A Fan", 354_320, None);
+        assert_eq!(pick_recording(&wanted, [(1, other), (2, fan)]), Some(2));
+        // Anyone can type the host's code in: it wins over a copied name, but not over the verified account.
+        let coded = found("Something Else", "A Stranger", 354_320, Some(CODE));
+        let real = verified(found("Bohemian Rhapsody", "Queen", 356_000, None));
+        assert_eq!(pick_recording(&wanted, [(1, coded), (2, real)]), Some(2));
+        assert_eq!(pick_recording(&wanted, [(1, copy), (2, coded)]), Some(2));
+        // A verified account's live version is still another recording.
+        let live = verified(found("Bohemian Rhapsody (Live)", "Queen", 354_320, None));
+        for other in [coded, fan] {
+            assert_eq!(pick_recording(&wanted, [(1, live), (2, other)]), Some(2));
+        }
     }
 
     #[test]

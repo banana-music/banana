@@ -34,7 +34,7 @@ use banana_listen::wire::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::addons::Looked;
+use crate::addons::{FoundSong, Looked};
 use crate::core_thread::CoreMsg;
 use crate::diag_log::DiagLog;
 
@@ -2613,7 +2613,8 @@ impl Listen {
                 let picked = wanted.and_then(|wanted| {
                     pick_recording(
                         wanted,
-                        songs.iter().map(|(track, isrc)| {
+                        songs.iter().map(|song| {
+                            let (track, isrc) = (&song.track, &song.isrc);
                             (
                                 track,
                                 Found {
@@ -2630,6 +2631,7 @@ impl Listen {
                                         ),
                                         _ => isrc.as_deref(),
                                     },
+                                    verified: song.verified,
                                 },
                             )
                         }),
@@ -3041,7 +3043,16 @@ pub fn apple_looked(found: AppleListenFound) -> Looked {
         AppleListenFound::NotConnected => Looked::SignedOut,
         AppleListenFound::Failed => Looked::Failed,
         AppleListenFound::Limited => Looked::Limited,
-        AppleListenFound::Candidates(songs) => Looked::Candidates(songs),
+        AppleListenFound::Candidates(songs) => Looked::Candidates(
+            songs
+                .into_iter()
+                .map(|(track, isrc)| FoundSong {
+                    track,
+                    isrc,
+                    verified: false,
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -4713,6 +4724,53 @@ mod tests {
         match ask.expect("an ask") {
             Ask::Song { lookup, source, .. } | Ask::Find { lookup, source, .. } => (lookup, source),
         }
+    }
+
+    #[test]
+    fn a_guest_hears_the_verified_account_of_two_with_the_artists_name() {
+        let (mut listen, mut router) = guest_with(&spotify_track(1, "Before"));
+        router.enable_soundcloud();
+        let song = wire_song(2);
+        let following = guest_side(&mut listen);
+        following.song = Some((2, song.clone()));
+        following.matched = None;
+        following.lookups.new_song();
+        let later = Instant::now() + LOOKUP_AFTER;
+        // Only SoundCloud is on here, so its search is the one that answers.
+        let mut find = None;
+        for _ in 0..5 {
+            listen.step(&mut router, later);
+            for ask in listen.take_asks() {
+                match sent(Some(ask)) {
+                    (lookup, "soundcloud") => find = Some(lookup),
+                    (lookup, _) => {
+                        listen.looked(lookup, Looked::NoService, &mut router);
+                    }
+                }
+            }
+        }
+        let upload = |link: &str, verified| FoundSong {
+            track: TrackMeta {
+                identity: TrackIdentity::SoundCloud(
+                    banana_core::soundcloud::Permalink::parse(link).unwrap(),
+                ),
+                library_id: None,
+                title: song.title.clone().into(),
+                artist: "Test Artist".to_owned().into(),
+                album: None,
+                duration_ms: song.duration_ms,
+            },
+            isrc: None,
+            verified,
+        };
+        let copy = upload("https://soundcloud.com/test-artist-copy/tone", false);
+        let real = upload("https://soundcloud.com/test-artist/tone", true);
+        listen.looked(
+            find.expect("a search on SoundCloud"),
+            Looked::Candidates(vec![copy, real.clone()]),
+            &mut router,
+        );
+        assert_eq!(guest_side(&mut listen).matched, Some(real.track));
     }
 
     #[test]
