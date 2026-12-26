@@ -23,7 +23,7 @@
 //! again, the song counts as starting and its time stands still.
 
 use super::player::SoloistPlayer;
-use super::runner::{Launcher, Soloist, State, View};
+use super::runner::{Launcher, Soloist, State, View, write_new};
 use crate::addons::{Addons, SpotifyNews};
 use crate::core_thread::log_line;
 
@@ -61,7 +61,7 @@ pub const REMOVAL_FILE: &str = "soloist-remove-pending";
 
 /// Notes that the Spotify add-on was uninstalled, so Soloist has to go too.
 pub fn ask_removal(data_dir: &Path) {
-    let _ = fs::write(data_dir.join(REMOVAL_FILE), []);
+    let _ = write_new(&data_dir.join(REMOVAL_FILE), &[], 0o600);
 }
 
 /// Drops a removal that is still waiting: the Spotify add-on was installed again.
@@ -575,7 +575,7 @@ impl SpotifyRoute {
         }
         if let Ok(bytes) = serde_json::to_vec(&mark) {
             let temp = self.mark_path.with_extension("json.tmp");
-            if fs::write(&temp, bytes).is_ok() {
+            if write_new(&temp, &bytes, 0o600).is_ok() {
                 let _ = fs::rename(&temp, &self.mark_path);
             }
         }
