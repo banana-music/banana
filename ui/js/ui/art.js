@@ -72,7 +72,8 @@ export function artHtml(src, cls = '', opts = {}) {
  const quad = !ok && Array.isArray(src?.quad) ? src.quad.map(artPath).filter(path => path && !brokenArt.has(path)) : [];
  if (quad.length >= 4) return '<span class="art quad ' + cls + '">' + quad.slice(0, 4).map((path, i) => '<img alt="" src="' + esc(path) + '"' + (i === 0 && opts.tint !== false ? ' data-tint-src' : '') + '>').join('') + '</span>';
  // `opts.tint === false`: a picture that takes no part in the page's tint is not sampled (that reads the whole picture).
- const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + '>' : coverSvg(src && src.cover, opts);
+ // `opts.lazy`: a row of a list that can be long. Its picture is loaded, and so sampled, only once the row is near the window.
+ const img = ok ? '<img alt="" src="' + esc(art) + '"' + (opts.tint === false ? '' : ' data-tint-src') + (opts.lazy ? ' loading="lazy"' : '') + '>' : coverSvg(src && src.cover, opts);
  // A large surface names the cover it shows (data-big), so its high-resolution form can be laid over it when it comes. The
  // large one sits on top of the cover and only fades in once loaded: the cover underneath is what shows until then.
  const big = ok && opts.big ? ' data-big="' + esc(art) + '"' : '';
