@@ -12,7 +12,7 @@ mock.timers.enable({apis: ['setTimeout']});
 registerHooks({
  resolve(specifier, context, next) {
   const found = next(specifier, context), page = /[?]listener=\w+&page=\d+$/.exec(context.parentURL || '');
-  return page && found.url.includes('/ui/js/') ? {...found, url: found.url + page[0]} : found;
+  return page && found.url.includes('/js/') && !found.url.endsWith(page[0]) ? {...found, url: found.url + page[0]} : found;
  },
  load(url, context, next) {
   const state = /saved\.js[?]listener=(\w+)/.exec(url);
