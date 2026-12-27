@@ -829,7 +829,7 @@ fn an_old_soundcloud_search_cover_reloads_at_the_same_path() {
     assert!(!memory.has_bytes(&first));
     assert_eq!(memory.rested(&key, kind).unwrap().address, address(0));
     memory.wake(&key, kind, b"reloaded");
-    assert_eq!(&*memory.get(&key, kind).unwrap(), b"reloaded");
+    assert!(memory.has_bytes(&first));
     assert_eq!(memory.len(), THUMB_ART_CAP);
     assert_eq!(memory.held_bytes(), THUMB_ART_CAP - 1 + b"reloaded".len());
 
