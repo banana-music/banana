@@ -20,7 +20,7 @@ use crate::output::{
     self, Controls, DeviceEvent, Frame, LiveStream, MAX_CHANNELS, OutputRequest, Pipe,
     StreamChoice, loudness_ease,
 };
-use crate::{EngineCmd, OutputSettings, PathResolver};
+use crate::{Dated, EngineCmd, OutputSettings, PathResolver};
 use banana_playback::{OutputMode, OutputPath};
 
 const RESUME_SWITCH_WAIT: Duration = Duration::from_secs(1);
@@ -128,7 +128,9 @@ struct Worker {
     planned_mode: Normalization,
     resolver: Arc<Resolver>,
     controls: Arc<Controls>,
-    reports: Sender<PlayerReport>,
+    reports: Sender<Dated>,
+    /// How many seeks were taken, for [`Dated`].
+    seeks: u32,
     pipe: Option<Pipe>,
     window: Option<PlayerWindow>,
     pending: VecDeque<Slot>,
@@ -172,7 +174,7 @@ pub(crate) fn run(
     resolver: Arc<Resolver>,
     controls: Arc<Controls>,
     commands: Receiver<EngineCmd>,
-    reports: Sender<PlayerReport>,
+    reports: Sender<Dated>,
     events: Receiver<DeviceEvent>,
     output_settings: Option<Arc<Mutex<OutputSettings>>>,
 ) {
@@ -186,6 +188,7 @@ pub(crate) fn run(
         resolver,
         controls,
         reports,
+        seeks: 0,
         pipe: None,
         window: None,
         pending: VecDeque::new(),
@@ -397,7 +400,10 @@ impl Worker {
     }
 
     fn report(&self, report: PlayerReport) {
-        let _ = self.reports.send(report);
+        let _ = self.reports.send(Dated {
+            seeks: self.seeks,
+            report,
+        });
     }
 
     fn device(&mut self, event: DeviceEvent) {
@@ -434,7 +440,10 @@ impl Worker {
                 }
                 // The step gives an exclusive device back (see `release_idle_exclusive`).
             }
-            PlayerCommand::Seek { position_ms } => self.seek(position_ms),
+            PlayerCommand::Seek { position_ms } => {
+                self.seeks = self.seeks.wrapping_add(1);
+                self.seek(position_ms);
+            }
             PlayerCommand::SetVolume { percent, muted } => {
                 self.controls
                     .gain
@@ -1416,15 +1425,21 @@ impl Worker {
                     }
                     if let Some(end) = span.mix_end {
                         let frames = end.saturating_sub(span.start);
-                        let _ = self.reports.send(PlayerReport::Crossfade {
-                            entry,
-                            duration_ms: (frames.saturating_mul(1000) / rate)
-                                .min(u64::from(u32::MAX))
-                                as u32,
+                        let _ = self.reports.send(Dated {
+                            seeks: self.seeks,
+                            report: PlayerReport::Crossfade {
+                                entry,
+                                duration_ms: (frames.saturating_mul(1000) / rate)
+                                    .min(u64::from(u32::MAX))
+                                    as u32,
+                            },
                         });
                     }
                     if self.continuing.take() != Some(entry) {
-                        let _ = self.reports.send(PlayerReport::Started { entry });
+                        let _ = self.reports.send(Dated {
+                            seeks: self.seeks,
+                            report: PlayerReport::Started { entry },
+                        });
                     }
                 }
                 if span
@@ -1432,9 +1447,12 @@ impl Worker {
                     .is_some_and(|end| !crossfade || self.played >= end)
                 {
                     span.mix_end = None;
-                    let _ = self.reports.send(PlayerReport::Crossfade {
-                        entry,
-                        duration_ms: 0,
+                    let _ = self.reports.send(Dated {
+                        seeks: self.seeks,
+                        report: PlayerReport::Crossfade {
+                            entry,
+                            duration_ms: 0,
+                        },
                     });
                 }
             }

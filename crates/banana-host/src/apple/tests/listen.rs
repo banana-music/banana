@@ -55,6 +55,22 @@ fn a_listen_lookup_asks_by_the_catalog_id_alone_and_a_song_found_may_play() {
 }
 
 #[test]
+fn a_song_only_a_guest_named_may_play_but_only_apple_names_it() {
+    let mut router = signed_in();
+    let real = apple("1440857781", "Paper Boats");
+    let asked = apple("1440857781", "False Name");
+    router.allow_song_as_asked(&asked);
+    assert_eq!(router.allowed_apple_track(&real.identity), Some(&asked));
+    assert_eq!(router.named_song(&real.identity), None);
+    // An open page of Apple's names it, and so does a lookup.
+    router.allow_apple_browse_tracks(4, [real.clone()]);
+    assert_eq!(router.named_song(&real.identity), Some(&real));
+    router.allow_song_as_asked(&asked);
+    router.allow_apple_listen_track(&real);
+    assert_eq!(router.named_song(&real.identity), Some(&real));
+}
+
+#[test]
 fn a_library_upload_is_never_a_listen_song() {
     let mut router = signed_in();
     assert_eq!(router.ask_apple_listen(3, cid("1440857781")), None);

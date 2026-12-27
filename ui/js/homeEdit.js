@@ -3,6 +3,7 @@ import {BROWSE_LINES} from './logic/appleText.js';
 import {sources} from './logic/searchSources.js';
 import {motionReduced} from './motion.js';
 import {route} from './router.js';
+import {pcOrMac} from './shortcuts.js';
 import {save, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -55,17 +56,18 @@ export function homeEditButton(parts) {
 const MOVE = ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"';
 const GRIP = '<span class="upgrip" aria-hidden="true"></span>';
 const NAMES = {recent: 'Jump back in', local: BROWSE_LINES.local, apple: 'Apple Music', spotify: 'Spotify', soundcloud: 'SoundCloud'};
+const nameOf = id => id === 'local' ? NAMES.local.replace('this PC', 'this ' + pcOrMac()) : NAMES[id];
 const markHtml = id => id === 'recent' ? icon('clock') + '<span class="svcword">' + NAMES.recent + '</span>'
- : id === 'local' ? '<svg class="svcmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + sources.find(x => x.id === 'local').logo + '"/></svg>' + '<span class="svcword">' + esc(NAMES.local) + '</span>'
+ : id === 'local' ? '<svg class="svcmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + sources.find(x => x.id === 'local').logo + '"/></svg>' + '<span class="svcword">' + esc(nameOf('local')) + '</span>'
  : serviceMarkHtml(id);
 function placeHtml(p) {
  const open = HE.open.has(p.id) && p.rows.length > 0, id = esc(p.id);
  const mark = '<span class="svclock' + (p.id === 'apple' ? ' applelock' : '') + '">' + markHtml(p.id) + '</span>';
  const head = p.rows.length
-  ? '<button class="hehead" data-act="homeEditOpen" data-id="' + id + '" data-fk="he:' + id + '" aria-label="' + esc(NAMES[p.id]) + '" aria-expanded="' + open + '" aria-controls="he-' + id + '"' + MOVE + '>' + GRIP + mark + '<span class="hechev">' + icon('down', 2) + '</span></button>'
+  ? '<button class="hehead" data-act="homeEditOpen" data-id="' + id + '" data-fk="he:' + id + '" aria-label="' + esc(nameOf(p.id)) + '" aria-expanded="' + open + '" aria-controls="he-' + id + '"' + MOVE + '>' + GRIP + mark + '<span class="hechev">' + icon('down', 2) + '</span></button>'
   : '<div class="hehead" tabindex="0" data-id="' + id + '" data-fk="he:' + id + '"' + MOVE + '>' + GRIP + mark + '</div>';
  const rows = p.rows.map(r => '<li class="herow" tabindex="0" data-id="' + esc(r.key) + '" data-fk="he:' + id + ':' + esc(r.key) + '"' + MOVE + '>' + GRIP + '<span class="ellipsis">' + esc(r.title) + '</span></li>').join('');
- return '<li class="heplace' + (open ? ' open' : '') + '" data-id="' + id + '">' + head + (rows ? '<div class="hefold" id="he-' + id + '"><ul class="herows" data-place="' + id + '" aria-label="' + esc(NAMES[p.id]) + '">' + rows + '</ul></div>' : '') + '</li>';
+ return '<li class="heplace' + (open ? ' open' : '') + '" data-id="' + id + '">' + head + (rows ? '<div class="hefold" id="he-' + id + '"><ul class="herows" data-place="' + id + '" aria-label="' + esc(nameOf(p.id)) + '">' + rows + '</ul></div>' : '') + '</li>';
 }
 export function homeEditHtml(parts) {
  HE.parts = parts;
@@ -126,7 +128,7 @@ export function setHomeOrder(place, shown) {
   keep({...o, rows: {...o.rows, [place]: next}});
  } else keep({...o, places: rememberNames(usualPlaces(HE.parts), o.places, shown)});
 }
-const titleOf = (place, id) => place ? HE.parts.find(p => p.id === place)?.rows.find(r => r.key === id)?.title : NAMES[id];
+const titleOf = (place, id) => place ? HE.parts.find(p => p.id === place)?.rows.find(r => r.key === id)?.title : nameOf(id);
 function moved(place, ids, id) {
  const title = titleOf(place, id);
  setHomeOrder(place, ids);
