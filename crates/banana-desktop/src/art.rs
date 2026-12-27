@@ -530,14 +530,26 @@ impl MemoryArt {
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
     pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_thumb_locked(&mut state, source, kind, bytes, true)
+        self.insert_thumb_locked(&mut state, source, kind, bytes, true, None)
     }
 
     /// Like [`MemoryArt::insert_cover`] for a picture an add-on of `addon` named.
     pub fn insert_from(&self, addon: &str, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         // One lock for both steps, or another cover could be the newest one by the second.
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false);
+        // A returning Spotify cover takes back its own path. The queue may still have it, and
+        // the cover must use only one place in the list when it is pushed out again.
+        let old_key = if addon == "spotify" {
+            state
+                .evicted_spotify
+                .iter()
+                .position(|(_, format, address)| *format == kind && address == source)
+                .and_then(|at| state.evicted_spotify.remove(at))
+                .map(|(key, _, _)| key)
+        } else {
+            None
+        };
+        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false, old_key);
         let state = &mut *state;
         let new = state.thumbs.back_mut();
         if let Some(entry) = new.filter(|e| e.source == source && e.kind == kind) {
@@ -585,7 +597,7 @@ impl MemoryArt {
     /// Apple account goes.
     pub fn insert_cover(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_thumb_locked(&mut state, source, kind, bytes, false)
+        self.insert_thumb_locked(&mut state, source, kind, bytes, false, None)
     }
 
     /// Like [`MemoryArt::insert_thumb`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
@@ -598,7 +610,7 @@ impl MemoryArt {
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         (state.epoch == epoch)
-            .then(|| self.insert_thumb_locked(&mut state, source, kind, bytes, true))
+            .then(|| self.insert_thumb_locked(&mut state, source, kind, bytes, true, None))
     }
 
     fn insert_thumb_locked(
@@ -608,13 +620,14 @@ impl MemoryArt {
         kind: ArtKind,
         bytes: Vec<u8>,
         apple: bool,
+        old_key: Option<ArtKey>,
     ) -> String {
         let now = self.at(Instant::now());
         if let Some(key) = Self::find(state, source, Some(kind)).map(|found| found.key) {
             state.wake(&key, kind, bytes.into(), now);
             return route_path(&key, kind);
         }
-        let key = self.fresh_key(state);
+        let key = old_key.unwrap_or_else(|| self.fresh_key(state));
         state.make_thumb_room(bytes.len());
         state.thumbs.push_back(MemoryArtEntry {
             key,

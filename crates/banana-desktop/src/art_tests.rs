@@ -868,6 +868,24 @@ fn long_spotify_playlists_keep_every_cover_address_within_the_image_limits() {
 }
 
 #[test]
+fn a_spotify_playlist_played_twice_keeps_the_original_cover_paths() {
+    let memory = MemoryArt::default();
+    let playlist = || {
+        (0..2_000)
+            .map(|n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]))
+            .collect::<Vec<_>>()
+    };
+    let first = playlist();
+    let second = playlist();
+    assert!(!memory.has_bytes(&first[0]));
+    assert_eq!(memory.len(), THUMB_ART_CAP);
+    for (n, path) in first.iter().enumerate() {
+        assert_eq!(memory.address_of(path), Some(spotify_cover(n)), "song {n}");
+    }
+    assert_eq!(first, second, "each cover keeps its key when fetched again");
+}
+
+#[test]
 fn the_spotify_address_list_drops_the_oldest_address_at_its_limit() {
     let memory = MemoryArt::default();
     let insert = |n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]);
