@@ -14,6 +14,8 @@ const {store} = await import('../../ui/js/state.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {renderPlaylists} = await import('../../ui/js/views/sidebar.js');
 const {viewSpotifyPlaylist} = await import('../../ui/js/views/spotify.js');
+const {viewLibrary} = await import('../../ui/js/views/library.js');
+const {wantSpotifyCovers} = await import('../../ui/js/spotifyCovers.js');
 const {spotifyHomeDraw} = await import('../../ui/js/views/spotifyHome.js');
 const {measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
@@ -190,6 +192,42 @@ timed('one playlist without a page, or without an answer, does not hold up the n
  spotifyHomeDraw();
  wait(2000);
  assert.deepEqual(reads(), [4], 'and goes on when Home is drawn again');
+});
+
+timed('Library checks the visible cards at read time and shares the sidebar limit of 40', () => {
+ start('search');
+ const page = {name: 'library', source: 'spotify', section: 'playlists'};
+ setRoute(page);
+ const main = env.el('#main'), bar = env.el('#topbar');
+ const original = [main.getBoundingClientRect, bar.getBoundingClientRect, document.querySelectorAll];
+ let offset = 0;
+ try {
+  main.getBoundingClientRect = () => ({left: 0, top: 0, right: 500, bottom: 300});
+  bar.getBoundingClientRect = () => ({bottom: 100});
+  document.querySelectorAll = selector => selector === '#view .open[data-route="spotifyPlaylist"]' ?
+   [1, 2, 3, 4, 5].map(n => ({dataset: {id: id22(n)}, getBoundingClientRect: () => ({
+    height: 100, width: 100, top: (n - 1) * 100 - offset, bottom: n * 100 - offset, left: 0, right: 100
+   })})) : [];
+  list([1, 2, 3, 4, 5].map(n => playlist(n)));
+  wait(6000);
+  assert.deepEqual(reads(), [2], 'the first cover is behind the search bar');
+  wait(5000);
+  assert.deepEqual(reads(), [], 'one at a time');
+  answer(2);
+  assert.ok(viewLibrary(page).includes(path(2)));
+  offset = 200;
+  wait(5000);
+  assert.deepEqual(reads(), [4], 'the third card scrolled out while waiting');
+  answer(4);
+  setRoute({name: 'search'});
+  wait(6000);
+  assert.deepEqual(reads(), [], 'no reads after leaving Library');
+  setRoute(page);
+  for (let i = 0; i < 38; i++) SPP.coverAsked.add(id22(i + 10));
+  wantSpotifyCovers();
+  wait(6000);
+  assert.deepEqual(reads(), [], 'the existing allowance is spent');
+ } finally { [main.getBoundingClientRect, bar.getBoundingClientRect, document.querySelectorAll] = original; }
 });
 
 timed('away from Home only the playlists the sidebar shows are read, more as it is scrolled, 40 at most for a sign-in', () => {

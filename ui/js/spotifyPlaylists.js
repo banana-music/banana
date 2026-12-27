@@ -61,7 +61,7 @@ export function syncSpotifyPlaylists() {
  // Pages read for the account before go, and so does a page that was held back while the choice was off.
  dropSpotifyPlaylistPages();
  if (key) more();
- publish();
+ publish(true);
 }
 export function resetSpotifyPlaylists() {
  const had = SPP.key !== null;
@@ -69,7 +69,7 @@ export function resetSpotifyPlaylists() {
  SPP.key = null;
  SPP.round++;
  if (had) dropSpotifyPlaylistPages();
- publish();
+ publish(true);
 }
 
 const canMore = () => !!SPP.next && SPP.pages.length < MAX_PAGES;
@@ -189,7 +189,7 @@ function sidebarRows() {
   cover: fallbackCover(id), art: art || undefined, quad
  }));
 }
-function publish() {
+function publish(sourceChanged = false) {
  setSidebarSpotify({
   on: !!SPP.key,
   state: SPP.state === 'failed' ? 'failed' : SPP.state === 'idle' || SPP.state === 'loading' || SPP.busy ? 'loading' : 'done',
@@ -200,6 +200,6 @@ function publish() {
   rows: SPP.key ? sidebarRows() : []
  });
  renderPlaylists();
- // Home has a shelf of them (views/spotifyHome.js).
- if (SPP.key && route.name === 'home') renderView({keepFocus: true});
+ const library = route.name === 'library' && route.source === 'spotify' && (sourceChanged || route.section === 'playlists');
+ if (library || (SPP.key && route.name === 'home')) renderView({keepFocus: true});
 }

@@ -15,8 +15,6 @@ import {SPOTIFY_LIKES_LINES as SP} from '../logic/appleText.js';
 import {SPL, ensureSpotifyLikes, retrySpotifyLikes, spotifyLibraryAsk, spotifyLibraryChosen, spotifyLikesOn} from '../spotifyLikes.js';
 import {wantSpotifyCovers} from '../spotifyCovers.js';
 import {spotifyPlaylists, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
-import {fallbackCover} from '../logic/color.js';
-import {plural} from '../logic/util.js';
 import {route} from '../router.js';
 import {addonSong, song, store} from '../state.js';
 import {artHtml, songCover} from '../ui/art.js';
@@ -28,7 +26,7 @@ import {spotifyLikesCtx} from './library.js';
 import {HOME_SHELF_ITEMS, skeletonShelf} from './appleBrowse.js';
 import {artistShelfHead, serviceLineHtml, serviceRows, serviceShelfHtml} from './homeServices.js';
 import {ctxs, overflowBtn, shelfCols} from './shared.js';
-import {spotifyArtistFace, spotifyReleaseCard, spotifyReleases} from './spotify.js';
+import {spotifyArtistFace, spotifyPlaylistCard, spotifyReleaseCard, spotifyReleases} from './spotify.js';
 
 const MAX_ARTISTS = 3;
 /* How long the section waits when Spotify asks Banana to slow down. The add-on keeps to a longer time that Spotify names. */
@@ -132,11 +130,7 @@ function likedShelf() {
 /* The account's playlists, which the sidebar has read already. There are none while Banana doesn't read playlists. */
 function playlistsShelf() {
  if (!spotifyPlaylistsAddon()) return '';
- const cards = spotifyPlaylists().slice(0, HOME_SHELF_ITEMS).map(({item, id, art, quad}) => {
-  const title = String(item.title || ''), open = ' data-act="go" data-route="spotifyPlaylist" data-id="' + esc(id) + '"';
-  const count = Number.isInteger(item.trackCount) && item.trackCount > 0 ? plural(item.trackCount, 'song', 'songs') : '';
-  return '<div class="card"><button class="open"' + open + ' data-fk="spp:' + esc(id) + '" aria-label="Open ' + esc(title) + '">' + artHtml({cover: fallbackCover(id), art, quad}) + '</button><button class="t"' + open + ' tabindex="-1">' + esc(title) + '</button><span class="s">' + esc(count) + '</span></div>';
- });
+ const cards = spotifyPlaylists().slice(0, HOME_SHELF_ITEMS).map(spotifyPlaylistCard);
  return cards.length ? serviceShelfHtml({id: 'spshp', key: 'spp', title: 'Your playlists', cols: shelfCols, cards}) : '';
 }
 

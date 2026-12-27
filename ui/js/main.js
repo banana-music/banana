@@ -2,6 +2,7 @@ import {closeNewApplePlaylist, confirmApplePrompt, createApplePlaylist, followOn
 import {unblock} from './dontRecommend.js';
 import {moreSpotifyLikes, retrySpotifyLikes, setSpotifyLibrary} from './spotifyLikes.js';
 import {retrySpotifyPlaylists} from './spotifyPlaylists.js';
+import {wantSpotifyCovers} from './spotifyCovers.js';
 import {isSpotifyId} from './logic/spotify.js';
 import {updateAction} from './updates.js';
 import {likeCurrentShortcut, newPlaylist, toggleLike} from './actions.js';
@@ -158,7 +159,7 @@ document.addEventListener('click', e => {
   // Library source and section controls and Liked songs filters. The sidebar's Apple Music playlist rows are browse
   // controls (appleSidebarOpen, appleSidebarRetry) and fall through to browseAct below.
   case 'libSource': go(libRoute(cleanLibSource(b.dataset.source))); break;
-  case 'libSection': if (route.name === 'library' && ['apple', 'soundcloud'].includes(route.source)) go(libRoute(route.source, b.dataset.section)); break;
+  case 'libSection': if (route.name === 'library' && ['apple', 'soundcloud', 'spotify'].includes(route.source)) go(libRoute(route.source, b.dataset.section)); break;
   case 'likedFilter': go(likedRoute(b.dataset.filter, store.likedAppleList)); break;
   case 'likedList': store.likedAppleList = b.dataset.show === 'library' ? 'library' : 'favorites'; save(); go(likedRoute('apple', store.likedAppleList), {focus: false}); $('#view [data-fk="liked:l:' + store.likedAppleList + '"]')?.focus({preventScroll: true}); break;
   case 'back': back(); break;
@@ -570,7 +571,12 @@ $('#main').addEventListener('scroll', followScroll, {passive: true});
 $('#main').addEventListener('scroll', () => { $('#topbar').classList.toggle('stuck', $('#main').scrollTop > 8); closeMenu(); }, {passive: true});
 // Scroll does not bubble: a capture listener keeps each Home shelf's arrows in step with where its row has been scrolled.
 $('#main').addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('hs')) syncShelfNav(e.target); }, {capture: true, passive: true});
-new ResizeObserver(measureShelves).observe($('#main'));
+function checkLibraryCovers() {
+ if (route.name === 'library' && route.source === 'spotify' && route.section === 'playlists') wantSpotifyCovers();
+}
+$('#main').addEventListener('scroll', checkLibraryCovers, {passive: true});
+document.addEventListener('visibilitychange', checkLibraryCovers);
+new ResizeObserver(() => { measureShelves(); checkLibraryCovers(); }).observe($('#main'));
 watchScale();
 mqDark.addEventListener('change', applySettings);
 initMotion();

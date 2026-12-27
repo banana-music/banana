@@ -1,7 +1,7 @@
 /* ---------- Covers of Spotify playlists without a picture ----------
-   A playlist's own page shows the cover of its first song when Spotify has no picture for it. The sidebar and Home show the
+   A playlist's own page shows the cover of its first song when Spotify has no picture for it. Library, the sidebar and Home show the
    same one, so Banana asks for the cover of such a page in the background (`providerCollection` with `cover`: the picture
-   comes, the songs don't) and keeps it in `SPP.covers`. Only the playlists on Home and in the visible part of the sidebar are
+   comes, the songs don't) and keeps it in `SPP.covers`. Only playlists on Home or in the visible part of the sidebar or Library are
    read, also as it is scrolled: one after another with a pause between them, each once, and MAX_READS at most for a sign-in.
    They wait until everything else asked of Spotify has answered. Once Spotify asks Banana to slow down or refuses the
    sign-in, no more are read until the next sign-in. None are read while a Listen together session is followed. */
@@ -29,7 +29,7 @@ const TIMEOUT_MS = 17000;
 const STOPPING = new Set(['rateLimited', 'signedOut']);
 
 let timer = 0;
-/* Looks a moment later whether a cover is wanted. Called whenever the sidebar or Home may show other playlists. */
+/* Looks a moment later whether a cover is wanted, after drawing or scrolling. */
 export function wantSpotifyCovers() {
  if (timer || !SPP.key || SPP.coverStop) return;
  timer = setTimeout(() => { timer = 0; if (step()) wantSpotifyCovers(); }, STEP_MS);
@@ -44,12 +44,20 @@ function sidebarIds() {
   return r.height > 0 && r.bottom > box.top && r.top < box.bottom;
  }).map(row => row.dataset.id.slice(4));
 }
-/* The next playlist to read: the first ones of Home's shelf, then the sidebar's, then the rest of the shelf. A page the
-   listener opened brings its picture itself. */
+/* Check again at the moment of the read, excluding cards behind the sticky search bar. */
+function libraryIds() {
+ if (route.name !== 'library' || route.source !== 'spotify' || route.section !== 'playlists' || document.hidden) return [];
+ const box = $('#main').getBoundingClientRect(), top = Math.max(box.top, $('#topbar').getBoundingClientRect().bottom);
+ return $$('#view .open[data-route="spotifyPlaylist"]').filter(card => {
+  const r = card.getBoundingClientRect();
+  return r.height > 0 && r.width > 0 && r.bottom > top && r.top < box.bottom && r.right > box.left && r.left < box.right;
+ }).map(card => card.dataset.id);
+}
+/* All three places share one queue. A page the listener opened brings its picture itself. */
 function nextId() {
  const all = spotifyPlaylists(), byId = new Map(all.map(p => [p.id, p]));
  const home = route.name === 'home' ? all.slice(0, HOME_SHELF_ITEMS).map(p => p.id) : [];
- return [...home.slice(0, shelfCols), ...sidebarIds(), ...home].find(id => {
+ return [...home.slice(0, shelfCols), ...sidebarIds(), ...libraryIds(), ...home].find(id => {
   const p = byId.get(id);
   return p && !p.art && !p.quad && p.item.trackCount !== 0 && !SPP.coverAsked.has(id) && !providerCollectionState('spotify', spotifyRef('playlist', id));
  });

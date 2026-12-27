@@ -7,7 +7,9 @@ import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {canProviderSearch, servicePlayable} from '../addons.js';
 import {providerLikedIds} from '../providers.js';
-import {SPL, ensureSpotifyLikes, spotifyLibraryAddon, spotifyLibraryAsk, spotifyLikesCapped, spotifyLikesMore} from '../spotifyLikes.js';
+import {spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
+import {spotifyLibraryPlaylists} from './spotify.js';
+import {SPL, ensureSpotifyLikes, spotifyLibraryAddon, spotifyLibraryAsk, spotifyLikesCapped, spotifyLikesMore, spotifyLikesOn} from '../spotifyLikes.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
 import {$, esc} from '../ui/dom.js';
@@ -44,10 +46,21 @@ export function viewLibrary(r) {
  const ids = libraryIds();
  const empty = isLocal() ? 'No songs found in your folders yet.' : 'Songs you add to your library show up here.';
  const st = libState(r), sources = sourcesFor(st.source);
+ // Only Liked songs offers the opt-in. Library shows the source once it is on.
+ if (spotifyLikesOn()) sources.push('spotify');
  if (sources.length === 1) return listPage('Library', ids, 'library', {kind: 'library', id: 'library', title: 'Library'}, empty);
  setTint(null);
  const source = sources.includes(st.source) ? st.source : 'pc';
  const tabs = sourceTabsHtml(source, sources);
+ if (source === 'spotify') {
+  const sections = spotifyPlaylistsAddon() ? sectionTabsHtml(st.section, ['likes', 'playlists'], 'Spotify library') : '';
+  const playlists = sections && st.section === 'playlists';
+  const body = playlists ? spotifyLibraryPlaylists() : spotifyLikesBody(true);
+  const count = playlists ? '' : spotifyLikesMeta(), buttons = playlists ? '' : spotifyLikesActs();
+  const meta = [sections ? '' : 'Liked songs', count].filter(Boolean).join(' · ');
+  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' +
+   (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (buttons ? '<div class="acts">' + buttons + '</div>' : '') + '</div>' + sections + body;
+ }
  if (source === 'soundcloud') {
   const meta = scLibraryMeta(st.section);
   return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' + (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div></div>' +

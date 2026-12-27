@@ -35,7 +35,9 @@ test('Library source and section and Liked filters live in history; Back and For
  // Every new control has a stable data-fk and the main.js click wiring maps it to the route helpers.
  const main = read('ui/js/main.js');
  assert.match(main, /case 'libSource': go\(libRoute\(cleanLibSource\(b\.dataset\.source\)\)\); break;/);
- assert.match(main, /case 'libSection': if \(route\.name === 'library' && \['apple', 'soundcloud'\]\.includes\(route\.source\)\) go\(libRoute\(route\.source, b\.dataset\.section\)\); break;/);
+ assert.match(main, /case 'libSection': if \(route\.name === 'library' && \['apple', 'soundcloud', 'spotify'\]\.includes\(route\.source\)\) go\(libRoute\(route\.source, b\.dataset\.section\)\); break;/);
+ assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('spotify')), { name: 'library', source: 'spotify', section: 'likes' });
+ assert.deepEqual(libLogic.libRoute('spotify', 'playlists'), { name: 'library', source: 'spotify', section: 'playlists' });
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('apple')), { name: 'library', source: 'apple', section: 'songs' });
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('soundcloud')), { name: 'library', source: 'soundcloud', section: 'playlists' });
  assert.deepEqual(libLogic.libRoute(libLogic.cleanLibSource('elsewhere')), { name: 'library', source: 'pc' });

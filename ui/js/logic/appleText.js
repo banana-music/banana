@@ -128,7 +128,7 @@ export const BROWSE_LINES = {
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
  sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
- sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
+ sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists', likes: 'Liked songs'},
  filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',

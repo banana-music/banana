@@ -338,7 +338,7 @@ export function onAddons(payload) {
   }
  }
  syncScLibrary();
- syncSpotifyLikes();
+ const likesChanged = syncSpotifyLikes();
  const scHomeChanged = syncScHome();
  syncSpotifyPlaylists();
  // Spotify's pages belong to the account: another sign-in state starts them over.
@@ -392,7 +392,8 @@ export function onAddons(payload) {
  // Home and Liked songs point to Search while an add-on can play and nothing else is there. Home offers the services while
  // none is set up.
  const emptyChanged = ((streamingWas !== streamingReady() || noneWas !== !addonSetUp() || recentGone) && route.name === 'home') || ((streamingWas !== streamingReady() || likesWas !== !!spotifyLibraryAddon()) && route.name === 'liked');
- if (route.name === 'search' || emptyChanged || ((scHomeChanged || spotifyChanged) && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
+ const libraryChanged = likesChanged && ['library', 'liked', 'home'].includes(route.name);
+ if (route.name === 'search' || emptyChanged || libraryChanged || ((scHomeChanged || spotifyChanged) && route.name === 'home') || (spotifyChanged && PAGE_ROUTES.spotify.includes(route.name))) renderView({keepFocus: true});
 }
 
 export const hasAddons = () => ADDONS.list.length > 0;
