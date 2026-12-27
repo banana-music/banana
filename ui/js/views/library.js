@@ -7,6 +7,8 @@ import {localLibraryIds} from '../logic/libraryOrder.js';
 import {fmtTotal, plural} from '../logic/util.js';
 import {canProviderSearch, servicePlayable} from '../addons.js';
 import {providerLikedIds} from '../providers.js';
+import {spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
+import {spotifyLibraryPlaylists} from './spotify.js';
 import {SPL, ensureSpotifyLikes, spotifyLibraryAddon, spotifyLibraryAsk, spotifyLikesCapped, spotifyLikesMore, spotifyLikesOn} from '../spotifyLikes.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
@@ -51,9 +53,13 @@ export function viewLibrary(r) {
  const source = sources.includes(st.source) ? st.source : 'pc';
  const tabs = sourceTabsHtml(source, sources);
  if (source === 'spotify') {
-  const body = spotifyLikesBody(true), count = spotifyLikesMeta(), buttons = spotifyLikesActs();
-  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div><div class="meta">Liked songs' +
-   (count ? ' · ' + esc(count) : '') + '</div></div>' + (buttons ? '<div class="acts">' + buttons + '</div>' : '') + '</div>' + body;
+  const sections = spotifyPlaylistsAddon() ? sectionTabsHtml(st.section, ['likes', 'playlists'], 'Spotify library') : '';
+  const playlists = sections && st.section === 'playlists';
+  const body = playlists ? spotifyLibraryPlaylists() : spotifyLikesBody(true);
+  const count = playlists ? '' : spotifyLikesMeta(), buttons = playlists ? '' : spotifyLikesActs();
+  const meta = [sections ? '' : 'Liked songs', count].filter(Boolean).join(' · ');
+  return '<div class="pagehead"><div><div class="titleline"><h1>Library</h1>' + tabs + '</div>' +
+   (meta ? '<div class="meta">' + esc(meta) + '</div>' : '') + '</div>' + (buttons ? '<div class="acts">' + buttons + '</div>' : '') + '</div>' + sections + body;
  }
  if (source === 'soundcloud') {
   const meta = scLibraryMeta(st.section);

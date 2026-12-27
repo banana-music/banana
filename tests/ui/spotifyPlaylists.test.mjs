@@ -13,6 +13,8 @@ const {SIDEBAR} = await import('../../ui/js/providers.js');
 const {listenerDocument, persistentOrder, store} = await import('../../ui/js/state.js');
 const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
 const {viewSpotifyPlaylist} = await import('../../ui/js/views/spotify.js');
+const {viewLibrary} = await import('../../ui/js/views/library.js');
+const {libRoute} = await import('../../ui/js/logic/appleLibrary.js');
 const {renderPlaylists} = await import('../../ui/js/views/sidebar.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {artArrived, markArtBroken} = await import('../../ui/js/ui/art.js');
@@ -168,6 +170,54 @@ test('a place lost again after the one restart ends the list as failed with Retr
  assert.ok(retrySpotifyPlaylists());
  assert.equal(SPP.quads.get(id22(1)).length, 4);
  assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'playlists'}], 'Retry starts the list again');
+});
+
+test('Library reuses the sidebar list, including private and followed playlists, without reading songs', () => {
+ start();
+ const page = libRoute('spotify', 'playlists');
+ setRoute(page);
+ assert.match(viewLibrary(page), /Loading from Spotify/);
+ assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'playlists'}]);
+ list(nextRequest, [playlist(1, {title: 'Private <mix>'}), playlist(2)]);
+ const html = env.el('#view').innerHTML;
+ assert.match(html, /data-section="playlists"[^>]*aria-pressed="true"/);
+ assert.match(html, /Private &lt;mix&gt;/);
+ assert.match(html, /data-route="spotifyPlaylist" data-id="MadeUpPlaylist00000002"/);
+ assert.doesNotMatch(html, /spotifyLikesMore|data-ctx="liked:spotify"/);
+ viewLibrary(page);
+ assert.deepEqual(env.take().filter(([op]) => op.startsWith('provider')), []);
+ setRoute({name: 'spotifyPlaylist', id: id22(2)});
+ viewSpotifyPlaylist(id22(2));
+ assert.deepEqual(ops('providerCollection'), [{source: 'spotify', ref: playlist(2).id}]);
+ onBridge({op: 'providerCollection', payload: {source: 'spotify', query_id: nextRequest, failed: true, problem: 'notFound'}});
+ assert.match(viewSpotifyPlaylist(id22(2)), /Spotify has no page for this playlist/);
+});
+
+test('Library drops old playlists during a read and distinguishes empty, failed and unsupported lists', () => {
+ start();
+ const page = libRoute('spotify', 'playlists');
+ setRoute(page);
+ list(nextRequest, [playlist(1)], {next: 'more'});
+ const previous = nextRequest;
+ addons([spotify({account: {state: 'signedIn', display: 'second'}})]);
+ list(previous, [playlist(2)]);
+ const shown = () => env.el('#view').innerHTML;
+ assert.doesNotMatch(shown(), /Playlist [12]/);
+ list(nextRequest, [], {failed: true, problem: 'offline'});
+ assert.match(shown(), /data-act="spSidebarRetry"/);
+ retrySpotifyPlaylists();
+ list(nextRequest, []);
+ assert.match(shown(), /No playlists on Spotify yet/);
+ settings(false);
+ settings(true);
+ const hidden = nextRequest;
+ settings(false);
+ list(hidden, [playlist(3)]);
+ assert.doesNotMatch(shown(), /data-source="spotify"|Playlist 3/);
+ assert.deepEqual(ops('providerLibrary').map(p => p.cursor || p.list), ['playlists', 'more', 'playlists', 'playlists', 'playlists']);
+ start(true, [spotify({capabilities: CAPS.filter(c => c !== 'browseTracks')})]);
+ assert.doesNotMatch(viewLibrary(page), /data-section="playlists"/);
+ assert.deepEqual(ops('providerLibrary'), [{source: 'spotify', list: 'likes'}]);
 });
 
 test('a playlist page comes with its first songs; more are read only after Show more songs', () => {

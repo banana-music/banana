@@ -4,7 +4,9 @@ import {fallbackCover} from '../logic/color.js';
 import {cleanCredits, isSpotifyId, spotifyId, spotifyRef} from '../logic/spotify.js';
 import {fmtTotal, longDate, plural} from '../logic/util.js';
 import {spotifyLibraryAsk} from '../spotifyLikes.js';
-import {noteSpotifyPlaylistCovers, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
+import {wantSpotifyCovers} from '../spotifyCovers.js';
+import {SIDEBAR} from '../providers.js';
+import {noteSpotifyPlaylistCovers, spotifyPlaylists, spotifyPlaylistsAddon} from '../spotifyPlaylists.js';
 import {MAX_RUN_SONGS} from '../spotifyRun.js';
 import {Lib, songFromMeta, totalMs} from '../state.js';
 import {artHtml, coverTint} from '../ui/art.js';
@@ -240,7 +242,31 @@ function playlistFoot(feed, id, shown, total) {
  return '';
 }
 
-/* A playlist of the signed-in account, own or followed, opened from the sidebar. It comes with its first 50 songs. A longer one
+export function spotifyPlaylistCard({item, id, art, quad}) {
+ const title = String(item.title || ''), open = ' data-act="go" data-route="spotifyPlaylist" data-id="' + esc(id) + '"';
+ const count = Number.isInteger(item.trackCount) && item.trackCount > 0 ? plural(item.trackCount, 'song', 'songs') : '';
+ return '<div class="card"><button class="open"' + open + ' data-fk="spp:' + esc(id) + '" aria-label="Open ' + esc(title) + '">' + artHtml({cover: fallbackCover(id), art, quad}) + '</button><button class="t"' + open + ' tabindex="-1">' + esc(title) + '</button><span class="s">' + esc(count) + '</span></div>';
+}
+
+/* Share the sidebar list and its cover budget. Opening a card reads its songs. */
+export function spotifyLibraryPlaylists() {
+ wantSpotifyCovers();
+ const {state, missing, problem} = SIDEBAR.spotify;
+ const cards = spotifyPlaylists().map(spotifyPlaylistCard);
+ const grid = cards.length ? '<div class="shelf agrid" data-cols="' + shelfCols + '">' + cards.join('') + '</div>' : '';
+ let message = '', action = '';
+ if (state === 'loading') message = SP.loading;
+ else if (state === 'failed') {
+  const expired = problem === 'signedOut';
+  message = ['offline', 'rateLimited', 'timedOut', 'signedOut'].includes(problem) ? SP[problem] : 'Couldn\'t load your Spotify playlists.';
+  action = '<button class="linkbtn" data-act="' + (expired ? 'appleSettings' : 'spSidebarRetry') + '" data-fk="lib:sp:retry">' + (expired ? 'Open Settings' : 'Retry') + '</button>';
+ } else if (missing === 'capped') message = 'Showing the first ' + cards.length + ' of your Spotify playlists.';
+ else if (missing) message = 'Some of your Spotify playlists are missing.';
+ else if (!cards.length) message = 'No playlists on Spotify yet.';
+ return grid + (message ? '<p class="scmsg" role="status">' + esc(message) + (action ? ' ' + action : '') + '</p>' : '');
+}
+
+/* A playlist of the signed-in account, own or followed, opened from Library, Home or the sidebar. It comes with its first 50 songs. A longer one
    offers Show more songs, which reads the songs a page at a time (`artistTracks`): that list starts at the first song again, so
    the page after it is asked for at once. The owner is named unless it is the account itself. Songs play through the add-on, so
    there are no hearts. */

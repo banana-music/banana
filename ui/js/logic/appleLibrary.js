@@ -11,6 +11,7 @@ export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
 export const LIKED_FILTERS = ['all', 'pc', 'apple', 'soundcloud', 'spotify'];
 /* The signed-in SoundCloud account's sections. Its liked songs are on Liked songs. */
 export const SC_LIB_SECTIONS = ['playlists', 'artists'];
+const spotifySection = section => section === 'playlists' ? 'playlists' : 'likes';
 export const SECTION_VIEWS = {songs: 'librarySongs', albums: 'libraryAlbums', artists: 'libraryArtists', playlists: 'libraryPlaylists'};
 /* Sidebar rows of Apple Music library playlists carry this id prefix; they are never library playlists of their own. */
 export const APPLE_ROW_PREFIX = 'apple:';
@@ -22,7 +23,7 @@ export const cleanLikedFilter = v => LIKED_FILTERS.includes(v) ? v : 'all';
 
 /* The route shapes. A local Library keeps its old {name:'library'} shape; Apple adds the source and section. */
 export function libRoute(source, section = 'songs') {
- if (source === 'spotify') return {name: 'library', source, section: 'likes'};
+ if (source === 'spotify') return {name: 'library', source, section: spotifySection(section)};
  if (source === 'soundcloud') return {name: 'library', source, section: cleanScSection(section)};
  return source === 'apple' ? {name: 'library', source: 'apple', section: cleanLibSection(section)} : {name: 'library', source: 'pc'};
 }
@@ -34,7 +35,7 @@ export function likedRoute(filter = 'all', list = 'favorites') {
 export const showsLikedLibrary = r => !!(r && r.name === 'liked' && r.filter === 'apple' && r.list === 'library');
 export function libState(route) {
  const source = route && route.name === 'library' ? cleanLibSource(route.source) : 'pc';
- if (source === 'spotify') return {source, section: 'likes'};
+ if (source === 'spotify') return {source, section: spotifySection(route.section)};
  return {source, section: source === 'apple' ? cleanLibSection(route.section) : source === 'soundcloud' ? cleanScSection(route.section) : null};
 }
 export function likedState(route) {

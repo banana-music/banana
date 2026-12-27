@@ -174,7 +174,7 @@ Install it from Settings. It needs Spotify Premium. For some accounts Spotify re
 - Search for songs and play them.
 - See an artist's own Spotify header picture across the top of their page, when they have one and Apple's is not shown. Needs an add-on release that sends it.
 - See your Spotify liked songs in Library and Liked songs, newest first. Play or shuffle up to 1,200 songs, including those you haven't scrolled to yet. Needs an add-on release that reads them.
-- See your Spotify playlists, yours and the ones you follow, in the sidebar, and open one to play or shuffle the whole playlist, up to 2,000 songs. Needs an add-on release that reads them.
+- See your own and followed Spotify playlists in Library and the sidebar, including private playlists. Open one to play or shuffle up to 2,000 songs. Needs an add-on release that reads them.
 - Choose whether Banana shows your Spotify library: on when you connect, Show my Spotify library on Liked songs if you connected before, and Hide or Show in the Spotify row's menu in Settings under Accounts.
 
 ### Spotify Soloist
