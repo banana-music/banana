@@ -153,19 +153,20 @@ pub(super) fn agent_with(
     longest: Duration,
     proxy: Option<ureq::Proxy>,
 ) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .https_only(!site.local)
-        .proxy(proxy)
-        .tls_config(banana_api::windows_roots())
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .max_response_header_size(32 * 1024)
-        .input_buffer_size(banana_api::HTTP_INPUT_BUFFER)
-        .output_buffer_size(banana_api::HTTP_OUTPUT_BUFFER)
-        .timeout_global(Some(longest))
-        .user_agent("Banana")
-        .build()
-        .new_agent()
+    banana_api::http_agent(
+        ureq::Agent::config_builder()
+            .https_only(!site.local)
+            .proxy(proxy)
+            .tls_config(banana_api::windows_roots())
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .max_response_header_size(32 * 1024)
+            .input_buffer_size(banana_api::HTTP_INPUT_BUFFER)
+            .output_buffer_size(banana_api::HTTP_OUTPUT_BUFFER)
+            .timeout_global(Some(longest))
+            .user_agent("Banana")
+            .build(),
+    )
 }
 
 fn client() -> String {
