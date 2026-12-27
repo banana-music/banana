@@ -195,6 +195,9 @@ export function nextAppleLikeAt(list = store.appleLikes) {
  }
  return Math.max(Date.now(), latest + 1);
 }
+/* Likes a full list dropped by itself since the Banana account's script (account.js) last looked, by its names for them:
+   not the listener's unlikes. */
+export const droppedLikes = new Set();
 export function trimAppleLikes(list = store.appleLikes) {
  const keys = Object.keys(list);
  let drop = keys.length - APPLE_LIKES_MAX;
@@ -203,6 +206,7 @@ export function trimAppleLikes(list = store.appleLikes) {
  for (const key of keys) {
   if (drop-- <= 0) break;
   delete list[key];
+  droppedLikes.add((list === store.scLikes ? 's:' : 'a:') + key);
  }
 }
 /* An Apple Music or SoundCloud song Banana keeps on this PC by its catalog id or link (a like, or a recent play), as the
