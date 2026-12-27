@@ -4752,6 +4752,7 @@ fn a_helper_that_ignores_the_end_of_its_rest_is_killed_and_a_shutdown_ends_a_res
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_resting_helper_process_is_gone_and_comes_back_for_a_command() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -4797,6 +4798,7 @@ fn a_resting_helper_process_is_gone_and_comes_back_for_a_command() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_different_token_source_after_rest_drops_a_waiting_command() {
     let sb = Sandbox::new("token-web");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
@@ -4834,6 +4836,7 @@ fn a_different_token_source_after_rest_drops_a_waiting_command() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
 fn a_command_for_a_resting_helper_that_never_comes_back_is_dropped() {
     let sb = Sandbox::new("normal");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
