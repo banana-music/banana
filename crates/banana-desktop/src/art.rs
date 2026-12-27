@@ -560,8 +560,8 @@ impl MemoryArt {
     }
 
     /// The add-on of `addon` was turned off, removed or signed out: Banana asks for none of its pictures any more. The
-    /// ones in memory stay until others push them out, and the ones that rest are gone. Its Spotify addresses are
-    /// no longer available to the Discord card.
+    /// ones in memory stay until others push them out, and the ones that rest are gone. Evicted Spotify addresses
+    /// are forgotten. An image still held must be named again before its address can outlive it.
     ///
     /// While it is `off`, that also counts for a picture that still arrives.
     pub fn let_go(&self, addon: &str, off: bool) {
@@ -685,9 +685,6 @@ impl MemoryArt {
             .chain(state.thumbs.iter())
             .find(|entry| entry.key == key && entry.kind == kind)
         {
-            if entry.let_go && entry.addon.as_deref() == Some("spotify") {
-                return None;
-            }
             return entry
                 .origin
                 .clone()
@@ -763,6 +760,25 @@ impl MemoryArt {
     pub fn find_source(&self, source: &str) -> Option<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
+    }
+
+    /// A reply from the running add-on named a cover again. A Spotify cover still held can now keep its address
+    /// after eviction, even if the next supervisor tick has not noticed the add-on's restart yet.
+    pub(crate) fn find_addon_cover(&self, addon: &str, source: &str) -> Option<String> {
+        if addon != "spotify" {
+            return self.find_source(source);
+        }
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let entry = state
+            .entries
+            .iter_mut()
+            .chain(state.thumbs.iter_mut())
+            .find(|entry| entry.source == source)?;
+        if entry.addon.as_deref() == Some(addon) {
+            entry.let_go = false;
+        }
+        Some(route_path(&entry.key, entry.kind))
     }
 
     /// Takes a lease on the image of `source`, whether or not it is held yet. Leases add up, one per consumer.

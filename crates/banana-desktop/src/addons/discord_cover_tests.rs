@@ -222,6 +222,46 @@ fn the_card_keeps_the_right_spotify_cover_for_each_browse_route_after_eviction()
 }
 
 #[test]
+fn a_spotify_cover_named_again_after_the_add_on_leaves_keeps_its_address() {
+    for (off, welcome_after_reply) in [(false, false), (true, false), (true, true)] {
+        let art = Arc::new(MemoryArt::default());
+        let never_download = |_: &str| Err(banana_api::ApiError::Offline);
+        let covers = Covers::with_fetch(Arc::clone(&art), Arc::new(never_download));
+        let sink: EventSink = Arc::new(|_| true);
+        let add = |n| art.insert_from("spotify", &cover(n), crate::art::ArtKind::Jpeg, vec![1]);
+        let named_again = add(0);
+        let left_alone = add(1);
+
+        covers.let_go("spotify", off);
+        if off && !welcome_after_reply {
+            covers.welcome("spotify");
+        }
+        let address = cover(0);
+        covers.expect("spotify", 1);
+        let answer = covers.start("spotify", 1, &[(None, 0, address.clone())], &sink);
+        let Some(Outbound::ProviderSearchArt { covers: held, .. }) = answer else {
+            panic!("the held cover should come back without a download");
+        };
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].art_url, named_again);
+        assert_eq!(
+            art.address_of(&named_again).as_deref(),
+            Some(address.as_str())
+        );
+        if welcome_after_reply {
+            covers.welcome("spotify");
+        }
+
+        for n in 2..2 + u32::try_from(crate::art::THUMB_ART_CAP).unwrap() {
+            add(n);
+        }
+        assert!(!art.holds(&named_again) && !art.holds(&left_alone));
+        assert_eq!(art.address_of(&named_again), Some(address));
+        assert_eq!(art.address_of(&left_alone), None);
+    }
+}
+
+#[test]
 fn soundcloud_still_sends_the_right_cover_to_discord() {
     fn sc(message: &Value) -> Vec<Value> {
         match message["type"].as_str() {

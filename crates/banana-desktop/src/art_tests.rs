@@ -913,7 +913,7 @@ fn spotify_cover_addresses_are_forgotten_when_the_add_on_leaves() {
 
         memory.let_go("spotify", off);
         assert_eq!(memory.address_of(&evicted), None);
-        assert_eq!(memory.address_of(&held), None);
+        assert_eq!(memory.address_of(&held), Some(spotify_cover(1)));
         assert!(memory.has_bytes(&held));
         // An image kept on screen must not put its old address back when it is pushed out later.
         insert(THUMB_ART_CAP + 1);
