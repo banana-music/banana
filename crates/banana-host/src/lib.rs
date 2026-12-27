@@ -21,6 +21,10 @@ use banana_playback::{FakePlaybackEngine, FakeScript, PlaybackEngine};
 use banana_store::Preferences;
 
 use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+/// The shortest wait before more pages of a big library go out, so that clicks and other messages pass between them.
+const LIBRARY_PAGE_PACE: Duration = Duration::from_millis(15);
 
 /// The official Spotify add-on. Connecting it lets Banana show the account's library; disconnecting it takes that back.
 const SPOTIFY_ADDON_ID: &str = "spotify-librespot";
@@ -487,6 +491,11 @@ impl Router {
         }
         Some(self.session.resume_revision())
             .filter(|revision| Some(*revision) != self.resume_baseline)
+    }
+
+    /// Stays the same while only the place in the song moves (see [`Router::resume_revision`]).
+    pub fn state_revision(&self) -> u64 {
+        self.session.state_revision()
     }
 
     pub fn resume_state(
@@ -1032,6 +1041,19 @@ impl Router {
         outbound
     }
 
+    /// When to call [`Router::library_pages`], while pages of the library the page asked for still wait. Every answer and
+    /// tick takes some along too, but a big library would need seconds that way.
+    pub fn library_wake(&self, now: Instant) -> Option<Instant> {
+        self.local.has_pages().then(|| now + LIBRARY_PAGE_PACE)
+    }
+
+    /// The next pages of the library, in order.
+    pub fn library_pages(&mut self) -> Vec<Outbound> {
+        let mut outbound = Vec::new();
+        self.local.drain_pages(&mut outbound);
+        outbound
+    }
+
     fn route(&mut self, id: u32, message: Inbound) -> Vec<Outbound> {
         if matches!(
             &message,
@@ -1052,10 +1074,18 @@ impl Router {
         }
         let embedded = matches!(self.mode, HostMode::Demo | HostMode::Local);
         let (input, needs_snapshot) = match message {
-            Inbound::Command(command) => match self.prepare(command) {
-                Ok(command) => (Input::Command(command), true),
-                Err(code) => return vec![Outbound::Error { code }],
-            },
+            Inbound::Command(command) => {
+                // A drag of the volume or the seek bar sends up to 25 of these a second. None of them changes the queue,
+                // and a step of the seek bar has its own `Position`.
+                let dragged = matches!(
+                    command,
+                    Command::SetVolume { .. } | Command::SeekPreview { .. }
+                );
+                match self.prepare(command) {
+                    Ok(command) => (Input::Command(command), !dragged),
+                    Err(code) => return vec![Outbound::Error { code }],
+                }
+            }
             Inbound::PlayerReport(report)
                 if self.mode != HostMode::Local
                     && self.soundcloud.active.is_none()
@@ -1158,6 +1188,14 @@ impl Router {
                 return Vec::new();
             }
             Inbound::ProviderLookup { source, target } if self.addons.enabled => {
+                if let Some(track) = self.addons.named_song(&source, &target) {
+                    return vec![Outbound::ProviderLookup {
+                        source,
+                        query_id: id,
+                        track: Some(track),
+                        problem: None,
+                    }];
+                }
                 self.addons.requests.push(AddonRequest::Lookup {
                     query_id: id,
                     source,

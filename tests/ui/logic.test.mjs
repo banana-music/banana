@@ -89,6 +89,15 @@ test('host settings need every field, clamp the volume and treat zero as muted',
   assert.deepEqual(scanLines(null), ['Not scanned yet']);
 });
 
+test('the playback format takes a device at up to 768 kHz and a file at up to 384 kHz', () => {
+  const path = (sourceRate, streamRate) => cleanSettings({ mode: 'local', keepInTray: true, mediaKeys: true, volume: 100, muted: false,
+    audioOutput: { devices: [], path: { sourceRate, streamRate, mode: 'shared' } } }).audioOutput.path;
+  for (const rate of [8000, 48000, 384000, 384001, 705600, 768000]) assert.equal(path(44100, rate)?.streamRate, rate, 'a device at ' + rate);
+  for (const rate of [7999, 768001, 44100.5, '48000', null, undefined]) assert.equal(path(44100, rate), null, 'no device at ' + rate);
+  for (const rate of [8000, 96000, 384000]) assert.equal(path(rate, 768000)?.sourceRate, rate, 'a file at ' + rate);
+  for (const rate of [7999, 384001, 768000, 44100.5, '48000', null, undefined]) assert.equal(path(rate, 48000), null, 'no file at ' + rate);
+});
+
 test('formatting and colour helpers', () => {
   assert.equal(fmt(61000), '1:01');
   assert.equal(fmtTotal(3 * 3600000 + 5 * 60000), '3 hr 5 min');

@@ -77,7 +77,7 @@
 .findMatch{margin-top:4px;color:var(--faint);font-size:12px;font-weight:600}
 .findMatch.own{color:var(--accent-text)}
 @media(prefers-reduced-motion:no-preference){
- .app:has(.find):not(.no-np):not(.np-moving) .np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
+ .app:has(>.main>.view>.find):not(.no-np):not(.np-moving)>.np{animation:findPanel .22s cubic-bezier(.2,.8,.2,1)}
  @keyframes findPanel{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
 }
 .findPlay{position:absolute;right:12px;top:calc(100cqw - 58px);width:46px;height:46px;border-radius:50%;background:var(--accent);color:var(--on-accent);display:grid;place-items:center;opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s}
@@ -114,8 +114,11 @@
 .artistSource::before{content:"";position:absolute;pointer-events:none;z-index:-1;left:var(--start,-4px);right:0;top:50%;height:24px;border-radius:12px;background:var(--hover2);opacity:0;transform:translateY(-50%) scaleX(0);transform-origin:left;transition:transform var(--t-fast) var(--ease),opacity var(--t-fast)}
 .artistChip .artistSource:is(:hover,:focus-visible),.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred{color:var(--text);background:var(--hover2)}
 .artistSource:is(:hover,:focus-visible)::before,.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred::before{opacity:1;transform:translateY(-50%) scaleX(1)}
-.artistChip .artistSource:is(:hover,:focus-visible)~*:not(:hover,:focus-visible),
-.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred~*:not(:hover,:focus-visible){opacity:.38}
+/* Named siblings, not `~*`: with `*` here every change anywhere in the page restyled every element on it. */
+.artistChip .artistSource:is(:hover,:focus-visible)~.artistSource:not(:hover,:focus-visible),
+.artistChip .artistSource:is(:hover,:focus-visible)~.artistOff,
+.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred~.artistSource:not(:hover,:focus-visible),
+.artistChip:has(.textlink:is(:hover,:focus-visible)) .preferred~.artistOff{opacity:.38}
 .artistChip button:focus-visible{outline:2px solid var(--text);outline-offset:-2px}
 .findTop .findMeta>b{font-weight:700}
 .findTop .findPlay{width:52px;height:52px;top:auto;right:24px;bottom:24px}
@@ -144,7 +147,6 @@
 .findNum .bn-np{display:none}
 .playing:not(:hover) .findNum .bn-np{display:block}
 :root.light .findNum .bn-np g{fill:var(--accent-text)}
-:root.light .findNum .bn-np .bn-eq b{background:var(--accent-text)}
 .playing .findNum,.playing .findTrack>div>button{color:var(--accent-text)}
 .findHead{height:38px;border-bottom:1px solid var(--b2);border-radius:0;font-weight:600}
 .findEmpty{text-align:center;margin-top:120px;color:var(--text2);font-size:15px;overflow-wrap:anywhere}

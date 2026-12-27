@@ -2,6 +2,7 @@ import {hasOp} from './host.js';
 import {savePlaylistGenre} from './ui/playlistGenre.js';
 import {COVER_KINDS, FOLDER_TITLE_MAX, PLAYLIST_DESC_MAX, PLAYLIST_TITLE_MAX, autoPlaylistCover, cleanFolderTitle, cleanPlaylistCover, cleanPlaylistDescription, cleanPlaylistTitle, colorToHex, coverColorsForEditor, duplicatePlaylistRecord, insertPlaylistSongAt, movePlaylistSong, removePlaylistSongAt, uniqueFolderId} from './logic/playlistEditing.js';
 import {sortStateOf} from './logic/listTools.js';
+import {listOf, rowElement, tableRows} from './logic/rowWindow.js';
 import {fallbackCover} from './logic/color.js';
 import {go, route} from './router.js';
 import {Lib, loadLibrary, save, store} from './state.js';
@@ -18,10 +19,15 @@ const localRecord = id => store.playlists.find(p => p && p.id === id) || null;
 const folders = () => Array.isArray(store.plFolders) ? store.plFolders : (store.plFolders = []);
 const announce = text => { const n = $('#announce'); if (n) n.textContent = text; };
 const rowTitle = songId => { const s = Lib.songs.get(songId); return s && s.title ? s.title : 'Song'; };
+/* The rows of the playlist on screen, and which place in the stored list each has: a filtered or sorted page shows other numbers. */
+const playlistRows = () => { const table = $('#view .tt'); return listOf(table) ? tableRows(table) : $$('#view .tt tbody tr'); };
+const slotOf = r => Number(r?.dataset?.playlistIndex ?? r?.dataset?.i);
+const shownAt = slot => playlistRows().findIndex(r => slotOf(r) === slot);
+/* Focuses the row at this place on the page. */
 function focusPlaylistRow(index) {
-  const rows = $$('#view .tt tbody tr');
+  const rows = playlistRows();
   if (rows.length) {
-    const row = rows[Math.min(Math.max(0, index), rows.length - 1)];
+    const row = rowElement(rows[Math.min(Math.max(0, index), rows.length - 1)]);
     if (row && typeof row.focus === 'function') { row.focus(); return true; }
   }
   const heading = $('#view h1');
@@ -49,7 +55,8 @@ export function removePlaylistTrack(playlistId, index, songId) {
     if (index < ids.length && (!songId || ids[index] === songId)) i = index;
   } else if (typeof songId === 'string') i = ids.indexOf(songId);
   if (i < 0) return {ok: false};
-  const removedId = ids[i];
+  // The row that comes up in its place takes the keyboard.
+  const removedId = ids[i], at = shownAt(i);
   const next = removePlaylistSongAt(ids, i);
   if (!next) return {ok: false};
   p.songIds = next;
@@ -59,7 +66,7 @@ export function removePlaylistTrack(playlistId, index, songId) {
   const title = rowTitle(removedId), plTitle = p.title;
   toast('Removed ' + title + ' from ' + plTitle, () => restorePlaylistTrack(playlistId, i, removedId));
   renderPlaylists();
-  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); focusPlaylistRow(i); }
+  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); focusPlaylistRow(at < 0 ? i : at); }
   announce('Removed ' + title + ' from ' + plTitle);
   return {ok: true, playlistId, index: i, songId: removedId};
 }
@@ -72,7 +79,7 @@ export function restorePlaylistTrack(playlistId, index, songId) {
   save();
   loadLibrary(Lib.data);
   renderPlaylists();
-  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); focusPlaylistRow(index); }
+  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); const at = shownAt(index); focusPlaylistRow(at < 0 ? index : at); }
   announce('Restored ' + rowTitle(songId) + ' to ' + p.title);
   return true;
 }
@@ -87,7 +94,7 @@ export function movePlaylistTrack(playlistId, from, to) {
   p.songIds = next;
   save();
   loadLibrary(Lib.data);
-  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); focusPlaylistRow(to); }
+  if (route.name === 'playlist' && route.id === playlistId) { renderView({keepFocus: true}); const at = shownAt(to); focusPlaylistRow(at < 0 ? to : at); }
   const title = rowTitle(movedId);
   announce(title + ' moved to position ' + (to + 1) + ' of ' + next.length);
   return {ok: true, playlistId, from, to, songId: movedId};

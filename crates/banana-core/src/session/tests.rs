@@ -1276,6 +1276,86 @@ fn apple_play_intent_is_pending_until_a_matching_started_confirms_it() {
 }
 
 #[test]
+fn an_add_on_song_whose_player_starts_again_stands_still_until_it_plays() {
+    let mut s = session();
+    let made_up = |n: u8| TrackMeta {
+        identity: TrackIdentity::Addon(
+            crate::ids::AddonTrackRef::new("spotify", &format!("made-up-{n}")).unwrap(),
+        ),
+        duration_ms: Some(200_000),
+        ..track("A")
+    };
+    command(
+        &mut s,
+        Command::PlayNow {
+            track: made_up(1),
+            origin: Origin::Pick,
+        },
+    );
+    command(&mut s, Command::PlayNext { track: made_up(2) });
+    // Whether it plays, whether it starts, and where it is.
+    let shown = |s: &Session| match s.snapshot() {
+        QueueSnapshot::Open {
+            playing,
+            play_pending,
+            held: false,
+            position_ms,
+            ..
+        } => (playing, play_pending, position_ms),
+        other => panic!("{other:?}"),
+    };
+    let song = s.queue.current.as_ref().unwrap().id;
+    let plays_at = |s: &mut Session, position_ms| {
+        s.handle(Input::Player(PlayerReport::Started { entry: song }));
+        s.handle(Input::Player(PlayerReport::Position {
+            entry: song,
+            position_ms,
+        }));
+    };
+    plays_at(&mut s, 42_000);
+    assert_eq!(shown(&s), (true, false, 42_000));
+    s.handle(Input::Player(PlayerReport::Loading {
+        entry: EntryId::from_raw(999),
+    }));
+    assert_eq!(shown(&s), (true, false, 42_000), "not about this song");
+    s.handle(Input::Player(PlayerReport::Loading { entry: song }));
+    assert_eq!(shown(&s), (false, true, 42_000));
+    assert!(s.wants_to_play());
+    assert!(matches!(s.heard(), Some((_, false, 42_000))));
+    // A seek and a pause meanwhile, and Play again.
+    command(
+        &mut s,
+        Command::SeekCommit {
+            position_ms: 90_000,
+        },
+    );
+    assert_eq!(shown(&s), (false, true, 90_000));
+    command(&mut s, Command::TogglePlay);
+    s.handle(Input::Player(PlayerReport::Loading { entry: song }));
+    assert_eq!(shown(&s), (false, false, 90_000), "paused");
+    command(&mut s, Command::TogglePlay);
+    assert_eq!(shown(&s), (false, true, 90_000));
+    plays_at(&mut s, 90_000);
+    assert_eq!(shown(&s), (true, false, 90_000));
+    // It never comes back: the song stops where it was, with its reason.
+    s.handle(Input::Player(PlayerReport::Loading { entry: song }));
+    s.handle(Input::Player(PlayerReport::Failed {
+        entry: song,
+        reason: UnavailableReason::AddonUnavailable,
+    }));
+    assert_eq!(shown(&s), (false, false, 90_000));
+    assert!(s.current_unavailable());
+    // Next while it starts: a new song from its beginning, and a late word about the old one changes nothing.
+    command(&mut s, Command::RetryEntry { entry: song });
+    plays_at(&mut s, 90_000);
+    s.handle(Input::Player(PlayerReport::Loading { entry: song }));
+    command(&mut s, Command::Next);
+    assert_eq!(shown(&s), (false, true, 0));
+    s.handle(Input::Player(PlayerReport::Started { entry: song }));
+    assert_eq!(shown(&s), (false, true, 0));
+}
+
+#[test]
 fn apple_confirmation_clears_on_new_occurrence_end_failure_and_restart() {
     // New occurrence: switching tracks starts unconfirmed and a stale Started for the old one is ignored.
     let mut s = session();
@@ -2642,6 +2722,40 @@ fn the_resume_revision_moves_with_every_change_and_not_without_one() {
     assert_ne!(s.resume_revision(), restored);
     assert!(s.has_queue());
     assert!(!session().has_queue());
+}
+
+#[test]
+fn the_state_revision_stays_while_only_the_place_moves() {
+    let mut s = session();
+    start(&mut s, "list", &["A", "B"], 0);
+    let current = s.queue.current.as_ref().unwrap().id;
+    let position = |position_ms| {
+        Input::Player(PlayerReport::Position {
+            entry: current,
+            position_ms,
+        })
+    };
+    s.handle(Input::Player(PlayerReport::Started { entry: current }));
+    let (state, all) = (s.state_revision(), s.resume_revision());
+    s.handle(position(250));
+    s.handle(position(500));
+    assert_eq!(s.state_revision(), state);
+    assert_eq!(s.resume_revision(), all + 2);
+    // Everything that is saved beside the place moves it.
+    for change in [
+        Command::TogglePlay,
+        Command::SetShuffle { on: true },
+        Command::SetRepeat {
+            mode: RepeatMode::All,
+        },
+        Command::PlayNext { track: track("P") },
+        Command::Next,
+    ] {
+        let before = s.state_revision();
+        command(&mut s, change.clone());
+        assert_ne!(s.state_revision(), before, "{change:?}");
+        assert_eq!(s.state_revision(), s.resume_revision(), "{change:?}");
+    }
 }
 
 fn metas(names: &[&str]) -> Vec<TrackMeta> {

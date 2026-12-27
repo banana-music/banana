@@ -418,6 +418,8 @@ pub(super) struct Browse {
     pub(super) total_bytes: usize,
     pub(super) lru_tick: u64,
     pub(super) policy: BrowsePolicy,
+    /// An answer with more than one page of songs was too large for the helper, or it held one back.
+    pub(super) small_reads: bool,
     /// The artist pages whose album references are still held, oldest first: `(owner, scope)` of each, so only the latest
     /// [`ARTIST_REF_PAGES`] keep theirs.
     pub(super) artist_ref_pages: VecDeque<(BrowseCollectionKey, u64)>,
@@ -468,6 +470,7 @@ impl Default for Browse {
             total_bytes: 0,
             lru_tick: 0,
             policy: BrowsePolicy::default(),
+            small_reads: false,
             artist_ref_pages: VecDeque::new(),
             song_albums: HashMap::new(),
             song_album_order: VecDeque::new(),

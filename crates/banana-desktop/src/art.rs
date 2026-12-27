@@ -1,8 +1,9 @@
-//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp`.
+//! The artwork route: `banana://localhost/art/<32 lowercase hex>.jpg|.png|.webp`, and for the small copy of a cover from the
+//! library `.small.jpg|.small.png`.
 //!
 //! Three rules keep it small and safe:
 //!
-//! * The URL is matched byte by byte against that one form. It is never parsed
+//! * The URL is matched byte by byte against those two forms. It is never parsed
 //!   as a path and never joined to a directory.
 //! * The 32 hex characters are a key. The key is looked up in an
 //!   [`ArtSource`] (filled by the library scan) that maps it to a cached file
@@ -10,24 +11,43 @@
 //!   gets the ordinary 404, so only files the scan produced can be served.
 //! * Files are read on one reader thread ([`ArtReader`]), never on the thread
 //!   that owns the window, and a read is capped at [`MAX_ART_BYTES`].
+//!
+//! The small copy of a cover from the library lies beside it. While there is none the cover itself is the answer, and the
+//! copy is made on a thread of its own: nothing on screen waits for it.
 
+use crate::art_again::{Again, Connect, from_the_web};
 use crate::config::{UiHeaders, serve_ui_asset};
 use banana_api::soundcloud::ArtworkKind;
+use banana_library::{SmallCovers, small_cover_path};
 use std::{
     borrow::Cow,
     collections::HashMap,
     fmt,
     fs::File,
     io::{self, Read},
+    panic::catch_unwind,
     path::PathBuf,
-    sync::{Arc, RwLock, mpsc},
+    sync::{
+        Arc, OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
+    time::{Duration, Instant},
 };
 
 /// Every artwork URL starts with exactly this.
 pub const ART_PREFIX: &str = "banana://localhost/art/";
 /// The largest cached image the route will read and serve.
 pub const MAX_ART_BYTES: u64 = 8 * 1024 * 1024;
+/// The length of the shorter side of a small copy. The page knows how large it can show one (`SMALL_COVER_PX` in
+/// `ui/js/ui/art.js`).
+pub const SMALL_COVER_EDGE: u32 = 480;
+/// The rest before each small copy, so that making many of them never takes more than a small part of one core.
+const COPY_PAUSE: Duration = Duration::from_millis(250);
+/// The last two bytes of every JPEG. A copy that a power cut left unwritten does not have them, and neither does the empty
+/// file that stands for a copy a cover did not get.
+const JPEG_END: &[u8] = &[0xFF, 0xD9];
 const KEY_HEX_LEN: usize = 32;
 
 /// A 128-bit artwork key, written as 32 lowercase hex characters in the URL.
@@ -107,7 +127,7 @@ impl ArtKind {
         }
     }
 
-    const fn headers(self) -> UiHeaders {
+    pub(crate) const fn headers(self) -> UiHeaders {
         match self {
             Self::Jpeg => JPEG_HEADERS,
             Self::Png => PNG_HEADERS,
@@ -151,6 +171,24 @@ pub trait ArtSource: Send + Sync {
         None
     }
 
+    /// The image of `key` stored as `kind` when only its bytes left memory: how to get them again.
+    fn rested(&self, _key: &ArtKey, _kind: ArtKind) -> Option<Rested> {
+        None
+    }
+
+    /// What downloads a rested image of Apple's.
+    fn apple(&self) -> Option<Connect> {
+        None
+    }
+
+    /// The bytes of a rested image are here again.
+    fn wake(&self, _key: &ArtKey, _kind: ArtKind, _bytes: &[u8]) {}
+
+    /// Lets the images nobody uses rest and says when to look again.
+    fn rest(&self, _now: Instant) -> Option<Duration> {
+        None
+    }
+
     /// The motion header clip held in memory for `key`. Only [`ArtSources`] has one.
     fn clip(&self, _key: &ArtKey) -> Option<Arc<[u8]>> {
         None
@@ -179,6 +217,28 @@ pub const HIRES_ART_CAP: usize = 4;
 /// Total bytes the high-resolution list may hold. A 3000 px cover at Apple's highest JPEG quality is about 9.5 MB.
 pub const HIRES_ART_MAX_BYTES: usize = 64 * 1024 * 1024;
 
+/// An image nobody asked for or needs for this long gives its bytes back. Its path stays good: the route downloads it again.
+pub const ART_REST_AFTER: Duration = Duration::from_secs(10 * 60);
+/// The newest images of the main list, which never rest: the song that plays and the ones around it.
+const MAIN_KEPT: usize = 8;
+/// The shortest wait between two looks for images nobody uses, so many covers that end one by one cause one look.
+const REST_PAUSE: Duration = Duration::from_secs(30);
+/// A look this late means that the PC slept. Waking up is no reason to let every image rest at once: the network often comes
+/// a little later.
+const SLEPT: Duration = Duration::from_secs(60);
+
+/// Ends the name of every picture server of Apple's.
+const APPLE_PICTURES: &str = ".mzstatic.com";
+
+/// Where the image of a rested cover comes from, whether that is one of Apple's servers, and whether it may be as large as a
+/// high-resolution one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rested {
+    pub address: String,
+    pub apple: bool,
+    pub large: bool,
+}
+
 /// Ends the source name of a smaller rendition of a cover whose usual one was over the cover byte limit. It is kept apart,
 /// so the playing song never takes the small one for its own larger picture, and a lease on the cover holds both.
 pub const SMALL_COVER_SUFFIX: &str = "#small-cover";
@@ -188,8 +248,14 @@ pub const SMALL_COVER_SUFFIX: &str = "#small-cover";
 /// plus [`THUMB_ART_CAP`] shared search, artist and browse covers and [`THUMB_ART_MAX_BYTES`] bytes, plus
 /// [`HIRES_ART_CAP`] high-resolution covers and [`HIRES_ART_MAX_BYTES`] bytes. Each list evicts only its own entries: the
 /// oldest one nobody leases ([`MemoryArt::lease`]), and a leased one only when every entry of the list is leased.
+///
+/// An entry nobody uses for [`ART_REST_AFTER`] keeps its place and its path but not its bytes ([`MemoryArt::rest`]).
 pub struct MemoryArt {
     seed: std::collections::hash_map::RandomState,
+    /// The entries count their time from here.
+    started: Instant,
+    /// Downloads Apple's covers again. Only the Apple module can, so it gives this.
+    apple: OnceLock<Connect>,
     state: RwLock<MemoryArtState>,
 }
 
@@ -209,6 +275,8 @@ struct MemoryArtState {
     leases: HashMap<String, u32>,
     /// The motion header of the artist page on screen.
     motion: MotionSlot,
+    /// The services of add-ons that are off or removed. A picture of theirs that still arrives is not downloaded again.
+    addons_off: std::collections::HashSet<String>,
 }
 
 /// One artist page's motion header: its still frame and its clip. Only the page on screen has one; a new request, leaving
@@ -255,33 +323,109 @@ impl MemoryArtState {
                 .position(|entry| !Self::leased(leases, entry))
                 .unwrap_or(0);
             if let Some(old) = entries.remove(victim) {
-                total = total.saturating_sub(old.bytes.len());
+                total = total.saturating_sub(old.held());
+            }
+        }
+    }
+
+    /// Every entry of the three lists, the high-resolution ones last.
+    fn all(&self) -> impl Iterator<Item = &MemoryArtEntry> {
+        self.entries
+            .iter()
+            .chain(self.thumbs.iter())
+            .chain(self.hires.iter())
+    }
+
+    /// Makes the image at `at` the newest of the main list, as its song plays again, and gives its path.
+    fn renew(&mut self, at: usize, now: u64) -> Option<String> {
+        let entry = self.entries.remove(at)?;
+        entry.used.store(now, Ordering::Relaxed);
+        let path = route_path(&entry.key, entry.kind);
+        self.entries.push_back(entry);
+        Some(path)
+    }
+
+    /// Gives a rested entry its bytes, unless its list has no room for them now.
+    fn wake(&mut self, key: &ArtKey, kind: ArtKind, bytes: Arc<[u8]>, now: u64) {
+        for (list, max_bytes) in [
+            (&mut self.entries, MEMORY_ART_MAX_BYTES),
+            (&mut self.thumbs, THUMB_ART_MAX_BYTES),
+            (&mut self.hires, HIRES_ART_MAX_BYTES),
+        ] {
+            let room = max_bytes.saturating_sub(list_bytes(list));
+            if let Some(entry) = list
+                .iter_mut()
+                .find(|entry| entry.key == *key && entry.kind == kind)
+            {
+                entry.used.store(now, Ordering::Relaxed);
+                if entry.bytes.is_none() && bytes.len() <= room {
+                    entry.len = bytes.len();
+                    entry.bytes = Some(bytes);
+                }
+                return;
             }
         }
     }
 }
 
 fn list_bytes(entries: &std::collections::VecDeque<MemoryArtEntry>) -> usize {
-    entries.iter().fold(0usize, |total, entry| {
-        total.saturating_add(entry.bytes.len())
-    })
+    entries
+        .iter()
+        .fold(0usize, |total, entry| total.saturating_add(entry.held()))
 }
 
 struct MemoryArtEntry {
     key: ArtKey,
     kind: ArtKind,
     source: String,
-    bytes: Arc<[u8]>,
+    /// `None` while the image rests.
+    bytes: Option<Arc<[u8]>>,
+    /// How many bytes it has, also while it rests.
+    len: usize,
+    /// When somebody last asked for it or needed it, in milliseconds since the store began.
+    used: AtomicU64,
     /// The checked Apple address the image was downloaded from, when it came from one: a large cover is derived from it.
     origin: Option<String>,
     /// Whether the image was fetched for the Apple account. Those go when the account does; a SoundCloud image stays.
     apple: bool,
+    /// The service of the add-on that named it.
+    addon: Option<String>,
+    /// That add-on was turned off, removed or signed out since: the image is not downloaded again.
+    let_go: bool,
+}
+
+impl MemoryArtEntry {
+    /// The bytes it takes in memory.
+    fn held(&self) -> usize {
+        self.bytes.as_ref().map_or(0, |bytes| bytes.len())
+    }
+
+    /// The web address to download it from again. A friend's picture has none here: the website gives it to signed-in
+    /// listeners only.
+    fn address(&self) -> Option<&str> {
+        if self.let_go {
+            return None;
+        }
+        self.origin
+            .as_deref()
+            .or(Some(&self.source))
+            .filter(|address| address.starts_with("https://"))
+    }
+}
+
+/// Whether `address` is on one of Apple's picture servers. This only says who downloads it: that one checks it itself.
+fn on_apple(address: &str) -> bool {
+    let rest = address.strip_prefix("https://").unwrap_or_default();
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    host.ends_with(APPLE_PICTURES)
 }
 
 impl Default for MemoryArt {
     fn default() -> Self {
         Self {
             seed: std::collections::hash_map::RandomState::new(),
+            started: Instant::now(),
+            apple: OnceLock::new(),
             state: RwLock::default(),
         }
     }
@@ -300,7 +444,9 @@ impl MemoryArt {
     /// (`/art/<32 hex>.jpg|png`). The same `source` URL keeps its key.
     pub fn insert(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_main(&mut state, source, kind, bytes.into(), None, false)
+        let len = bytes.len();
+        let bytes = Some(bytes.into());
+        self.insert_main(&mut state, source, kind, (bytes, len), None, false)
     }
 
     /// The current cleanup epoch. A fetch captures this before it starts and passes it to [`MemoryArt::insert_at`] or
@@ -318,8 +464,11 @@ impl MemoryArt {
         bytes: Vec<u8>,
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        (state.epoch == epoch)
-            .then(|| self.insert_main(&mut state, source, kind, bytes.into(), None, true))
+        let len = bytes.len();
+        (state.epoch == epoch).then(|| {
+            let bytes = Some(bytes.into());
+            self.insert_main(&mut state, source, kind, (bytes, len), None, true)
+        })
     }
 
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
@@ -328,8 +477,49 @@ impl MemoryArt {
         self.insert_thumb_locked(&mut state, source, kind, bytes, true)
     }
 
-    /// Like [`MemoryArt::insert_thumb`] for a cover that is not Apple's, such as one of an add-on's search result: it
-    /// stays when the Apple account goes.
+    /// Like [`MemoryArt::insert_cover`] for a picture an add-on of `addon` named.
+    pub fn insert_from(&self, addon: &str, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
+        // One lock for both steps, or another cover could be the newest one by the second.
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false);
+        let state = &mut *state;
+        let new = state.thumbs.back_mut();
+        if let Some(entry) = new.filter(|e| e.source == source && e.kind == kind) {
+            entry.addon = Some(addon.to_owned());
+            entry.let_go = state.addons_off.contains(addon);
+        }
+        path
+    }
+
+    /// The add-on of `addon` was turned off, removed or signed out: Banana asks for none of its pictures any more. The
+    /// ones in memory stay until others push them out, and the ones that rest are gone.
+    ///
+    /// While it is `off`, that also counts for a picture that still arrives.
+    pub fn let_go(&self, addon: &str, off: bool) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        if off {
+            state.addons_off.insert(addon.to_owned());
+        }
+        for list in [&mut state.entries, &mut state.thumbs] {
+            list.retain(|e| e.bytes.is_some() || e.addon.as_deref() != Some(addon));
+            for entry in list
+                .iter_mut()
+                .filter(|e| e.addon.as_deref() == Some(addon))
+            {
+                entry.let_go = true;
+            }
+        }
+    }
+
+    /// An add-on of `addon` runs: the pictures it names from now on can rest and come back.
+    pub fn welcome(&self, addon: &str) {
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.addons_off.remove(addon);
+    }
+
+    /// Like [`MemoryArt::insert_thumb`] for a cover that is not Apple's, such as one of a liked song: it stays when the
+    /// Apple account goes.
     pub fn insert_cover(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         self.insert_thumb_locked(&mut state, source, kind, bytes, false)
@@ -356,8 +546,10 @@ impl MemoryArt {
         bytes: Vec<u8>,
         apple: bool,
     ) -> String {
-        if let Some(found) = Self::find(state, source, Some(kind)) {
-            return route_path(&found.key, kind);
+        let now = self.at(Instant::now());
+        if let Some(key) = Self::find(state, source, Some(kind)).map(|found| found.key) {
+            state.wake(&key, kind, bytes.into(), now);
+            return route_path(&key, kind);
         }
         let key = self.fresh_key(state);
         MemoryArtState::make_room(
@@ -371,9 +563,13 @@ impl MemoryArt {
             key,
             kind,
             source: source.to_owned(),
-            bytes: bytes.into(),
+            len: bytes.len(),
+            bytes: Some(bytes.into()),
+            used: now.into(),
             origin: None,
             apple,
+            addon: None,
+            let_go: false,
         });
         route_path(&key, kind)
     }
@@ -439,12 +635,15 @@ impl MemoryArt {
         if state.epoch != epoch {
             return None;
         }
-        if let Some(found) = state
+        let now = self.at(Instant::now());
+        if let Some(key) = state
             .hires
             .iter()
             .find(|e| e.source == source && e.kind == kind)
+            .map(|found| found.key)
         {
-            return Some(route_path(&found.key, kind));
+            state.wake(&key, kind, bytes.into(), now);
+            return Some(route_path(&key, kind));
         }
         let key = self.fresh_key(&mut state);
         let mut total = list_bytes(&state.hires);
@@ -453,16 +652,20 @@ impl MemoryArt {
                 || total.saturating_add(bytes.len()) > HIRES_ART_MAX_BYTES)
         {
             if let Some(old) = state.hires.pop_front() {
-                total = total.saturating_sub(old.bytes.len());
+                total = total.saturating_sub(old.held());
             }
         }
         state.hires.push_back(MemoryArtEntry {
             key,
             kind,
             source: source.to_owned(),
-            bytes: bytes.into(),
+            len: bytes.len(),
+            bytes: Some(bytes.into()),
+            used: now.into(),
             origin: None,
             apple: true,
+            addon: None,
+            let_go: false,
         });
         Some(route_path(&key, kind))
     }
@@ -501,7 +704,101 @@ impl MemoryArt {
         }
     }
 
-    /// Whether the main or cover list still holds the image served at `path`.
+    /// Lets every image rest that nobody asked for or needed in the last [`ART_REST_AFTER`] and that can be downloaded
+    /// again, and says how long until the next one is due. Leased ones and the newest of the main list count as needed.
+    pub fn rest(&self, now: Instant) -> Option<Duration> {
+        let now = self.at(now);
+        let limit = u64::try_from(ART_REST_AFTER.as_millis()).unwrap_or(u64::MAX);
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let older = state.entries.len().saturating_sub(MAIN_KEPT);
+        let mut next = None;
+        let main = state.entries.iter_mut().enumerate();
+        let main = main.map(|(at, entry)| (at >= older, entry));
+        let others = state.thumbs.iter_mut().chain(state.hires.iter_mut());
+        for (new, entry) in main.chain(others.map(|entry| (false, entry))) {
+            let again = entry
+                .address()
+                .is_some_and(|address| !on_apple(address) || self.apple.get().is_some());
+            if entry.bytes.is_none() || !again {
+                continue;
+            }
+            if new || MemoryArtState::leased(&state.leases, entry) {
+                *entry.used.get_mut() = now;
+            }
+            let idle = now.saturating_sub(*entry.used.get_mut());
+            if idle >= limit {
+                entry.bytes = None;
+            } else {
+                next = Some(next.map_or(limit - idle, |next: u64| next.min(limit - idle)));
+            }
+        }
+        next.map(Duration::from_millis)
+    }
+
+    /// The image of `key` when it rests: how to get its bytes again.
+    pub(crate) fn rested(&self, key: &ArtKey, kind: ArtKind) -> Option<Rested> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let large = |entry: &MemoryArtEntry| state.hires.iter().any(|one| one.key == entry.key);
+        state
+            .all()
+            .find(|entry| entry.key == *key && entry.kind == kind && entry.bytes.is_none())
+            .and_then(|entry| {
+                let address = entry.address()?;
+                Some(Rested {
+                    address: address.to_owned(),
+                    apple: on_apple(address),
+                    large: large(entry),
+                })
+            })
+    }
+
+    /// Whether the main or cover list has the bytes of the image at `path` in memory now.
+    pub(crate) fn has_bytes(&self, path: &str) -> bool {
+        let Some((key, kind)) = parse_path(path) else {
+            return false;
+        };
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .entries
+            .iter()
+            .chain(state.thumbs.iter())
+            .any(|entry| entry.key == key && entry.kind == kind && entry.bytes.is_some())
+    }
+
+    /// The image at `path` is needed now, though nobody asks for its bytes: the cover of the song that plays.
+    pub(crate) fn touch(&self, path: &str) {
+        let Some((key, kind)) = parse_path(path) else {
+            return;
+        };
+        let now = self.at(Instant::now());
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state
+            .all()
+            .find(|entry| entry.key == key && entry.kind == kind)
+        {
+            entry.used.store(now, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn wake(&self, key: &ArtKey, kind: ArtKind, bytes: &[u8]) {
+        let now = self.at(Instant::now());
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        state.wake(key, kind, bytes.into(), now);
+    }
+
+    /// Apple's covers rest only once there is something to get them again with.
+    pub(crate) fn get_apple_with(&self, connect: Connect) {
+        self.apple.get_or_init(|| connect);
+    }
+
+    /// `now` as the entries count it.
+    fn at(&self, now: Instant) -> u64 {
+        let since = now.saturating_duration_since(self.started).as_millis();
+        u64::try_from(since).unwrap_or(u64::MAX)
+    }
+
+    /// Whether the main or cover list still holds the image served at `path`, or can get it again.
     pub fn holds(&self, path: &str) -> bool {
         let Some((key, kind)) = parse_path(path) else {
             return false;
@@ -523,8 +820,9 @@ impl MemoryArt {
             .iter()
             .chain(state.thumbs.iter())
             .chain(state.hires.iter())
-            .filter(|entry| seen.insert(Arc::as_ptr(&entry.bytes).cast::<u8>()))
-            .map(|entry| entry.bytes.len())
+            .filter_map(|entry| entry.bytes.as_ref())
+            .filter(|bytes| seen.insert(Arc::as_ptr(bytes).cast::<u8>()))
+            .map(|bytes| bytes.len())
             .sum()
     }
 
@@ -591,7 +889,7 @@ impl MemoryArt {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         match Self::find(&state, source, None) {
             None => Held::Missing,
-            Some(found) if found.bytes.len() > max_bytes => Held::TooBig,
+            Some(found) if found.len > max_bytes => Held::TooBig,
             Some(found) => Held::Path(route_path(&found.key, found.kind)),
         }
     }
@@ -600,15 +898,29 @@ impl MemoryArt {
     /// later search cannot push out the artwork of the song that is playing. `None` when nothing is held for `source`.
     pub fn adopt(&self, source: &str) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(found) = state.entries.iter().find(|entry| entry.source == source) {
-            return Some(route_path(&found.key, found.kind));
+        if let Some(at) = state.entries.iter().position(|e| e.source == source) {
+            return state.renew(at, self.at(Instant::now()));
         }
-        let (kind, bytes, origin) = state
+        let (kind, bytes, len, origin, apple) = state
             .thumbs
             .iter()
             .find(|entry| entry.source == source)
-            .map(|entry| (entry.kind, Arc::clone(&entry.bytes), entry.origin.clone()))?;
-        Some(self.insert_main(&mut state, source, kind, bytes, origin, true))
+            .map(|entry| {
+                (
+                    entry.kind,
+                    entry.bytes.clone(),
+                    entry.len,
+                    entry.origin.clone(),
+                    entry.apple,
+                )
+            })?;
+        let from = state.thumbs.iter().find(|entry| entry.source == source);
+        let (addon, let_go) = from.map(|entry| (entry.addon.clone(), entry.let_go))?;
+        let path = self.insert_main(&mut state, source, kind, (bytes, len), origin, apple);
+        if let Some(copy) = state.entries.back_mut() {
+            (copy.addon, copy.let_go) = (addon, let_go);
+        }
+        Some(path)
     }
 
     fn find<'a>(
@@ -639,23 +951,27 @@ impl MemoryArt {
         state: &mut MemoryArtState,
         source: &str,
         kind: ArtKind,
-        bytes: Arc<[u8]>,
+        (bytes, len): (Option<Arc<[u8]>>, usize),
         origin: Option<String>,
         apple: bool,
     ) -> String {
-        if let Some(found) = state
-            .entries
-            .iter_mut()
-            .find(|entry| entry.source == source && entry.kind == kind)
-        {
+        let now = self.at(Instant::now());
+        let known = |entry: &MemoryArtEntry| entry.source == source && entry.kind == kind;
+        if let Some(at) = state.entries.iter().position(known) {
+            let found = &mut state.entries[at];
             found.apple &= apple;
-            return route_path(&found.key, kind);
+            let key = found.key;
+            if let Some(bytes) = bytes {
+                state.wake(&key, kind, bytes, now);
+            }
+            state.renew(at, now);
+            return route_path(&key, kind);
         }
         let key = self.fresh_key(state);
         MemoryArtState::make_room(
             &mut state.entries,
             &state.leases,
-            bytes.len(),
+            bytes.as_ref().map_or(0, |bytes| bytes.len()),
             MEMORY_ART_CAP,
             MEMORY_ART_MAX_BYTES,
         );
@@ -664,8 +980,12 @@ impl MemoryArt {
             kind,
             source: source.to_owned(),
             bytes,
+            len,
+            used: now.into(),
             origin,
             apple,
+            addon: None,
+            let_go: false,
         });
         route_path(&key, kind)
     }
@@ -681,14 +1001,15 @@ impl MemoryArt {
     }
 
     fn get(&self, key: &ArtKey, kind: ArtKind) -> Option<Arc<[u8]>> {
+        let now = self.at(Instant::now());
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         state
-            .entries
-            .iter()
-            .chain(state.thumbs.iter())
-            .chain(state.hires.iter())
+            .all()
             .find(|entry| entry.key == *key && entry.kind == kind)
-            .map(|entry| Arc::clone(&entry.bytes))
+            .and_then(|entry| {
+                entry.used.store(now, Ordering::Relaxed);
+                entry.bytes.clone()
+            })
             .or_else(|| {
                 let (held, held_kind, bytes) = state.motion.still.as_ref()?;
                 (held == key && *held_kind == kind).then(|| Arc::clone(bytes))
@@ -759,6 +1080,22 @@ impl ArtSource for ArtSources {
         self.memory.get(key, kind)
     }
 
+    fn rested(&self, key: &ArtKey, kind: ArtKind) -> Option<Rested> {
+        self.memory.rested(key, kind)
+    }
+
+    fn apple(&self) -> Option<Connect> {
+        self.memory.apple.get().copied()
+    }
+
+    fn wake(&self, key: &ArtKey, kind: ArtKind, bytes: &[u8]) {
+        self.memory.wake(key, kind, bytes);
+    }
+
+    fn rest(&self, now: Instant) -> Option<Duration> {
+        self.memory.rest(now)
+    }
+
     fn clip(&self, key: &ArtKey) -> Option<Arc<[u8]>> {
         self.memory.motion_clip(key)
     }
@@ -812,11 +1149,33 @@ pub fn match_art_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
     key_and_kind(uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?)
 }
 
+/// Matches the address of a cover's small copy in the same way: the cover's own, with `.small` before the type.
+pub fn match_small_request(method: &str, uri: &str) -> Option<(ArtKey, ArtKind)> {
+    if method != "GET" {
+        return None;
+    }
+    let name = uri.as_bytes().strip_prefix(ART_PREFIX.as_bytes())?;
+    let (hex, extension) = name.split_at_checked(KEY_HEX_LEN)?;
+    let kind = match extension {
+        b".small.jpg" => ArtKind::Jpeg,
+        b".small.png" => ArtKind::Png,
+        _ => return None,
+    };
+    Some((ArtKey::from_hex_bytes(hex)?, kind))
+}
+
+/// Whether the artwork route answers this request, for a cover or its small copy.
+pub fn is_art_request(method: &str, uri: &str) -> bool {
+    match_art_request(method, uri).is_some() || match_small_request(method, uri).is_some()
+}
+
 /// A served image: the exact headers and the file bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArtBody {
     pub headers: UiHeaders,
     pub bytes: Vec<u8>,
+    /// The cover, when its small copy was asked for and never tried.
+    pub no_copy: Option<PathBuf>,
 }
 
 /// Reads one regular file of at most `cap` bytes. Anything else is `None`.
@@ -835,12 +1194,15 @@ pub fn read_capped(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
 /// Resolves an artwork request. `None` means "answer with the ordinary 404":
 /// not an artwork URL, not a GET, an unlisted key, a type that differs from the
 /// one recorded at scan time, or a file that is missing, empty or over the cap.
+/// While a cover has no small copy, or if it gets none, the cover itself is the answer.
 pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtBody> {
-    let (key, requested) = match_art_request(method, uri)?;
+    let small = match_small_request(method, uri);
+    let (key, requested) = small.or_else(|| match_art_request(method, uri))?;
     if let Some(bytes) = source.bytes(&key, requested) {
         return Some(ArtBody {
             headers: requested.headers(),
             bytes: bytes.to_vec(),
+            no_copy: None,
         });
     }
     let listed = source.lookup(&key, requested)?;
@@ -848,10 +1210,24 @@ pub fn serve_art(source: &dyn ArtSource, method: &str, uri: &str) -> Option<ArtB
     if listed.kind != requested {
         return None;
     }
+    let copy = small.map(|_| small_cover_path(&listed.path));
+    if let Some(copy) = &copy
+        && let Some(bytes) = read_capped(copy, MAX_ART_BYTES)
+        && bytes.ends_with(JPEG_END)
+    {
+        return Some(ArtBody {
+            headers: ArtKind::Jpeg.headers(),
+            bytes,
+            no_copy: None,
+        });
+    }
     let bytes = read_capped(&listed.path, MAX_ART_BYTES)?;
     Some(ArtBody {
         headers: listed.kind.headers(),
         bytes,
+        no_copy: copy
+            .is_some_and(|copy| !copy.exists())
+            .then_some(listed.path),
     })
 }
 
@@ -947,7 +1323,7 @@ pub fn serve_clip(clip: &[u8], range: Option<&str>) -> ClipBody {
     }
 }
 
-type Reply = Box<dyn FnOnce(Option<ArtBody>) + Send>;
+pub(crate) type Reply = Box<dyn FnOnce(Option<ArtBody>) + Send>;
 type ClipReply = Box<dyn FnOnce(Option<ClipBody>) + Send>;
 
 enum ArtJob {
@@ -963,8 +1339,41 @@ enum ArtJob {
     },
 }
 
+/// Makes a small JPEG of a cover's bytes. `None` for a cover that is better shown as it is.
+pub type Shrink = fn(&[u8]) -> Option<Vec<u8>>;
+
+/// Makes the small copies that were asked for and never tried.
+///
+/// This is where Banana itself reads a picture, and a picture can be made to do harm. Only files of the art folder come here:
+/// covers the scan took out of the listener's own songs, or found beside them as `cover.jpg`, `folder.jpg` or `front.png`,
+/// up to [`MAX_ART_BYTES`] and 4096 pixels a side. No picture from the web, a service or an add-on does. One that is broken
+/// gets no copy, a panic included, and the page goes on showing the cover itself. One that ends Banana or takes forever does
+/// so once: [`SmallCovers::make`] never reads a cover again. The thread does nothing else, so no other picture waits for it.
+fn make_small_covers(covers: mpsc::Receiver<PathBuf>, shrink: Shrink, pause: Duration) {
+    let mut copies = None;
+    for cover in covers {
+        thread::sleep(pause);
+        let copies =
+            copies.get_or_insert_with(|| SmallCovers::open(cover.parent().unwrap_or(&cover)));
+        copies.make(&cover, || {
+            let bytes = read_capped(&cover, MAX_ART_BYTES)?;
+            catch_unwind(|| shrink(&bytes)).ok().flatten()
+        });
+    }
+}
+
+/// Lets the images nobody uses rest when that is due, and says when to look again.
+pub(crate) fn look(source: &dyn ArtSource, due: Option<Instant>, now: Instant) -> Option<Instant> {
+    match due {
+        Some(at) if at <= now && now - at >= SLEPT => Some(now + ART_REST_AFTER),
+        Some(at) if at <= now => source.rest(now).map(|wait| now + wait.max(REST_PAUSE)),
+        due => due,
+    }
+}
+
 /// One reader thread for artwork. Requests queue here, so file reads never run
-/// on the window thread. Dropping the reader stops the thread.
+/// on the window thread. A rested cover is downloaded on threads of its own, so no other picture waits for it. Dropping the
+/// reader stops the thread, and the one that makes the small copies.
 pub struct ArtReader {
     jobs: mpsc::Sender<ArtJob>,
 }
@@ -976,15 +1385,54 @@ impl fmt::Debug for ArtReader {
 }
 
 impl ArtReader {
-    pub fn spawn(source: Arc<dyn ArtSource>) -> io::Result<Self> {
+    pub fn spawn(source: Arc<dyn ArtSource>, shrink: Shrink) -> io::Result<Self> {
+        Self::spawn_with(source, shrink, COPY_PAUSE, from_the_web)
+    }
+
+    pub(crate) fn spawn_with(
+        source: Arc<dyn ArtSource>,
+        shrink: Shrink,
+        pause: Duration,
+        connect: Connect,
+    ) -> io::Result<Self> {
+        let (covers, wanted) = mpsc::channel();
+        thread::Builder::new()
+            .name("banana-small-art".into())
+            .spawn(move || make_small_covers(wanted, shrink, pause))?;
         let (jobs, queue) = mpsc::channel::<ArtJob>();
         thread::Builder::new()
             .name("banana-art".into())
             .spawn(move || {
-                for job in queue {
+                let again = Arc::new(Again::new(Arc::clone(&source), connect));
+                // When the next image may rest. Nothing is due before a picture was asked for, so the thread sleeps then.
+                let mut due: Option<Instant> = None;
+                loop {
+                    let now = Instant::now();
+                    due = look(&*source, due, now);
+                    let job = match due {
+                        Some(due) => match queue.recv_timeout(due.saturating_duration_since(now)) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            job => job.ok(),
+                        },
+                        None => queue.recv().ok(),
+                    };
+                    let Some(job) = job else { return };
                     match job {
                         ArtJob::Image { method, uri, reply } => {
-                            reply(serve_art(&*source, &method, &uri));
+                            let mut served = serve_art(&*source, &method, &uri);
+                            due = due.or_else(|| Some(Instant::now() + ART_REST_AFTER));
+                            if served.is_none()
+                                && let Some((key, kind)) = match_art_request(&method, &uri)
+                                && source.rested(&key, kind).is_some()
+                            {
+                                again.get(key, kind, reply);
+                                continue;
+                            }
+                            let no_copy = served.as_mut().and_then(|art| art.no_copy.take());
+                            reply(served);
+                            if let Some(cover) = no_copy {
+                                let _ = covers.send(cover);
+                            }
                         }
                         ArtJob::Clip { key, range, reply } => {
                             reply(

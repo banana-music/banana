@@ -307,6 +307,14 @@ impl Soloist {
         self.settings.use_soloist
     }
 
+    /// Whether a program runs for it or is about to: it checks a download, saves the key, pairs, starts or is ready.
+    pub fn runs(&self) -> bool {
+        matches!(
+            self.state,
+            State::Checking | State::SavingKey | State::Pairing | State::Starting | State::Ready
+        )
+    }
+
     /// Whether Soloist is connected and signed in.
     pub fn is_ready(&self) -> bool {
         self.state == State::Ready

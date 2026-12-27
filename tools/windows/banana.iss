@@ -39,7 +39,10 @@ WizardSmallImageFile=..\..\assets\brand\installer\setup-corner.png
 WizardSmallImageFileDynamicDark=..\..\assets\brand\installer\setup-corner.png
 WizardImageFile=..\..\assets\brand\installer\setup-side.png
 WizardImageFileDynamicDark=..\..\assets\brand\installer\setup-side.png
-Compression=lzma2
+; Looks back 64 MB for repeats instead of 8. Setup needs that much memory more while it unpacks. The packing itself needs
+; most of a gigabyte, so it runs in a 64-bit process of its own.
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
 ; Banana may sit in the tray. Windows asks it to end, as at sign-out, and it takes the Apple helper with it. The old name
 ; is here because [InstallDelete] removes that file, which counts as an update.

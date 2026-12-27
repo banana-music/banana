@@ -1,14 +1,15 @@
 //! In-memory local library queries and bounded UI delivery.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use banana_api::ApiError;
 use banana_core::ids::{AccountId, LocalId, TrackIdentity};
 use banana_core::session::QueueSnapshot;
 use banana_core::track::{SourceKind, SourceRef, TrackMeta};
 use banana_ipc::{
-    IpcError, LibAlbum, LibArtist, LibCounts, LibPlaylist, LibSong, LocalLibrary, MAX_FRAME_BYTES,
-    Outbound,
+    IpcError, LibAlbum, LibArtist, LibCounts, LibId, LibPlaylist, LibSong, LocalLibrary,
+    MAX_FRAME_BYTES, Outbound,
 };
 use banana_store::SearchIndex;
 
@@ -30,7 +31,8 @@ pub enum ShellRequest {
 
 pub(crate) struct Local {
     library: LocalLibrary,
-    tracks: HashMap<String, TrackMeta>,
+    /// The songs, which the search index shares.
+    tracks: HashMap<LibId, Arc<TrackMeta>>,
     search: SearchIndex,
     generation: u32,
     /// Rises when a different library is installed, so the page asks for it again only then.
@@ -38,7 +40,7 @@ pub(crate) struct Local {
     pages: VecDeque<Outbound>,
     /// Oversized album rows have a bounded prefix on the wire. Keep a map
     /// from a visible artist position to its actual position in those cases.
-    album_wire_lengths: HashMap<String, usize>,
+    album_wire_lengths: HashMap<LibId, usize>,
 }
 
 impl Default for Local {
@@ -79,7 +81,7 @@ impl Local {
             let TrackIdentity::Local(id) = &song.identity else {
                 continue;
             };
-            if id.as_str() != song.id {
+            if song.id != id.as_str() {
                 continue;
             }
             let Some(artist) = artists.get(&song.artist_id) else {
@@ -88,29 +90,29 @@ impl Local {
             let Some(album) = albums.get(&song.album_id) else {
                 continue;
             };
-            let track = TrackMeta {
+            let track = Arc::new(TrackMeta {
                 identity: song.identity.clone(),
                 library_id: None,
                 title: song.title.clone(),
                 artist: song.performer.as_ref().unwrap_or(artist).clone(),
                 album: Some((*album).clone()),
                 duration_ms: (song.duration_ms != 0).then_some(song.duration_ms),
-            };
-            self.tracks.insert(song.id.clone(), track.clone());
+            });
+            self.tracks.insert(song.id.clone(), Arc::clone(&track));
             docs.push(track);
         }
         self.search.clear();
-        self.search.insert_batch(&local_account(), &docs);
+        self.search.insert_shared(&local_account(), docs);
         self.library = library;
         self.album_wire_lengths.clear();
     }
 
     pub(crate) fn songs(&self) -> impl Iterator<Item = &TrackMeta> {
-        self.tracks.values()
+        self.tracks.values().map(Arc::as_ref)
     }
 
     pub(crate) fn track(&self, id: &LocalId) -> Option<&TrackMeta> {
-        self.tracks.get(id.as_str())
+        self.tracks.get(id.as_str()).map(Arc::as_ref)
     }
 
     pub(crate) fn search(&self, query_id: u32, query: &str) -> Outbound {
@@ -118,7 +120,7 @@ impl Local {
             .search
             .search(query, usize::from(DEMO_SEARCH_LIMIT))
             .into_iter()
-            .map(|hit| hit.track)
+            .map(|hit| TrackMeta::clone(&hit.track))
             .collect();
         let mut message = Outbound::SearchResults {
             query_id,
@@ -181,7 +183,11 @@ impl Local {
             .iter()
             .filter(|song_id| playable(song_id))
             .take(DEMO_COLLECTION_CAP)
-            .map(|id| self.tracks.get(id).cloned())
+            .map(|id| {
+                self.tracks
+                    .get(id.as_str())
+                    .map(|track| TrackMeta::clone(track))
+            })
             .collect::<Option<Vec<_>>>()
             .ok_or(ApiError::NotFound)?;
         Ok((tracks, start_at as u32))
@@ -255,6 +261,10 @@ impl Local {
                 playlists: library.playlists.len() as u32,
             },
         })
+    }
+
+    pub(crate) fn has_pages(&self) -> bool {
+        !self.pages.is_empty()
     }
 
     pub(crate) fn drain_pages(&mut self, outbound: &mut Vec<Outbound>) {
@@ -415,7 +425,7 @@ fn json_len(item: &impl serde::Serialize) -> Result<usize, IpcError> {
 /// references in a single row; all song records still travel in song pages.
 fn limit_song_ids<T: serde::Serialize>(
     item: &mut T,
-    ids: impl Fn(&mut T) -> &mut Vec<String>,
+    ids: impl Fn(&mut T) -> &mut Vec<LibId>,
     budget: usize,
 ) -> Result<(), IpcError> {
     let mut song_ids = std::mem::take(ids(item));

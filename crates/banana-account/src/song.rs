@@ -118,7 +118,10 @@ impl Song {
         Some(Self {
             title,
             artist,
-            album: album.map(clean).unwrap_or_default(),
+            album: album
+                .map(clean)
+                .filter(|album| album != "Unknown Album")
+                .unwrap_or_default(),
             length_ms: length_ms.filter(|ms| (1..=MAX_LENGTH_MS).contains(ms)),
             source,
             reference: reference

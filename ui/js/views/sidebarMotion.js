@@ -1,5 +1,6 @@
 import {motionReduced} from '../motion.js';
 import {zoomFactor} from '../shellZoom.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {store} from '../state.js';
 
 /* ---------- Sidebar playlist motion (handoffs-2026-12-18/sidebar) ----------
@@ -158,6 +159,8 @@ const rowsOf = (box, h) => [...box.children].filter(c => c.matches(h.row) && !h.
            press(event): false to refuse a drag for this press (a held modifier key, say),
            begin(row, rows): called once when the drag starts (the caller can mark the other selected rows),
            onCancel(): called after a cancelled drag (Escape, the pointer lost) so a redraw held back meanwhile can run,
+          part(row): for a list that has only some of its rows in the page, {ids, tops, heights} of all rows and els(), an
+           array with the rows that are drawn now at their own places; null for a list that is all there,
            and optionally row, handle, ignore, cls, pitch, idOf, skip, scroller, inset to bind another list of rows}.
    Rows live in `list` or inside a group's row box; the scroll container is hooks.scroller(list) (the list itself by default).
    Returns {cancel}. */
@@ -169,6 +172,8 @@ export function bindListDrag(list, userHooks) {
  // The cover image inside a row would otherwise start the browser's own image drag and cancel the pointer.
  list.addEventListener('dragstart', e => { if (e.target && e.target.closest && e.target.closest(hooks.row)) e.preventDefault(); });
  list.addEventListener('pointerdown', e => {
+  // Control+click is the right button on a Mac: it opens a menu, and a finger that slides a little must not move the row.
+  if (e.ctrlKey && isMacPlatform()) return;
   if (e.button !== 0 || e.pointerType === 'touch' || drag || !hooks.canDrag() || (hooks.press && !hooks.press(e))) return;
   if (!e.target || !e.target.closest || (hooks.ignore && e.target.closest(hooks.ignore))) return;
   const row = e.target.closest(hooks.row);
@@ -191,7 +196,6 @@ export function bindListDrag(list, userHooks) {
     if (Math.abs(dy) < MOTION.dragThreshold) return;
     if (drag || !hooks.canDrag() || !list.contains(row)) { stop(); return; }
     started = true;
-    if (hooks.prepare) hooks.prepare();
     begin(list, row, hooks);
    }
    follow(dy, ev.clientY);
@@ -208,15 +212,15 @@ export function bindListDrag(list, userHooks) {
  return {cancel};
 }
 function begin(list, row, hooks) {
- const box = row.parentElement, els = rowsOf(box, hooks), z = zoom();
- const from = els.indexOf(row);
+ const box = row.parentElement, z = zoom(), part = hooks.part ? hooks.part(row) : null;
+ const els = part ? part.els() : rowsOf(box, hooks), from = els.indexOf(row);
  // Each row's real position, so a taller row (an unavailable one) never skews the spots; the hook's default pitch when there is
  // only one row.
- const rects = els.map(e => e.getBoundingClientRect()), top0 = rects[0].top;
- const geo = dragGeometry(rects.map(r => (r.top - top0) / z), rects.map(r => r.height / z), from);
+ const rects = part ? [] : els.map(e => e.getBoundingClientRect()), top0 = part ? 0 : rects[0].top;
+ const geo = part ? dragGeometry(part.tops, part.heights, from) : dragGeometry(rects.map(r => (r.top - top0) / z), rects.map(r => r.height / z), from);
  if (els.length < 2) geo.slot = [0], geo.pitch = hooks.pitch;
  const scroller = hooks.scroller(list);
- drag = {list, box, els, from, to: from, geo, scroller, hooks, scroll0: scroller.scrollTop, z};
+ drag = {list, box, els, part, from, to: from, geo, scroller, hooks, scroll0: scroller.scrollTop, z};
  scroller.classList.add(hooks.cls);
  els[from].classList.add('lifted');
  // A drag that began on text must not leave it selected behind the row.
@@ -232,21 +236,27 @@ function follow(dy, y) {
  d.els[d.from].style.transform = 'translateY(' + off + 'px)';
  // The target spot is the nearest one; the rows between where the row started and where it is move by the row's own height.
  d.to = slotTarget(off, d.geo);
+ spread(d);
+}
+function spread(d) {
+ if (d.part) d.els = d.part.els();
  d.els.forEach((o, i) => {
   if (i === d.from) return;
   const shift = makeWay(i, d.from, d.to, d.geo.pitch);
   o.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
  });
 }
+/* Rows came into the page during a drag: they stand where the drag has moved the others. */
+export function spreadDrag() { if (drag && drag.part) spread(drag); }
 const clearDrag = d => {
- for (const x of d.els) { x.style.transform = ''; x.classList.remove('lifted', 'dropping'); }
+ d.els.forEach(x => { x.style.transform = ''; x.classList.remove('lifted', 'dropping'); });
  d.scroller.classList.remove(d.hooks.cls);
  if (d.hooks.finish) d.hooks.finish();
 };
 function end(hooks) {
  if (!drag) return;
  const d = drag, row = d.els[d.from];
- const ids = d.els.map(x => hooks.idOf(x));
+ const ids = d.part ? d.part.ids.slice() : d.els.map(x => hooks.idOf(x));
  const [moved] = ids.splice(d.from, 1);
  ids.splice(d.to, 0, moved);
  const commit = () => {

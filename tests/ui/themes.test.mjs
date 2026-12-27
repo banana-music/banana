@@ -202,6 +202,15 @@ test('every Christmas rule needs .christmas, and the stylesheet comes after the 
  assert.ok(html.indexOf('/styles/christmas.css') > html.indexOf('/styles/themes.css'));
 });
 
+test('the snow behind the main area rests under the full screen view', () => {
+ assert.match(read('ui/styles/christmas.css'), /:root\.christmas \.side\[inert\]~\.xmas-snow>i\{animation-play-state:paused\}/);
+ // It hangs on the sidebar: full screen makes that inert, and the snow goes in right before the main area, so after the sidebar.
+ assert.match(read('ui/js/player/fullscreen.js'), /const BEHIND = '#app > \.side, /);
+ assert.match(read('ui/js/christmas.js'), /app\.insertBefore\(snow\(\), main\)/);
+ const html = read('ui/index.html');
+ assert.ok(html.indexOf('<nav class=side') > 0 && html.indexOf('<nav class=side') < html.indexOf('id=main'));
+});
+
 test('a theme from the folder cannot pass for Blackout or get more than colors', () => {
  const same = theme('blackout', BLACKOUT_FILE.colors, { black: true });
  const found = cleanThemes({ themes: [same, { ...same, id: BLACKOUT.id }], refused: [] });

@@ -75,7 +75,7 @@
 /* A drag in progress keeps every other row at rest so passing over them cannot slide them; the lifted row stays open. */
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key]{padding-left:0}
 .uplist.drag-on .uprow:not(.lifted):not(.dropping) .upbtn[data-key] .upgrip{opacity:0}
-.uprow:hover:has(.upact:not(:disabled)) .tm,.uprow.hv:has(.upact:not(:disabled)) .tm,.uprow:focus-within:has(.upact:not(:disabled)) .tm{opacity:0}
+.uprow:hover .upside>.tm:has(+.upact:not(:disabled)),.uprow.hv .upside>.tm:has(+.upact:not(:disabled)),.uprow:focus-within .upside>.tm:has(+.upact:not(:disabled)){opacity:0}
 .uprow:hover .upact:not(:disabled),.uprow.hv .upact:not(:disabled),.uprow:focus-within .upact:not(:disabled){opacity:1;pointer-events:auto}
 .uprow .autotag{display:none}
 .uprow:hover .autotag,.uprow.hv .autotag,.uprow:focus-within .autotag{display:block}
@@ -86,9 +86,10 @@
 /* An unavailable row puts Skip and Retry on a second line, under the title, so the title and the status keep the width of any
    other row instead of being squeezed beside the buttons. The first line holds the song and the end column. */
 .uprow:has(>.mini) .upbtn{flex:1 1 calc(100% - 90px)}
-.uprow:has(>.mini) .upend{order:1}
-.uprow:has(>.mini) .mini,.uprow:has(>.mini) .iconbtn{order:2}
-.uprow:has(>.mini) .mini[data-act="skipU"]{margin-left:68px}
+/* Skip and Retry come before the other parts, so these need no :has(), which the song list would pay for too. */
+.uprow>.mini~.upend{order:1}
+.uprow>.mini,.uprow>.mini~.iconbtn{order:2}
+.uprow>.mini[data-act="skipU"]{margin-left:68px}
 .uprow .mini,.npwarn .mini,.now .mini{font-size:12px;font-weight:600;padding:4px 8px;border-radius:6px;border:1px solid var(--b2)}
 .npwarn{display:flex;align-items:center;gap:8px;margin-top:12px}
 .npwarn .warn{flex:1;min-width:0;font-size:13px;color:var(--text2)}

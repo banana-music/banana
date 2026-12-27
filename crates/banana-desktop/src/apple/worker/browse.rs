@@ -67,6 +67,7 @@ impl<P: HelperPort> Worker<P> {
         self.browse.made = None;
         self.browse.active_ids.clear();
         self.browse.total_bytes = 0;
+        self.browse.small_reads = false;
         jobs
     }
 
@@ -563,7 +564,8 @@ impl<P: HelperPort> Worker<P> {
         let generation = self.browse.generation;
         // A cached page names its artists again: the page may have dropped its songs since it last saw it.
         let mut links = Vec::new();
-        self.browse_artist_links(&page.items, &mut links);
+        let behind = self.songs_behind(key, offset);
+        self.browse_artist_links(&page.items, &behind, &mut links);
         out.push(WorkerOut::Event(AppleEvent::BrowsePage {
             id,
             generation,
@@ -614,6 +616,15 @@ impl<P: HelperPort> Worker<P> {
             self.queue_playlist_counts(generation, collection_scope, page.scope, &page.items, out);
         }
         true
+    }
+
+    /// The first songs of the page after this one, when it is cached already.
+    fn songs_behind(&self, key: &BrowseCollectionKey, offset: u32) -> Vec<CatalogId> {
+        let next = self.browse.collections.get(key).and_then(|collection| {
+            let mut later = collection.pages.iter().filter(|page| page.offset > offset);
+            later.next()
+        });
+        next.map(|page| row_songs(&page.items)).unwrap_or_default()
     }
 
     /// Makes sure a cached page has one live continuation handle for its next page, stored on the page record and in

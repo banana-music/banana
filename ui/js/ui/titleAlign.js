@@ -4,6 +4,8 @@
 // positioned heading moves it without rewrapping it or adding sideways scrolling, and the CSP allows it from script.
 const TITLES = '.colhead h1, .pagehead h1, .banner h1, .arthead.wide h1, .hero h1, .hero h3, .find h1';
 const LINES = '.kind, .eyebrow, .madeby, .byline, .meta';
+// What can move a title. Rows added to a long list move neither a title nor its lines, and measuring lays out the whole page.
+const AROUND = TITLES + ', ' + LINES + ', .titleline';
 // The letter is drawn large and its pixels are read: the font's own measurements are wrong for colour emoji.
 const EM = 400, ORIGIN = EM / 4, SIDE = EM * 1.5;
 const inks = new Map();
@@ -76,13 +78,20 @@ function align(title) {
  title.style.left = ((want - edge) / zoom).toFixed(3) + 'px';
 }
 
-/* Titles are aligned before the next paint after anything in the view changes: a new page, a late name, typing in a
-   playlist's name. Fonts that arrive later and a resized window measure again. */
+const holdsTitle = node => node.nodeType === 1 && (node.matches(AROUND) || !!node.querySelector(AROUND));
+/* Whether one change in the view touches a title or a line beside one. */
+export const movesTitles = record => !!(record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest(AROUND)
+ || [...record.addedNodes].some(holdsTitle) || [...record.removedNodes].some(holdsTitle);
+
+/* Titles are aligned before the next paint after one of them or a line beside one changes: a new page, a late name, typing
+   in a playlist's name. Fonts that arrive later and a window or view of another width measure again. */
 export function initTitleAlign(view) {
  if (!view || typeof MutationObserver !== 'function') return;
  const all = () => view.querySelectorAll(TITLES).forEach(align);
- new MutationObserver(all).observe(view, {childList: true, characterData: true, subtree: true});
- new ResizeObserver(all).observe(view);
+ new MutationObserver(records => { if (records.some(movesTitles)) all(); }).observe(view, {childList: true, characterData: true, subtree: true});
+ // The view grows taller with its list; only its width moves a title.
+ let width = -1;
+ new ResizeObserver(([entry]) => { if (entry.contentRect.width !== width) { width = entry.contentRect.width; all(); } }).observe(view);
  addEventListener('resize', all);
  document.fonts.addEventListener('loadingdone', () => { inks.clear(); all(); });
  all();

@@ -399,6 +399,57 @@ fn a_deeply_nested_release_the_list_allows_still_has_a_digest() {
 }
 
 #[test]
+fn a_start_check_answers_like_the_two_checks_it_joins() {
+    const ID: &str = "soundcloud-web";
+    let scratch = Scratch::new("start-check");
+    let folder = scratch.addon(ID, &manifest_json(), Some(b"the program"));
+    let exe = folder.join("bin").join("addon.exe");
+    let release = release_of(&folder);
+    let found = || discover(&scratch.0).remove(0);
+    let mut enabled = Enabled::default();
+    // Both separate checks must agree with it in every step.
+    let start = |enabled: &Enabled| {
+        let (check, verified) = enabled.check_start(&found());
+        assert_eq!(check, enabled.check(&found()));
+        let ready = matches!(check, Check::Ready(_));
+        assert_eq!(verified, ready && enabled.is_verified(ID, &folder));
+        (check, verified)
+    };
+    assert_eq!(start(&enabled), (Check::Off, false));
+    // Copied in by hand: it may start, but it is no release.
+    enabled.turn_on(ID, release.executable.clone());
+    assert!(matches!(start(&enabled), (Check::Ready(_), false)));
+    enabled.mark_verified(ID, release.clone());
+    assert!(matches!(start(&enabled), (Check::Ready(_), true)));
+    // A library planted beside the program: the program is still the pinned one, the folder isn't the release.
+    let library = folder.join("bin").join("version.dll");
+    std::fs::write(&library, b"planted").unwrap();
+    assert!(matches!(start(&enabled), (Check::Ready(_), false)));
+    // The same with so many files that the folder can't be a release at all.
+    for number in 0..MAX_PACKAGE_FILES {
+        std::fs::write(folder.join(format!("extra-{number}")), b"x").unwrap();
+    }
+    assert!(matches!(start(&enabled), (Check::Ready(_), false)));
+    for number in 0..MAX_PACKAGE_FILES {
+        std::fs::remove_file(folder.join(format!("extra-{number}"))).unwrap();
+    }
+    std::fs::remove_file(&library).unwrap();
+    assert!(matches!(start(&enabled), (Check::Ready(_), true)));
+    // Another program in its place never starts, with or without the record.
+    std::fs::write(&exe, b"another program").unwrap();
+    assert_eq!(start(&enabled), (Check::Changed, false));
+    enabled.forget_verified(ID);
+    assert_eq!(start(&enabled), (Check::Changed, false));
+    // The user agreed to that program, which the release record doesn't name.
+    enabled.turn_on(ID, hash_file(&exe).unwrap());
+    enabled.mark_verified(ID, release);
+    assert!(matches!(start(&enabled), (Check::Ready(_), false)));
+    // After an update it waits for the user.
+    assert!(enabled.require_agreement(ID));
+    assert_eq!(start(&enabled), (Check::Changed, false));
+}
+
+#[test]
 fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
     let scratch = Scratch::new("digest");
     let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));

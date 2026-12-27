@@ -14,7 +14,7 @@
 //!   is kept. The tail leaves this module only through [`HelperProcess::stderr_tail`]: control and bidirectional characters
 //!   replaced, credential-shaped lines filtered, every line prefixed, for the local diagnostics buffer and nothing else;
 //! * a packaged helper starts only when its folder holds exactly the files Banana was built with ([`crate::integrity`]), and
-//!   those files stay locked against changes while it runs;
+//!   those files stay locked against changes from then on, also between two runs;
 //! * [`HelperProcess::spawn`] is crate-private and refuses while [`crate::APPLE_HOST_ENABLED`] is `false`.
 
 use crate::framing::{Frame, LineReader, RateLimiter};
@@ -61,7 +61,7 @@ pub struct SpawnSpec {
     pub app_dir: PathBuf,
     /// Profile directory of the helper. Never the user's real browser profile.
     pub data_dir: PathBuf,
-    /// The files of the packaged helper, checked before every start. `None` only for the development copy, which a developer
+    /// The files of the packaged helper, checked before it starts. `None` only for the development copy, which a developer
     /// edits and `npm run setup` verifies.
     pub files: Option<HelperFiles>,
 }
@@ -108,10 +108,11 @@ impl SpawnSpec {
         Ok(())
     }
 
-    /// Checks the packaged helper's files and keeps them open, so they cannot change while the helper runs.
-    fn hold_files(&self) -> Result<HeldFiles, IntegrityError> {
+    /// Checks the packaged helper's files and returns them open, so they cannot change while the helper runs. `held` is what
+    /// the start before this one returned.
+    fn hold_files(&self, held: HeldFiles) -> Result<HeldFiles, IntegrityError> {
         let Some(files) = &self.files else {
-            return Ok(HeldFiles::default());
+            return Ok(held);
         };
         // Canonical paths: near the length limit one of the two can carry the `\\?\` prefix and the other not.
         let folder = self
@@ -120,7 +121,7 @@ impl SpawnSpec {
             .and_then(|p| p.canonicalize().ok());
         let app = self.app_dir.canonicalize().ok();
         match (folder, app) {
-            (Some(folder), Some(app)) if app.starts_with(&folder) => files.verify(&folder),
+            (Some(folder), Some(app)) if app.starts_with(&folder) => files.verify(&folder, held),
             _ => Err(IntegrityError::AppOutside),
         }
     }
@@ -192,8 +193,6 @@ pub struct HelperProcess {
     job: Option<KillOnCloseJob>,
     writer: Option<SyncSender<EncodedCommand>>,
     stderr_tail: Arc<StderrTail>,
-    /// Kept only to be dropped with the process.
-    _files: HeldFiles,
 }
 
 /// The last bytes of the helper's stderr and whether the reader has seen the end of the stream.
@@ -205,23 +204,38 @@ struct StderrTail {
 }
 
 impl HelperProcess {
-    /// Starts the helper. Crate-private, and a no-op error while the Apple host is not enabled.
-    pub(crate) fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
+    /// Starts the helper. Crate-private, and a no-op error while the Apple host is not enabled. The caller keeps the checked
+    /// files in `files` for as long as the helper may run, and hands them in again for the next start.
+    pub(crate) fn spawn(
+        spec: &SpawnSpec,
+        files: &mut HeldFiles,
+        sink: Sink,
+    ) -> Result<Self, SpawnError> {
         if !crate::APPLE_HOST_ENABLED {
             return Err(SpawnError::Disabled);
         }
-        Self::start_process(spec, sink)
+        Self::start_process(spec, files, sink)
     }
 
     /// Test builds only: start the helper while the gate is closed, as the supervisor tests do through `start_unchecked`.
     #[cfg(test)]
-    pub(crate) fn spawn_ungated(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
-        Self::start_process(spec, sink)
+    pub(crate) fn spawn_ungated(
+        spec: &SpawnSpec,
+        files: &mut HeldFiles,
+        sink: Sink,
+    ) -> Result<Self, SpawnError> {
+        Self::start_process(spec, files, sink)
     }
 
-    fn start_process(spec: &SpawnSpec, sink: Sink) -> Result<Self, SpawnError> {
+    fn start_process(
+        spec: &SpawnSpec,
+        files: &mut HeldFiles,
+        sink: Sink,
+    ) -> Result<Self, SpawnError> {
         spec.validate()?;
-        let files = spec.hold_files().map_err(SpawnError::Untrusted)?;
+        *files = spec
+            .hold_files(std::mem::take(files))
+            .map_err(SpawnError::Untrusted)?;
         let job = KillOnCloseJob::new().map_err(SpawnError::Job)?;
         let args = helper_args(spec);
         let env = helper_env(std::env::vars_os());
@@ -256,7 +270,6 @@ impl HelperProcess {
             job: Some(job),
             writer: Some(tx),
             stderr_tail,
-            _files: files,
         })
     }
 
@@ -760,7 +773,7 @@ mod tests {
             Err(SpawnError::MissingExecutable)
         ));
         assert!(matches!(
-            HelperProcess::spawn(&spec, sink),
+            HelperProcess::spawn(&spec, &mut HeldFiles::default(), sink),
             Err(SpawnError::MissingExecutable)
         ));
     }

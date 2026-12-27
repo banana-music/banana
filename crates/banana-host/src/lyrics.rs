@@ -492,27 +492,23 @@ impl Router {
         outbound
     }
 
+    /// Every turn of the core asks, so only these two songs are copied, not the queue.
     fn around(&self) -> Option<Around> {
         let QueueSnapshot::Open {
             current: Some(view),
             playing,
             play_pending,
-            picks,
-            lane,
-            tail,
             repeat,
             ..
-        } = self.session.snapshot()
+        } = self.session.snapshot_of_current()
         else {
             return None;
         };
-        let next = picks
-            .into_iter()
-            .chain(lane)
-            .chain(tail)
+        let (_, mut upcoming) = self.session.queue_entries();
+        let next = upcoming
             .next()
             .filter(|_| repeat != RepeatMode::One)
-            .map(|view| (view.entry.id, view.entry.track));
+            .map(|entry| (entry.id, entry.track.clone()));
         Some(Around {
             current: (view.entry.id, view.entry.track),
             playing: playing || play_pending,
