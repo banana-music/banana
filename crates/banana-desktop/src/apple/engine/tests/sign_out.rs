@@ -237,18 +237,30 @@ fn a_song_waiting_before_sign_out_is_not_reloaded_after_sign_out() {
     let queue = play - 1;
     helper.take();
 
-    // Sign out while the play is still parked, then the supervisor drops the parked commands and wakes the helper.
-    engine.sign_out(&mut helper);
+    // Sign out while the play is still parked: the session hears Paused at once so Starting ends, the restore target is
+    // updated before SignOut, and the supervisor's drops do not report Apple Music as unavailable.
+    let sign_out_out = engine.sign_out(&mut helper);
+    assert!(
+        sign_out_out.iter().any(|e| matches!(
+            e,
+            EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                entry,
+                position_ms: 0,
+            })) if *entry == EntryId::from_raw(1)
+        )),
+        "sign_out must emit Paused for a pending play so Starting ends: {sign_out_out:?}"
+    );
+    assert_eq!(helper.take(), ["target a1 0 stopped", "other"]);
+
     let out_q = engine.notice(ms(2), dropped(queue, DropReason::NotReady), &mut helper);
     let out_p = engine.notice(ms(2), dropped(play, DropReason::NotReady), &mut helper);
     assert!(
-        out_q.iter().chain(&out_p).any(|e| matches!(
-            e,
-            EngineOut::Event(AppleEvent::CommandFailed { busy: false })
-        )),
-        "dropped pre-sign-out load tells the page so nothing hangs on Starting"
+        !out_q
+            .iter()
+            .chain(&out_p)
+            .any(|e| matches!(e, EngineOut::Event(AppleEvent::CommandFailed { .. }))),
+        "dropped pre-sign-out load must not show Apple Music unavailable"
     );
-    helper.take();
 
     // The wake triggered by SignOut must send only SignOut, never setQueue or play.
     engine.notice(ms(3), Notice::Status(Status::Ready), &mut helper);

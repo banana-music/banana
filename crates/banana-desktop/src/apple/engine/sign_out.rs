@@ -32,7 +32,9 @@ impl AppleEngine {
         self.sign_in_waits = None;
         self.signing_out.sign_in = None;
         self.signing_out.owed = true;
-        // Drop any song that was still waiting to load or play from before sign-out so a later Ready does not start it.
+        // Drop any song that was still waiting to load or play from before sign-out so a later Ready does not start it,
+        // and tell the session it paused so Starting does not hang even if sign-out is refused or unanswered.
+        let was_playing = self.want_playing;
         self.want_playing = false;
         self.pending_since = None;
         self.pending_seek = None;
@@ -41,11 +43,18 @@ impl AppleEngine {
         self.stuck_tries = 0;
         self.reload = None;
         self.load_ids.clear();
-        let had_song = self.current.take().is_some();
-        self.forget_ahead();
-        if had_song {
+        self.sent.clear();
+        if let Some(current) = &self.current {
+            if was_playing {
+                out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                    entry: current.entry,
+                    position_ms: current.position_ms,
+                })));
+            }
             self.feed_target(helper);
         }
+        self.current = None;
+        self.forget_ahead();
         self.send_sign_out(helper, &mut out);
         out
     }
