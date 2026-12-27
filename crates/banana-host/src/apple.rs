@@ -539,6 +539,8 @@ struct AllowedTrack {
     /// Every live browse page scope that has exposed this identity. The entry stays playable while any of them is
     /// live, even if the most recent one is retired or evicted.
     browse_scopes: HashSet<u64>,
+    /// Only a guest of Listen together named it (see [`Router::allow_song_as_asked`]).
+    as_asked: bool,
 }
 
 /// A Catalog identity is the only kind the Apple route plays. `LibraryUpload` stays refused until it is proven to play.

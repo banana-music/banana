@@ -8,6 +8,7 @@ import { installEnv } from './env.mjs';
 installEnv();
 const kit = await import('../../ui/js/views/settingsKit.js');
 const settings = await import('../../ui/js/views/settings.js');
+const { onBridge } = await import('../../ui/js/host.js');
 const read = p => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
 
 test('the first press of a button that asks does nothing but ask', () => {
@@ -56,6 +57,20 @@ test('marks say how it works, what is sent and what is risky, and the control po
   assert.match(row, /<span class="sr" id="dsc-x">How it works\. Risky\.<\/span>/);
   assert.match(row, /aria-describedby="dsc-x"/);
   assert.doesNotMatch(row, /<h3>|class="ld"/, 'no heading and no help line under the name');
+});
+
+test('every row holds its controls in one group, so a narrow window moves them below the name together', () => {
+  const row = kit.row({ k: 'x', name: 'Thing', control: kit.btnHtml('a', 'One', 'eye') + kit.switchHtml('x') });
+  assert.match(row, /<\/span><div class="kctl"><span class="ksp"><\/span><button[^]*<\/button><button[^]*<\/button><\/div><\/div>$/);
+  assert.match(kit.row({ k: 'x', name: 'Thing' }), /<\/span><span class="ksp"><\/span><\/div>$/, 'no control, no group');
+  // No page builds the end of a row by itself: the space is the first thing in the group, or the last in the row.
+  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, discord: true, folders: ['C:\\Music'], scan: { state: 'idle', songs: 0, skipped: {} }, locked: [] } });
+  kit.setListOpen('fmt', true);
+  const pages = ['accounts', 'playback', 'audio', 'library', 'appearance', 'shortcuts', 'integrations', 'system'];
+  const rows = pages.map(settings.sectionHtml).join('').split(/(?=<div class="(?:krow|igrow|kkeyrow)\b)/).slice(1);
+  kit.setListOpen('fmt', false);
+  for (const kind of ['krow', 'igrow', 'kkeyrow']) assert.ok(rows.filter(r => r.startsWith('<div class="' + kind)).length >= 8, kind);
+  for (const r of rows) assert.match(r, /<div class="kctl"><span class="ksp"><\/span><|<span class="ksp"><\/span>(?:<\/div>|<span class="kkeys")/, r.slice(0, 200));
 });
 
 test('the format choices sit in a list that opens, closed each time Settings opens, and the row says what is chosen', () => {

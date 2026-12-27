@@ -126,6 +126,8 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 const QUIET_TICK_INTERVAL: Duration = Duration::from_secs(1);
 /// Longer than everything that follows a message or a stopped song by itself: saving, retries, the next song.
 const QUIET_AFTER: Duration = Duration::from_secs(10);
+/// How often the cover of the song that plays is marked as needed. Covers nobody needs rest after ten minutes.
+const KEEP_COVER_EVERY: Duration = Duration::from_secs(60);
 
 /// When the core's next tick is due.
 #[derive(Debug)]
@@ -1406,6 +1408,7 @@ fn run(
         None
     };
     let mut last_discord_on = false;
+    let mut cover_kept = Instant::now();
     let mut preview = DiscordPreview::default();
     // The worker that reads a bigger SoundCloud cover, while there is one.
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
@@ -1953,6 +1956,20 @@ fn run(
             }
             drain_log(&mut router);
             on_tick(now_ms);
+            // The cover of the song that plays stays in memory, also when nobody draws it anew for a long time.
+            if now.saturating_duration_since(cover_kept) >= KEEP_COVER_EVERY
+                && let Some((art, _)) = &soundcloud
+            {
+                cover_kept = now;
+                if let QueueSnapshot::Open {
+                    current: Some(entry),
+                    ..
+                } = router.current_with_art()
+                    && let Some(path) = &entry.art_url
+                {
+                    art.touch(path);
+                }
+            }
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
@@ -2082,7 +2099,7 @@ fn run(
                 break;
             }
             // A guest's Spotify and SoundCloud songs are looked up through its own add-ons, its Apple Music songs through its
-            // own Apple Music, and the answers go back to it.
+            // own Apple Music, and the answers go back to it. The host's services name the songs guests add the same way.
             let mut looked = Vec::new();
             for ask in listen.take_asks() {
                 use crate::listen::Ask;

@@ -3,6 +3,7 @@ import {arrangePlaces, arrangeRows, homeEditButton, homeEditHtml, homeEditing} f
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {RECENT_ASK, RECENT_SONGS} from '../logic/recentSongs.js';
 import {fmtTotal, plural} from '../logic/util.js';
+import {pcOrMac} from '../shortcuts.js';
 import {Lib, addonSong, artist, artistName, serviceSong, song, songsOf, store, totalMs} from '../state.js';
 import {artHtml} from '../ui/art.js';
 import {esc} from '../ui/dom.js';
@@ -55,7 +56,7 @@ function localRows(h, noRecent) {
  }
  // Songs an add-on played (Spotify) are not on this PC, so they stay out of the section under that heading.
  add('recent', 'Jump back in', noRecent ? '' : recentShelfHtml(h));
- add('genres', 'Genres on this PC', localGenreRowHtml(h));
+ add('genres', 'Genres on this ' + pcOrMac(), localGenreRowHtml(h));
  const added = [...Lib.albums.values()].sort((a, b) => String(b.added).localeCompare(String(a.added))).slice(0, shelfCols);
  if (added.length) add('added', 'Recently added', '<section class="sec"><div class="sechead"><' + h + '>Recently added</' + h + '></div><div class="shelf" data-cols="' + shelfCols + '">' + added.map(a => albumCard(a, [artist(a.artistId) ? artistLinkHtml(a) : '', esc(yearOf(a))].filter(Boolean).join(' · '))).join('') + '</div></section>');
  const top = [...Lib.artists.values()].sort((a, b) => (store.plays[b.id] || 0) - (store.plays[a.id] || 0)).slice(0, circleCols);

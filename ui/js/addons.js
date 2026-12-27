@@ -17,6 +17,7 @@ import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, forgetRecentSongs, store} from './state.js';
+import {isMacPlatform} from './shortcuts.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -110,8 +111,9 @@ const providerSearches = new Map();
 const providerArtists = new Map();
 const providerCollections = new Map();
 let pendingUninstall = null;
-// The add-on the host was asked to remove, until its next list.
+// The add-on the host was asked to remove ({id, problem it had then}), until a list shows how that ended.
 let removing = null;
+const UNINSTALL_PROBLEMS = new Set(['notRemoved', 'sessionNotRemoved']);
 // Whether the host has sent its list yet. Before that nothing is known about an add-on.
 let listed = false;
 let installingFocusId = null;
@@ -171,6 +173,7 @@ function cleanAddon(raw) {
 
 export function resetAddons() {
  ADDONS.list = [];
+ refusedSources.clear();
  listed = false;
  removing = null;
  SPOTIFY_BROWSE.refusedIn = null;
@@ -270,6 +273,14 @@ function restoreAddonFocus(id) {
   || focusAddonRow(id);
 }
 
+/* The host can send the add-on as it was before it is gone: SoundCloud's sign-in window is closed first. A list without it,
+   or with a new problem or one of uninstalling, ends the wait. So does an install that got in first. */
+function stillRemoving() {
+ const a = ADDONS.list.find(one => one.id === removing.id);
+ return !!a && a.state !== 'available' && a.state !== 'installing'
+  && (!a.problem || (a.problem === removing.problem && !UNINSTALL_PROBLEMS.has(a.problem)));
+}
+
 export function onAddons(payload) {
  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.addons)) return;
  const clearedId = pendingUninstall;
@@ -283,6 +294,7 @@ export function onAddons(payload) {
  const playedWas = [...new Set(ADDONS.list.map(a => a.source))].filter(servicePlayable);
  const spotifyStoppedWas = stopped('spotify'), listedWas = listed;
  ADDONS.list = payload.addons.slice(0, MAX_ADDONS).map(cleanAddon).filter(Boolean);
+ refusedSources.clear();
  // Songs an add-on played go from Jump back in once nothing can play them: after a sign-out, Turn off or Uninstall. An
  // update, a restart or an account check only pauses the add-on, so they stay.
  // Every stopped source, not only the first: `some` would stop at the first that had songs.
@@ -297,9 +309,9 @@ export function onAddons(payload) {
  const checked = ADDONS.checking;
  ADDONS.checking = payload.checking_updates === true;
  listed = true;
- removing = null;
+ if (removing && !stillRemoving()) removing = null;
  pendingUninstall = null;
- postUninstallFocusId = null;
+ if (!removing) postUninstallFocusId = null;
  addonNotices.clear();
  for (const addon of ADDONS.list) {
   // After Check for add-on updates its button says so for all of them.
@@ -391,11 +403,15 @@ export function searchAddonFor(source) {
  return ADDONS.list.find(a => a.state === 'on' && a.source === source && a.capabilities.includes('search')) || null;
 }
 
-/* Whether the add-on of `source` would only answer that nobody is signed in. Banana hands that answer to the page as a plain
-   failure, so such an add-on is not asked. SoundCloud is searched signed out: its account is for the listener's library. */
+/* Sources whose add-on just answered a search with `signedOut` while its account still shows signed in. The host then asks the
+   add-on and sends `addons` in any case, which settles it. */
+const refusedSources = new Set();
+
+/* Whether the add-on of `source` would only answer that nobody is signed in, so it is not asked. SoundCloud is searched
+   signed out: its account is for the listener's library. */
 export function searchSignedOut(source) {
  const account = source !== 'soundcloud' && searchAddonFor(source)?.account?.state;
- return account === 'signedOut' || account === 'signingIn';
+ return account === 'signedOut' || account === 'signingIn' || (!!account && refusedSources.has(source));
 }
 
 export const canProviderSearch = source => hasOp('providerSearch') && !!searchAddonFor(source) && !searchSignedOut(source);
@@ -594,7 +610,7 @@ export function confirmUninstallAddon(id) {
   return false;
  }
  postUninstallFocusId = addon.id;
- removing = addon.id;
+ removing = {id: addon.id, problem: addon.problem};
  send('uninstallAddon', {id: addon.id});
  refreshSettingsSafe();
  focusAddonRow(addon.id);
@@ -666,9 +682,10 @@ export function serviceAddon(source) {
 
 // Whether songs of `source` can play right now: an add-on that serves it is on, and signed in where it has an account.
 // Any provider counts, official or copied in by hand, because the host starts both and only one serves a source at a
-// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did.
+// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did. On a Mac
+// that is no older host: the services are not there yet.
 export function servicePlayable(source) {
- if (!hasOp('installAddon')) return true;
+ if (!hasOp('installAddon')) return !isMacPlatform();
  return ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
   && (!addon.capabilities.includes('account') || addon.account?.state === 'signedIn'));
 }
@@ -737,7 +754,7 @@ function rowModel(addon, label) {
   model.main = [rowBtn('cancelUninstallAddon', 'Keep', id), rowBtn('confirmUninstallAddon', 'Remove', id)];
   return model;
  }
- if (removing === addon.id) {
+ if (removing?.id === addon.id) {
   model.status = 'Removing...';
   model.main = [waitBtn('Removing...', id)];
   return model;
@@ -1196,6 +1213,7 @@ export function onProviderSearchResults(payload) {
  entry.dates = datesOf(payload);
  entry.state = payload.failed === true ? 'failed' : 'done';
  if (entry.state === 'done') cacheSearch(entry);
+ else if (payload.problem === 'signedOut') refusedSources.add(payload.source);
  paceOf(payload.source).settled();
  if (route.name === 'search') renderView({keepFocus: true});
 }

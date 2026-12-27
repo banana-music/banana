@@ -14,6 +14,7 @@ import {fmt, plural} from '../logic/util.js';
 import {S, artistName, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
+import {holdHeight} from '../ui/holdHeight.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {addHomeService, artistShelfHead, serviceRows, serviceSectionHtml, serviceShelfHtml} from './homeServices.js';
 import {creditSegments} from '../logic/artistCredits.js';
@@ -395,9 +396,9 @@ export function appleRowHtml(it, i, entry, title, hearts = true, moves = false, 
    unavailable row stays visible with its Play disabled and the reason beside it. The read-only Apple Favorites feed
    passes hearts: false so its provider rows never look like local like controls. */
 const isPartial = entry => !!entry.cursor || entry.total > entry.items.length;
-/* What a long table lists (logic/rowWindow.js). Only the favorites and the library songs get that long. */
-const longRows = (items, entry, title, hearts) => ({
- total: items.length, height: 64, html: (from, to) => items.slice(from, to).map((it, k) => appleRowHtml(it, from + k, entry, title, hearts, false, true)).join(''),
+/* What a long table lists (logic/rowWindow.js). */
+const longRows = (items, entry, title, hearts, moves) => ({
+ total: items.length, height: 64, html: (from, to) => items.slice(from, to).map((it, k) => appleRowHtml(it, from + k, entry, title, hearts, moves, true)).join(''),
  row: i => ({song: String(items[i].sid), ai: rowToken(items[i], entry, title), fk: 'i' + i, i: String(i)}),
  off: i => items[i].availability !== 'playable',
  // The same text as in the row's title and artist line, which typing a letter jumps by.
@@ -412,7 +413,7 @@ export function appleTableHtml(entry, title, label, opts = {}) {
  const songs = entry.items.filter(it => it.kind === 'song' && !(opts.skip && opts.skip(it)));
  const info = arrangeListFor(key, songs, {textOf: appleItemText, fieldsOf: appleItemFields});
  const toolbar = listToolbarHtml(key, label || title, info, isPartial(entry), opts.counted), moves = appleReorderable(entry);
- const name = 'apple:' + key, list = holdRows(name, key, longRows(info.items, entry, title, hearts));
+ const name = 'apple:' + key, list = holdRows(name, key, longRows(info.items, entry, title, hearts, moves));
  const head = listHeadHtml(key, info.sort, true, hearts ? 'Liked and more' : 'More');
  const body = list
   ? '<table class="tt covers atable" data-long="' + esc(name) + '" aria-rowcount="' + rowCount(entry, info, !opts.skip) + '" aria-label="' + esc(label || title) + '">' + head.replace('<tr>', '<tr aria-rowindex="1">') + list.drawn.map(b => list.blockHtml(b)).join('') + '</table>'
@@ -427,11 +428,14 @@ export function appendAppleRows(entry, from, title) {
  const v = $('#view'), body = v.querySelector?.('.atable tbody'), more = v.querySelector?.('.amore'), table = v.querySelector?.('.atable[data-long]'), list = listOf(table);
  const info = arrangeListFor(entry.key, entry.items, {textOf: appleItemText, fieldsOf: appleItemFields});
  if (!body?.insertAdjacentHTML || !more || (list ? list.total : body.rows.length) !== from || (!list && entry.items.length > LONG) || info.filtered || info.sort.key || entry.items.some(it => it.kind !== 'song')) return false;
- if (list) { growRows(table, longRows(entry.items, entry, title, true)); table.setAttribute('aria-rowcount', rowCount(entry, info)); }
+ if (list) { growRows(table, longRows(entry.items, entry, title, true, appleReorderable(entry))); table.setAttribute('aria-rowcount', rowCount(entry, info)); }
  else body.insertAdjacentHTML('beforeend', entry.items.slice(from).map((it, i) => appleRowHtml(it, from + i, entry, title)).join(''));
  v.querySelector('.listcount').textContent = listCountText(info, isPartial(entry));
  const focused = more.contains(document.activeElement);
+ // A page scrolled to its end stays there while Load more is replaced.
+ const release = holdHeight(v);
  more.outerHTML = appleMoreHtml(entry, title);
+ release();
  if (focused) (v.querySelector('[data-fk="lm"]') || (list ? rowElement(list.rows[from]) : body.rows[from])).focus({preventScroll: true});
  return true;
 }

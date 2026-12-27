@@ -252,6 +252,64 @@ fn plays_wait_in_order_leave_only_when_confirmed_and_the_oldest_go_past_the_limi
 }
 
 #[test]
+fn twenty_thousand_likes_all_wait_and_still_one_per_song() {
+    let mut outbox = Outbox::default();
+    let like = |n: usize, op: &str| change(op, apple(&n.to_string()), true, 1);
+    for n in 0..20_000 {
+        outbox.push_like(like(n, &format!("op{n}")));
+    }
+    assert_eq!(outbox.waiting_likes(), 20_000);
+    // A song that waits already is replaced, also after a restart.
+    let mut read = Outbox::from_json(&outbox.to_json());
+    assert_eq!(read, outbox);
+    read.push_like(like(19_999, "again"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    // Past the most, the oldest goes; it is new when it comes again.
+    read.push_like(like(20_000, "more"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    read.push_like(like(0, "back"));
+    assert_eq!(read.waiting_likes(), 20_000);
+    // Confirmed ones are gone for the set of waiting songs too.
+    let first: Vec<String> = read.likes_batch().into_iter().map(|c| c.op_id).collect();
+    read.confirm_likes(&first);
+    read.push_like(like(2, "after"));
+    assert_eq!(read.waiting_likes(), 20_000 - BATCH + 1);
+}
+
+#[test]
+fn repeating_twenty_thousand_likes_keeps_only_the_new_changes() {
+    let mut outbox = Outbox::default();
+    for round in 0..2 {
+        for n in 0..MAX_LIKES_WAITING {
+            outbox.push_like(change(
+                &format!("round-{round}-{n}"),
+                apple(&n.to_string()),
+                round == 0,
+                round + 1,
+            ));
+        }
+        assert_eq!(outbox.waiting_likes(), MAX_LIKES_WAITING);
+    }
+
+    for start in (0..MAX_LIKES_WAITING).step_by(BATCH) {
+        let batch = outbox.likes_batch();
+        let end = (start + BATCH).min(MAX_LIKES_WAITING);
+        assert_eq!(batch.len(), end - start);
+        let ids: Vec<_> = batch
+            .into_iter()
+            .zip(start..end)
+            .map(|(change, n)| {
+                assert_eq!(change.op_id, format!("round-1-{n}"));
+                assert!(!change.liked);
+                change.op_id
+            })
+            .collect();
+        outbox.confirm_likes(&ids);
+    }
+    assert_eq!(outbox.waiting_likes(), 0);
+}
+
+#[test]
 fn only_the_last_like_change_per_song_waits() {
     let mut outbox = Outbox::default();
     outbox.push_like(change("a", apple("1"), true, 1));
@@ -340,4 +398,40 @@ fn a_like_that_comes_back_without_its_service_id_is_found_by_its_own_key() {
         None
     );
     assert_eq!(book.mark(&spotify).map(|m| m.liked), Some(false));
+}
+
+#[test]
+fn a_batch_stays_under_what_the_site_takes_and_the_rest_waits() {
+    let long = "あ".repeat(200);
+    let mut outbox = Outbox::default();
+    let mut book = LikeBook::default();
+    for n in 0..200 {
+        let song = Song::new(
+            &format!("{n}{long}"),
+            &long,
+            Some(&long),
+            Some(200_000),
+            Source::Pc,
+            None,
+        )
+        .expect("song");
+        outbox.push_play(PlayRecord {
+            song: song.clone(),
+            ..play(&format!("p{n}"))
+        });
+        outbox.push_like(book.local(format!("op{n}"), song, true, n + 1));
+    }
+    // The site refuses a request over 256 KB, and the app drops what was refused.
+    let size = |json: serde_json::Result<String>| json.expect("json").len();
+    assert!(size(serde_json::to_string(&outbox.plays_batch())) < 250 * 1024);
+    assert!(size(serde_json::to_string(&outbox.likes_batch())) < 250 * 1024);
+    // Everything still goes, over more requests.
+    let mut sent = 0;
+    while outbox.waiting_plays() > 0 {
+        let ids: Vec<String> = outbox.plays_batch().into_iter().map(|p| p.id).collect();
+        assert!(!ids.is_empty());
+        sent += ids.len();
+        outbox.confirm_plays(&ids);
+    }
+    assert_eq!(sent, 200);
 }

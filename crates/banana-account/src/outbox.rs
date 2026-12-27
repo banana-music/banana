@@ -4,20 +4,40 @@
 use crate::likes::LikeChange;
 use crate::play::PlayRecord;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 /// About 2 MB of plays.
 pub const MAX_PLAYS_WAITING: usize = 10_000;
-/// Only the last change per song waits, so this is a number of songs.
-pub const MAX_LIKES_WAITING: usize = 5_000;
+/// Only the last change per song waits, so this is a number of songs. "Add them" puts every like here at once.
+pub const MAX_LIKES_WAITING: usize = 20_000;
 /// The most items in one request.
 pub const BATCH: usize = 200;
+/// The site refuses a request over 256 KB. An item is sent a few bytes longer than it is counted here.
+const BATCH_BYTES: usize = 240 * 1024;
+
+/// The oldest items that fit one request: up to [`BATCH`], and fewer when their texts are long.
+fn batch<T: Serialize + Clone>(items: &VecDeque<T>) -> Vec<T> {
+    let mut bytes = 0;
+    let mut out = Vec::new();
+    for item in items.iter().take(BATCH) {
+        let len = serde_json::to_string(item).map_or(0, |text| text.len() + 1);
+        if !out.is_empty() && bytes + len > BATCH_BYTES {
+            break;
+        }
+        bytes += len;
+        out.push(item.clone());
+    }
+    out
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outbox {
     plays: VecDeque<PlayRecord>,
     likes: VecDeque<LikeChange>,
+    /// The songs whose change waits, so a new change finds an older one without looking through all of them.
+    #[serde(skip)]
+    queued: HashSet<String>,
     /// Plays let go because too many waited, since the listener last saw the number.
     dropped_plays: u64,
 }
@@ -37,20 +57,26 @@ impl Outbox {
     /// A newer change for the same song replaces the one still waiting: only where the song ends up matters.
     pub fn push_like(&mut self, change: LikeChange) {
         let key = change.song.key();
-        self.likes.retain(|c| c.song.key() != key);
+        if !self.queued.insert(key.clone())
+            && let Some(i) = self.likes.iter().position(|c| c.song.key() == key)
+        {
+            self.likes.remove(i);
+        }
         if self.likes.len() == MAX_LIKES_WAITING {
-            self.likes.pop_front();
+            if let Some(oldest) = self.likes.pop_front() {
+                self.queued.remove(&oldest.song.key());
+            }
         }
         self.likes.push_back(change);
     }
 
-    /// The oldest plays, up to [`BATCH`], without taking them out: they leave only when the site confirmed them.
+    /// The oldest plays that fit one request, without taking them out: they leave only when the site confirmed them.
     pub fn plays_batch(&self) -> Vec<PlayRecord> {
-        self.plays.iter().take(BATCH).cloned().collect()
+        batch(&self.plays)
     }
 
     pub fn likes_batch(&self) -> Vec<LikeChange> {
-        self.likes.iter().take(BATCH).cloned().collect()
+        batch(&self.likes)
     }
 
     /// The site has these, or refused them for good. Ids that aren't waiting are ignored.
@@ -59,7 +85,14 @@ impl Outbox {
     }
 
     pub fn confirm_likes(&mut self, op_ids: &[String]) {
-        self.likes.retain(|c| !op_ids.contains(&c.op_id));
+        let queued = &mut self.queued;
+        self.likes.retain(|c| {
+            let waits = !op_ids.contains(&c.op_id);
+            if !waits {
+                queued.remove(&c.song.key());
+            }
+            waits
+        });
     }
 
     /// Sync turned off or "Pause history": nothing that waits may go later.

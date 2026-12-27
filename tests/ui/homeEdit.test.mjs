@@ -1,7 +1,7 @@
 // Edit mode on Home (ui/js/homeEdit.js): the listener's order of the places and of the rows in each, and how it is kept.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv, localLibrary} from './env.mjs';
+import {installEnv, localLibrary, onMac} from './env.mjs';
 
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
@@ -147,5 +147,15 @@ test('Edit mode draws the services as often as Home does and asks for nothing mo
  homeEditAction('homeEditOpen', {dataset: {id: 'spotify'}, setAttribute() {}, closest: () => ({classList: {toggle() {}}})});
  assert.equal(draws, home * 2, 'opening a list draws nothing');
  assert.deepEqual(env.calls.filter(([op]) => /provider|appleBrowse/i.test(op)), []);
+ homeEditAction('homeEditDone');
+});
+
+test('on a Mac the music on it is called by that, in Edit mode as on Home', () => {
+ start();
+ onMac(() => {
+  const html = edit();
+  assert.match(html, /aria-label="On this Mac"[^]*<span class="svcword">On this Mac<\/span>/);
+  assert.doesNotMatch(html, /this PC/);
+ });
  homeEditAction('homeEditDone');
 });

@@ -2,13 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv, localLibrary, eachSong } from './env.mjs';
+import { installEnv, localLibrary, eachSong, onMac } from './env.mjs';
 
 const env = installEnv();
 const { A, QUEUE_CAP } = await import('../../ui/js/host.js');
 const { Lib, store, metaOf, loadLibrary, save, flushSave, KEY } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { beginViewComposition, endViewComposition, renderView } = await import('../../ui/js/views/index.js');
+const { BLOCK } = await import('../../ui/js/logic/rowWindow.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { applyListSort, resetListSort, onListFilterInput, onListFilterEvent, listFilterKey, listToolsAction, rowTypeAheadKey } = await import('../../ui/js/listActions.js');
 const { createTypeAhead, typeAhead, setListQuery, clearListQuery, listQueryOf, arrangeListItems, nextSortState, cleanListSort, persistentListSort, clearAllListQueries, appleItemFields, appleItemText } = await import('../../ui/js/logic/listTools.js');
@@ -30,7 +31,7 @@ const LOCAL = {
  playlists: [{ id: 'pl.1', title: 'Mix one', cover: ['orb', '#111111', '#222222', '#333333'], songIds: ['s3', 's1', 's2'] }]
 };
 const html = () => env.el('#view').innerHTML;
-const rowIds = source => [...String(source).matchAll(/<tr tabindex="[^"]*" data-song="([^"]+)"/g)].map(m => m[1]);
+const rowIds = source => [...String(source).matchAll(/<tr[^>]* tabindex="[^"]*" data-song="([^"]+)"/g)].map(m => m[1]);
 const loadLocal = () => {
  clearAllListQueries();
  store.listSort = {};
@@ -218,11 +219,15 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
   assert.equal(sent.length, ctx.ids.length, 'every visible song is queued to play next');
   assert.deepEqual(sent.map(([, p]) => p.track.identity.local), ctx.ids, 'the visible order is kept across batches, nearest first');
  };
+ const keep = BIG.songs.slice(0, 105).map(s => s.id);
+ const drop = BIG.songs.slice(105).map(s => s.id);
  loadBig();
  applyListSort('library', 'title');
  let ctx = ctxs.get('library');
  assert.equal(ctx.ids.length, 120);
- assert.deepEqual(ctx.ids, rowIds(html()), 'the sorted library shows all 120 songs');
+ assert.deepEqual(ctx.ids, [...drop, ...keep]);
+ assert.match(html(), /data-long aria-rowcount="121"/);
+ assert.deepEqual(rowIds(html()), ctx.ids.slice(0, BLOCK * 3));
  assert.equal(ctx.ids[0], BIG.songs[105].id, 'sorting puts the Drop songs first');
  await expectPlayAll(ctx, false);
  await expectPlayAll(ctx, true);
@@ -232,7 +237,9 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
  onListFilterInput({ dataset: { listFilter: 'library' }, value: 'Keep', selectionStart: 4, selectionEnd: 4 });
  ctx = ctxs.get('library');
  assert.equal(ctx.ids.length, 105, 'more than QUEUE_CAP songs remain under the filter');
- assert.deepEqual(ctx.ids, rowIds(html()));
+ assert.deepEqual(ctx.ids, keep);
+ assert.match(html(), /data-long aria-rowcount="106"/);
+ assert.deepEqual(rowIds(html()), ctx.ids.slice(0, BLOCK * 3));
  assert.match(html(), /Showing 105 of 120 songs/);
  await expectPlayAll(ctx, false);
  await expectPlayAll(ctx, true);
@@ -445,4 +452,43 @@ test('a Spotify playlist sort stays in memory only and never reaches saved state
  assert.deepEqual(JSON.parse(raw).listSort, { librarySongs: { key: 'title', dir: 'asc' } });
  assert.deepEqual(cleanListSort({ [secret]: { key: 'title', dir: 'asc' } }), {}, 'nor is it read back');
  store.listSort = {};
+});
+
+// WebKit lays #main out without the old page before it sees the new one, and a page that was scrolled went back to its top.
+test('a page that is drawn again where it stands keeps its height on a Mac until the new one is laid out', () => {
+ loadLocal();
+ const view = env.el('#view'), was = Object.getOwnPropertyDescriptors(view), real = globalThis.getComputedStyle;
+ const log = [], shelf = { dataset: { cols: '5' }, style: { setProperty: () => { log.push('columns'); } } };
+ const steps = opts => { log.length = 0; renderView(opts); return [...log]; };
+ Object.defineProperty(view, 'innerHTML', { configurable: true, get: () => '', set: () => { log.push('page'); } });
+ Object.defineProperty(view, 'offsetHeight', { configurable: true, get: () => { log.push('laid out'); return 0; } });
+ view.style = { setProperty() {}, removeProperty() {}, set minHeight(v) { log.push(v || 'free'); } };
+ view.querySelectorAll = sel => sel === '[data-cols]' ? [shelf] : [];
+ globalThis.getComputedStyle = () => ({ paddingLeft: '40px', height: '9000.5px' });
+ try {
+  assert.deepEqual(onMac(() => steps({ keepFocus: true })), ['9000.5px', 'laid out', 'page', 'columns', 'laid out', 'free']);
+  assert.deepEqual(onMac(() => steps({})), ['page', 'columns'], 'another page starts at its own height');
+  assert.deepEqual(steps({ keepFocus: true }), ['page', 'columns'], 'Windows needs none of it');
+ } finally {
+  globalThis.getComputedStyle = real;
+  delete view.offsetHeight;
+  Object.defineProperties(view, was);
+ }
+});
+
+test('a drawing that fails halfway does not leave the page at the height it had', async () => {
+ loadLocal();
+ const view = env.el('#view'), was = Object.getOwnPropertyDescriptors(view), real = globalThis.getComputedStyle;
+ const log = [];
+ view.style = { setProperty() {}, removeProperty() {}, set minHeight(v) { log.push(v || 'free'); } };
+ view.querySelectorAll = sel => { if (sel === '[data-cols]') throw new Error('half drawn'); return []; };
+ globalThis.getComputedStyle = () => ({ paddingLeft: '40px', height: '9000.5px' });
+ try {
+  assert.throws(() => onMac(() => renderView({ keepFocus: true })), /half drawn/);
+  await null;
+  assert.deepEqual(log, ['9000.5px', 'free']);
+ } finally {
+  globalThis.getComputedStyle = real;
+  Object.defineProperties(view, was);
+ }
 });

@@ -195,6 +195,9 @@ export function nextAppleLikeAt(list = store.appleLikes) {
  }
  return Math.max(Date.now(), latest + 1);
 }
+/* Likes a full list dropped by itself since the Banana account's script (account.js) last looked, by its names for them:
+   not the listener's unlikes. */
+export const droppedLikes = new Set();
 export function trimAppleLikes(list = store.appleLikes) {
  const keys = Object.keys(list);
  let drop = keys.length - APPLE_LIKES_MAX;
@@ -203,6 +206,7 @@ export function trimAppleLikes(list = store.appleLikes) {
  for (const key of keys) {
   if (drop-- <= 0) break;
   delete list[key];
+  droppedLikes.add((list === store.scLikes ? 's:' : 'a:') + key);
  }
 }
 /* An Apple Music or SoundCloud song Banana keeps on this PC by its catalog id or link (a like, or a recent play), as the
@@ -418,9 +422,13 @@ export function listenerDocument(keep) {
   coverInSidebar: store.coverInSidebar, npLyrics: store.npLyrics, likedAppleList: store.likedAppleList, appleUsed: store.appleUsed, miniOnTop: store.miniOnTop, sidebarWidth: store.sidebarWidth, panelWidth: store.panelWidth
  };
 }
+/* Called before the lists go to the host. The Banana account's script (account.js) hears of a like this way, so no like is
+   saved that the account does not know of. */
+export const beforeWrite = new Set();
 function write(urgent = false) {
  trimAppleLikes();
  trimAppleLikes(store.scLikes);
+ for (const tell of beforeWrite) try { tell(); } catch { /* the lists are saved all the same */ }
  try {
   if (saver) saver.push(JSON.stringify(listenerDocument(id => !madeUpId(id) && !accountId(id))), {urgent});
   else if (!SAVED) localStorage.setItem(KEY, JSON.stringify({...listenerDocument(id => !madeUpId(id)), ...(hostPlaylistGenres ? {} : {playlistGenres: [...store.playlistGenres]}), resume: store.resume}));

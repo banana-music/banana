@@ -2,6 +2,7 @@ import {BLOCK, keepLists, listOf, setRowDrawer} from './logic/rowWindow.js';
 import {markPlaying} from './player/nowplaying.js';
 import {paintRows} from './selection.js';
 import {zoomFactor} from './shellZoom.js';
+import {isMacPlatform} from './shortcuts.js';
 import {store} from './state.js';
 import {scheduleDemand} from './ui/artRegistry.js';
 import {$, $$} from './ui/dom.js';
@@ -10,6 +11,8 @@ import {$, $$} from './ui/dom.js';
    Only the rows near the window are in the page (logic/rowWindow.js). They are drawn this far before they come into sight, and
    go once they are KEEP further away, so small moves back and forth draw nothing. */
 const AHEAD = 2000, KEEP = 1300;
+// Keep a few more screens while moving so a quick reversal reuses the rows we just drew.
+const SCROLL_KEEP = 3500, REST_MS = 500;
 // Rows that stay in the page wherever the window is: the one with the keyboard, with an open menu, or being dragged.
 const PINNED = '[aria-expanded="true"], tr.lifted, tr.dropping';
 
@@ -23,16 +26,18 @@ function pinnedRows(table) {
  if (a && table.contains(a)) els.push(a);
  return els.map(el => el.closest('tbody tr')).filter(Boolean).map(tr => +tr.dataset.i);
 }
-/* The space of the rows that are not drawn, above each block and below the last one. */
-function layGaps(table, list) {
- const bodies = [...table.tBodies], block = body => +body.dataset.block;
+/* The space of the rows that are not drawn, above each block and below the last one. `gone` are the blocks about to go. */
+function layGaps(table, list, gone = []) {
+ const bodies = [...table.tBodies].filter(body => !gone.includes(body)), block = body => +body.dataset.block;
  bodies.forEach((body, k) => {
   const above = list.top(block(body)) - (k ? list.top(block(bodies[k - 1]) + 1) : 0);
   const below = k === bodies.length - 1 ? list.top(list.blocks) - list.top(block(body) + 1) : 0;
   for (const [name, px] of [['--gap', above], ['--rest', below]]) if (body.style.getPropertyValue(name) !== px + 'px') body.style.setProperty(name, px + 'px');
  });
 }
-/* Has exactly these blocks in the page. Blocks that stay keep their elements. */
+/* Has exactly these blocks in the page. Blocks that stay keep their elements. The old ones go last: when something leaves #main,
+   WebKit lays the page out once without it and before it sees new sizes. A page that is shorter then is pulled up. So on a Mac
+   the new gaps are laid out first. */
 function draw(table, list, want) {
  const have = new Map([...table.tBodies].map(body => [+body.dataset.block, body])), fresh = [];
  let before = table.tHead;
@@ -42,9 +47,11 @@ function draw(table, list, want) {
   have.delete(b);
   before = body;
  }
- for (const body of have.values()) body.remove();
+ const gone = [...have.values()];
  list.setDrawn(want);
- layGaps(table, list);
+ layGaps(table, list, gone);
+ if (gone.length && isMacPlatform()) void table.offsetHeight;
+ for (const body of gone) body.remove();
  if (fresh.length) dress(table, list, fresh);
 }
 /* What new rows need besides their HTML. */
@@ -74,12 +81,15 @@ function measure(table, list, bodies) {
  if (news) { list.setDrawn(list.drawn); layGaps(table, list); }
 }
 /* Draws the rows the window is close to now, and lets the others go. */
-export function syncRows() {
- for (const {table, list} of longTables()) {
+export function syncRows() { syncWindow(KEEP); }
+function syncWindow(keep) {
+ const tables = longTables();
+ for (const {table, list} of tables) {
   const z = zoom(), start = table.tHead.getBoundingClientRect().bottom, view = $('#main').getBoundingClientRect();
-  const want = list.near((view.top - start) / z, (view.bottom - start) / z, AHEAD, KEEP, pinnedRows(table));
+  const want = list.near((view.top - start) / z, (view.bottom - start) / z, AHEAD, keep, pinnedRows(table));
   if (want.join() !== list.drawn.join()) draw(table, list, want);
  }
+ return tables.length;
 }
 /* The row that has the keyboard, before the page is drawn again. Its table can be a short one that is long afterwards. An Apple
    Music row is found again by its place (data-fk), any other by its song. */
@@ -114,7 +124,12 @@ function showRow({list, i}) {
 }
 export function initListRows() {
  setRowDrawer(showRow);
- $('#main').addEventListener('scroll', syncRows, {passive: true});
+ let trim;
+ $('#main').addEventListener('scroll', () => {
+  if (!syncWindow(SCROLL_KEEP)) return;
+  clearTimeout(trim);
+  trim = setTimeout(syncRows, REST_MS);
+ }, {passive: true});
  // Tab can reach a row that was kept out of sight: the rows after it are there before the next press.
  $('#view').addEventListener('focusin', e => { if (e.target.closest?.('.tt[data-long]')) syncRows(); });
  new ResizeObserver(syncRows).observe($('#main'));

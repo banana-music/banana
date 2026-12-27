@@ -85,6 +85,7 @@ So the page has no inline scripts or styles, no `style` or event handler attribu
 ## Adding a file
 
 - A new module needs an `import` from an existing module and a `<link rel="modulepreload">` line in `index.html`. The static test fails if the preload list and the module files differ.
+- The installer joins the modules into one file ([windows-installer.md](windows-installer.md#the-page-in-one-file)), so a module can't be loaded later with `import()` and can't use `import.meta`.
 - A new stylesheet needs a `<link rel="stylesheet">` line in `index.html` at the right place in the cascade.
 - Only these kinds of file may ship: `.js`, `.css`, `.woff2`, the font licence texts and the SoundCloud logo images. `build.rs` fails on an unknown extension, and the static test fails on an unexpected file.
 - Rebuild the app (`cargo run -p banana-desktop`) to see a change in the window, because the files are embedded.
