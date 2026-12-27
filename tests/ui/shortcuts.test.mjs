@@ -247,6 +247,15 @@ test('the L shortcut likes Apple catalog and SoundCloud songs on this PC and lea
   assert.deepEqual(store.scLikes, {});
   Lib.songs.set(scId, { id: scId, sc: { link: 'https://soundcloud.com/a/sets/b' }, title: 'SoundCloud playlist' });
   assert.equal(likeCurrentShortcut(), false, 'a playlist is not a song');
+
+  const spotifyId = 'spotify:shortcut-43';
+  Lib.songs.set(spotifyId, { id: spotifyId, title: 'Spotify track', identity: { addon: { source: 'spotify', id: 'track-43' } } });
+  S.cur = { key: 4, song: spotifyId };
+  env.el('#toast').innerHTML = '';
+  assert.equal(likeCurrentShortcut(), false, 'an add-on song cannot be liked');
+  assert.equal(env.el('#toast').innerHTML, '', 'no toast is shown for an add-on song');
+  assert.equal(store.likes.has(spotifyId), false);
+  Lib.songs.delete(spotifyId);
  } finally {
   S.cur = oldCur;
   for (const id of [appleId, uploadId, scId]) Lib.songs.delete(id);
