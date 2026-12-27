@@ -4,11 +4,12 @@ import {appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, MAC_UNAVAILABLE_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
+import {isMacPlatform, pcOrMac} from '../shortcuts.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -31,6 +32,11 @@ let openedOnce = false;
 export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, discord: false, autoUpdate: false};
 export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
+const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
+// What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
+const MAC_OFF = ['watchFolders', 'exclusive', 'mediaKeys', 'keepInTray', 'discord'];
+// A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
+const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
@@ -79,13 +85,15 @@ function qualityLock(k, q) {
  const apple = appleLocks(k);
  if (apple) return {value: q[k], note: apple};
  if (streamingNow() === 'soundCloud') return {value: q[k], note: SOUNDCLOUD_LOCK_NOTE};
- if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
+ if (k === 'bitDepth' && (!q.exclusive || isMacPlatform())) return {value: q[k], note: SHARED_DEPTH_NOTE};
  return null;
 }
 /* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
+ if (MAC_OFF.includes(k) && isMacPlatform()) return unavailable();
+ if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
@@ -97,10 +105,10 @@ export const lockOf = k => {
  if (apple) return {value: own(ENGINE_LOCKS, k) ? ENGINE_LOCKS[k].value : store.settings[k], note: apple};
  if (k === 'sampleRate' && H.settings?.audioOutput) return {value: 'source', note: 'Manual rates coming later.'};
  if (k === 'preferEmbedded') return artworkLock();
- if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+ if (k === 'watchFolders') return typeof H.settings?.watchFolders === 'boolean' ? null : unavailable();
  if (k === 'discord') {
   if (Array.isArray(H.settings?.locked) && H.settings.locked.includes('discord')) return {value: false, note: 'Not available in this build.'};
-  return typeof H.settings?.discord === 'boolean' ? null : {value: false, note: UNAVAILABLE_NOTE};
+  return typeof H.settings?.discord === 'boolean' ? null : unavailable();
  }
  if (own(ENGINE_LOCKS, k)) return ENGINE_LOCKS[k];
  if (k === 'resume' && live && (H.settings?.mode !== 'local' || typeof H.settings.resume !== 'boolean')) return {value: false, note: LATER_NOTE};
@@ -109,7 +117,7 @@ export const lockOf = k => {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
   const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
-  return cannot ? {value: false, note: UNAVAILABLE_NOTE} : null;
+  return cannot ? unavailable() : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};
 };
@@ -182,7 +190,7 @@ function playbackHtml() {
  ]) + card('Don\'t recommend', [
   segRow('blockFor', 'noPick', 'Don\'t recommend for', [infoMark('blockFor', 'Only for new choices.')], [
    {v: '1w', text: '1 wk', name: '1 week'}, {v: '1m', text: '1 mo', name: '1 month'}, {v: '3m', text: '3 mo', name: '3 months'}, {v: 'forever', icon: 'infinity', name: 'Until I undo'}]),
-  switchRow('blockSimilar', 'copy-minus', 'Fewer similar songs', [infoMark('blockSimilar', 'Also picks fewer songs by these artists, and in the same genre for songs on this PC.')]),
+  switchRow('blockSimilar', 'copy-minus', 'Fewer similar songs', [infoMark('blockSimilar', 'Also picks fewer songs by these artists, and in the same genre for songs on this ' + pcOrMac() + '.')]),
   ...blocked,
   recent
  ]) + card('Volume and lyrics', [
@@ -213,8 +221,9 @@ export function formatLine() {
   const why = notBitPerfect(p, H.settings);
   parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect.');
  } else {
-  parts.push('Shared mode: Windows mixes this stream with other apps and may convert it.');
-  if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
+  parts.push('Shared mode: ' + (isMacPlatform() ? 'macOS' : 'Windows') + ' mixes this stream with other apps and may convert it.');
+  // A Mac shows the switch off whatever is saved, so there is no exclusive mode to explain there.
+  if (p.exclusiveRefused && !isMacPlatform()) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
  }
  if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
  else if (p.usedSystemFallback === true) parts.push('Using the system default because the selected device is unavailable.');
@@ -235,7 +244,7 @@ function audioHtml() {
  const deviceMarks = [infoMark('outputDevice')].filter(Boolean);
  const formatMarks = [apple ? NOT_APPLE : null, {kind: 'info', text: formatLine() || 'Play a local file to see its format.'}];
  const subs = open ? '<div class="ksub">' + [
-  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q ? 'Fixed rates resample.' : '')], [
+  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q && !isMacPlatform() ? 'Fixed rates resample.' : '')], [
    {v: 'source', icon: 'equal', name: 'Match source'}, {v: '44100', text: '44.1', name: '44.1 kHz'}, {v: '48000', text: '48', name: '48 kHz'}, {v: '96000', text: '96', name: '96 kHz'}, {v: '192000', text: '192', name: '192 kHz'}],
    {nameHtml: 'Sample rate <span class="kunit">kHz</span>'}),
   segRow('bitDepth', null, 'Bit depth', [infoMark('bitDepth')], [
@@ -300,14 +309,15 @@ export function sectionHtml(id) {
  return '';
 }
 const WEB_PLAYERS = {appleMusic: 'Apple Music', soundcloud: 'SoundCloud'};
+const defaultOutput = () => isMacPlatform() ? 'the system default' : 'the Windows default';
 /* What the Output device row says: where the sound goes when the chosen device cannot be used. */
 export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
- if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on the Windows default.';
+ if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
  const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
  if (!names.length) return '';
- return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on the Windows default. Another program may be holding it.';
+ return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;
@@ -392,9 +402,11 @@ export function refreshSettings() {
  // Marks and links carry no key: their words or their address find them again.
  const sel = !inside || panelFocused ? null : kit ? kit : a.dataset.set ? '[data-set="' + CSS.escape(a.dataset.set) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.band ? '[data-band="' + CSS.escape(a.dataset.band) + '"]' : '') : a.dataset.act ? '[data-act="' + CSS.escape(a.dataset.act) + '"]' + (a.dataset.val ? '[data-val="' + CSS.escape(a.dataset.val) + '"]' : '') + (a.dataset.index ? '[data-index="' + CSS.escape(a.dataset.index) + '"]' : '') + (a.dataset.addon ? '[data-addon="' + CSS.escape(a.dataset.addon) + '"]' : '') + (a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : '') : a.dataset.addonRow ? '[data-addon-row="' + CSS.escape(a.dataset.addonRow) + '"]' : a.getAttribute('aria-label') ? '[aria-label="' + CSS.escape(a.getAttribute('aria-label')) + '"]' : a.getAttribute('href') ? 'a[href="' + CSS.escape(a.getAttribute('href')) + '"]' : null;
  renderSettings();
- // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened.
+ // In the theme gallery a pressed button gives way to the next one of its theme, or to the list it opened. A removed theme
+ // that the gallery doesn't list loses its row, so the list takes the keyboard.
+ const gone = inside && a.dataset.gid ? '[aria-label="Theme gallery"]' : null;
  const next = !inside ? null : a.dataset.gid ? '[data-gid="' + CSS.escape(a.dataset.gid) + '"]' : a.dataset.act === 'retryThemeGallery' ? '[aria-label="Theme gallery"]' : SOLOIST_ACTS.includes(a.dataset.act) ? SOLOIST_ACTS.map(act => '[data-act="' + act + '"]').join(',#settings .sbody ') : null;
- const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) || (next && $('#settings .sbody ' + next)) : null;
+ const target = tabFocused ? $('#tab-' + settingsTab) : closeFocused ? $('#settings [data-act="closeSettings"]') : panelFocused ? $('#setPanel') : sel ? $('#settings .sbody ' + sel) || (next && $('#settings .sbody ' + next)) || (gone && $('#settings .sbody ' + gone)) : null;
  if (target && !target.disabled) target.focus(focusOpts({preventScroll: true}));
  // A control that is gone hands focus to the panel, so it never drops out to the page.
  else if (inside) $('#setPanel')?.focus(focusOpts({preventScroll: true}));

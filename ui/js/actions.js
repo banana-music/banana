@@ -16,6 +16,7 @@ import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {startRadio} from './radio.js';
+import {pcOrMac} from './shortcuts.js';
 import {blockMenuItems, runBlockPick} from './dontRecommend.js';
 import {isFavoriteOnly, isHearted, sendLikes, sendUnlikes} from './appleFavorites.js';
 import {applePlaylistItems, appleRowRemovable, appleWritable, liveCard, removeFromApplePlaylist, saveToAppleLibrary} from './appleLibraryWrites.js';
@@ -145,6 +146,7 @@ export function likeCurrentShortcut() {
  const playing = curSong();
  const s = playing && (song(currentLikeId(playing)) || playing);
  if (!s) return false;
+ if (addonSong(s)) return false;
  if (s.apple || s.sc) {
   if (!likeSlot(s)) return false;
   toggleLike(s.id);
@@ -214,7 +216,7 @@ export function toggleLike(id) {
  const apple = on ? sendLikes([id]) > 0 : !!sendUnlikes([id], {after: redrawLiked});
  // With too many likes waiting nothing was asked, so a favorite at Apple still fills the heart.
  if (!on && !apple) drawHearts();
- toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this PC')
+ toast(on ? (apple ? 'Added to Liked songs. Asking Apple Music too.' : 'Added to Liked songs on this ' + pcOrMac())
   : 'Removed from Liked songs' + (apple ? '. Asking Apple Music too.' : ''));
 }
 function updateLikeControls(id, on) {

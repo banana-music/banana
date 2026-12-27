@@ -95,6 +95,14 @@ fn token_never_answered(message: &Value) -> Vec<Value> {
     window_flow(message)
 }
 
+/// Like [`window_flow`], but the session check finds no internet.
+fn token_offline(message: &Value) -> Vec<Value> {
+    if message["type"] == "accountToken" {
+        return vec![json!({"type": "error", "id": message["id"], "code": "offline"})];
+    }
+    window_flow(message)
+}
+
 fn account_for<'a>(out: &'a [Outbound], id: &str) -> Option<&'a AccountView> {
     account_of(out, id)
 }
@@ -347,6 +355,22 @@ fn a_session_check_that_never_answers_fails_the_sign_in() {
 }
 
 #[test]
+fn a_session_check_without_internet_says_so() {
+    let sessions = FakeSessions::default();
+    let mut harness = started("window-offline", ADDON, token_offline, &sessions);
+    harness.until(has_account(AccountState::SignedOut));
+    sign_in(&mut harness, ADDON);
+    harness.addons.take_sign_in_window();
+    harness
+        .addons
+        .sign_in_token(ADDON, AccountToken::new(GOOD), harness.now);
+    harness.until(|out| {
+        account_for(out, ADDON).is_some_and(|account| account.problem == Some("signInOffline"))
+    });
+    assert_eq!(sessions.saved(), None);
+}
+
+#[test]
 fn only_the_official_soundcloud_add_on_gets_the_window() {
     let sessions = FakeSessions::holding(GOOD);
     let mut harness = started("window-other", "other-web", window_flow, &sessions);
@@ -483,7 +507,7 @@ fn hello_offers_the_window_only_to_soundcloud_releases_that_read_it() {
     // Another add-on at the same version never hears of it.
     let harness = started("window-hello-other", "other-web", window_flow, &sessions);
     let hellos = || harness.spy.hellos.lock().unwrap().len();
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now() + PATIENCE;
     while hellos() == 0 && Instant::now() < give_up {
         thread::sleep(Duration::from_millis(10));
     }

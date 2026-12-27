@@ -4,7 +4,7 @@ import { componentStyles } from './componentStyles.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 delete globalThis.window.banana;
@@ -375,6 +375,32 @@ test('no drag starts with the search holding text, from another button, on a fol
  win('pointerup', {});
  assert.equal(drops, 0);
  assert.equal(L.fire('dragstart', { target: { closest: () => ({}) } }).prevented, true, 'the cover image cannot start the browser\'s own drag');
+});
+
+/* The right button's press on a Mac, with a finger that slides past the threshold before it lets go. */
+function controlDrag(extra = { ctrlKey: true }) {
+ const L = fakeList(4), drops = [];
+ motion.bindListDrag(L.list, { canDrag: () => true, onDrop: order => drops.push(order) });
+ env.classes.add('reduce-motion');
+ try {
+  down(L, 0, 200, extra); win('pointermove', { clientY: 290 });
+  const lifted = motion.isDragging() || L.list.children[0].cls.has('lifted');
+  win('pointerup', {});
+  return { lifted, drops };
+ } finally { env.classes.delete('reduce-motion'); }
+}
+const MOVED = { lifted: true, drops: [['r1', 'r2', 'r0', 'r3']] };
+
+test('on a Mac a press with Control is the right button: it lifts no row and saves no order', () => {
+ onMac(() => {
+  assert.deepEqual(controlDrag(), { lifted: false, drops: [] });
+  assert.deepEqual(controlDrag({}), MOVED, 'without the key the row moves');
+  assert.deepEqual(controlDrag({ metaKey: true }), MOVED, 'Command is not the right button');
+ });
+});
+
+test('on Windows a press with Control still drags a playlist', () => {
+ assert.deepEqual(controlDrag(), MOVED);
 });
 
 test('the edges scroll the list 8px per pointer move within 40px of its top or bottom', () => {

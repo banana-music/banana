@@ -1,16 +1,18 @@
 /* Settings > Accounts: the Banana account, the music services and their add-ons, and the service songs play from. */
-import {addonRowsHtml, servicePlayable} from '../addons.js';
+import {addonRowsHtml, canProviderSearch, servicePlayable} from '../addons.js';
 import {appleOn, appleSays} from '../apple.js';
 import {hasOp} from '../host.js';
 import {SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
 import {P, providerActionsAvailable} from '../providers.js';
 import {PLAY_FROM, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {esc} from '../ui/dom.js';
 import {askHtml, btnHtml, card, ic, logo, row, segHtml, switchHtml, tileHtml} from './settingsKit.js';
 
-const serviceRow = (id, {on = false, line = '', lineHtml, marks = [], control = ''}) => row({
- k: 'service-' + id, tile: true, leadHtml: tileHtml(SERVICE_NAMES[id], logo(id === 'apple' ? 'appleMusic' : id), {on}), name: SERVICE_NAMES[id], marks, line, lineHtml, status: true, control
+const serviceRow = (id, {on = false, plain = false, line = '', lineHtml, marks = [], control = ''}) => row({
+ k: 'service-' + id, tile: true, leadHtml: tileHtml(SERVICE_NAMES[id], logo(id === 'apple' ? 'appleMusic' : id), {on, plain}), name: SERVICE_NAMES[id], marks, line, lineHtml, status: true, control
 });
 const connectBtn = (id, disabled = false) => btnHtml('accountConnect', 'Connect ' + SERVICE_NAMES[id], 'plug', {data: {service: id}, disabled});
 const disconnectBtn = (id, disabled = false) => askHtml('accountDisconnect', 'Disconnect ' + SERVICE_NAMES[id], 'Disconnect', 'unplug', {service: id}, {disabled});
@@ -49,6 +51,8 @@ function serviceRowsHtml() {
  const rows = appleOn() ? [appleRowHtml()] : [];
  // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.
  if (hasOp('installAddon')) rows.push(addonRowsHtml());
+ // On a Mac the add-ons are not there yet, so there is nothing to press.
+ else if (isMacPlatform()) rows.push(...['spotify', 'soundcloud'].map(id => serviceRow(id, {plain: true, line: MAC_UNAVAILABLE_NOTE})));
  else for (const id of ['spotify', 'soundcloud']) { const off = !hasOp('providerAction'); rows.push(serviceRow(id, {marks: [off && LATER], control: connectBtn(id, off)})); }
  return rows;
 }
@@ -57,12 +61,13 @@ export const PLAY_FROM_NOTE = 'Preferred service when a song is on more than one
 /* One choice of service for songs that search finds on more than one. It is the page's own setting, saved with the others, and
    search follows it at once. */
 function playFromRow() {
- // Apple Music is listed only while Banana has it and its player's files are there. Without it the choice sits on the
- // service songs really play from: the next one down the list.
- // A streaming add-on is listed only while it can play: installed, on, and signed in where it has an account. The saved
- // choice is never rewritten for that; the choice just sits on the first service left.
- const apple = appleOn() && appleSays().state !== 'notInstalled';
- const shown = PLAY_FROM.filter(id => (id !== 'apple' || apple) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id)));
+ // Apple Music is listed only while Banana has it and its player's files are there and unchanged. Without it the choice sits
+ // on the service songs really play from: the next one down the list.
+ // A streaming add-on is listed only while it can play: installed, on, and signed in where it needs an account. SoundCloud
+ // needs none: its sign-in is for the listener's own library. The saved choice is never rewritten for that; the choice
+ // just sits on the first service left.
+ const apple = appleOn() && !appleSays().reinstall;
+ const shown = PLAY_FROM.filter(id => (id !== 'apple' || apple) && (id !== 'spotify' && id !== 'soundcloud' || servicePlayable(id) || id === 'soundcloud' && canProviderSearch(id)));
  const saved = PLAY_FROM.includes(store.settings.playFrom) ? store.settings.playFrom : PLAY_FROM[0];
  // With one choice left (this computer) there is nothing to pick, so the row is not drawn.
  if (shown.length < 2) return '';

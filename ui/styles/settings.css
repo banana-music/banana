@@ -313,7 +313,7 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .ksub{animation:kfade 140ms ease-out}
 @keyframes kfade{from{opacity:0;transform:translateY(-4px)}}
 /* The tooltip */
-.ktip{position:fixed;z-index:80;max-width:min(270px,calc(100vw - 16px));padding:6px 10px;border:1px solid var(--set-tip-line);border-radius:9px;background:var(--set-tip);color:var(--text);font:500 13px/17px var(--ui);white-space:nowrap;box-shadow:0 10px 24px rgba(0,0,0,.35);pointer-events:none;animation:ktip 120ms ease-out}
+.ktip{position:fixed;z-index:80;max-width:min(270px,calc(100vw - 16px));padding:6px 10px;border:1px solid var(--set-tip-line);border-radius:9px;background:var(--set-tip);color:var(--text);font:500 13px/17px var(--ui);width:max-content;white-space:normal;overflow-wrap:anywhere;box-shadow:0 10px 24px rgba(0,0,0,.35);pointer-events:none;animation:ktip 120ms ease-out}
 .ktip.wide{width:270px;white-space:normal;padding:9px 12px}
 .ktip[hidden]{display:none}
 @keyframes ktip{from{opacity:0}}
@@ -349,6 +349,52 @@ dialog::backdrop{background:rgba(8,7,6,.62);backdrop-filter:blur(10px)}
 .kkeys{display:flex;flex:none;align-items:center;gap:6px}
 .kkey{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:26px;height:24px;padding:0 6px;border:1px solid var(--b3);border-radius:7px;font:600 12px/1 var(--ui);color:var(--text)}
 .kor{min-width:17px;text-align:center;font-size:12px;color:var(--faint)}
+/* A narrow window, or a large zoom: controls with no room beside the name go below it, against the same right edge, and a name longer
+   than its line wraps. A row with room for both stays as it is. The marks keep to the name's last word: the name holds their
+   room at its end, and they step back into it. */
+.kctl{display:contents}
+.sbody{container:settings/inline-size}
+@container settings (max-width:520px){
+.krow{flex-wrap:wrap;gap:8px 12px;padding-top:7px;padding-bottom:7px}
+.ksub .krow{padding-top:5px;padding-bottom:5px}
+:is(.krow,.igrow,.kkeyrow) .ksp{display:none}
+.kctl{display:flex;align-items:center;gap:inherit;max-width:100%;margin-left:auto}
+.kctl:has(>.kask){flex-wrap:wrap;justify-content:flex-end}
+.ktx{flex:1 1 auto;max-width:100%}
+.klead+.ktx{max-width:calc(100% - 34px)}
+.ktile+.ktx,.tiled .ktx{max-width:calc(100% - 48px)}
+.gprev+.ktx{max-width:calc(100% - 64px)}
+.klb{display:block;height:auto;line-height:20px}
+.klb:has(.kmark){--marks:28px}
+.klb:has(.kmark+.kmark){--marks:58px}
+.klb:has(.logos){--marks:70px}
+.kname{padding-right:var(--marks,0);overflow:visible;overflow-wrap:anywhere;white-space:normal}
+.klb .kmark{display:inline-flex;margin:-2px 0 -2px 8px;vertical-align:top}
+.klb .kname+.kmark{margin-left:calc(8px - var(--marks))}
+.ktx>.ksm,.gline .klb{width:0;min-width:100%;padding-right:12px;overflow-wrap:anywhere}
+.kval{flex-shrink:1;text-align:right;white-space:normal}
+.kdd,.ksld,.ksld input,.kseg{flex-shrink:1;min-width:0}
+.kseg .o{width:36px;min-width:0}
+.kseg.sl .o{width:32px}
+.kseg .o.t{width:52px;min-width:0;padding:0}
+.igrow{flex-wrap:wrap;gap:4px 8px;height:auto;min-height:40px;padding:2px 0}
+.igpreview,.igpreview>*{max-width:100%}
+.kkeyrow{flex-wrap:wrap;gap:4px 8px}
+.kkeyname{flex-grow:1;width:min-content;max-width:max-content}
+.kkeys{flex:0 1 auto;flex-wrap:wrap;justify-content:flex-end;margin-left:auto;padding-left:8px}
+}
+/* The equalizer: its ten bands take the room beside them, with smaller values, and in the narrowest card two lines of five. */
+@container settings (max-width:430px){
+.keqb{padding-left:18px;padding-right:18px}
+.keqb .eqband output{font-size:min(11px,3cqi)}
+}
+@container settings (max-width:326px){
+.ksub .krow{padding-left:18px}
+.igrow .kseg .o{width:32px}
+.keqb{flex-wrap:wrap;height:auto;row-gap:14px}
+.keqb .eqband{flex:0 0 20%}
+.keqb .eqband output{font-size:12px}
+}
 /* Banana's mark where a row or a choice shows it. */
 .kbanana svg{display:block;width:21px;height:13px}
 .klead.kbanana{color:var(--accent)}

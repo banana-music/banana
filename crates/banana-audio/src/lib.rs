@@ -94,11 +94,23 @@ enum EngineCmd {
     RefreshOutputDevices,
     #[cfg(test)]
     Panic,
+    /// Goes on as if this long had passed since the output last had something to do.
+    #[cfg(test)]
+    Idle(Duration),
+}
+
+/// A report and how many seeks the worker had taken when it made it.
+struct Dated {
+    seeks: u32,
+    report: PlayerReport,
 }
 
 pub struct NativeEngine {
     commands: Sender<EngineCmd>,
-    reports: Receiver<PlayerReport>,
+    reports: Receiver<Dated>,
+    /// How many seeks went to the worker, and where the last one goes.
+    seeks: u32,
+    sought_ms: u32,
     controls: Arc<output::Controls>,
     output_settings: Option<Arc<std::sync::Mutex<OutputSettings>>>,
 }
@@ -158,6 +170,8 @@ impl NativeEngine {
         Self {
             commands,
             reports,
+            seeks: 0,
+            sought_ms: 0,
             controls,
             output_settings,
         }
@@ -215,13 +229,29 @@ impl PlaybackEngine for NativeEngine {
     }
 
     fn apply(&mut self, cmd: &PlayerCommand) -> Result<(), EngineError> {
+        if let PlayerCommand::Seek { position_ms } = cmd {
+            self.seeks = self.seeks.wrapping_add(1);
+            self.sought_ms = *position_ms;
+        }
         self.commands
             .send(EngineCmd::Player(Box::new(cmd.clone())))
             .map_err(|_| EngineError::Crashed)
     }
 
     fn drain_reports(&mut self) -> Vec<PlayerReport> {
-        self.reports.try_iter().collect()
+        // A place from before the last seek is out of date: the listener would see the song jump back for a moment.
+        let (seeks, sought_ms) = (self.seeks, self.sought_ms);
+        self.reports
+            .try_iter()
+            .filter_map(|Dated { seeks: at, report }| match report {
+                PlayerReport::Position { .. } if at != seeks => None,
+                PlayerReport::Paused { entry, .. } if at != seeks => Some(PlayerReport::Paused {
+                    entry,
+                    position_ms: sought_ms,
+                }),
+                report => Some(report),
+            })
+            .collect()
     }
 
     fn set_sound(&mut self, sound: &SoundSettings) {

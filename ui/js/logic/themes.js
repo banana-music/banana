@@ -32,7 +32,7 @@ const PROBLEMS = {
  badText: d => 'its ' + (d || 'name') + ' is empty, too long or has characters that can\'t be used',
  unknownVariable: d => (d || 'a name') + ' is not a color a theme can set',
  badColor: d => (d || 'a color') + ' is not a hex color it can use',
- lowContrast: d => 'text would be too hard to read (' + (d || 'contrast') + ')'
+ lowContrast: d => 'a color would be too hard to see (' + (d || 'contrast') + ')'
 };
 export const problemText = r => (Object.hasOwn(PROBLEMS, r.problem) ? PROBLEMS[r.problem] : () => 'Banana can\'t use it')(r.detail);
 

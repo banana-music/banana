@@ -1,4 +1,6 @@
 import {hasOp, send} from '../host.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {S, artistName, curSong, save, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
 import {patchCover} from '../ui/artRegistry.js';
@@ -17,12 +19,16 @@ import {ctrlsHtml, progHtml, syncTransport} from './transport.js';
    The controls reuse the play bar's transport and sliders, so switching windows leaves playback running.
    Without the desktop shell (the page in a browser, an older host with no windowMode op) the layout still works at any size and
    the pin says it needs the desktop app. The pin is remembered (store.miniOnTop, on by default); the mode itself is not: Banana
-   always starts in the full window. Esc or the expand button leaves it. */
+   always starts in the full window. Esc or the expand button leaves it.
+   On a Mac there is no mini window yet, so the mode never starts there and the buttons that open it say why. */
 let active = false, trigger = null;
 const cache = {};
 export const miniActive = () => active;
 export const miniPinned = () => store.miniOnTop !== false;
 export const miniCanPin = () => hasOp('windowMode');
+const noMiniYet = () => isMacPlatform() && !hasOp('windowMode');
+/* The tooltip of the buttons that open it (the Now playing panel and full screen), with the lock on a Mac. */
+export const openMiniState = () => noMiniYet() ? ' disabled title="' + MAC_UNAVAILABLE_NOTE + '"' : ' title="Mini player"';
 
 export function shellHtml() {
  return '<div class="mini-row"><div class="mini-art" data-mini="art"></div><div class="mini-head" data-mini="head"></div></div>' + progHtml() +
@@ -69,7 +75,7 @@ function tellShell(mini) { send('windowMode', {mini, onTop: mini && miniPinned()
 
 export function enterMini(notifyShell = true) {
  const r = $('#mini');
- if (!r || active) return false;
+ if (!r || active || noMiniYet()) return false;
  if (fsOpen()) closeFullscreen({restoreFocus: false});
  closeMenu();
  active = true;

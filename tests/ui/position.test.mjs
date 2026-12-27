@@ -7,6 +7,7 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const {onBridge} = await import('../../ui/js/host.js');
+const {nowHtml} = await import('../../ui/js/player/bar.js');
 const {S, curSong, position, setSeekDrag, upTotal} = await import('../../ui/js/state.js');
 const {UP_NEXT_CAP, upMoreHtml} = await import('../../ui/js/player/nowplaying.js');
 
@@ -44,7 +45,7 @@ test('a position that says how old it is counts from when the sound was there', 
   assert.equal(position(), 1000, 'a bad age counts as none: ' + age);
  }
  onBridge({op: 'position', payload: {entry: 1, position_ms: 1000, age_ms: 60000}});
- assert.equal(position(), 2000, 'never more than a second');
+ assert.equal(position(), 3000, 'never more than two seconds');
 });
 
 test('a position of another song, of nothing or during a drag is ignored', () => {
@@ -83,6 +84,89 @@ test('an Apple song keeps its rules: a repeated place never rewinds the clock, a
  assert.equal(position(), 4200);
 });
 
+test('a snapshot that only repeats the last place leaves the clock alone, and one with a new place moves it at once', () => {
+ const songs = {'a song from the PC': [20, {local: 'l.' + '7'.padStart(32, '0')}], 'a SoundCloud song': [30, {soundCloud: 'https://soundcloud.com/artist/other'}], 'an Apple song': [40, {catalog: '103'}]};
+ for (const [what, [id, identity]] of Object.entries(songs)) {
+  const current = entry(id, identity);
+  snapshot({current, playing: false});
+  snapshot({current, positionMs: 0});
+  now += 250;
+  onBridge({op: 'position', payload: {entry: id, position_ms: 30000, age_ms: 40}});
+  // A like, a song added to Up next, Shuffle, or the window that comes back from the tray.
+  for (const other of [{}, {lane: [entry(id + 1)], upcomingCount: 1}, {shuffle: true}]) {
+   now += 70;
+   const before = position();
+   snapshot({current, positionMs: 30000, ...other});
+   assert.equal(position(), before, what);
+  }
+  assert.equal(position(), 30250, what + ' ran on');
+  // A Mash that corrects by a little, a seek back, and a second message for the same seek.
+  snapshot({current, positionMs: 29900});
+  assert.equal(position(), 29900, what + ', a small step back');
+  now += 300;
+  snapshot({current, positionMs: 12000});
+  assert.equal(position(), 12000, what + ', a seek');
+  now += 100;
+  snapshot({current, positionMs: 12000});
+  assert.equal(position(), 12100, what);
+  // Repeat one keeps the entry, the same song once more has an entry of its own.
+  at(id, 199800);
+  snapshot({current, positionMs: 0});
+  assert.equal(position(), 0, what + ', Repeat one');
+  now += 400;
+  snapshot({current: entry(id + 2, identity), positionMs: 0});
+  assert.equal(position(), 0, what + ', twice in a row');
+  now += 400;
+  // Paused, the place is exact, and Play goes on from it.
+  snapshot({current: entry(id + 2, identity), playing: false, positionMs: 380});
+  now += 5000;
+  snapshot({current: entry(id + 2, identity), playing: false, positionMs: 380, shuffle: true});
+  assert.equal(position(), 380, what + ', paused');
+  snapshot({current: entry(id + 2, identity), positionMs: 380});
+  assert.equal(position(), 380, what + ', Play');
+  now += 200;
+  snapshot({current: entry(id + 2, identity), positionMs: 380, shuffle: true});
+  assert.equal(position(), 580, what + ', a queue message right after Play');
+ }
+});
+
+test('a repeated place counts when it is old: the song began anew while the page was minimized, or its sound stalled', () => {
+ for (const identity of [{local: 'l.' + '9'.padStart(32, '0')}, {soundCloud: 'https://soundcloud.com/artist/fourth'}]) {
+  const current = entry(60, identity);
+  // Minimized, the page hears no places: the start of the song is the last one it knows.
+  snapshot({current: null, playing: false});
+  snapshot({current, positionMs: 0});
+  now += 199800;
+  snapshot({current, positionMs: 0});
+  assert.equal(position(), 0, 'Repeat one');
+  at(60, 30000);
+  now += 1900;
+  snapshot({current, positionMs: 30000});
+  assert.equal(position(), 31900, 'heard lately');
+  now += 200;
+  snapshot({current, positionMs: 30000});
+  assert.equal(position(), 30000, 'the queue message before did not make the place newer');
+  // The sound waits as long as it likes: its clock stands where it stood.
+  now += 200;
+  snapshot({current, positionMs: 30150, held: true});
+  now += 5000;
+  snapshot({current, positionMs: 30150, held: true, shuffle: true});
+  assert.equal(position(), 30150);
+ }
+});
+
+test('the same place again in a position puts the clock back: the sound stands still', () => {
+ for (const identity of [{local: 'l.' + '8'.padStart(32, '0')}, {soundCloud: 'https://soundcloud.com/artist/third'}]) {
+  const current = entry(50, identity);
+  snapshot({current: null, playing: false});
+  snapshot({current, positionMs: 0});
+  at(50, 7000);
+  now += 600;
+  at(50, 7000);
+  assert.equal(position(), 7000);
+ }
+});
+
 test('while the sound waits the clock stands where it was and goes on from there, with the Play button left alone', () => {
  const apple = entry(5, {catalog: '102'});
  snapshot({current: apple, positionMs: 10000});
@@ -108,6 +192,26 @@ test('while the sound waits the clock stands where it was and goes on from there
  snapshot({current: sc, positionMs: 20});
  now += 100;
  assert.equal(position(), 120);
+});
+
+test('while the player of a song starts again its time stands still, and goes on from there', () => {
+ const current = entry(7, {addon: {source: 'spotify', id: 'made-up'}});
+ snapshot({current, positionMs: 0});
+ at(7, 42000);
+ now += 700;
+ assert.equal(position(), 42700);
+ at(7, 42710);
+ snapshot({current, playing: false, playPending: true, positionMs: 42710});
+ for (const wait of [1000, 9000]) { now += wait; assert.equal(position(), 42710); }
+ assert.match(nowHtml(curSong()), /Starting\.\.\./);
+ // A seek while it starts.
+ snapshot({current, playing: false, playPending: true, positionMs: 90000});
+ now += 3000;
+ assert.equal(position(), 90000);
+ snapshot({current, positionMs: 90000});
+ at(7, 90000);
+ now += 200;
+ assert.equal(position(), 90200);
 });
 
 test('Up next says how many songs it does not hold, after the last row it draws', () => {

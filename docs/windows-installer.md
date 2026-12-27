@@ -8,7 +8,7 @@ powershell -ExecutionPolicy Bypass -File tools\windows\package.ps1 -NoTokenServe
 
 That is a test build without the [backup token server](#the-backup-token-server). A release needs its address.
 
-Run it from a checkout with no uncommitted changes. You need Git, Rust with the MSVC tools, Node.js 22 and internet access. The script downloads the rest into `target\` and checks it: Inno Setup against a pinned hash, castLabs Electron and `rcedit` against the pins in `apps/apple-player/lib/pins.js`, and Microsoft's WebView2 bootstrapper by its Microsoft signature. If the build should offer Discord status, set `BANANA_DISCORD_CLIENT_ID` first.
+Run it from a checkout with no uncommitted changes. You need Git, Rust with the MSVC tools, Node.js 22 and internet access. The script downloads the rest into `target\` and checks it: Inno Setup and [esbuild](#the-page-in-one-file) against pinned hashes, castLabs Electron and `rcedit` against the pins in `apps/apple-player/lib/pins.js`, and Microsoft's WebView2 bootstrapper by its Microsoft signature. If the build should offer Discord status, set `BANANA_DISCORD_CLIENT_ID` first.
 
 ## The backup token server
 
@@ -50,6 +50,22 @@ Setup over 0.1.0 closes the running copy, removes `banana.exe` and makes its sho
 
 Before you rename the program again, look for the new name in `https://discord.com/api/v9/applications/detectable` (the `executables` of each entry with `"os": "win32"`), and have `banana.iss` move the old name the way it does with `OldProgram`.
 
+## The page in one file
+
+The page's code is about 180 files in `ui/js`, and the web view keeps memory for every file it loads. For the installer `join-ui.mjs` joins them into one: Home then takes about 10 MB less. Development builds and tests read the files in `ui/`.
+
+The names in the code stay; only a name that two files use gets a number. A comment in front of each part says which file it comes from, so the place named in an error can be found.
+
+`account.js` and `panel.js` load some of the page's files by address. At those addresses is a short file that points into the joined one. `saved.js` and `installedThemes.js` stay files of their own, because Banana writes them at every start.
+
+esbuild does the joining. `package.ps1` has the address of its official package and the package's SHA-256, downloads it once and compares it at every build. None of its code goes into Banana.
+
+The page tests read the files in `ui/`. Before a release, run them on the joined code too:
+
+```
+node tools\windows\test-joined-ui.mjs target\package\esbuild\package\esbuild.exe
+```
+
 ## The Apple helper
 
 The installer puts the helper in `apple-player\` beside `BananaMusic.exe`. `scripts/stage.mjs` copies the Electron build, compares it with the pinned manifest and adds only the files the helper loads. It refuses anything named like MusicKit JS or the Widevine component, because the helper gets those from Apple and Google while it runs.
@@ -67,6 +83,8 @@ The check finds a damaged install, a half-finished update or a swapped helper. I
 ## The update file
 
 Banana's **Update** button installs a release only with its signed update file. After the draft release has `Banana-Setup-<version>.exe` and its tag is pushed, run `gh workflow run sign-update.yml --ref v<version>` and approve it. The workflow takes the installer from the draft, writes `banana-update.json` (version, file name, size and SHA-256) from that file, signs it with the update key in the `release-sign` environment, and adds `banana-update.json` and `banana-update.json.sig` to the draft. The key never leaves that environment. `sign-update.mjs` stops when `BANANA_UPDATE_PUBLIC_KEY` isn't the key in `self_update.rs` at the tag, because a release signed with another key could never update. Download both from the draft and compare the size and SHA-256 with the tested installer before publishing. A release without them still installs by hand: the button then offers the release page.
+
+The button downloads the installer into a new folder in `%TEMP%\banana-update`. About 10 seconds after its page has loaded, Banana deletes the installers there that are for its own version or an older one. A newer one belongs to an update that didn't finish: it stays until the next press of **Update**, which deletes it and downloads the installer again.
 
 The update key is not the add-on key. Its public half is `UPDATE_PUBLIC_KEY` in `crates/banana-desktop/src/self_update.rs`, and changing it means a Banana that everyone installs by hand. The `update-test` feature swaps in a test key and a stand-in release folder for test copies; `package.ps1` refuses to build with it.
 

@@ -222,6 +222,7 @@ fn starter_with(
         return None;
     }
     let decided = plan(route_ready, host_enabled, helper())?;
+    art.get_apple_with(super::cover_again::connect);
     Some(Box::new(
         move |core: Sender<CoreMsg>, left: AppleLeft| -> Box<dyn AppleSide> {
             match decided {
@@ -332,9 +333,9 @@ fn start(spec: SpawnSpec, art: Arc<MemoryArt>, core: Sender<CoreMsg>) -> Option<
         tx.clone(),
     );
     // A release build has no console: without the file, why a list or a cover failed would be gone.
-    let diag = std::env::var_os("LOCALAPPDATA").map(|local| {
+    let diag = config::base_data_directory().map(|base| {
         DiagLog::new(&config::app_data_directory(
-            Path::new(&local),
+            &base,
             std::env::var_os("BANANA_DATA_DIR").as_deref(),
             cfg!(feature = "cdp-test"),
         ))

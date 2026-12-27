@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv, localId, localLibrary} from './env.mjs';
+import {readFileSync} from 'node:fs';
+import {installEnv, localId, localLibrary, onMac} from './env.mjs';
 
 const env = installEnv();
 const {BLOCK, LONG, forgetRows, listOf, rowDepths, rowElement, rowEntry, tableRows, useRowDepths} = await import('../../ui/js/logic/rowWindow.js');
@@ -18,7 +19,8 @@ const {setRoute} = await import('../../ui/js/router.js');
 const {AB, purgeLeftSongs, purgeSongs} = await import('../../ui/js/browse/collections.js');
 const {appendAppleRows, appleTableHtml} = await import('../../ui/js/views/appleBrowse.js');
 
-const TOTAL = LONG * 5 + 10, ROW = 64;
+// Keep the rows used for long jumps and drops in the fixture when the drawing threshold changes.
+const TOTAL = 1010, ROW = 64;
 loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
 const ids = Array.from({length: TOTAL}, (_, i) => localId(i + 1));
 const rowsIn = html => [...html.matchAll(/<tr[^>]* data-song="[^"]+" data-i="(\d+)"/g)].map(m => +m[1]);
@@ -89,6 +91,8 @@ test('a short list is all there; a long one has the rows near the window, while 
  assert.equal(rowsIn(short).length, LONG);
  assert.doesNotMatch(short, /data-long|aria-row|data-block/);
  assert.equal(held(), null);
+ assert.equal(rowsIn(table(ids.slice(0, LONG + 1))).length, BLOCK * 3);
+ assert.equal(held().total, LONG + 1);
  const html = table();
  assert.deepEqual(rowsIn(html), Array.from({length: BLOCK * 3}, (_, i) => i));
  assert.equal(ctxs.get('library').ids.length, TOTAL, 'Play covers every song');
@@ -163,6 +167,25 @@ test('scrolling draws what comes near and drops what is far, and the list never 
  for (const y of [20400, 20000, 19600, 20000]) p.scroll(y);
  fresh = 0; for (const y of [20400, 20000, 19600, 20000]) p.scroll(y);
  rowsDrawn.delete(count); assert.equal(fresh, 0);
+});
+
+test('scrolling back reuses the same rows, then lets distant ones go at rest', t => {
+ t.mock.timers.enable({apis: ['setTimeout']});
+ forgetRows('library');
+ const p = show(table(ids.slice(0, 150)));
+ p.scroll(3000);
+ const far = p.row(80);
+ assert.ok(far);
+ p.scroll(0);
+ assert.equal(p.row(80), far);
+ t.mock.timers.tick(300);
+ p.scroll(3000);
+ t.mock.timers.tick(300);
+ p.scroll(0);
+ assert.equal(p.row(80), far);
+ t.mock.timers.tick(1000);
+ assert.equal(p.row(80), null);
+ assert.equal(p.height(), 150 * ROW);
 });
 
 test('a block with taller rows keeps its height when it leaves, also over a redraw', () => {
@@ -267,7 +290,7 @@ const appleTable = entry => appleTableHtml(entry, 'Songs', 'Songs').match(/<tabl
 const appleList = () => listOf({dataset: {long: NAME}});
 const dropApple = () => { for (const id of [...AB.songs]) if (id.startsWith('apw')) { AB.songs.delete(id); Lib.songs.delete(id); } };
 
-test('an Apple Music list over 200 songs has the rows near the window, and says a total only when it is known', () => {
+test('a long Apple Music list has the rows near the window, and says a total only when it is known', () => {
  try {
   const short = appleTable(appleEntry(LONG));
   assert.equal(short.match(/<tr [^>]*data-song/g).length, LONG);
@@ -292,7 +315,7 @@ test('an Apple Music list over 200 songs has the rows near the window, and says 
 });
 
 test('a page of Apple songs joins a long list: the window, the selection and the focus stay, and the last one takes the focus from Load more', () => {
- const real = view.querySelector, entry = appleEntry(LONG + 25, {total: LONG + 65});
+ const real = view.querySelector, entry = appleEntry(225, {total: 265});
  const button = {}, count = {textContent: ''}; let more = 'yes';
  try {
   setRoute({name: 'liked', filter: 'apple', list: 'library'}); selection.clearSel();
@@ -304,9 +327,9 @@ test('a page of Apple songs joins a long list: the window, the selection and the
   page.row(170).focus(); selection.selectRow(page.row(170), {});
   page.scroll(224 * ROW); const at = page.place(page.row(224));
   const grow = (n, cursor) => { const from = entry.items.length; Object.assign(entry, appleItems(n), {cursor}); assert.equal(appendAppleRows(entry, from, 'Songs'), true); };
-  grow(LONG + 50, 'next');
-  assert.equal(appleList().total, LONG + 50); assert.equal(page.list['aria-rowcount'], LONG + 66);
-  assert.equal(page.height(), (LONG + 50) * ROW);
+  grow(250, 'next');
+  assert.equal(appleList().total, 250); assert.equal(page.list['aria-rowcount'], 266);
+  assert.equal(page.height(), 250 * ROW);
   assert.equal(page.place(page.row(224)), at); assert.equal(+document.activeElement.dataset.i, 170);
   assert.deepEqual(selection.selectedIds(), ['apw170']);
   assert.match(more, /appleLoadMore/); assert.equal(count.textContent, '250 songs loaded');
@@ -314,10 +337,31 @@ test('a page of Apple songs joins a long list: the window, the selection and the
   selection.selectRow(page.row(170), {}); rowElement(appleList().rows[249]); selection.selectRow(page.row(249), {shift: true});
   assert.equal(selection.count(), 80); assert.equal(batch.selectionInfo().play.length, 80 - 4, 'the songs that can\'t play stay out');
   page.scroll(0); document.activeElement = button;
-  grow(LONG + 65, null);
+  grow(265, null);
   assert.equal(document.activeElement.dataset?.fk, 'i250', 'the first new row');
-  assert.equal(more, ''); assert.equal(page.list['aria-rowcount'], LONG + 66);
+  assert.equal(more, ''); assert.equal(page.list['aria-rowcount'], 266);
  } finally { view.querySelector = real; selection.clearSel(); document.activeElement = null; dropApple(); }
+});
+
+// Load more goes and comes back, and WebKit lays the page out in between.
+test('a page of Apple songs that joins a short list leaves the page its height on a Mac while Load more is replaced', async () => {
+ const keep = {querySelector: view.querySelector, style: view.style}, style = globalThis.getComputedStyle, log = [];
+ const steps = () => {
+  const entry = appleEntry(20), rows = Array(20).fill({}), count = {};
+  view.querySelector = sel => sel === '.atable tbody' ? {rows, insertAdjacentHTML() { log.push('rows'); }} : sel === '.listcount' ? count
+   : sel === '.amore' ? {contains: () => false, set outerHTML(h) { log.push('Load more'); }} : null;
+  log.length = 0; Object.assign(entry, appleItems(30));
+  assert.equal(appendAppleRows(entry, 20, 'Songs'), true);
+ };
+ view.style = {set minHeight(v) { log.push(v || 'free'); }};
+ Object.defineProperty(view, 'offsetHeight', {configurable: true, get: () => { log.push('laid out'); return 0; }});
+ globalThis.getComputedStyle = () => ({height: '4131px'});
+ try {
+  onMac(steps); await null;
+  assert.deepEqual(log, ['rows', '4131px', 'laid out', 'Load more', 'laid out', 'free'], 'with the new rows in it, and let go once');
+  steps(); await null;
+  assert.deepEqual(log, ['rows', 'Load more'], 'Windows needs none of it');
+ } finally { globalThis.getComputedStyle = style; delete view.offsetHeight; Object.assign(view, keep); dropApple(); }
 });
 
 test('songs that left a long Apple list keep playing from the rows on screen until those are drawn again', () => {
@@ -343,4 +387,41 @@ test('a row loads its cover only near the window, and the large cover of a page 
  const row = '<img alt="" src="' + art + '" data-tint-src loading="lazy" srcset="' + art.replace('.jpg', '.small.jpg') + '">';
  assert.deepEqual(covers(trackTable([1, 2, 3].map(localId), {key: 'covers', ids: [], src: null})), [row, row, row]);
  assert.deepEqual(covers(viewAlbum('al.covers')), ['<img alt="" src="' + art + '" data-tint-src>']);
+});
+
+// WebKit doesn't restyle a ::before or ::after for a size of its own that does not inherit, so on a Mac the list had no room for
+// the rows that are not drawn and ended after its first ones.
+test('the space of the rows that are not drawn inherits in the web view of a Mac, and nowhere else', () => {
+ const css = readFileSync(new URL('../../ui/styles/tracks.css', import.meta.url), 'utf8');
+ const size = (name, inherits) => '@property ' + name + '{syntax:"<length>";inherits:' + inherits + ';initial-value:0px}';
+ const mac = css.match(/@supports \(font:-apple-system-body\)\{([^]*?)\n\}/);
+ assert.ok(mac, 'the rules for WebKit are there');
+ const before = css.slice(0, mac.index), after = css.slice(mac.index + mac[0].length);
+ for (const name of ['--gap', '--rest']) {
+  assert.ok(before.includes(size(name, false)), name + ' elsewhere');
+  assert.ok(mac[1].includes(size(name, true)), name + ' on a Mac');
+  // The last rule of a name counts.
+  assert.ok(!after.includes('@property ' + name), name + ' again');
+ }
+});
+
+// When a block leaves the page, WebKit lays it out before it sees the new gaps. Too short a page is pulled up under the listener.
+test('the rows that go leave a page that already has its whole height, which a Mac lays out first', () => {
+ loadLibrary(localLibrary([{id: 'al.long', size: TOTAL}]));
+ const steps = mac => {
+  const p = show(table()), log = [], full = p.height();
+  // What stays, without the blocks that are about to go.
+  const stays = () => { const gone = new Set(old); return p.list.tBodies.filter(b => !gone.has(b)).reduce((h, b) => h + (b['--gap'] || 0) + b.rows.length * ROW + (b['--rest'] || 0), 0); };
+  Object.defineProperty(p.list, 'offsetHeight', {get() { log.push(['laid out', p.list.tBodies.length, stays()]); return 0; }});
+  const old = [...p.list.tBodies];
+  for (const b of old) { const remove = b.remove; b.remove = () => { log.push(['gone', stays()]); remove(); }; }
+  const run = () => p.scroll(TOTAL * ROW / 2);
+  if (mac) onMac(run); else run();
+  assert.equal(p.height(), full);
+  assert.ok(p.rows()[0] > BLOCK * old.length, 'none of the old rows is left');
+  return {log, full, old: old.length, now: p.list.tBodies.length};
+ };
+ const mac = steps(true), gone = Array(mac.old).fill(['gone', mac.full]);
+ assert.deepEqual(mac.log, [['laid out', mac.old + mac.now, mac.full], ...gone]);
+ assert.deepEqual(steps(false).log, gone, 'Windows needs no layout for it');
 });

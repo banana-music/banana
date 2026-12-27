@@ -48,6 +48,7 @@ mod desktop {
         },
         listener::{ListenerData, SavedPage},
         media::SystemMediaControls,
+        responses::{clip_response, ui_response},
         roots::validate_new_root,
         shell::{
             EXIT_FATAL, INSTANCE_APP_ID, MediaPipeline, StartupError, TrayRoute, close_action,
@@ -72,7 +73,6 @@ mod desktop {
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
     use banana_win32::window_chrome::{self, Frame};
     use std::{
-        borrow::Cow,
         cell::{Cell, OnceCell, RefCell},
         collections::HashSet,
         ffi::c_void,
@@ -379,35 +379,6 @@ mod desktop {
         demo: bool,
         /// Owns the separate mini window and remembers its position and size.
         modes: WindowModes,
-    }
-
-    fn ui_response(
-        (status, headers, body): (u16, config::UiHeaders, Cow<'static, [u8]>),
-    ) -> wry::http::Response<Cow<'static, [u8]>> {
-        let mut response = wry::http::Response::builder().status(status);
-        for &(name, value) in headers {
-            response = response.header(name, value);
-        }
-        response.body(body).expect("static UI response is valid")
-    }
-
-    /// A motion clip, or a part of it. One that is not held gets the ordinary 404.
-    fn clip_response(clip: Option<art::ClipBody>) -> wry::http::Response<Cow<'static, [u8]>> {
-        let Some(clip) = clip else {
-            return ui_response(art::response_parts("GET", art::MEDIA_PREFIX, None));
-        };
-        let mut response = wry::http::Response::builder()
-            .status(clip.status)
-            .header("Content-Type", "video/mp4")
-            .header("X-Content-Type-Options", "nosniff")
-            .header("Cache-Control", "no-store")
-            .header("Accept-Ranges", "bytes");
-        if let Some(range) = &clip.range {
-            response = response.header("Content-Range", range);
-        }
-        response
-            .body(Cow::Owned(clip.bytes))
-            .expect("clip response is valid")
     }
 
     impl DesktopView {
@@ -971,10 +942,9 @@ mod desktop {
         // The Volume mixer would list these two by the names in their files. Without it Banana works the same.
         let _ = banana_win32::audio_sessions::name_helper_sessions(&config::MIXER_NAMES);
 
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .filter(|path| Path::new(path).is_absolute())
-            .ok_or(StartupError::Setup("local app data folder"))?;
-        let data_dir = config::ui_data_directory(Path::new(&local_app_data));
+        let local_app_data =
+            config::base_data_directory().ok_or(StartupError::Setup("local app data folder"))?;
+        let data_dir = config::ui_data_directory(&local_app_data);
         if wry::webview_version().is_err() {
             return Err(StartupError::WebView2Missing);
         }
@@ -986,7 +956,7 @@ mod desktop {
         // Settings load before the window exists, so the first close and the
         // first media key already follow them. A bad file loads the defaults.
         let app_dir = config::app_data_directory(
-            Path::new(&local_app_data),
+            &local_app_data,
             test_dir.as_deref(),
             cfg!(feature = "cdp-test"),
         );
@@ -1116,10 +1086,8 @@ mod desktop {
         let addon_art = Arc::clone(&memory_art);
         start.step("core");
         let core_proxy = proxy.clone();
-        let apple = banana_desktop::core_thread::apple_side(
-            Path::new(&local_app_data),
-            Arc::clone(&memory_art),
-        );
+        let apple =
+            banana_desktop::core_thread::apple_side(&local_app_data, Arc::clone(&memory_art));
         let (core, worker) = CoreHandle::spawn_desktop_with_apple(
             MODE,
             prefs,
@@ -1168,6 +1136,7 @@ mod desktop {
         })?;
         // Told once the page has loaded: what is sent before its first message is dropped.
         let mut settings_reset = prefs_warning.is_some();
+        let mut first_load = true;
         // The switch for opening Banana when Windows starts. Without the program's own path the setting stays locked.
         if let Some(entry) = WindowsStartup::for_current_exe() {
             let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(entry))));
@@ -1553,6 +1522,9 @@ mod desktop {
                         drop(start_watch.take());
                         if std::mem::take(&mut settings_reset) {
                             let _ = view.core.send(CoreMsg::SettingsReset);
+                        }
+                        if std::mem::take(&mut first_load) {
+                            banana_desktop::self_update::clear_used_later();
                         }
                         if let Some(load_ms) = probe.page_loaded(generation, elapsed_ms(clock)) {
                             note(

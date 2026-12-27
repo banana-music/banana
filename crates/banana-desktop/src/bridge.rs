@@ -2,7 +2,7 @@ use crate::core_thread::{CoreHandle, CoreMsg};
 use banana_core::ids::EntryId;
 use banana_ipc::{
     IpcError, MAX_FRAME_BYTES, OpName, Outbound, PROTOCOL_VERSION, RateLimiter, Reject, Sender,
-    admit,
+    UI_ORIGIN, admit,
 };
 use banana_os::Frame;
 use serde::Deserialize;
@@ -15,14 +15,13 @@ use std::{
     time::Instant,
 };
 
-const DELIVERY_URL: &str = "https://banana.localhost/";
-
+/// Only the page itself, the root of its origin, gets messages.
 pub fn is_delivery_url(url: &str) -> bool {
-    url == DELIVERY_URL
+    url.strip_suffix('/') == Some(UI_ORIGIN)
 }
 
 pub fn guard_delivery_script(script: &str) -> String {
-    format!(r#"if (window.location.href === "{DELIVERY_URL}") {{ {script} }}"#)
+    format!(r#"if (window.location.href === "{UI_ORIGIN}/") {{ {script} }}"#)
 }
 
 /// The local `windowTheme` payload: the page's current light/dark choice for the native window frame, `black` while
@@ -328,8 +327,9 @@ impl RebuildReason {
     }
 }
 
-/// No place in the song is older than this for the page. It takes an older one as this old.
-const OLDEST_PLACE_MS: u128 = 1000;
+/// No place in the song is older than this for the page (`OLDEST_PLACE_MS` in `ui/js/host/snapshot.js`). It takes an older one
+/// as this old. A playing song names a place at least about once a second, so the last one is that old at most.
+const OLDEST_PLACE_MS: u128 = 2000;
 
 /// Holds the place in the song back from a page that nobody can see, which would draw nothing with it. The last one waits
 /// until the page is back in sight. Everything else goes out as always.

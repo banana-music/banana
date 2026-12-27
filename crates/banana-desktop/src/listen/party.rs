@@ -13,6 +13,12 @@ pub const MAX_PEOPLE: usize = 8;
 /// so guests whose friends come and go can't keep the host from inviting people or starting its next Mash.
 pub const MAX_ASKED: u8 = 16;
 
+/// The number of the guest of room `id`, as in the `p<n>` of the people list and in the `by` of a queued song: 0 is the
+/// host. A Mash gives each room number once, so it never means somebody else.
+pub fn person_number(id: u8) -> u8 {
+    id.saturating_add(1)
+}
+
 /// One guest's link, or a room still waiting for its guest.
 struct Room {
     /// Stays the same for the whole Mash, so a late event of a closed room can't reach a new one.
@@ -236,7 +242,8 @@ impl Party {
                 .map_or((fallback.as_str(), None, None), |(name, handle, pic)| {
                     (name.as_str(), handle.as_deref(), pic.as_deref())
                 });
-            if let Some(person) = Person::bounded(u16::from(room.id) + 1, name, handle, pic, false)
+            if let Some(person) =
+                Person::bounded(u16::from(person_number(room.id)), name, handle, pic, false)
             {
                 out.push((person, to == Some(room.id)));
             }

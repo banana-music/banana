@@ -61,6 +61,11 @@ fn a_listen_lookup_finds_the_song_here_or_the_version_apple_offers_here() {
 
     let mut rig = new_rig(&[]);
     assert_eq!(answer_to(&mut rig, 3, "7"), AppleListenFound::NotHere);
+
+    // A 404 says the same as an empty answer.
+    let mut rig = new_rig(&[]);
+    rig.link.0.lock().unwrap().lookup_status = Some(404);
+    assert_eq!(answer_to(&mut rig, 4, "7"), AppleListenFound::NotHere);
 }
 
 #[test]

@@ -28,7 +28,7 @@
 - Follow each word as it's sung when LRCLIB or Apple Music has word times for the song. Held words fill slowly and pauses hold, in Now playing and in full screen. Other synced lyrics fill at a steady pace.
 - Go to an album or artist from the song menu where the song's row doesn't link it.
 - Hear the same songs at the same time as other people in a Mash: up to 8 people over the internet, or two on one network. With a code, it works without a Banana account.
-- In a Mash, everybody sees the host's songs up next, and guests can add songs to the host's queue.
+- In a Mash, everybody sees the host's songs up next, and guests can add songs to the host's queue. A guest sees who added a song by the small picture beside it.
 - See who is in a Mash. With a Banana account your name shows, and over the internet your picture too. The host decides whether guests may add songs and invite others with a code of their own.
 - Loop a whole list with Repeat all, even if you start partway through it.
 - Open a song's link on the original service from Song info when available.
@@ -112,6 +112,7 @@
 - Add the songs you already like in Banana to your account when you sign in. Banana asks first.
 - Keep your likes the same in Banana and on the Banana website.
 - See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
+- See your picture from the Banana website in Settings under Accounts.
 - Sign in to an optional Banana account in Settings under Accounts to save the songs you play to your page on the Banana website.
 - Turn Sync off in Settings under Accounts to stop sending plays and likes.
 

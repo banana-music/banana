@@ -28,6 +28,22 @@ test("a guest's Up next is the host's queue, with a small picture of the guest w
   assert.notEqual(mq.mashQueueKey(), '');
 });
 
+test('a song of somebody who left has no picture, and the pictures of the others stay theirs', () => {
+  const queue = [{ id: 'q1', title: 'One', artist: 'A', by: 'p1' }, { id: 'q2', title: 'Two', artist: 'B', by: 'p2' }, { id: 'q3', title: 'Three', artist: 'C', by: 'p9' }];
+  const host = { id: 'p0', name: 'Host', host: true }, bo = { id: 'p2', name: 'Bo' };
+  const marks = () => [...mq.mashQueueHtml().matchAll(/title="Added by ([^"]*)"|class="uprow mashrow"/g)].flatMap(x => x[1] || []);
+  mq.setMashQueue(queue, [host, { id: 'p1', name: 'Ana' }, bo]);
+  assert.deepEqual(marks(), ['Ana', 'Bo']);
+  const key = mq.mashQueueKey();
+  mq.setMashQueue(queue, [host, bo]);
+  assert.notEqual(mq.mashQueueKey(), key, 'the list is drawn again when somebody leaves');
+  assert.deepEqual(marks(), ['Bo']);
+  // Ana is back under a new number: her old songs stay nobody's.
+  mq.setMashQueue(queue, [host, bo, { id: 'p3', name: 'Ana' }]);
+  assert.deepEqual(marks(), ['Bo']);
+  mq.setMashQueue(null, []);
+});
+
 test('an empty host queue reads as empty, and at most 50 songs come in', () => {
   mq.setMashQueue([], people);
   assert.match(mq.mashQueueHtml(), /Nothing queued\./);
@@ -95,6 +111,30 @@ test("the host's half keeps the cover heard with the host, and never shows the g
   assert.equal(page.art().art, '/art/b');
   page.say({ state: 'together', role: 'guest', own: true, title: 'Mine', artist: 'Me', hostSong: { title: 'Later', artist: 'Band' } });
   assert.deepEqual(page.art(), { cover: ['drawn', 'Later\u0000Band'] });
+});
+
+test("the guest's own cover shows with the accents of its file written another way than the host's", () => {
+  const row = panel.slice(panel.indexOf('function songRow'), panel.indexOf('// The cover of the song heard with the host'));
+  const kept = panel.slice(panel.indexOf('let hostCover = null;'), panel.indexOf("// The host's song, while the guest plays"));
+  const whole = 'Caf\u00e9', apart = 'Cafe\u0301';
+  for (const [host, guest] of [[whole, apart], [apart, whole]]) {
+    const cur = { id: 'l.1', title: guest, artist: guest };
+    const M = {
+      state: { curSong: () => cur, artistName: s => s.artist },
+      color: { fallbackCover: () => ['drawn'] },
+      cover: { coverArt: () => 'own cover' },
+      art: { artHtml: () => 'drawn cover', songCover: () => ({ art: '/art/own.jpg' }) }
+    };
+    const el = () => ({ html: '', insertAdjacentHTML(_, html) { this.html += html; }, append() {} });
+    const page = new Function('M', 'el', `let status = {}; ${row} ${kept} return { say(next) { status = next; keepCover(); }, row: () => songRow(M).html, kept: () => hostArt(M) };`)(M, el);
+    page.say({ state: 'together', title: host, artist: host });
+    assert.equal(page.row(), 'own cover');
+    page.say({ state: 'together', own: true, title: 'Mine', artist: 'Me', hostSong: { title: host, artist: host } });
+    assert.deepEqual(page.kept(), { art: '/art/own.jpg' });
+    // Without the accent it is another song.
+    page.say({ state: 'together', title: 'Cafe', artist: 'Cafe' });
+    assert.equal(page.row(), 'drawn cover');
+  }
 });
 
 test("full screen's Up next is the host's queue in a Mash too, without Clear, and the own queue after", async () => {

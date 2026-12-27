@@ -76,6 +76,13 @@ impl Indexes {
         Arc::clone(&self.paths.read().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// The song's file, and whether its title tag says the same as its name: see [`PathIndex::tag_names_file`].
+    #[cfg(any(feature = "accounts", feature = "listen-together"))]
+    pub fn titled(&self, id: &LocalId) -> Option<(PathBuf, Option<bool>)> {
+        let paths = self.paths();
+        Some((paths.get(id)?.to_path_buf(), paths.tag_names_file(id)))
+    }
+
     /// Replaces both tables. A reader sees the old pair or the new one, never a mix of the two.
     pub fn swap(&self, paths: PathIndex, art: ArtIndex) {
         // Art first: a new library never points at art that is not listed yet.
@@ -326,11 +333,12 @@ impl LibraryWorker {
                     if newest.load(Ordering::Acquire) != generation {
                         continue;
                     }
+                    let previous = command.previous.awake(&data_dir);
                     let mut throttle = Throttle::new(PROGRESS_INTERVAL);
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                         scanner.scan_with(
                             &command.roots,
-                            &command.previous,
+                            &previous,
                             &art_dir,
                             &command.cancel,
                             command.options,
@@ -717,6 +725,8 @@ impl LibraryRuntime {
         let generation = self
             .worker
             .start_with(paths, self.cache.clone(), self.scan_options);
+        // The scan has the records now.
+        self.cache.rest();
         self.active_scan = Some(generation);
         generation
     }
@@ -842,6 +852,7 @@ impl LibraryRuntime {
         let _ = busy;
         self.indexes.swap(paths, art);
         self.cache = cache;
+        self.cache.rest();
         self.idle = (song_count(&library), skipped);
         ScanResult::Ready {
             library: Box::new(library),

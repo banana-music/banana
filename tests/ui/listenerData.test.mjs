@@ -67,6 +67,15 @@ test('likes, playlists, follows, counts and looks come back after a restart', as
   assert.equal(again.scLikes['https://soundcloud.com/inoqx/deafheaven'].title, 'DEAFHEAVEN');
 });
 
+test('a full like list says which like it dropped by itself', async () => {
+  const state = await start(null, 'fresh'), { appleLikes, scLikes } = state.store, link = n => 'https://soundcloud.com/band/song-' + n;
+  const like = n => { appleLikes[n] = { catalog: String(n), title: 'Song ' + n, artist: 'Band', likedAt: n }; scLikes[link(n)] = { title: 'Song ' + n, artist: 'Band', likedAt: n }; state.trimAppleLikes(); state.trimAppleLikes(scLikes); };
+  for (let n = 1; n <= state.APPLE_LIKES_MAX; n++) like(n);
+  assert.deepEqual([...state.droppedLikes], []);
+  like(state.APPLE_LIKES_MAX + 1);
+  assert.deepEqual([...state.droppedLikes], ['a:1', 's:' + link(1)]);
+});
+
 test('who listens hears of a change right before it is saved, and an error there does not stop the save', async () => {
   const state = await start(null, 'fresh');
   const host = connect(state), saved = [];
