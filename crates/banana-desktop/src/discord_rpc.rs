@@ -9,6 +9,7 @@
 //! own files has no public address, so the logo stands in for it. The card's buttons open Banana's page and the song's
 //! public page ([`song_link`]). What the card shows is the user's choice in Settings ([`DiscordCard`]).
 
+use crate::addons::artist_pictures::ArtistPictureScope;
 use banana_core::{
     discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
     ids::{EntryId, TrackIdentity},
@@ -971,6 +972,8 @@ fn ping(pipe: &mut (impl Read + Write)) -> io::Result<()> {
 struct SharedState {
     enabled: bool,
     track: Option<PresenceTrack>,
+    /// The add-on account that supplied the retained picture, if it came from one.
+    artist_scope: Option<ArtistPictureScope>,
     /// When `track` was handed in: its elapsed time was true then.
     taken: Option<Instant>,
     stop: bool,
@@ -1073,6 +1076,7 @@ impl DiscordPresence {
         enabled: bool,
         snapshot: Option<&QueueSnapshot>,
         track: Option<PresenceTrack>,
+        artist_scope: Option<ArtistPictureScope>,
     ) {
         let starting = match snapshot {
             Some(QueueSnapshot::Open {
@@ -1081,20 +1085,18 @@ impl DiscordPresence {
                 position_ms,
                 ..
             }) if enabled => current.as_ref().map(|view| (view.entry.id, *position_ms)),
-            _ => return self.update(enabled, track),
+            _ => return self.update_scoped(enabled, track, artist_scope),
         };
-        // From its beginning it is a new start, as with Repeat one.
-        if let Some((entry, 1..)) = starting
-            && let Some(shown) = self.shown().filter(|shown| shown.entry == entry)
-            && shown.playing
+        if let Some((entry, position)) = starting
+            && let Some(mut shown) = self.shown().filter(|shown| shown.entry == entry)
         {
-            self.update(
-                true,
-                Some(PresenceTrack {
-                    elapsed_ms: None,
-                    ..shown
-                }),
-            );
+            // From its beginning it is a new start, as with Repeat one.
+            if position > 0 && shown.playing {
+                shown.elapsed_ms = None;
+            }
+            // Keep the previous picture only if its source is still current.
+            shown.artist_picture = None;
+            self.update_scoped(true, Some(shown), artist_scope);
         }
     }
 
@@ -1104,8 +1106,18 @@ impl DiscordPresence {
         state.track.clone()
     }
 
+    #[cfg(test)]
+    fn update(&self, enabled: bool, track: Option<PresenceTrack>) {
+        self.update_scoped(enabled, track, None);
+    }
+
     /// Updates the desired state without ever blocking on the pipe.
-    pub(crate) fn update(&self, enabled: bool, mut track: Option<PresenceTrack>) {
+    fn update_scoped(
+        &self,
+        enabled: bool,
+        mut track: Option<PresenceTrack>,
+        mut artist_scope: Option<ArtistPictureScope>,
+    ) {
         let (lock, cv) = &*self.shared;
         let mut state = match lock.lock() {
             Ok(guard) => guard,
@@ -1118,10 +1130,20 @@ impl DiscordPresence {
             if next.cover.is_none() {
                 next.cover.clone_from(&shown.cover);
             }
-            if next.artist_picture.is_none() {
+            if next.artist_picture.is_none()
+                && shown.artist_picture.is_some()
+                && (state.artist_scope.is_none() || state.artist_scope == artist_scope)
+            {
                 next.artist_picture.clone_from(&shown.artist_picture);
+                artist_scope = state.artist_scope;
             }
         }
+        state.artist_scope = artist_scope.filter(|_| {
+            enabled
+                && track
+                    .as_ref()
+                    .is_some_and(|track| track.artist_picture.is_some())
+        });
         if state.enabled == enabled && (state.track == track || state.counts_to(&track)) {
             return;
         }
@@ -2562,6 +2584,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn discord_artist_keeps_an_evicted_picture_but_forgets_a_cleared_account() {
+        const PHOTO: &str = "https://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311";
+        let presence = DiscordPresence::start_with(
+            None,
+            Box::new(|| None::<std::net::TcpStream>),
+            Duration::from_secs(15),
+        );
+        let card = DiscordCard {
+            small_image: SmallImage::Artist,
+            ..DiscordCard::default()
+        };
+        let snapshot = sample_snapshot("Song", "Band", None, true, 4_000, Some(200_000));
+        let known = presence_from_snapshot(&snapshot, card, no_art, |_| Some(PHOTO.into()));
+        let absent = presence_from_snapshot(&snapshot, card, no_art, |_| None);
+        let initial_scope = Some(ArtistPictureScope(1, 1));
+
+        presence.show(true, Some(&snapshot), known.clone(), initial_scope);
+        presence.show(true, Some(&snapshot), absent.clone(), initial_scope);
+        assert_eq!(
+            presence.shown().unwrap().artist_picture.as_deref(),
+            Some(PHOTO)
+        );
+        presence.show(
+            true,
+            Some(&snapshot),
+            absent.clone(),
+            Some(ArtistPictureScope(1, 2)),
+        );
+        let preview = preview_from_snapshot(&snapshot, card, no_art, |_| None).unwrap();
+        let shown = presence.shown().unwrap();
+        assert_eq!(shown.artist_picture.as_deref(), preview.artist_address());
+        assert_ne!(activity(&shown)["assets"]["small_image"], PHOTO);
+
+        let mut starting = snapshot.clone();
+        if let QueueSnapshot::Open {
+            play_pending,
+            position_ms,
+            ..
+        } = &mut starting
+        {
+            *play_pending = true;
+            *position_ms = 0;
+        }
+        presence.show(true, Some(&snapshot), known.clone(), initial_scope);
+        presence.show(true, Some(&starting), None, None);
+        assert_eq!(presence.shown().unwrap().artist_picture, None);
+
+        // A public SoundCloud picture is independent of the add-on's account.
+        let public = "https://i1.sndcdn.com/avatars-band-t300x300.jpg";
+        let known = presence_from_snapshot(&snapshot, card, no_art, |_| Some(public.into()));
+        presence.show(true, Some(&snapshot), known, None);
+        presence.show(
+            true,
+            Some(&snapshot),
+            absent,
+            Some(ArtistPictureScope(2, 1)),
+        );
+        assert_eq!(
+            presence.shown().unwrap().artist_picture.as_deref(),
+            Some(public)
+        );
+    }
+
+    #[test]
     fn the_card_stays_as_it_is_while_the_next_song_starts() {
         let (presence, updates) = paced(Duration::from_secs(2));
         let wait = PATIENCE;
@@ -2579,9 +2665,9 @@ pub(crate) mod tests {
             elapsed_ms: None,
             ..numbered(2)
         };
-        presence.show(true, Some(&snapshot), Some(paused));
+        presence.show(true, Some(&snapshot), Some(paused), None);
         assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
-        presence.show(true, None, Some(numbered(2)));
+        presence.show(true, None, Some(numbered(2)), None);
         assert_eq!(
             updates.recv_timeout(wait).expect("next")["details"],
             "Song 2"
@@ -2614,17 +2700,17 @@ pub(crate) mod tests {
         assert!(next()["timestamps"]["start"].is_u64());
         // From its beginning, as with Repeat one, the card stays as it is.
         let (snapshot, track) = starting(0);
-        presence.show(true, Some(&snapshot), Some(track));
+        presence.show(true, Some(&snapshot), Some(track), None);
         assert!(updates.recv_timeout(Duration::from_millis(300)).is_err());
         for _ in 0..2 {
             let (snapshot, track) = starting(42_000);
-            presence.show(true, Some(&snapshot), Some(track));
+            presence.show(true, Some(&snapshot), Some(track), None);
         }
         let card = next();
         assert_eq!(card["details"], "Song 1");
         assert_eq!(card.get("timestamps"), None);
         assert!(!card.to_string().contains("Paused"));
-        presence.show(true, None, Some(plays));
+        presence.show(true, None, Some(plays), None);
         assert!(next()["timestamps"]["start"].is_u64());
     }
 

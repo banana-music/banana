@@ -200,6 +200,20 @@ struct DiscordPreview {
 }
 
 impl DiscordPreview {
+    fn artist_song<'a>(
+        &mut self,
+        snapshot: &'a QueueSnapshot,
+        preferences: &Preferences,
+        now: Instant,
+    ) -> Option<&'a TrackIdentity> {
+        self.listening.ready(
+            snapshot,
+            preferences.discord,
+            preferences.discord_card.small_image,
+            now,
+        )
+    }
+
     /// The message for the page when the preview changed since it was last sent.
     fn due(&mut self, now: Instant) -> Option<Outbound> {
         let changed = match &self.shown {
@@ -2009,7 +2023,7 @@ fn run(
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
-                    let (snapshot, track) = if discord_on {
+                    let (snapshot, track, artist_scope) = if discord_on {
                         let artist_picture = |song: &TrackIdentity| match song {
                             TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_) => {
                                 addons.as_ref()?.artist_picture(song).map(str::to_owned)
@@ -2042,6 +2056,9 @@ fn run(
                         if let Some(current) = &mut preview.current {
                             current.set_lyrics(lyrics.clone());
                         }
+                        let can_ask_for_picture = preview
+                            .artist_song(&snapshot, router.preferences(), now)
+                            .is_some();
                         // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
                         // SoundCloud or Spotify one here, an Apple one by the Apple side.
                         if let Some(current) = &mut preview.current
@@ -2058,11 +2075,7 @@ fn run(
                                 {
                                     if let Some(path) = art.find_source(&address) {
                                         preview.picture.arrived(&address, Some(path));
-                                    } else if preview
-                                        .listening
-                                        .ready(&snapshot, discord_on, card.small_image, now)
-                                        .is_some()
-                                    {
+                                    } else if can_ask_for_picture {
                                         let (art, tx) = (Arc::clone(art), tx.clone());
                                         // A thread that cannot start leaves the drawn figure.
                                         let _ = thread::Builder::new()
@@ -2097,11 +2110,20 @@ fn run(
                                     track.lyrics = lyrics;
                                     track
                                 });
-                        (Some(snapshot), track)
+                        let artist_scope = match &snapshot {
+                            QueueSnapshot::Open {
+                                current: Some(view),
+                                ..
+                            } => addons.as_ref().and_then(|addons| {
+                                addons.artist_picture_scope(&view.entry.track.identity)
+                            }),
+                            _ => None,
+                        };
+                        (Some(snapshot), track, artist_scope)
                     } else {
-                        (None, None)
+                        (None, None, None)
                     };
-                    presence.show(discord_on, snapshot.as_ref(), track);
+                    presence.show(discord_on, snapshot.as_ref(), track, artist_scope);
                     last_discord_on = discord_on;
                 }
             }
@@ -2461,12 +2483,8 @@ fn run(
             && discord.is_some()
             && let Some(supervisor) = addons.as_mut()
             && let Some((_, tx)) = &soundcloud
-            && let Some(song) = preview.listening.ready(
-                &router.current_only(),
-                router.preferences().discord,
-                router.preferences().discord_card.small_image,
-                now,
-            )
+            && let Some(song) =
+                preview.artist_song(&router.current_only(), router.preferences(), now)
             && let Some(track) = supervisor.request_artist_picture(song, now)
         {
             ask_soundcloud_artist(supervisor, track, tx, now);
@@ -2660,7 +2678,13 @@ mod soloist_request_tests {
 
 #[cfg(test)]
 mod discord_tests {
-    use super::{discord_available, discord_available_on};
+    use super::*;
+    use crate::discord_rpc::tests::sample_snapshot;
+    use banana_core::discord::SmallImage;
+    use banana_ipc::{
+        Inbound,
+        settings::{DiscordCardChange, SettingKey},
+    };
 
     #[test]
     fn discord_needs_windows_and_an_application_id() {
@@ -2670,5 +2694,54 @@ mod discord_tests {
         assert!(!discord_available_on(false, false));
         // The system asked about is the one this build is for.
         assert_eq!(discord_available(true), cfg!(windows));
+    }
+
+    #[test]
+    fn discord_artist_the_core_uses_the_two_settings_before_requesting_a_picture() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_discord();
+        let mut preview = DiscordPreview::default();
+        let start = Instant::now();
+        let at = |seconds, position, preview: &mut DiscordPreview, router: &Router| {
+            let mut song = sample_snapshot("Song", "Band", None, true, position, Some(200_000));
+            if let QueueSnapshot::Open {
+                current: Some(view),
+                ..
+            } = &mut song
+            {
+                view.entry.track.identity = TrackIdentity::SoundCloud(
+                    Permalink::parse("https://soundcloud.com/band/song").unwrap(),
+                );
+            }
+            preview
+                .artist_song(
+                    &song,
+                    router.preferences(),
+                    start + Duration::from_secs(seconds),
+                )
+                .is_some()
+        };
+        assert!(!at(0, 0, &mut preview, &router));
+        for (seconds, enabled, small_image, expected) in [
+            (3, false, SmallImage::Artist, false),
+            (4, true, SmallImage::Logo, false),
+            (5, true, SmallImage::None, false),
+            (6, true, SmallImage::Artist, true),
+            (7, false, SmallImage::Artist, false),
+        ] {
+            router.relay(Inbound::SetSetting {
+                key: SettingKey::Discord,
+                value: enabled,
+            });
+            router.relay(Inbound::SetDiscordCard(DiscordCardChange {
+                small_image: Some(small_image),
+                ..DiscordCardChange::default()
+            }));
+            assert_eq!(
+                at(seconds, seconds as u32 * 1_000, &mut preview, &router),
+                expected,
+                "Discord on: {enabled}, small image: {small_image:?}",
+            );
+        }
     }
 }

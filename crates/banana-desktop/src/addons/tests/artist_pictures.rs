@@ -524,3 +524,75 @@ fn discord_artist_spotify_does_not_retry_signed_out_and_disable_drops_photos() {
     h.switch(SPOTIFY_ADDON, false);
     assert_eq!(h.addons.artist_picture(&song), None);
 }
+
+#[test]
+fn discord_artist_waits_again_after_seeking_back() {
+    use crate::addons::artist_pictures::ArtistListening;
+
+    let start = Instant::now();
+    for choice_at_seek in [SmallImage::Artist, SmallImage::Logo] {
+        let mut listening = ArtistListening::default();
+        let mut ready = |seconds, position, image| {
+            listening
+                .ready(
+                    &snapshot(spotify(SONG), position),
+                    true,
+                    image,
+                    start + Duration::from_secs(seconds),
+                )
+                .is_some()
+        };
+        assert!(!ready(0, 60_000, SmallImage::Artist));
+        assert!(!ready(1, 61_000, SmallImage::Artist));
+        assert!(!ready(2, 0, choice_at_seek));
+        assert!(!ready(4, 2_000, SmallImage::Artist));
+        assert!(ready(5, 3_000, SmallImage::Artist));
+
+        // A smaller seek can still land above the position at which the wait began.
+        assert!(ready(7, 5_000, SmallImage::Artist));
+        assert!(!ready(8, 4_000, SmallImage::Artist));
+        assert!(!ready(10, 6_000, SmallImage::Artist));
+        assert!(ready(11, 7_000, SmallImage::Artist));
+    }
+}
+
+#[test]
+fn discord_artist_late_reply_after_sign_out_then_back() {
+    let mut h = connected("discord-artist-late-back");
+    search(&mut h, 1);
+    let song = spotify(SONG);
+    let first_scope = h.addons.artist_picture_scope(&song).unwrap();
+    let old = fetch_spotify(&mut h, &song);
+    ask_spotify(&mut h, false);
+    h.until(|out| {
+        account_of(out, SPOTIFY_ADDON).is_some_and(|a| a.state == AccountState::SignedOut)
+    });
+    ask_spotify(&mut h, true);
+    h.until(|out| {
+        account_of(out, SPOTIFY_ADDON).is_some_and(|a| a.state == AccountState::SignedIn)
+    });
+    let scope = h.addons.artist_picture_scope(&song).unwrap();
+    assert_ne!(scope, first_scope);
+    assert!(photo_reply(&mut h, old, FIRST, Some(PHOTO)).is_empty());
+    search(&mut h, 2);
+    assert_eq!(h.addons.artist_picture(&song), None);
+    let new = fetch_spotify(&mut h, &song);
+    assert!(photo_reply(&mut h, new, FIRST, Some(PHOTO)).is_empty());
+    assert_eq!(h.addons.artist_picture(&song), Some(PHOTO));
+    assert_eq!(h.addons.artist_picture_scope(&song), Some(scope));
+    h.switch(SPOTIFY_ADDON, false);
+    assert_eq!(h.addons.artist_picture_scope(&song), None);
+}
+
+#[test]
+fn discord_artist_removing_the_add_on_ends_its_picture_scope() {
+    let mut h = connected("discord-artist-removed");
+    search(&mut h, 1);
+    let song = spotify(SONG);
+    let id = fetch_spotify(&mut h, &song);
+    assert!(photo_reply(&mut h, id, FIRST, Some(PHOTO)).is_empty());
+    assert!(h.addons.artist_picture_scope(&song).is_some());
+    h.uninstall(SPOTIFY_ADDON);
+    assert_eq!(h.addons.artist_picture_scope(&song), None);
+    assert_eq!(h.addons.artist_picture(&song), None);
+}

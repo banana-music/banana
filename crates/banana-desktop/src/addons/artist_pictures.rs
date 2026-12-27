@@ -20,8 +20,19 @@ const RETRY: Duration = Duration::from_secs(60);
 const PLAYING_FOR: Duration = Duration::from_secs(3);
 const SOUNDCLOUD: &str = "soundcloud";
 
+struct Listening {
+    entry: EntryId,
+    since: Instant,
+    start_ms: u32,
+    last_ms: u32,
+}
+
 #[derive(Default)]
-pub(crate) struct ArtistListening(Option<(EntryId, Instant, u32)>);
+pub(crate) struct ArtistListening(Option<Listening>);
+
+/// A running add-on and the account generation that supplied an artist picture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ArtistPictureScope(pub u64, pub u32);
 
 impl ArtistListening {
     /// Wait for real playback, even when the track starts at a restored or sought position.
@@ -44,17 +55,22 @@ impl ArtistListening {
             self.0 = None;
             return None;
         };
-        let id = entry.entry.id;
-        self.0.get_or_insert((id, now, *position_ms));
-        if self.0.is_some_and(|(previous, _, _)| previous != id) {
-            self.0 = Some((id, now, *position_ms));
-            return None;
+        if self.0.as_ref().is_none_or(|listening| {
+            listening.entry != entry.entry.id || *position_ms < listening.last_ms
+        }) {
+            self.0 = Some(Listening {
+                entry: entry.entry.id,
+                since: now,
+                start_ms: *position_ms,
+                last_ms: *position_ms,
+            });
         }
-        let (_, since, position) = self.0?;
+        let listening = self.0.as_mut()?;
+        listening.last_ms = *position_ms;
         (enabled
             && image == SmallImage::Artist
-            && now >= since + PLAYING_FOR
-            && *position_ms > position)
+            && now >= listening.since + PLAYING_FOR
+            && *position_ms > listening.start_ms)
             .then_some(&entry.entry.track.identity)
     }
 }
@@ -325,6 +341,28 @@ impl Addons {
             }
             _ => None,
         }
+    }
+
+    /// Stays the same on cache eviction, but changes when the add-on stops or clears its account.
+    pub(crate) fn artist_picture_scope(&self, song: &TrackIdentity) -> Option<ArtistPictureScope> {
+        let running = match song {
+            TrackIdentity::Addon(track) if track.source() == SPOTIFY_SOURCE => {
+                self.artist_source(SPOTIFY_SOURCE)?
+            }
+            TrackIdentity::SoundCloud(track) => {
+                let profile = soundcloud::artist_profile(track)?;
+                let running = self.artist_source(SOUNDCLOUD)?;
+                // A public oEmbed picture does not belong to the add-on's account.
+                if running.artist.pictures.named(profile).is_none()
+                    && self.soundcloud_artists.pictures.named(profile).is_some()
+                {
+                    return None;
+                }
+                running
+            }
+            _ => return None,
+        };
+        Some(ArtistPictureScope(running.run, running.artist.epoch()))
     }
 
     /// Reserves the single background slot. A public SoundCloud lookup is returned for the caller's worker.
