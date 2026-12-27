@@ -430,13 +430,14 @@ impl StandIn {
         port.parse::<u16>().ok()?;
         Some(Self {
             base: base.to_owned(),
-            agent: ureq::Agent::config_builder()
-                .max_redirects(0)
-                .http_status_as_error(false)
-                .proxy(None)
-                .timeout_global(Some(std::time::Duration::from_secs(20)))
-                .build()
-                .new_agent(),
+            agent: banana_api::http_agent(
+                ureq::Agent::config_builder()
+                    .max_redirects(0)
+                    .http_status_as_error(false)
+                    .proxy(None)
+                    .timeout_global(Some(std::time::Duration::from_secs(20)))
+                    .build(),
+            ),
         })
     }
 }
