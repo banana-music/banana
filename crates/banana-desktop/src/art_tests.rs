@@ -816,6 +816,32 @@ fn the_covers_of_an_add_on_that_went_are_never_downloaded_again() {
 }
 
 #[test]
+fn an_old_soundcloud_search_cover_reloads_at_the_same_path() {
+    let memory = MemoryArt::default();
+    let address = |n| format!("https://i1.sndcdn.com/search-{n}.jpg");
+    let insert = |n| memory.insert_from("soundcloud", &address(n), ArtKind::Jpeg, vec![1]);
+    let first = insert(0);
+    let second = insert(1);
+    for n in 2..THUMB_ART_CAP + 2 {
+        insert(n);
+    }
+    let (key, kind) = parse_path(&first).unwrap();
+    assert!(!memory.has_bytes(&first));
+    assert_eq!(memory.rested(&key, kind).unwrap().address, address(0));
+    memory.wake(&key, kind, b"reloaded");
+    assert_eq!(&*memory.get(&key, kind).unwrap(), b"reloaded");
+    assert_eq!(memory.len(), THUMB_ART_CAP);
+    assert_eq!(memory.held_bytes(), THUMB_ART_CAP - 1 + b"reloaded".len());
+
+    let (key, kind) = parse_path(&second).unwrap();
+    assert!(memory.rested(&key, kind).is_some());
+    memory.let_go("soundcloud", true);
+    assert!(memory.rested(&key, kind).is_none());
+    memory.wake(&key, kind, b"late");
+    assert!(!memory.has_bytes(&second));
+}
+
+#[test]
 fn covers_that_arrive_at_the_same_time_all_keep_their_add_on() {
     let memory = MemoryArt::default();
     thread::scope(|scope| {
