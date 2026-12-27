@@ -77,6 +77,7 @@ pub(super) fn write_message(
         | Outbound::ThemeGallery(_)
         | Outbound::SettingsSaveFailed
         | Outbound::SettingsReset
+        | Outbound::FoldersReset
         | Outbound::FolderRefused { .. }
         | Outbound::ListenerSaved { .. }
         | Outbound::DiscordPreview(_)
