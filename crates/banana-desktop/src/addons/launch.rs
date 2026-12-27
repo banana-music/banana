@@ -46,6 +46,8 @@ pub fn environment(
     ];
     if let Some(proxy) = proxy {
         env.push(("HTTPS_PROXY".into(), proxy.https_proxy.into()));
+    } else {
+        env.push(("NO_PROXY".into(), "*".into()));
     }
     env
 }

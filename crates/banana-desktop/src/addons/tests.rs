@@ -1291,33 +1291,23 @@ fn two_add_ons_for_one_source_take_turns_and_turning_off_stops_the_process() {
 #[test]
 fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
     use super::launch::environment;
-    let names = |proxy| {
+    let proxy_vars = |proxy| {
         environment("C:\\Windows".into(), Path::new("C:\\data"), proxy)
             .into_iter()
-            .map(|(name, _)| name.to_string_lossy().to_ascii_uppercase())
+            .filter(|(name, _)| name.to_string_lossy().to_ascii_uppercase().contains("PROXY"))
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
             .collect::<Vec<_>>()
     };
-    let none = names(None);
-    assert!(!none.iter().any(|name| name.contains("PROXY")), "{none:?}");
-    let passed = environment(
-        "C:\\Windows".into(),
-        Path::new("C:\\data"),
-        Some(banana_api::AddonProxy {
-            https_proxy: "http://proxy.corp:8080".into(),
-        }),
-    );
-    let proxies: Vec<_> = passed
-        .iter()
-        .filter(|(name, _)| name.to_string_lossy().contains("PROXY"))
-        .map(|(name, value)| {
-            (
-                name.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
+    assert_eq!(proxy_vars(None), [("NO_PROXY".to_owned(), "*".to_owned())]);
     assert_eq!(
-        proxies,
+        proxy_vars(Some(banana_api::AddonProxy {
+            https_proxy: "http://proxy.corp:8080".into(),
+        })),
         [(
             "HTTPS_PROXY".to_owned(),
             "http://proxy.corp:8080".to_owned()
