@@ -3882,6 +3882,50 @@ fn a_soundcloud_song_an_answer_named_is_looked_up_without_asking_again() {
 }
 
 #[test]
+fn a_soundcloud_song_only_a_guest_named_is_still_looked_up() {
+    use banana_core::{ids::TrackIdentity, soundcloud::Permalink, track::TrackMeta};
+    let link = "https://soundcloud.com/uploader/song";
+    let song = |title: &str| TrackMeta {
+        identity: TrackIdentity::SoundCloud(Permalink::parse(link).unwrap()),
+        library_id: None,
+        title: title.to_owned().into(),
+        artist: "Uploader".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let real = song("Real Name");
+    let ask = |router: &mut Router| {
+        router.relay_with_id(
+            7,
+            Inbound::ProviderLookup {
+                source: "soundcloud".into(),
+                target: link.into(),
+            },
+        )
+    };
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    router.allow_song_as_asked(&song("False Name"));
+    // Until an answer comes, every ask goes to the add-on, and asking doesn't turn the guest's words into the service's.
+    for _ in 0..2 {
+        assert!(ask(&mut router).is_empty());
+        assert_eq!(router.take_addon_requests().len(), 1);
+        assert_eq!(router.named_song(&real.identity), None);
+    }
+    router.allow_addon_tracks(&[Outbound::ProviderLookup {
+        source: "soundcloud".into(),
+        query_id: 7,
+        track: Some(real.clone()),
+        problem: None,
+    }]);
+    assert!(matches!(
+        &ask(&mut router)[..],
+        [Outbound::ProviderLookup { track: Some(track), .. }] if *track == real
+    ));
+    assert!(router.take_addon_requests().is_empty());
+}
+
+#[test]
 fn an_add_on_track_queues_only_from_a_search_and_plays_through_the_add_on() {
     use banana_core::{
         ids::{AddonTrackRef, TrackIdentity},

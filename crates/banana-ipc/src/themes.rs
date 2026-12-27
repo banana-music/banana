@@ -41,7 +41,7 @@ pub enum ThemeProblem {
     BadText,
     UnknownVariable,
     BadColor,
-    /// Text would be too hard to read.
+    /// A color would be too hard to see.
     LowContrast,
 }
 
