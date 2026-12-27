@@ -444,7 +444,10 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         self.quiet_ticks = 0;
-        if !matches!(event, WidgetEvent::Alive { .. }) {
+        if !matches!(
+            event,
+            WidgetEvent::Alive { .. } | WidgetEvent::Seeked { .. }
+        ) {
             self.silent_ticks = 0;
         }
         if event == (WidgetEvent::BridgeReady {}) {
@@ -496,8 +499,10 @@ impl<V: Player> WidgetTransport<V> {
         if let WidgetEvent::Duration { duration_ms, .. } = event {
             load.duration_ms = duration_ms;
         }
+        if let WidgetEvent::Seeked { position_ms, .. } = event {
+            load.position_ms = position_ms;
+        }
         if let WidgetEvent::Progress { position_ms, .. } = event {
-            // A seek while the song stands still is answered with the place it asked for. That is no move.
             let moves = load.position_ms != position_ms;
             load.position_ms = position_ms;
             load.moved |= moves;
@@ -519,7 +524,7 @@ impl<V: Player> WidgetTransport<V> {
             WidgetEvent::Duration { duration_ms, .. } => {
                 PlayerReport::Duration { entry, duration_ms }
             }
-            WidgetEvent::Progress { position_ms, .. } => {
+            WidgetEvent::Progress { position_ms, .. } | WidgetEvent::Seeked { position_ms, .. } => {
                 PlayerReport::Position { entry, position_ms }
             }
             WidgetEvent::Alive { .. } if silent => return load.stand_still(),
@@ -1219,9 +1224,20 @@ mod tests {
             },
             |id| views.open(id),
         );
-        assert_eq!(t.event(1, progress(1, 90_000)), at(90_000));
+        let actual = 90_020;
+        assert_eq!(
+            t.event(
+                1,
+                WidgetEvent::Seeked {
+                    load_id: 1,
+                    position_ms: actual,
+                },
+            ),
+            at(actual),
+            "the widget can land at a slightly different position without playing"
+        );
         assert_eq!(t.event(1, WidgetEvent::Play { load_id: 1 }), None);
-        assert_eq!(t.event(1, progress(1, 90_000)), at(90_000));
+        assert_eq!(t.event(1, progress(1, actual)), at(actual));
         assert_eq!(t.event(1, progress(1, 90_210)), started);
         assert_eq!(t.event(1, progress(1, 90_420)), at(90_420));
         // It can stop again.

@@ -121,6 +121,10 @@ pub enum WidgetEvent {
         load_id: u32,
         position_ms: u32,
     },
+    Seeked {
+        load_id: u32,
+        position_ms: u32,
+    },
     Duration {
         load_id: u32,
         duration_ms: u32,
@@ -219,6 +223,7 @@ impl WidgetEvent {
             | Self::Pause { load_id }
             | Self::Finish { load_id }
             | Self::Progress { load_id, .. }
+            | Self::Seeked { load_id, .. }
             | Self::Duration { load_id, .. }
             | Self::Error { load_id, .. }
             | Self::Alive { load_id }
@@ -277,7 +282,11 @@ impl WidgetEvent {
             Self::ListFailed { list_id } if *list_id == 0 => return None,
             _ if body.len() > MAX_EVENT_BYTES => return None,
             Self::Duration { duration_ms, .. } if *duration_ms > MAX_TIME_MS => return None,
-            Self::Progress { position_ms, .. } if *position_ms > MAX_TIME_MS => return None,
+            Self::Progress { position_ms, .. } | Self::Seeked { position_ms, .. }
+                if *position_ms > MAX_TIME_MS =>
+            {
+                return None;
+            }
             _ => {}
         }
         (event.load_id() != Some(0)).then_some(event)
@@ -598,6 +607,7 @@ mod tests {
             r#"{"type":"ready","loadId":0}"#,
             r#"{"type":"progress","loadId":1,"positionMs":-1}"#,
             r#"{"type":"progress","loadId":1,"positionMs":604800001}"#,
+            r#"{"type":"seeked","loadId":1,"positionMs":604800001}"#,
             r#"{"type":"duration","loadId":1,"durationMs":"1000"}"#,
             r#"{"type":"duration","loadId":1,"durationMs":42,"data":"stray"}"#,
             r#"{"type":"progress","loadId":1,"positionMs":1,"positionMs":2}"#,
