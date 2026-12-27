@@ -338,6 +338,8 @@ pub(crate) struct Preview {
     sample: bool,
     /// A song of the Apple Music account, which must not stay here after that account is gone.
     apple: bool,
+    /// A provider's cached address is checked again if the preview keeps a song after the queue is empty.
+    addon_artist: Option<TrackIdentity>,
 }
 
 /// The artist's picture for the preview. The page may draw only Banana's own art, so the desktop downloads the picture
@@ -412,6 +414,10 @@ pub(crate) fn preview_from_snapshot(
         artist_art: None,
         sample: false,
         apple: is_apple(entry),
+        addon_artist: match &entry.entry.track.identity {
+            song @ (TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_)) => Some(song.clone()),
+            _ => None,
+        },
     })
 }
 
@@ -425,7 +431,15 @@ fn is_apple(view: &EntryView) -> bool {
 impl Preview {
     /// What stays in the preview when `snapshot` has no song to show: the last one, stopped. An Apple song stays only while one
     /// is current, since it leaves the queue when its account does.
-    pub(crate) fn kept_after(self, snapshot: &QueueSnapshot, card: DiscordCard) -> Option<Self> {
+    pub(crate) fn kept_after(
+        mut self,
+        snapshot: &QueueSnapshot,
+        card: DiscordCard,
+        artist_picture_of: impl Fn(&TrackIdentity) -> Option<String>,
+    ) -> Option<Self> {
+        if let Some(song) = &self.addon_artist {
+            self.track.artist_picture = artist_picture_of(song).as_deref().and_then(public_cover);
+        }
         let current =
             matches!(snapshot, QueueSnapshot::Open { current: Some(view), .. } if is_apple(view));
         (!self.apple || current).then(|| self.stopped(card))
@@ -462,6 +476,7 @@ impl Preview {
             artist_art: None,
             sample: true,
             apple: false,
+            addon_artist: None,
         }
     }
 
@@ -1373,7 +1388,7 @@ fn run_worker<P: Read + Write + Send + 'static>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tests::PATIENCE;
     use banana_core::{
@@ -1386,7 +1401,7 @@ mod tests {
     };
     use std::io::Cursor;
 
-    fn sample_snapshot(
+    pub(crate) fn sample_snapshot(
         title: &str,
         artist: &str,
         album: Option<&str>,
@@ -1965,12 +1980,12 @@ mod tests {
                     TrackIdentity::Catalog(CatalogId::new("1487438787").expect("id"));
             }
             let kept = preview_from_snapshot(&snapshot, card, no_art, |_| None).expect("a song");
-            assert!(kept.clone().kept_after(&snapshot, card).is_some());
+            assert!(kept.clone().kept_after(&snapshot, card, |_| None).is_some());
             let mut empty = snapshot;
             if let QueueSnapshot::Open { current, .. } = &mut empty {
                 *current = None;
             }
-            assert_eq!(kept.kept_after(&empty, card).is_some(), !apple);
+            assert_eq!(kept.kept_after(&empty, card, |_| None).is_some(), !apple);
         }
     }
 
