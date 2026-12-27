@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 const { RESIZE, rubberBand, rubberWidth, createResizer } = await import('../../ui/js/shellResize.js');
@@ -130,6 +130,23 @@ test('drag uses the zoom scale, flips on the right, and reduced motion snaps a r
   reduced.fire('pointerup', {clientX: 600});
   assert.equal(rm.width, 360);
   assert.deepEqual(reducedCommits, [360], 'reduced motion commits the clamped limit at once');
+});
+
+test('on a Mac a press with Control is the right button and does not resize; on Windows it still does', () => {
+  const drag = how => {
+    const h = makeHandle(), commits = [];
+    createResizer({handle: h, side: 'left', min: 200, max: 360, initial: 240, onWidth() {}, onCommit: w => commits.push(w), reducedMotion: () => true});
+    h.fire('pointerdown', {clientX: 0, ...how});
+    const marked = h.classes.has('is-dragging');
+    h.fire('pointermove', {clientX: 50, ...how});
+    h.fire('pointerup', {clientX: 50, ...how});
+    return [marked, commits];
+  };
+  onMac(() => {
+    assert.deepEqual(drag({ctrlKey: true}), [false, []]);
+    assert.deepEqual(drag({}), [true, [290]], 'without the key the divider moves');
+  });
+  assert.deepEqual(drag({ctrlKey: true}), [true, [290]]);
 });
 
 test('a click on a divider without pointer movement does not commit or pin the width', () => {

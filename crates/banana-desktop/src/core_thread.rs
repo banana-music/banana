@@ -64,6 +64,17 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
     SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
 }
 
+/// Discord is reached through a Windows pipe, so on another system its switch stays locked even in a build that has an
+/// application ID.
+const fn discord_available(application_id: bool) -> bool {
+    discord_available_on(cfg!(windows), application_id)
+}
+
+/// [`discord_available`] for a named system: `windows` is true on Windows.
+const fn discord_available_on(windows: bool, application_id: bool) -> bool {
+    windows && application_id
+}
+
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
 /// together with the helper gate in the Apple helper crate, in one commit; the Apple module's tests pair the two.
 pub(crate) const APPLE_ROUTE_READY: bool = true;
@@ -117,6 +128,8 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 const QUIET_TICK_INTERVAL: Duration = Duration::from_secs(1);
 /// Longer than everything that follows a message or a stopped song by itself: saving, retries, the next song.
 const QUIET_AFTER: Duration = Duration::from_secs(10);
+/// How often the cover of the song that plays is marked as needed. Covers nobody needs rest after ten minutes.
+const KEEP_COVER_EVERY: Duration = Duration::from_secs(60);
 
 /// When the core's next tick is due.
 #[derive(Debug)]
@@ -1390,13 +1403,14 @@ fn run(
     });
     let mut listener: Option<Box<ListenerData>> = None;
     let mut gate = RequestGate::default();
-    let discord = if crate::discord_rpc::configured_client_id().is_some() {
+    let discord = if discord_available(crate::discord_rpc::configured_client_id().is_some()) {
         router.enable_discord();
         Some(DiscordPresence::start())
     } else {
         None
     };
     let mut last_discord_on = false;
+    let mut cover_kept = Instant::now();
     let mut preview = DiscordPreview::default();
     // The worker that reads a bigger SoundCloud cover, while there is one.
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
@@ -1960,6 +1974,20 @@ fn run(
             }
             drain_log(&mut router);
             on_tick(now_ms);
+            // The cover of the song that plays stays in memory, also when nobody draws it anew for a long time.
+            if now.saturating_duration_since(cover_kept) >= KEEP_COVER_EVERY
+                && let Some((art, _)) = &soundcloud
+            {
+                cover_kept = now;
+                if let QueueSnapshot::Open {
+                    current: Some(entry),
+                    ..
+                } = router.current_with_art()
+                    && let Some(path) = &entry.art_url
+                {
+                    art.touch(path);
+                }
+            }
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
@@ -2576,5 +2604,20 @@ mod soloist_request_tests {
                 crate::config::soloist_page(page).starts_with("https://developer.spotify.com/")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod discord_tests {
+    use super::{discord_available, discord_available_on};
+
+    #[test]
+    fn discord_needs_windows_and_an_application_id() {
+        assert!(discord_available_on(true, true));
+        assert!(!discord_available_on(true, false));
+        assert!(!discord_available_on(false, true));
+        assert!(!discord_available_on(false, false));
+        // The system asked about is the one this build is for.
+        assert_eq!(discord_available(true), cfg!(windows));
     }
 }

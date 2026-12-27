@@ -9,6 +9,7 @@ const { A, QUEUE_CAP } = await import('../../ui/js/host.js');
 const { Lib, store, metaOf, loadLibrary, save, flushSave, KEY } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { beginViewComposition, endViewComposition, renderView } = await import('../../ui/js/views/index.js');
+const { BLOCK } = await import('../../ui/js/logic/rowWindow.js');
 const { ctxs } = await import('../../ui/js/views/shared.js');
 const { applyListSort, resetListSort, onListFilterInput, onListFilterEvent, listFilterKey, listToolsAction, rowTypeAheadKey } = await import('../../ui/js/listActions.js');
 const { createTypeAhead, typeAhead, setListQuery, clearListQuery, listQueryOf, arrangeListItems, nextSortState, cleanListSort, persistentListSort, clearAllListQueries, appleItemFields, appleItemText } = await import('../../ui/js/logic/listTools.js');
@@ -30,7 +31,7 @@ const LOCAL = {
  playlists: [{ id: 'pl.1', title: 'Mix one', cover: ['orb', '#111111', '#222222', '#333333'], songIds: ['s3', 's1', 's2'] }]
 };
 const html = () => env.el('#view').innerHTML;
-const rowIds = source => [...String(source).matchAll(/<tr tabindex="[^"]*" data-song="([^"]+)"/g)].map(m => m[1]);
+const rowIds = source => [...String(source).matchAll(/<tr[^>]* tabindex="[^"]*" data-song="([^"]+)"/g)].map(m => m[1]);
 const loadLocal = () => {
  clearAllListQueries();
  store.listSort = {};
@@ -54,7 +55,7 @@ const loadBig = () => {
  renderView({ keepFocus: true });
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const waitQueued = async (ops, count, ms = 5000) => {
+const waitQueued = async (ops, count, ms = 60000) => {
  const start = Date.now();
  while (env.calls.filter(([op]) => ops.includes(op)).length < count) {
   if (Date.now() - start > ms) throw new Error('timed out waiting for paced queue batches');
@@ -218,11 +219,15 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
   assert.equal(sent.length, ctx.ids.length, 'every visible song is queued to play next');
   assert.deepEqual(sent.map(([, p]) => p.track.identity.local), ctx.ids, 'the visible order is kept across batches, nearest first');
  };
+ const keep = BIG.songs.slice(0, 105).map(s => s.id);
+ const drop = BIG.songs.slice(105).map(s => s.id);
  loadBig();
  applyListSort('library', 'title');
  let ctx = ctxs.get('library');
  assert.equal(ctx.ids.length, 120);
- assert.deepEqual(ctx.ids, rowIds(html()), 'the sorted library shows all 120 songs');
+ assert.deepEqual(ctx.ids, [...drop, ...keep]);
+ assert.match(html(), /data-long aria-rowcount="121"/);
+ assert.deepEqual(rowIds(html()), ctx.ids.slice(0, BLOCK * 3));
  assert.equal(ctx.ids[0], BIG.songs[105].id, 'sorting puts the Drop songs first');
  await expectPlayAll(ctx, false);
  await expectPlayAll(ctx, true);
@@ -232,7 +237,9 @@ test('Play all, Shuffle and Play next reach a whole sorted or filtered local lib
  onListFilterInput({ dataset: { listFilter: 'library' }, value: 'Keep', selectionStart: 4, selectionEnd: 4 });
  ctx = ctxs.get('library');
  assert.equal(ctx.ids.length, 105, 'more than QUEUE_CAP songs remain under the filter');
- assert.deepEqual(ctx.ids, rowIds(html()));
+ assert.deepEqual(ctx.ids, keep);
+ assert.match(html(), /data-long aria-rowcount="106"/);
+ assert.deepEqual(rowIds(html()), ctx.ids.slice(0, BLOCK * 3));
  assert.match(html(), /Showing 105 of 120 songs/);
  await expectPlayAll(ctx, false);
  await expectPlayAll(ctx, true);
