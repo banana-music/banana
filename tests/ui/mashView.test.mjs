@@ -28,6 +28,22 @@ test("a guest's Up next is the host's queue, with a small picture of the guest w
   assert.notEqual(mq.mashQueueKey(), '');
 });
 
+test('a song of somebody who left has no picture, and the pictures of the others stay theirs', () => {
+  const queue = [{ id: 'q1', title: 'One', artist: 'A', by: 'p1' }, { id: 'q2', title: 'Two', artist: 'B', by: 'p2' }, { id: 'q3', title: 'Three', artist: 'C', by: 'p9' }];
+  const host = { id: 'p0', name: 'Host', host: true }, bo = { id: 'p2', name: 'Bo' };
+  const marks = () => [...mq.mashQueueHtml().matchAll(/title="Added by ([^"]*)"|class="uprow mashrow"/g)].flatMap(x => x[1] || []);
+  mq.setMashQueue(queue, [host, { id: 'p1', name: 'Ana' }, bo]);
+  assert.deepEqual(marks(), ['Ana', 'Bo']);
+  const key = mq.mashQueueKey();
+  mq.setMashQueue(queue, [host, bo]);
+  assert.notEqual(mq.mashQueueKey(), key, 'the list is drawn again when somebody leaves');
+  assert.deepEqual(marks(), ['Bo']);
+  // Ana is back under a new number: her old songs stay nobody's.
+  mq.setMashQueue(queue, [host, bo, { id: 'p3', name: 'Ana' }]);
+  assert.deepEqual(marks(), ['Bo']);
+  mq.setMashQueue(null, []);
+});
+
 test('an empty host queue reads as empty, and at most 50 songs come in', () => {
   mq.setMashQueue([], people);
   assert.match(mq.mashQueueHtml(), /Nothing queued\./);
