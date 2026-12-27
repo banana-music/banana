@@ -28,6 +28,11 @@ const SILENT_TICKS: u8 = 150;
 /// opens a new one.
 const REST_TIME: Duration = Duration::from_secs(10 * 60);
 
+/// A song that played and has had no new place for this many ticks, two to four seconds, stands still when its player answers
+/// that it isn't paused. SoundCloud's player says nothing by itself when the network is gone. A playing song names a place
+/// about five times a second, and the answer comes after every place that was on its way.
+const STILL_TICKS: u8 = 2;
+
 /// How long before the end of a song the player of the next one is loaded, until the host asks for more time. SoundCloud's
 /// player takes one to three seconds.
 const PREPARE_AHEAD_MS: u32 = 15_000;
@@ -86,6 +91,21 @@ struct Load {
     ended: bool,
     /// The player was lost once during this song and started again. A second time ends the song.
     recovered: bool,
+    /// The song has moved since its player last said play. Before that it still starts, and silence is right.
+    moved: bool,
+    /// The host was told that the song stands still. Its next move starts it again.
+    still: bool,
+}
+
+impl Load {
+    /// The song should play and doesn't move. Says so once.
+    fn stand_still(&mut self) -> Option<PlayerReport> {
+        if !self.playing || self.ended || !self.moved || self.still {
+            return None;
+        }
+        self.still = true;
+        Some(PlayerReport::Loading { entry: self.entry })
+    }
 }
 
 #[derive(Debug)]
@@ -201,6 +221,8 @@ impl<V: Player> WidgetTransport<V> {
                     prepared: None,
                     ended: false,
                     recovered: false,
+                    moved: false,
+                    still: false,
                 });
                 if self.view.is_none() {
                     return self.open_view(open);
@@ -230,12 +252,16 @@ impl<V: Player> WidgetTransport<V> {
                 let load = self.current.as_mut()?;
                 load.playing = true;
                 load.ended = false;
+                load.moved = false;
+                load.still = false;
                 self.quiet_ticks = 0;
                 self.silent_ticks = 0;
                 WidgetCommand::Play
             }
             PlayerCommand::Pause => {
-                self.current.as_mut()?.playing = false;
+                let load = self.current.as_mut()?;
+                load.playing = false;
+                load.still = false;
                 WidgetCommand::Pause
             }
             PlayerCommand::Seek { position_ms } => {
@@ -418,7 +444,10 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         self.quiet_ticks = 0;
-        if !matches!(event, WidgetEvent::Alive { .. }) {
+        if !matches!(
+            event,
+            WidgetEvent::Alive { .. } | WidgetEvent::Seeked { .. }
+        ) {
             self.silent_ticks = 0;
         }
         if event == (WidgetEvent::BridgeReady {}) {
@@ -470,10 +499,21 @@ impl<V: Player> WidgetTransport<V> {
         if let WidgetEvent::Duration { duration_ms, .. } = event {
             load.duration_ms = duration_ms;
         }
-        if let WidgetEvent::Progress { position_ms, .. } = event {
+        if let WidgetEvent::Seeked { position_ms, .. } = event {
             load.position_ms = position_ms;
-            self.prepare_next();
         }
+        if let WidgetEvent::Progress { position_ms, .. } = event {
+            let moves = load.position_ms != position_ms;
+            load.position_ms = position_ms;
+            load.moved |= moves;
+            let goes_on = moves && std::mem::take(&mut load.still);
+            self.prepare_next();
+            if goes_on {
+                // The place itself comes with the next report, a fifth of a second later.
+                return Some(PlayerReport::Started { entry });
+            }
+        }
+        let silent = self.silent_ticks >= STILL_TICKS;
         let load = self.current.as_mut()?;
         Some(match event {
             WidgetEvent::BridgeReady {} | WidgetEvent::Output { .. } => return None,
@@ -484,16 +524,22 @@ impl<V: Player> WidgetTransport<V> {
             WidgetEvent::Duration { duration_ms, .. } => {
                 PlayerReport::Duration { entry, duration_ms }
             }
-            WidgetEvent::Progress { position_ms, .. } => {
+            WidgetEvent::Progress { position_ms, .. } | WidgetEvent::Seeked { position_ms, .. } => {
                 PlayerReport::Position { entry, position_ms }
             }
-            WidgetEvent::Play { .. } if load.playing => PlayerReport::Started { entry },
+            WidgetEvent::Alive { .. } if silent => return load.stand_still(),
+            // Play comes before the sound, so a song that stands still waits on for its next move.
+            WidgetEvent::Play { .. } if load.playing && !load.still => {
+                load.moved = false;
+                PlayerReport::Started { entry }
+            }
             WidgetEvent::Pause { .. } if !load.playing => PlayerReport::Paused {
                 entry,
                 position_ms: load.position_ms,
             },
             WidgetEvent::Finish { .. } => {
                 load.ended = true;
+                load.still = false;
                 PlayerReport::Ended { entry }
             }
             WidgetEvent::Sound {
@@ -592,7 +638,11 @@ impl<V: Player> WidgetTransport<V> {
             load.playing = false;
             load.position_ms = 0;
         }
-        self.open_view(open)
+        // Until the new player plays, the song stands still where it was. It is a new start there.
+        let still = load.stand_still();
+        load.still = false;
+        load.moved = false;
+        self.open_view(open).or(still)
     }
 
     fn open_view(&mut self, open: impl FnOnce(u32) -> Option<V>) -> Option<PlayerReport> {
@@ -935,6 +985,12 @@ mod tests {
         }
     }
 
+    fn loading(entry: u64) -> Option<PlayerReport> {
+        Some(PlayerReport::Loading {
+            entry: EntryId::from_raw(entry),
+        })
+    }
+
     fn failed(entry: u64) -> Option<PlayerReport> {
         Some(PlayerReport::Failed {
             entry: EntryId::from_raw(entry),
@@ -945,7 +1001,7 @@ mod tests {
     #[test]
     fn a_lost_player_goes_on_once_from_where_it_was_and_then_fails() {
         let (mut t, views) = playing();
-        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        assert_eq!(t.lost(1, |id| views.open(id)), loading(1));
         assert_eq!(views.count(), 2);
         // The old view's last words change nothing.
         assert_eq!(t.event(1, progress(1, 90_000)), None);
@@ -970,7 +1026,7 @@ mod tests {
         // The next song starts with a new player and has its own second chance.
         assert_eq!(t.command(window(2, true), |id| views.open(id)), None);
         start(&mut t, &views, 2);
-        assert_eq!(t.lost(3, |id| views.open(id)), None);
+        assert_eq!(t.lost(3, |id| views.open(id)), loading(2));
         assert_eq!(views.count(), 4);
     }
 
@@ -1125,13 +1181,15 @@ mod tests {
             Some(&WidgetCommand::Play),
             "a song that goes on is not asked"
         );
-        // Three minutes without sound. The player answers each time, and that is nothing to report.
+        // Three minutes without sound. The player answers each time, and that it stands still is said once.
+        let mut told = Vec::new();
         for _ in 0..90 {
             assert_eq!(t.tick(now, |id| views.open(id)), None);
             if views.last().last() == Some(&WidgetCommand::Check) {
-                assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+                told.extend(t.event(1, WidgetEvent::Alive { load_id: 1 }));
             }
         }
+        assert_eq!(told, Vec::from_iter(loading(1)));
         assert_eq!(views.count(), 1);
         // An answer from another player does not count for this one.
         for _ in 0..QUIET_TICKS {
@@ -1140,6 +1198,99 @@ mod tests {
         }
         assert_eq!(views.count(), 2, "it stopped answering");
         start(&mut t, &views, 1);
+    }
+
+    /// Two ticks without a word, and the answer to the question that follows.
+    fn asked(t: &mut Transport, views: &Views) -> Option<PlayerReport> {
+        for _ in 0..STILL_TICKS {
+            assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+        }
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Check));
+        t.event(1, WidgetEvent::Alive { load_id: 1 })
+    }
+
+    #[test]
+    fn a_song_that_stops_in_the_middle_stands_still_until_it_moves() {
+        let (mut t, views) = playing();
+        let entry = EntryId::from_raw(1);
+        let started = Some(PlayerReport::Started { entry });
+        let at = |position_ms| Some(PlayerReport::Position { entry, position_ms });
+        assert_eq!(asked(&mut t, &views), loading(1));
+        assert_eq!(asked(&mut t, &views), None, "said once");
+        // A seek is answered with its own place, and Play comes before the sound. Neither is a move.
+        t.command(
+            PlayerCommand::Seek {
+                position_ms: 90_000,
+            },
+            |id| views.open(id),
+        );
+        let actual = 90_020;
+        assert_eq!(
+            t.event(
+                1,
+                WidgetEvent::Seeked {
+                    load_id: 1,
+                    position_ms: actual,
+                },
+            ),
+            at(actual),
+            "the widget can land at a slightly different position without playing"
+        );
+        assert_eq!(t.event(1, WidgetEvent::Play { load_id: 1 }), None);
+        assert_eq!(t.event(1, progress(1, actual)), at(actual));
+        assert_eq!(t.event(1, progress(1, 90_210)), started);
+        assert_eq!(t.event(1, progress(1, 90_420)), at(90_420));
+        // It can stop again.
+        assert_eq!(asked(&mut t, &views), loading(1));
+        // Paused and played while it stands still: a start like any other.
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        assert_eq!(t.event(1, WidgetEvent::Play { load_id: 1 }), started);
+        assert_eq!(t.event(1, progress(1, 90_630)), at(90_630));
+        assert_eq!(views.count(), 1);
+    }
+
+    #[test]
+    fn a_song_that_starts_plays_pauses_or_ends_does_not_stand_still() {
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        t.command(window(1, true), |id| views.open(id));
+        t.event(1, WidgetEvent::BridgeReady {});
+        assert_eq!(asked(&mut t, &views), None, "it loads");
+        t.event(1, WidgetEvent::Ready { load_id: 1 });
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, progress(1, 0));
+        assert_eq!(
+            asked(&mut t, &views),
+            None,
+            "its sound comes after its Play"
+        );
+        // One place between two questions is enough, however late.
+        for second in 1..20 {
+            t.event(1, progress(1, second * 1_000));
+            t.tick(Instant::now(), |id| views.open(id));
+            assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+        }
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        for _ in 0..10 {
+            t.tick(Instant::now(), |id| views.open(id));
+            // An answer from before the pause.
+            assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+        }
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        assert_eq!(asked(&mut t, &views), None, "Play after a pause");
+        t.event(1, progress(1, 21_000));
+        t.event(1, WidgetEvent::Finish { load_id: 1 });
+        for _ in 0..10 {
+            t.tick(Instant::now(), |id| views.open(id));
+            assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 1 }), None);
+        }
+        // The next song starts on its own.
+        t.command(window(2, true), |id| views.open(id));
+        for _ in 0..STILL_TICKS {
+            t.tick(Instant::now(), |id| views.open(id));
+        }
+        assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 2 }), None);
     }
 
     #[test]
@@ -1205,7 +1356,7 @@ mod tests {
         };
         t.list(request(7), |id| views.open(id));
         assert!(t.take_listing().is_none());
-        assert_eq!(t.lost(1, |id| views.open(id)), None);
+        assert_eq!(t.lost(1, |id| views.open(id)), loading(1));
         assert!(matches!(t.take_listing(), Some(Listing::Failed { id: 7 })));
         start(&mut t, &views, 1);
         // Read again in the new player, also when no song is loaded.
