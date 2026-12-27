@@ -1294,7 +1294,11 @@ fn an_add_on_hears_of_a_proxy_only_as_banana_passes_it() {
     let proxy_vars = |proxy| {
         environment("C:\\Windows".into(), Path::new("C:\\data"), proxy)
             .into_iter()
-            .filter(|(name, _)| name.to_string_lossy().to_ascii_uppercase().contains("PROXY"))
+            .filter(|(name, _)| {
+                name.to_string_lossy()
+                    .to_ascii_uppercase()
+                    .contains("PROXY")
+            })
             .map(|(name, value)| {
                 (
                     name.to_string_lossy().into_owned(),
