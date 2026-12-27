@@ -11,7 +11,7 @@ const {APPLE_ART} = await import('../../ui/js/views/integrations.js');
 
 const settings = extra => onBridge({op: 'settings', payload: {mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false,
  folders: [], scan: {state: 'idle', songs: 0, skipped: {}}, locked: [], ...extra}});
-const row = () => (/<div class="krow"><span class="ktile applemusic">[\s\S]*?<\/button><\/div>/.exec(sectionHtml('integrations')) || [''])[0];
+const row = () => (/<div class="krow"><span class="ktile applemusic">[\s\S]*?<\/button><\/div><\/div>/.exec(sectionHtml('integrations')) || [''])[0];
 const press = () => settingControl({dataset: {set: 'appleArtistLook'}, disabled: false, getAttribute: () => 'switch', setAttribute() {}});
 
 test('a host without the feature shows no row', () => {

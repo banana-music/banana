@@ -3,14 +3,14 @@ import {send} from '../host.js';
 import {WIRE, cleanArtBindings, cleanArtPage, cleanArtState} from '../logic/appleWire.js';
 import {artPath} from '../logic/clean.js';
 import {fsOpen, fsQueueOpen} from '../player/fullscreen.js';
-import {UP_NEXT_CAP, npShown, onPlayerChange, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
+import {UP_NEXT_CAP, npShown, onPlayerChange, upCoverHtml, upMoreHtml, upRowHtml, upShown} from '../player/nowplaying.js';
 import {AP, setThumb} from '../apple.js';
 import {AA} from '../appleArtist.js';
 import {AB, artItem, colOf, pageRegion, syncAppleSidebar} from '../appleBrowse.js';
 import {shelfCards} from '../browse/responses.js';
 import {route} from '../router.js';
 import {Lib, S, song} from '../state.js';
-import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, songCover, goneArt, tokenArt} from './art.js';
+import {artArrived, artBroken, artHtml, fadeCover, markArtBroken, settleArt, goneArt, tokenArt} from './art.js';
 import {$, $$} from './dom.js';
 import {menuDrawn} from './menu.js';
 import {artFailed, artNamed, watchCover} from '../views/index.js';
@@ -288,7 +288,7 @@ export function patchCover(el, html) {
 export function patchRows(root) {
  const rows = root && typeof root.querySelectorAll === 'function' ? [...root.querySelectorAll('.uprow')] : [];
  if (!rows.length) return !S.up.length;
- return rows.every((row, i) => S.up[i] && row.dataset.song === S.up[i].song && patchCover(row.querySelector('.art'), artHtml(songCover(S.up[i].song))));
+ return rows.every((row, i) => S.up[i] && row.dataset.song === S.up[i].song && patchCover(row.querySelector('.art'), upCoverHtml(S.up[i], i)));
 }
 
 /* ---------- A cover that fails to load ----------
@@ -308,6 +308,8 @@ function redrawWithout() {
 }
 export function onArtError(e) {
  const t = e && e.target;
+ // A small copy that fails: the whole picture loads in its place.
+ if (t && t.srcset) { t.removeAttribute('srcset'); return; }
  if (!t || t.tagName !== 'IMG' || typeof t.closest !== 'function' || !t.closest('.art') || t.classList.contains('hi') || t.closest(CLONES)) return;
  const path = artPath(t.getAttribute('src'));
  if (!path) return;

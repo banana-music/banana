@@ -1188,6 +1188,14 @@ impl Router {
                 return Vec::new();
             }
             Inbound::ProviderLookup { source, target } if self.addons.enabled => {
+                if let Some(track) = self.addons.named_song(&source, &target) {
+                    return vec![Outbound::ProviderLookup {
+                        source,
+                        query_id: id,
+                        track: Some(track),
+                        problem: None,
+                    }];
+                }
                 self.addons.requests.push(AddonRequest::Lookup {
                     query_id: id,
                     source,

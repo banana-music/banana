@@ -8,9 +8,9 @@ use banana_core::{
     soundcloud::Permalink,
 };
 use banana_host::{
-    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, LinkRequest, ListRequest, Listed,
-    ListenId, Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources,
-    StartupRegistration, UpdateOutcome, resolve_link, resolve_playlist,
+    AppleEvent, AppleRequest, FADE_STEP_MS, GalleryAsk, HostMode, ListRequest, Listed, ListenId,
+    Listing, ResolvedLink, ResolvedPlaylist, Router, SoundCloudFade, Sources, StartupRegistration,
+    UpdateOutcome,
 };
 use banana_ipc::{
     IpcError, ListenerSave, Outbound, Sender, SoloistOp, SoloistPage, TrayActionWire,
@@ -23,7 +23,7 @@ use banana_store::{
 use std::{
     io::{self, Write},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
@@ -47,6 +47,7 @@ use crate::{
     lyrics_worker::LyricsWorker,
     online_lyrics::{OnlineLyrics, Outcome},
     soloist::SpotifyRoute,
+    soundcloud_pictures,
     theme_gallery::{self, Gallery},
     update_check::{self, spread_out},
 };
@@ -61,6 +62,17 @@ pub(crate) const SOUNDCLOUD_ATTRIBUTION_READY: bool = true;
 /// widget transport), and with the desktop art store for their artwork.
 pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
     SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
+}
+
+/// Discord is reached through a Windows pipe, so on another system its switch stays locked even in a build that has an
+/// application ID.
+const fn discord_available(application_id: bool) -> bool {
+    discord_available_on(cfg!(windows), application_id)
+}
+
+/// [`discord_available`] for a named system: `windows` is true on Windows.
+const fn discord_available_on(windows: bool, application_id: bool) -> bool {
+    windows && application_id
 }
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
@@ -114,6 +126,8 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 const QUIET_TICK_INTERVAL: Duration = Duration::from_secs(1);
 /// Longer than everything that follows a message or a stopped song by itself: saving, retries, the next song.
 const QUIET_AFTER: Duration = Duration::from_secs(10);
+/// How often the cover of the song that plays is marked as needed. Covers nobody needs rest after ten minutes.
+const KEEP_COVER_EVERY: Duration = Duration::from_secs(60);
 
 /// When the core's next tick is due.
 #[derive(Debug)]
@@ -458,8 +472,8 @@ pub enum CoreMsg {
     SignInWindowClosed,
     /// The file picked for Soloist, or `None` when the dialog was closed.
     SoloistPicked(Option<std::path::PathBuf>),
-    /// Save and end. The sender is dropped as soon as the last save is done.
-    Stop(Option<mpsc::Sender<()>>),
+    /// Save and end.
+    Stop,
     /// The Banana account: a page request or a call's answer.
     #[cfg(all(feature = "accounts", windows))]
     Account(crate::account::AccountMsg),
@@ -524,6 +538,25 @@ pub struct SignInWindowInfo {
 pub struct CoreHandle {
     tx: mpsc::Sender<CoreMsg>,
     ids: Arc<ShellIds>,
+    ending: Arc<Ending>,
+}
+
+/// How far the core thread is with ending. Nothing is sent on either: each answers once its last sender is gone, so also
+/// when the thread failed.
+#[derive(Debug)]
+struct Ending {
+    /// Everything is on disk.
+    saved: Mutex<mpsc::Receiver<()>>,
+    /// The website and the other side of a Mash heard of it.
+    told: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Ending {
+    /// False when it isn't done within `limit`.
+    fn wait(step: &Mutex<mpsc::Receiver<()>>, limit: Duration) -> bool {
+        let step = step.lock().unwrap_or_else(PoisonError::into_inner);
+        step.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+    }
 }
 
 impl CoreHandle {
@@ -619,6 +652,8 @@ impl CoreHandle {
         let soundcloud = soundcloud_art
             .filter(|_| soundcloud_route(library.is_some(), true))
             .zip(scan_tx.clone());
+        let (saving, saved) = mpsc::channel();
+        let (telling, told) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("banana-core".into())
             .spawn(move || {
@@ -634,6 +669,8 @@ impl CoreHandle {
                     account_back: account_tx,
                     #[cfg(feature = "listen-together")]
                     back: listen_tx,
+                    saving,
+                    telling,
                 };
                 run(start, rx, sink, on_tick);
             })?;
@@ -641,6 +678,10 @@ impl CoreHandle {
             Self {
                 tx,
                 ids: Arc::default(),
+                ending: Arc::new(Ending {
+                    saved: Mutex::new(saved),
+                    told: Mutex::new(told),
+                }),
             },
             worker,
         ))
@@ -685,16 +726,21 @@ impl CoreHandle {
     }
 
     pub fn shutdown(&self) -> io::Result<()> {
-        self.send(CoreMsg::Stop(None))
+        self.send(CoreMsg::Stop)
     }
 
     /// Asks the core thread to save and end, and waits at most `limit` for the save. Join the thread to wait for the
     /// rest, such as closing the add-ons. False when the save was still running at the limit.
     pub fn save_and_stop(&self, limit: Duration) -> bool {
-        let (saving, saved) = mpsc::channel();
-        // A thread that is gone has saved already.
-        self.send(CoreMsg::Stop(Some(saving))).is_err()
-            || saved.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+        // A thread that ends already, after Quit, doesn't need it.
+        let _ = self.shutdown();
+        Ending::wait(&self.ending.saved, limit)
+    }
+
+    /// After [`CoreHandle::save_and_stop`]: waits at most `limit` until the website and the other side of a Mash heard
+    /// that Banana ends. No wait when there was nothing to tell. False when it wasn't done by then.
+    pub fn wait_told(&self, limit: Duration) -> bool {
+        Ending::wait(&self.ending.told, limit)
     }
 
     /// The way an add-on's reader thread hands its events to this core thread.
@@ -1048,44 +1094,9 @@ struct Startup {
     /// Listen together's way back into this thread's queue.
     #[cfg(feature = "listen-together")]
     back: mpsc::Sender<CoreMsg>,
-}
-
-/// Downloads one validated SoundCloud picture into the in-memory store and returns its art route path.
-fn store_soundcloud_art(http: &HttpOEmbed, art: &MemoryArt, remote: &str) -> Option<String> {
-    let artwork = soundcloud::artwork(http, remote).ok()?;
-    Some(art.insert(remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// The cover of one liked song: oEmbed for its address, then the picture into the list covers, so a long list cannot
-/// push the covers of the queue out.
-fn read_row_cover(permalink: &Permalink, art: &MemoryArt) -> Option<String> {
-    let http = HttpOEmbed::new();
-    let remote = soundcloud::metadata(&http, permalink).ok()?.thumbnail_url?;
-    if let Some(held) = art.find_source(&remote) {
-        return Some(held);
-    }
-    let artwork = soundcloud::artwork(&http, &remote).ok()?;
-    Some(art.insert_cover(&remote, artwork.kind.into(), artwork.bytes))
-}
-
-/// Resolves one link on its own worker: oEmbed metadata, then the artwork into
-/// the in-memory store. A failed artwork download only leaves the cover blank.
-fn resolve_soundcloud(request: LinkRequest, art: &MemoryArt) -> ResolvedLink {
-    let http = HttpOEmbed::new();
-    resolve_link(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
-}
-
-/// Settles the songs of one listed playlist on its own worker, within the playlist's time budget.
-fn resolve_soundcloud_playlist(
-    request: banana_host::PlaylistRequest,
-    art: &MemoryArt,
-) -> ResolvedPlaylist {
-    let http = HttpOEmbed::new();
-    resolve_playlist(request, &http, |remote| {
-        store_soundcloud_art(&http, art, remote)
-    })
+    /// The two steps of [`Ending`], each dropped when it is done.
+    saving: mpsc::Sender<()>,
+    telling: mpsc::Sender<()>,
 }
 
 /// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
@@ -1378,6 +1389,8 @@ fn run(
         account_back,
         #[cfg(feature = "listen-together")]
         back,
+        saving,
+        telling,
     } = start;
     let resume_store = library
         .as_ref()
@@ -1485,16 +1498,18 @@ fn run(
     });
     let mut listener: Option<Box<ListenerData>> = None;
     let mut gate = RequestGate::default();
-    let discord = if crate::discord_rpc::configured_client_id().is_some() {
+    let discord = if discord_available(crate::discord_rpc::configured_client_id().is_some()) {
         router.enable_discord();
         Some(DiscordPresence::start())
     } else {
         None
     };
     let mut last_discord_on = false;
+    let mut cover_kept = Instant::now();
     let mut preview = DiscordPreview::default();
     // The worker that reads a bigger SoundCloud cover, while there is one.
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
+    let mut row_connections = soundcloud_pictures::RowConnections::default();
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
@@ -1514,7 +1529,6 @@ fn run(
     let mut gallery: Option<(Gallery, GallerySource)> = None;
     // When a Banana that stays open next asks about a newer Banana, on the monotonic clock.
     let mut next_app_check: Option<Instant> = None;
-    let mut saving = None;
     #[cfg(all(feature = "accounts", windows))]
     let pictures = soundcloud
         .as_ref()
@@ -1566,7 +1580,8 @@ fn run(
                     let started = thread::Builder::new()
                         .name("banana-soundcloud-link".into())
                         .spawn(move || {
-                            let resolved = resolve_soundcloud(request, &art);
+                            let resolved =
+                                soundcloud_pictures::link(&HttpOEmbed::new(), request, &art);
                             let _ = tx.send(CoreMsg::SoundCloudLink(resolved));
                         });
                     if started.is_err() {
@@ -1618,20 +1633,7 @@ fn run(
                     }
                 }
                 if router.quit_requested() {
-                    let _ = flush_prefs(
-                        &mut router,
-                        &mut *store,
-                        &mut sink,
-                        &mut prefs_save,
-                        Instant::now(),
-                        true,
-                    );
-                    if let Some(file) = &mut playback_file {
-                        file.flush(&mut router, Instant::now(), true);
-                    }
-                    flush_listener(&mut router, &mut listener, Instant::now(), true);
-                    let _ = sink(CoreEvent::Quit);
-                    return;
+                    break;
                 }
             }
             Ok(CoreMsg::SoundCloudLink(result)) => {
@@ -1657,7 +1659,11 @@ fn run(
                             thread::Builder::new()
                                 .name("banana-soundcloud-playlist".into())
                                 .spawn(move || {
-                                    let resolved = resolve_soundcloud_playlist(request, &art);
+                                    let resolved = soundcloud_pictures::playlist(
+                                        &HttpOEmbed::new(),
+                                        request,
+                                        &art,
+                                    );
                                     let _ =
                                         tx.send(CoreMsg::SoundCloudPlaylist(Box::new(resolved)));
                                 })
@@ -1951,10 +1957,7 @@ fn run(
                     break;
                 }
             }
-            Ok(CoreMsg::Stop(waiting)) => {
-                saving = waiting;
-                break;
-            }
+            Ok(CoreMsg::Stop) => break,
             #[cfg(all(feature = "accounts", windows))]
             Ok(CoreMsg::Account(message)) => account.handle(message, &mut router),
             #[cfg(feature = "listen-together")]
@@ -2045,6 +2048,20 @@ fn run(
             }
             drain_log(&mut router);
             on_tick(now_ms);
+            // The cover of the song that plays stays in memory, also when nobody draws it anew for a long time.
+            if now.saturating_duration_since(cover_kept) >= KEEP_COVER_EVERY
+                && let Some((art, _)) = &soundcloud
+            {
+                cover_kept = now;
+                if let QueueSnapshot::Open {
+                    current: Some(entry),
+                    ..
+                } = router.current_with_art()
+                    && let Some(path) = &entry.art_url
+                {
+                    art.touch(path);
+                }
+            }
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
@@ -2158,20 +2175,7 @@ fn run(
                 break;
             }
             if router.quit_requested() {
-                let _ = flush_prefs(
-                    &mut router,
-                    &mut *store,
-                    &mut sink,
-                    &mut prefs_save,
-                    Instant::now(),
-                    true,
-                );
-                if let Some(file) = &mut playback_file {
-                    file.flush(&mut router, Instant::now(), true);
-                }
-                flush_listener(&mut router, &mut listener, Instant::now(), true);
-                let _ = sink(CoreEvent::Quit);
-                return;
+                break;
             }
         }
         if let Some(file) = &mut playback_file {
@@ -2290,11 +2294,8 @@ fn run(
                 .name("banana-soundcloud-cover".into())
                 .spawn(move || {
                     let http = HttpOEmbed::new();
-                    let path = soundcloud::metadata(&http, &permalink)
-                        .ok()
-                        .and_then(|found| found.thumbnail_url)
-                        .and_then(|remote| store_soundcloud_art(&http, &art, &remote));
-                    if let Some(path) = path {
+                    if let Some(path) = soundcloud_pictures::playing_cover(&http, &permalink, &art)
+                    {
                         let _ = tx.send(CoreMsg::SoundCloudCover { permalink, path });
                     }
                 })
@@ -2303,12 +2304,14 @@ fn run(
         // Covers of liked songs on screen. The router hands out a few at a time.
         if let Some((art, tx)) = &soundcloud {
             let mut refused = Vec::new();
+            row_connections.rest(Instant::now());
             while let Some((link, permalink)) = router.take_soundcloud_row_cover() {
                 let (art, tx, asked) = (Arc::clone(art), tx.clone(), link.clone());
+                let http = row_connections.get(Instant::now());
                 let started = thread::Builder::new()
                     .name("banana-soundcloud-like-cover".into())
                     .spawn(move || {
-                        let path = read_row_cover(&permalink, &art);
+                        let path = soundcloud_pictures::row_cover(&*http, &permalink, &art);
                         let _ = tx.send(CoreMsg::SoundCloudRowCover { link, path });
                     });
                 if started.is_err() {
@@ -2507,6 +2510,8 @@ fn run(
             side.send(requests);
         }
     }
+    // The one ending, for every way out: Quit, a closed window, an update and Windows signing out. First everything goes
+    // to disk.
     let _ = flush_prefs(
         &mut router,
         &mut *store,
@@ -2519,14 +2524,20 @@ fn run(
         file.flush(&mut router, Instant::now(), true);
     }
     flush_listener(&mut router, &mut listener, Instant::now(), true);
-    // Before the add-ons and the Apple helper are closed, which can take longer than Windows waits.
-    drop(saving);
-    // What waits to be sent goes to disk, with one short try to send it.
     #[cfg(all(feature = "accounts", windows))]
-    account.shut(&mut router);
+    account.save_last(&mut router);
+    drop(saving);
+    // The window and the tray icon go now. The add-ons and the Apple helper close while the website is told: they can take
+    // longer than Windows waits.
+    if router.quit_requested() {
+        let _ = sink(CoreEvent::Quit);
+    }
+    #[cfg(all(feature = "accounts", windows))]
+    account.tell_last(telling.clone());
     // The other side hears that the session ended, and the ports close.
     #[cfg(feature = "listen-together")]
     listen.shut();
+    drop(telling);
 }
 
 #[cfg(test)]
@@ -2861,5 +2872,20 @@ mod soloist_request_tests {
                 crate::config::soloist_page(page).starts_with("https://developer.spotify.com/")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod discord_tests {
+    use super::{discord_available, discord_available_on};
+
+    #[test]
+    fn discord_needs_windows_and_an_application_id() {
+        assert!(discord_available_on(true, true));
+        assert!(!discord_available_on(true, false));
+        assert!(!discord_available_on(false, true));
+        assert!(!discord_available_on(false, false));
+        // The system asked about is the one this build is for.
+        assert_eq!(discord_available(true), cfg!(windows));
     }
 }

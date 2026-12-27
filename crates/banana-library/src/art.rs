@@ -13,6 +13,8 @@ pub(crate) const FOLDER_COVERS: [&str; 3] = ["cover.jpg", "folder.jpg", "front.p
 /// Room for covers on disk. Only covers no song uses are deleted to stay under it; when all are in use, a new one is
 /// not kept.
 const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Room for the small copies of covers. Once it is used up the page shows the other covers whole.
+const MAX_SMALL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_EDGE: u32 = 4096;
 
 #[derive(Clone, Debug)]
@@ -57,6 +59,10 @@ impl ArtIndex {
 }
 
 fn cached_files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
+    files_in(dir, |path| route_for(path).is_some())
+}
+
+fn files_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<(SystemTime, u64, PathBuf)> {
     if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
     {
         return Vec::new();
@@ -68,7 +74,9 @@ fn cached_files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let path = entry.path();
-            route_for(&path)?;
+            if !wanted(&path) {
+                return None;
+            }
             // On Windows this comes with the listing, so no cover is opened for it.
             let metadata = entry.metadata().ok()?;
             metadata.is_file().then(|| {
@@ -85,11 +93,7 @@ fn cached_files(dir: &Path) -> Vec<(SystemTime, u64, PathBuf)> {
 fn route_for(path: &Path) -> Option<(String, &'static str)> {
     let name = path.file_name()?.to_str()?;
     let (hash, ext) = name.split_once('.')?;
-    if hash.len() != 32
-        || !hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !is_key(hash) {
         return None;
     }
     let content_type = match ext {
@@ -98,6 +102,13 @@ fn route_for(path: &Path) -> Option<(String, &'static str)> {
         _ => return None,
     };
     Some((format!("/art/{name}"), content_type))
+}
+
+fn is_key(hash: &str) -> bool {
+    hash.len() == 32
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Single-writer artwork cache for the desktop scan worker.
@@ -149,6 +160,7 @@ impl<'a> ArtStore<'a> {
             {
                 return None;
             }
+            let _ = fs::remove_file(small_cover_path(path));
             self.bytes -= size;
             self.oldest.remove(unused);
         }
@@ -219,6 +231,66 @@ fn write_asset(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+/// Where the small copy of a stored cover belongs: beside it, always as a JPEG. It is not a cover of its own, so a scan does
+/// not list it.
+pub fn small_cover_path(cover: &Path) -> PathBuf {
+    cover.with_extension("small.jpg")
+}
+
+fn is_small_cover(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(".small.jpg"))
+        .is_some_and(is_key)
+}
+
+/// The small copies in the art folder, at most one for each cover, and an empty file in the place of each that a cover was
+/// tried for and did not get. They go with their cover: in [`ArtStore::make_room`], with Clear cache, and in
+/// [`SmallCovers::open`] when the cover went in any other way.
+#[derive(Debug)]
+pub struct SmallCovers {
+    bytes: u64,
+    limit: u64,
+}
+
+impl SmallCovers {
+    /// Counts the copies in the folder and deletes those whose cover is gone.
+    pub fn open(dir: &Path) -> Self {
+        let wanted: BTreeSet<PathBuf> = cached_files(dir)
+            .iter()
+            .map(|(.., cover)| small_cover_path(cover))
+            .collect();
+        let mut bytes = 0;
+        for (_, size, copy) in files_in(dir, is_small_cover) {
+            if wanted.contains(&copy) {
+                bytes += size;
+            } else {
+                let _ = fs::remove_file(copy);
+            }
+        }
+        Self {
+            bytes,
+            limit: MAX_SMALL_BYTES,
+        }
+    }
+
+    /// Has `shrink` make the small copy of a stored cover, once and never again. Reading a cover may end the program or never
+    /// come to an end, so the empty file is there before that, and without it nothing is read.
+    pub fn make(&mut self, cover: &Path, shrink: impl FnOnce() -> Option<Vec<u8>>) {
+        let copy = small_cover_path(cover);
+        if self.bytes >= self.limit || File::create_new(&copy).is_err() {
+            return;
+        }
+        let stored = shrink().is_none_or(|jpeg| {
+            self.bytes += jpeg.len() as u64;
+            write_asset(&copy, &jpeg).is_ok()
+        });
+        // The disk may be full, and Clear cache may have taken the cover in the meantime.
+        if !stored || !cover.exists() {
+            let _ = fs::remove_file(copy);
+        }
+    }
 }
 
 pub(crate) fn art_extension(bytes: &[u8]) -> Option<&'static str> {
@@ -300,6 +372,88 @@ mod tests {
         png[24] = 3;
         assert!(store.persist(&png).is_none());
         assert!(ArtIndex::open(temp.path()).get(&used).is_some());
+    }
+
+    #[test]
+    fn a_small_copy_is_no_cover_and_goes_with_its_cover() {
+        let temp = crate::tests::TempDir::new();
+        let mut png = [0; 33];
+        png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+        png[16..20].copy_from_slice(&64u32.to_be_bytes());
+        png[20..24].copy_from_slice(&64u32.to_be_bytes());
+        let route = ArtStore::new(temp.path()).persist(&png).unwrap();
+        let index = ArtIndex::open(temp.path());
+        let cover = &index.get(&route).unwrap().path;
+        let small = small_cover_path(cover);
+        let mut copies = SmallCovers::open(temp.path());
+        copies.make(cover, || Some(b"copy".to_vec()));
+        assert_eq!(fs::read(&small).unwrap(), b"copy");
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+
+        assert_eq!(ArtIndex::open(temp.path()).0.len(), 1);
+        let mut store = ArtStore::new(temp.path());
+        assert_eq!(store.bytes, 33);
+        store.limit = 33;
+        store.make_room(33).unwrap();
+        assert!(!cover.exists() && !small.exists());
+        // Nothing is left behind for a cover that is gone by the time its copy is ready.
+        for late in [Some(b"late".to_vec()), None] {
+            copies.make(cover, || late);
+            assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn a_cover_is_read_for_a_copy_only_once() {
+        let temp = crate::tests::TempDir::new();
+        let cover = temp.path().join("0123456789abcdef".repeat(2) + ".jpg");
+        let small = small_cover_path(&cover);
+        fs::write(&cover, b"cover").unwrap();
+        // The empty file is there while the cover is read, in case that is the last thing the program does.
+        let mut copies = SmallCovers::open(temp.path());
+        copies.make(&cover, || {
+            assert_eq!(fs::read(&small).unwrap(), b"");
+            None
+        });
+        assert_eq!(fs::read(&small).unwrap(), b"");
+        copies.make(&cover, || unreachable!("tried before"));
+        // The same in the next run.
+        let mut copies = SmallCovers::open(temp.path());
+        copies.make(&cover, || unreachable!("tried in the last run"));
+
+        // Without the empty file nothing is read. A folder of that name keeps it from being written.
+        fs::remove_file(&small).unwrap();
+        fs::create_dir(&small).unwrap();
+        copies.make(&cover, || unreachable!("not marked as tried"));
+        fs::remove_dir(&small).unwrap();
+        copies.make(&cover, || Some(b"copy".to_vec()));
+        assert_eq!(fs::read(&small).unwrap(), b"copy");
+    }
+
+    #[test]
+    fn small_copies_are_counted_and_none_outlives_its_cover() {
+        let temp = crate::tests::TempDir::new();
+        let file = |name: &str| temp.path().join(name);
+        let (kept, gone) = ("0123456789abcdef".repeat(2), "f".repeat(32));
+        fs::write(file(&format!("{kept}.png")), b"cover").unwrap();
+        fs::write(file(&format!("{kept}.small.jpg")), b"copy").unwrap();
+        fs::write(file(&format!("{gone}.small.jpg")), b"left over").unwrap();
+        // Not a copy's name, so it is not touched.
+        fs::write(file("holiday.small.jpg"), b"not ours").unwrap();
+
+        let mut copies = SmallCovers::open(temp.path());
+        assert_eq!(copies.bytes, 4);
+        assert!(!file(&format!("{gone}.small.jpg")).exists());
+        assert!(file("holiday.small.jpg").exists());
+
+        // Once the room is used up no other cover is read.
+        copies.limit = 10;
+        for (hash, wanted) in [("1", true), ("2", true), ("3", false)] {
+            let cover = file(&format!("{}.jpg", hash.repeat(32)));
+            fs::write(&cover, b"cover").unwrap();
+            copies.make(&cover, || Some(b"123".to_vec()));
+            assert_eq!(small_cover_path(&cover).exists(), wanted);
+        }
     }
 
     #[test]

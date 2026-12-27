@@ -32,7 +32,7 @@ Follow this sheet every time you add or change anything in Settings. MUST means 
 
 - MUST be one row per setting: icon, name, small marks, space, control on the right edge.
 - MUST line up: icons share one left edge, names share one left edge, controls share one right edge, across every card of the tab.
-- Row 52 px high. 60 px when it has a second line or a 36 px tile. Rows inside an opened list 48 px, or 36 px in the shortcut lists.
+- Row 52 px high. 60 px when it has a second line or a 36 px tile. Rows inside an opened list 48 px, or 36 px in the shortcut lists. In a card 520 px wide or narrower, a row can be taller when its controls wrap below the name.
 - 18 px padding left and right, 12 px between parts, 8 px between a name and its marks.
 - The name says what it is in sentence case, in about five words, seven at most. No full stop.
 - The second line is only for things that change: an account name, a status, a problem. Never for help.

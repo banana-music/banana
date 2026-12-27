@@ -4,7 +4,7 @@ import {normalizeListValue} from '../logic/listTools.js';
 import {LONG, holdRows} from '../logic/rowWindow.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
 import {S, addonSong, albumTitle, artistName, isCurrentSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
-import {artHtml, avatarSrc, songCover} from '../ui/art.js';
+import {artHtml, avatarSrc, fileCover, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
 import {heartInner} from '../ui/heart.js';
 import {MARK_SMALL, icon, serviceIcon} from '../ui/icons.js';
@@ -72,7 +72,7 @@ export function trackTable(ids, ctx, opts = {}) {
   const acts = edit ? '<div class="rowacts">' + like + more + remove + '</div>' : (like || more ? '<span class="lkacts">' + like + more + '</span>' : '');
   return '<tr' + (long ? ' aria-rowindex="' + (i + 2) + '"' : '') + ' tabindex="' + (off ? '-1' : '0') + '" data-song="' + esc(id) + '" data-i="' + i + '"' + (edit ? ' data-playlist-index="' + slot + '"' : '') + (edit && edit.canReorder !== false ? ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"' : '') + (off ? ' data-unavailable="true"' : '') + (rowClass ? ' class="' + rowClass + '"' : '') + '>' +
    '<td class="n"><span class="num">' + (i + 1) + '</span>' + MARK_SMALL + '<button class="rowplay" data-act="playRow" aria-label="Play ' + esc(s.title) + '"' + (off ? ' disabled' : '') + '>' + icon('play') + '</button></td>' +
-   '<td><div class="ti">' + (covers ? artHtml(songCover(id), '', {lazy: true}) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
+   '<td><div class="ti">' + (covers ? artHtml(songCover(id), '', {lazy: true, px: 44}) : '') + '<div class="tx"><div class="tl ellipsis">' + esc(s.title) + '</div>' + (covers ? '<div class="ar ellipsis">' + sub + '</div>' : s.performer ? '<div class="ar ellipsis">' + artist + '</div>' : '') + (note ? '<div class="ar note">' + esc(note) + '</div>' : '') + '</div></div></td>' +
    (showAlbum ? '<td class="al"><div class="ellipsis">' + albumLinkHtml(s) + '</div></td>' : '') +
    '<td class="tm">' + (s.durationMs ? fmt(s.durationMs) : '') + '</td><td class="lk">' + acts + '</td></tr>';
  };
@@ -98,11 +98,11 @@ export const ctxs = new Map();
 export function songCard(id) {
  const s = song(id); if (!s) return '';
  const openAct = s.albumId ? 'data-act="go" data-route="album" data-id="' + esc(s.albumId) + '"' : 'data-act="playSong" data-id="' + esc(id) + '"';
- return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id)) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
+ return '<div class="card" data-song="' + esc(id) + '"><button class="open" ' + openAct + ' aria-label="Open ' + esc(albumTitle(s) || s.title) + '">' + artHtml(songCover(id), '', {px: cardPx}) + '</button><button class="hoverplay" data-act="playSong" data-id="' + esc(id) + '" aria-label="Play ' + esc(s.title) + '">' + icon('play') + '</button>' + (s.sc ? '' : overflowBtn(s.title, 'cardmore')) + '<span class="t">' + esc(s.title) + '</span><span class="s">' + artistLinkHtml(s) + '</span></div>';
 }
 /* `sub` is the card's second line as HTML. */
 export function albumCard(a, sub) {
- return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(a) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + sub + '</span></div>';
+ return '<div class="card"><button class="open" data-act="go" data-route="album" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.title) + '">' + artHtml(fileCover(a), '', {px: cardPx}) + '</button><button class="hoverplay" data-act="playAlbum" data-id="' + esc(a.id) + '" aria-label="Play ' + esc(a.title) + '">' + icon('play') + '</button><button class="t" data-act="go" data-route="album" data-id="' + esc(a.id) + '" tabindex="-1">' + esc(a.title) + '</button><span class="s">' + sub + '</span></div>';
 }
 /* A big Top songs row. It is one button, unless its second line holds a link: then the Play button lies under the row's
    content, because a button cannot hold another button. */
@@ -113,16 +113,17 @@ export function bigRowHtml({playing, act, id, title, body}) {
   ? '<div class="' + cls + ' linked" data-song="' + esc(id) + '"><button class="bighit" ' + press + '></button>' + body + '</div>'
   : '<button class="' + cls + '" ' + press.replace(' aria-label=', ' data-song="' + esc(id) + '" aria-label=') + '>' + body + '</button>';
 }
-export function artistCircle(a) { return '<div class="circ"><button class="open" data-act="go" data-route="artist" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.name) + '">' + artHtml(avatarSrc(a)) + '</button><span class="t ellipsis">' + esc(a.name) + '</span></div>'; }
+export function artistCircle(a) { return '<div class="circ"><button class="open" data-act="go" data-route="artist" data-id="' + esc(a.id) + '" aria-label="Open ' + esc(a.name) + '">' + artHtml(avatarSrc(a), '', {px: 140}) + '</button><span class="t ellipsis">' + esc(a.name) + '</span></div>'; }
 export function yearOf(a) { return String(a.released || '').slice(0, 4); }
 
 /* Shelves show exactly one row, sized to the main area */
-export function colsFor(min, gap = 20) { const w = $('#view').clientWidth - 2 * parseFloat(getComputedStyle($('#view')).paddingLeft || 40); return Math.max(2, Math.floor((w + gap) / (min + gap))); }
-export let shelfCols = 6, circleCols = 7;
+const shelfWidth = () => $('#view').clientWidth - 2 * parseFloat(getComputedStyle($('#view')).paddingLeft || 40);
+export function colsFor(min, gap = 20) { return Math.max(2, Math.floor((shelfWidth() + gap) / (min + gap))); }
+export let shelfCols = 6, circleCols = 7, cardPx;
 // At most the HANDOFF's 6 cards and 7 artists a row: with the panel off, wide windows grow the cards
 // instead of opening columns that a short shelf would leave empty.
 export const SHELF_MAX = 6, CIRCLE_MAX = 7;
-export function measureCols() { shelfCols = Math.min(SHELF_MAX, colsFor(176)); circleCols = Math.min(CIRCLE_MAX, colsFor(150)); }
+export function measureCols() { shelfCols = Math.min(SHELF_MAX, colsFor(176)); circleCols = Math.min(CIRCLE_MAX, colsFor(150)); cardPx = (shelfWidth() + 20) / shelfCols - 20; }
 
 /* ---------- Views ---------- */
 export function setTint(color, mode) {

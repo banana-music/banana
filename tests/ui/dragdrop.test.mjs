@@ -290,8 +290,8 @@ test('a sorted playlist says why a song cannot be moved only when somebody drags
  const key = 'playlist:' + p.id, table = '.tt[data-ctx="' + key + '"]';
  store.playlists.push(p); loadLibrary(Lib.data);
  const body = {}, rows = p.songIds.map((id, i) => {
-  const r = { dataset: { song: id, i: String(i) }, parentElement: body, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, top: i * 64 }) };
-  r.closest = sel => sel === table || /tbody tr/.test(sel) ? r : null;
+  const r = { dataset: { song: id, i: String(i) }, parentElement: body, tt: body, classList: { add() {}, remove() {} }, getBoundingClientRect: () => ({ left: 0, top: i * 64 }) };
+  r.closest = sel => sel === '.tt' ? r.tt : sel === table || /tbody tr/.test(sel) ? r : null;
   return r;
  });
  const toast = env.el('#toast'), under = document.elementFromPoint, append = document.body.appendChild;
@@ -313,6 +313,22 @@ test('a sorted playlist says why a song cannot be moved only when somebody drags
   assert.equal(toast.innerHTML, '', 'let go outside the table');
   drag(rows[1]);
   assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  // The row that is dragged leaves a long table once it is far away, and can come back as a new element.
+  const leaves = onto => { document.elementFromPoint = () => onto; dd.transferRow(rows[0], { clientX: 5, clientY: 5 }); rows[0].tt = null; win('pointerup', { clientX: 5, clientY: 70 }); rows[0].tt = body; };
+  toast.innerHTML = '';
+  const again = { ...rows[0], closest: sel => sel === '.tt' ? body : /tbody tr/.test(sel) ? again : null };
+  leaves(again);
+  assert.equal(toast.innerHTML, '', 'let go on itself');
+  leaves(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  toast.innerHTML = '';
+  // A short Apple Music table has no data-i.
+  for (const [i, r] of rows.entries()) { delete r.dataset.i; r.dataset.fk = 'i' + i; }
+  drag(rows[0]);
+  assert.equal(toast.innerHTML, '');
+  drag(rows[1]);
+  assert.match(toast.innerHTML, /Choose Original order to move songs\./);
+  for (const [i, r] of rows.entries()) { delete r.dataset.fk; r.dataset.i = String(i); }
   toast.innerHTML = '';
   const bound = [], view = env.el('#view'), add = view.addEventListener;
   view.addEventListener = (type, f) => { if (type === 'keydown') bound.push(f); };

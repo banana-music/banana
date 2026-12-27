@@ -1,4 +1,4 @@
-import {listOf, setRowDrawer} from './logic/rowWindow.js';
+import {BLOCK, keepLists, listOf, setRowDrawer} from './logic/rowWindow.js';
 import {markPlaying} from './player/nowplaying.js';
 import {paintRows} from './selection.js';
 import {zoomFactor} from './shellZoom.js';
@@ -10,6 +10,8 @@ import {$, $$} from './ui/dom.js';
    Only the rows near the window are in the page (logic/rowWindow.js). They are drawn this far before they come into sight, and
    go once they are KEEP further away, so small moves back and forth draw nothing. */
 const AHEAD = 2000, KEEP = 1300;
+// Keep a few more screens while moving so a quick reversal reuses the rows we just drew.
+const SCROLL_KEEP = 3500, REST_MS = 500;
 // Rows that stay in the page wherever the window is: the one with the keyboard, with an open menu, or being dragged.
 const PINNED = '[aria-expanded="true"], tr.lifted, tr.dropping';
 
@@ -45,12 +47,24 @@ function draw(table, list, want) {
  for (const body of have.values()) body.remove();
  list.setDrawn(want);
  layGaps(table, list);
- if (!fresh.length) return;
- paintRows(fresh);
- measure(table, list, fresh);
+ if (fresh.length) dress(table, list, fresh);
+}
+/* What new rows need besides their HTML. */
+function dress(table, list, bodies) {
+ paintRows(bodies);
+ measure(table, list, bodies);
  markPlaying();
  scheduleDemand();
- for (const told of rowsDrawn) told(fresh);
+ for (const told of rowsDrawn) told(bodies);
+}
+/* More rows came after the end of a long table: `spec` is what it lists now (logic/rowWindow.js). The rows that are there stay. */
+export function growRows(table, spec) {
+ const list = listOf(table), was = list.total, b = Math.floor((was - 1) / BLOCK);
+ list.fill(spec);
+ const last = [...table.tBodies].find(body => +body.dataset.block === b), to = Math.min(list.total, (b + 1) * BLOCK);
+ if (last && to > was) { last.insertAdjacentHTML('beforeend', list.html(was, to)); dress(table, list, [last]); }
+ layGaps(table, list);
+ syncRows();
 }
 function measure(table, list, bodies) {
  const z = zoom();
@@ -62,30 +76,37 @@ function measure(table, list, bodies) {
  if (news) { list.setDrawn(list.drawn); layGaps(table, list); }
 }
 /* Draws the rows the window is close to now, and lets the others go. */
-export function syncRows() {
- for (const {table, list} of longTables()) {
+export function syncRows() { syncWindow(KEEP); }
+function syncWindow(keep) {
+ const tables = longTables();
+ for (const {table, list} of tables) {
   const z = zoom(), start = table.tHead.getBoundingClientRect().bottom, view = $('#main').getBoundingClientRect();
-  const want = list.near((view.top - start) / z, (view.bottom - start) / z, AHEAD, KEEP, pinnedRows(table));
+  const want = list.near((view.top - start) / z, (view.bottom - start) / z, AHEAD, keep, pinnedRows(table));
   if (want.join() !== list.drawn.join()) draw(table, list, want);
  }
+ return tables.length;
 }
-/* The row of a long table that has the keyboard, before the page is drawn again. */
+/* The row that has the keyboard, before the page is drawn again. Its table can be a short one that is long afterwards. An Apple
+   Music row is found again by its place (data-fk), any other by its song. */
 export function rowInFocus() {
- const row = document.activeElement?.closest?.('.tt[data-long] tbody tr');
- return row ? {ctx: row.closest('.tt').dataset.ctx, i: +row.dataset.i, song: row.dataset.song} : null;
+ const row = document.activeElement?.closest?.('.tt tbody tr'), table = row?.closest('.tt');
+ if (!row) return null;
+ const {fk, i, song} = row.dataset, apple = table.classList.contains('atable');
+ return {ctx: listOf(table)?.ctx ?? table.dataset.ctx, apple, i: apple ? +fk?.slice(1) : +i, song};
 }
 /* A page was just drawn from HTML, which holds the blocks its lists had before. `focus` is the row that had the keyboard: its
    song can stand somewhere else now, and its row has to be there to take the keyboard again. */
 export function settleRows(samePage, focus) {
  const tables = longTables();
+ keepLists(tables.map(x => x.list.ctx));
  if (!tables.length) return;
  for (const {table, list} of tables) { layGaps(table, list); measure(table, list, table.tBodies); }
  // Another page still has to be scrolled to its own place.
  if (!samePage) { requestAnimationFrame(syncRows); return; }
  syncRows();
- const list = focus && tables.find(x => x.list.ctx === focus.ctx)?.list;
+ const list = focus && tables.find(x => focus.ctx ? x.list.ctx === focus.ctx : focus.apple && x.table.classList.contains('atable'))?.list;
  if (!list) return;
- const row = list.rows[focus.i]?.dataset.song === focus.song ? list.rows[focus.i] : list.rows.find(r => r.dataset.song === focus.song);
+ const same = list.rows[focus.i], row = same && (focus.apple || same.dataset.song === focus.song) ? same : list.rows.find(r => r.dataset.song === focus.song);
  if (row) showRow(row);
 }
 /* Has the row in the page and returns its element. The caller focuses it, which brings the window there. */
@@ -98,7 +119,12 @@ function showRow({list, i}) {
 }
 export function initListRows() {
  setRowDrawer(showRow);
- $('#main').addEventListener('scroll', syncRows, {passive: true});
+ let trim;
+ $('#main').addEventListener('scroll', () => {
+  if (!syncWindow(SCROLL_KEEP)) return;
+  clearTimeout(trim);
+  trim = setTimeout(syncRows, REST_MS);
+ }, {passive: true});
  // Tab can reach a row that was kept out of sight: the rows after it are there before the next press.
  $('#view').addEventListener('focusin', e => { if (e.target.closest?.('.tt[data-long]')) syncRows(); });
  new ResizeObserver(syncRows).observe($('#main'));

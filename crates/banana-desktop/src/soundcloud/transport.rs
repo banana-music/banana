@@ -97,7 +97,7 @@ pub struct WidgetTransport<V = WidgetView> {
     quiet_ticks: u8,
     /// Ticks since its last word other than that it is there.
     silent_ticks: u8,
-    /// The first tick that found the player with nothing to do, when all since then did too.
+    /// First tick since the player last had work.
     idle_since: Option<Instant>,
     bridge_ready: bool,
     bridge_deadline: Option<Instant>,
@@ -179,6 +179,8 @@ impl<V: Player> WidgetTransport<V> {
                     return None;
                 }
                 self.failed_entry = None;
+                // A brief load and reset can both happen between ticks.
+                self.idle_since = None;
                 self.wanted = None;
                 if let Some(id) = self.last_id.checked_add(1) {
                     self.last_id = id;
@@ -260,6 +262,9 @@ impl<V: Player> WidgetTransport<V> {
             SoundCloudFade::PrepareAhead(ms) => self.prepare_ahead_ms = ms,
             SoundCloudFade::Prepare(permalink) => {
                 let load = permalink.is_some();
+                if load {
+                    self.idle_since = None;
+                }
                 self.wanted = Some(permalink);
                 if self.view.is_none() {
                     // Without a view there is nothing to drop.
@@ -563,7 +568,7 @@ impl<V: Player> WidgetTransport<V> {
         None
     }
 
-    /// Whether the player has a song, also a paused one, the end of one, one loaded early or a playlist to read.
+    /// Paused songs, fading tails, preloaded songs and pending playlists all need the view.
     fn has_work(&self) -> bool {
         self.current.is_some()
             || self.tail.is_some()
@@ -690,6 +695,7 @@ impl<V: Player> WidgetTransport<V> {
             list.sent = false;
         }
         self.view = None;
+        self.idle_since = None;
         self.bridge_deadline = None;
         self.bridge_ready = false;
         self.tail = None;
@@ -1019,6 +1025,21 @@ mod tests {
     }
 
     #[test]
+    fn a_song_loaded_and_cleared_between_ticks_restarts_the_wait() {
+        let (mut t, views) = playing();
+        let now = Instant::now();
+        let open = |id| views.open(id);
+        t.command(PlayerCommand::ResetSession, open);
+        t.tick(now, open);
+        t.command(window(2, true), open);
+        t.command(PlayerCommand::ResetSession, open);
+        t.tick(now + REST_TIME, open);
+        assert!(t.view.is_some());
+        t.tick(now + REST_TIME * 2, open);
+        assert!(t.view.is_none());
+    }
+
+    #[test]
     fn a_playlist_that_is_read_in_between_gives_an_idle_player_ten_more_minutes() {
         let (mut t, views) = playing();
         let now = Instant::now();
@@ -1034,17 +1055,31 @@ mod tests {
         t.tick(second(600), |id| views.open(id));
         assert!(t.view.is_some(), "it reads");
         t.event(1, WidgetEvent::ListFailed { list_id: 7 });
+        assert!(matches!(t.take_listing(), Some(Listing::Failed { id: 7 })));
         t.tick(second(602), |id| views.open(id));
         t.tick(second(1_200), |id| views.open(id));
         assert!(t.view.is_some());
         // Asked and answered between two ticks.
         t.list(request(8), |id| views.open(id));
-        t.event(1, WidgetEvent::ListFailed { list_id: 8 });
+        t.event(
+            1,
+            WidgetEvent::Members {
+                list_id: 8,
+                total: 0,
+                members: vec![],
+            },
+        );
         t.tick(second(1_202), |id| views.open(id));
         t.tick(second(1_800), |id| views.open(id));
         assert!(t.view.is_some());
         t.tick(second(1_802), |id| views.open(id));
         assert!(t.view.is_none());
+        // A completed answer survives closing the view.
+        assert!(matches!(
+            t.take_listing(),
+            Some(Listing::Members { id: 8, .. })
+        ));
+        assert!(t.take_listing().is_none());
     }
 
     #[test]
