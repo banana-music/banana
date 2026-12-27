@@ -151,6 +151,8 @@
         if (waitingForLibrary !== null) await tryAddOld(m, waitingForLibrary);
     }
     function look(m) {
+        const dropped = new Set(m.state.droppedLikes);
+        m.state.droppedLikes?.clear();
         if (!syncing()) { snap = null; return; }
         const now = likesNow(m);
         if (!snap) { snap = atStart || now; atStart = null; }
@@ -161,7 +163,7 @@
             if (now.has(key)) continue;
             // Last seen before the library had the song.
             const song = last || (key.startsWith("p:") ? describe(m.state.Lib.songs.get(key.slice(2)), m.state) : null);
-            if (song && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
+            if (song && !dropped.has(key) && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
         }
         const before = snap;
         snap = new Map([...now].map(([key, song]) => [key, song ?? before.get(key) ?? null]));
