@@ -175,6 +175,8 @@ pub struct Start<W> {
     pub takes_focus: bool,
     /// The settings could not be read. The page is told once it listens: what comes before that is lost.
     pub settings_reset: bool,
+    /// The same for the list of music folders.
+    pub folders_reset: bool,
     pub core: CoreHandle,
     pub diag: DiagLog,
     pub start_log: StartLog,
@@ -213,6 +215,7 @@ pub struct Lifecycle<W: Window> {
     /// Not even the first page could be made.
     no_page: bool,
     settings_reset: bool,
+    folders_reset: bool,
     /// The open folder dialog.
     dialog: Option<FolderPicker>,
     takes_focus: bool,
@@ -248,6 +251,7 @@ impl<W: Window> Lifecycle<W> {
             held: false,
             no_page: false,
             settings_reset: start.settings_reset,
+            folders_reset: start.folders_reset,
             dialog: None,
             takes_focus: start.takes_focus,
             core: start.core,
@@ -539,6 +543,9 @@ impl<W: Window> Lifecycle<W> {
         self.listens = true;
         if std::mem::take(&mut self.settings_reset) {
             let _ = self.core.send(CoreMsg::SettingsReset);
+        }
+        if std::mem::take(&mut self.folders_reset) {
+            let _ = self.core.send(CoreMsg::FoldersReset);
         }
         // The core answers with the song that is on.
         let _ = self.core.activate();

@@ -12,7 +12,9 @@ use banana_desktop::{
     config,
     core_thread::{CoreEvent, CoreHandle, CoreMsg},
     diag_log::DiagLog,
-    library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine},
+    library_worker::{
+        ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine, saved_roots,
+    },
     listener::{self, ListenerData},
     mac_alert,
     mac_folder::FolderPicker,
@@ -29,9 +31,7 @@ use banana_host::HostMode;
 use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
 use banana_library::ScanOptions;
 use banana_os::Frame;
-use banana_store::{
-    FileBackend, ListenerStart, Preferences, load_prefs, load_roots, roots_backend,
-};
+use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
 use serde::Deserialize;
 use std::{
     cell::Cell,
@@ -241,7 +241,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
 
     start.step("settings");
     let (prefs_store, prefs, settings_reset) = saved_settings(data_dir);
-    let library = saved_library(data_dir, &prefs);
+    let (library, folders_reset) = saved_library(data_dir, &prefs);
     // One table of the library's files: the scan fills it, and the covers are read through it.
     let indexes = Arc::clone(&library.indexes);
     let (listener, listener_start) = ListenerData::open(data_dir);
@@ -338,6 +338,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         frame: start_frame,
         takes_focus: TAKES_FOCUS,
         settings_reset,
+        folders_reset,
         core,
         diag,
         start_log: start,
@@ -379,14 +380,11 @@ fn saved_settings(data_dir: &Path) -> (FileBackend, Preferences, bool) {
     (store, prefs, warning.is_some())
 }
 
-/// The library as it was left: its folders and what the last scan found in them.
-fn saved_library(data_dir: &Path, prefs: &Preferences) -> LibrarySetup {
+/// The library as it was left: its folders and what the last scan found in them. True when the folders could not be read.
+fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
     let roots_store = roots_backend(data_dir.join(config::LIBRARY_FILE));
-    let (roots, warning) = load_roots(&roots_store);
-    if warning.is_some() {
-        log("library folders reset to defaults");
-    }
-    LibrarySetup {
+    let (roots, reset) = saved_roots(&roots_store);
+    let library = LibrarySetup {
         roots,
         roots_store: Box::new(roots_store),
         cache: SavedCache::load(data_dir),
@@ -398,7 +396,8 @@ fn saved_library(data_dir: &Path, prefs: &Preferences) -> LibrarySetup {
             prefer_embedded: prefs.prefer_embedded_art,
         },
         engine: Box::new(|indexes| native_engine(indexes)),
-    }
+    };
+    (library, reset)
 }
 
 /// The window on the screen, and what a page in it is made from.
@@ -858,12 +857,18 @@ mod tests {
                 prefer_embedded_art: prefer_embedded,
                 ..Preferences::default()
             };
-            let library = saved_library(&scratch.0, &prefs);
+            let (library, reset) = saved_library(&scratch.0, &prefs);
+            assert!(!reset);
             assert_eq!(library.roots.roots, [PathBuf::from("/Users/x/Music")]);
             assert_eq!(library.data_dir, scratch.0);
             assert_eq!(library.art_dir, scratch.0.join("art"));
             assert_eq!(library.scan_options.prefer_embedded, prefer_embedded);
         }
+
+        fs::write(scratch.0.join("library.json"), "{").unwrap();
+        let (library, reset) = saved_library(&scratch.0, &Preferences::default());
+        assert!(library.roots.roots.is_empty() && reset);
+        assert!(scratch.0.join("library.json.damaged").exists());
     }
 
     #[test]
@@ -872,7 +877,7 @@ mod tests {
         let library = LibrarySetup {
             // No test plays anything.
             engine: Box::new(|_| Box::new(FakePlaybackEngine::new(FakeScript::default()))),
-            ..saved_library(&scratch.0, &prefs)
+            ..saved_library(&scratch.0, &prefs).0
         };
         let (core, worker) = CoreHandle::spawn_with_library(
             HostMode::Demo,
@@ -887,7 +892,7 @@ mod tests {
         core.send(CoreMsg::RootAdded(folder.clone())).unwrap();
         assert!(core.save_and_stop(PATIENCE));
         worker.join().unwrap();
-        assert_eq!(saved_library(&scratch.0, &prefs).roots.roots, [folder]);
+        assert_eq!(saved_library(&scratch.0, &prefs).0.roots.roots, [folder]);
     }
 
     #[test]
@@ -961,8 +966,8 @@ mod tests {
                  files.answer(&request, move |response| responder.respond(response)); }",
             ),
             (
-                "the page of a listener whose settings are gone hears of it",
-                "takes_focus: TAKES_FOCUS, settings_reset,",
+                "the page of a listener whose settings or music folders are gone hears of it",
+                "takes_focus: TAKES_FOCUS, settings_reset, folders_reset,",
             ),
             (
                 "what happens later comes back to the loop, on one clock",
