@@ -647,7 +647,7 @@ impl MemoryArt {
     }
 
     /// The web address of the image at `path`, while it is held in the main or cover list. An Apple image has the
-    /// address it was downloaded from; a SoundCloud one is stored under its address.
+    /// address it was downloaded from; one that an add-on or SoundCloud named is stored under its address.
     pub fn address_of(&self, path: &str) -> Option<String> {
         let (key, kind) = parse_path(path)?;
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());

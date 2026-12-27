@@ -4,10 +4,10 @@
 //! Banana itself makes no network calls here and uses no tokens, bot accounts or secrets. When Discord is not running or
 //! closes the pipe, the worker stays quiet and tries again lazily on a slow timer while the setting is on.
 //!
-//! Pictures go to Discord as public web addresses, which Discord then downloads: the album cover's address at Apple or
-//! SoundCloud ([`public_cover`]) and Banana's logo at GitHub. Nothing is uploaded, and a cover from the user's own files
-//! has no public address, so the logo stands in for it. The card's buttons open Banana's page and the song's public page
-//! ([`song_link`]). What the card shows is the user's choice in Settings ([`DiscordCard`]).
+//! Pictures go to Discord as public web addresses, which Discord then downloads: the album cover's address at Apple,
+//! SoundCloud or Spotify ([`public_cover`]) and Banana's logo at GitHub. Nothing is uploaded, and a cover from the user's
+//! own files has no public address, so the logo stands in for it. The card's buttons open Banana's page and the song's
+//! public page ([`song_link`]). What the card shows is the user's choice in Settings ([`DiscordCard`]).
 
 use banana_core::{
     discord::{CardLine, CardTime, DiscordCard, MemberName, OpenSongIn, SmallImage, WhenPaused},
@@ -147,9 +147,12 @@ fn sung(track: &PresenceTrack) -> Option<(&str, Option<&str>)> {
 }
 
 /// The form of a cover's address that may go to Discord, or `None`. Only a plain `https` address on the public picture
-/// hosts of Apple Music and SoundCloud passes, with no query or fragment, where a signed or personal address would carry
-/// its key.
+/// hosts of Apple Music, SoundCloud and Spotify passes, with no query or fragment, where a signed or personal address
+/// would carry its key.
 fn public_cover(address: &str) -> Option<String> {
+    if let Some(spotify) = banana_api::covers::cover_url("spotify", address) {
+        return Some(spotify);
+    }
     // The Apple player leaves the crop open in some addresses; `bb` is the plain square that Banana shows.
     let address = address.replace("{c}", "bb");
     let host = address.strip_prefix("https://")?.split('/').next()?;
@@ -253,8 +256,8 @@ fn search_page(base: &str, text: &str) -> String {
 }
 
 /// Extracts presence metadata from the live queue snapshot without making any provider calls.
-/// Works for local tracks, Apple Music, and SoundCloud using whatever metadata Banana already holds. `address_of` gives
-/// the web address of a cover Banana holds under an art path, and `artist_picture_of` that of the song's artist.
+/// Works for local tracks, Apple Music, SoundCloud and Spotify using whatever metadata Banana already holds. `address_of`
+/// gives the web address of a cover Banana holds under an art path, and `artist_picture_of` that of the song's artist.
 /// `None` while there is nothing to show, which is also a paused song the user hides.
 pub(crate) fn presence_from_snapshot(
     snapshot: &QueueSnapshot,
@@ -2143,6 +2146,7 @@ mod tests {
         for ok in [
             COVER,
             "https://i1.sndcdn.com/artworks-Bj0-u2GPCg-t500x500.jpg",
+            "https://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311",
         ] {
             assert_eq!(public_cover(ok).as_deref(), Some(ok));
         }
@@ -2163,6 +2167,15 @@ mod tests {
             "https://i1.sndcdn.com:444/a.jpg",
             "https://user@i1.sndcdn.com/a.jpg",
             "https://cf-media.sndcdn.com/a.mp3",
+            "http://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311",
+            "https://i.scdn.co.evil.test/image/ab67616d00001e028ac778cc7d88779f74d33311",
+            "https://user@i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311",
+            "https://i.scdn.co:444/image/ab67616d00001e028ac778cc7d88779f74d33311",
+            "https://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311?x=1",
+            "https://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d33311#x",
+            "https://i.scdn.co/image/AB67616D00001E028AC778CC7D88779F74D33311",
+            "https://i.scdn.co/image/ab67616d00001e028ac778cc7d88779f74d3331",
+            "https://i.scdn.co/image/../ab67616d00001e028ac778cc7d88779f74d3",
             "/art/0123456789abcdef0123456789abcdef.jpg",
             r"C:\Music\cover.jpg",
             "file:///C:/Music/cover.jpg",

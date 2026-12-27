@@ -406,6 +406,58 @@ fn a_kept_song_that_is_looked_up_brings_its_cover() {
     assert!(path.starts_with("/art/"), "{path}");
 }
 
+/// The whole way of a Spotify cover to Discord: the add-on names it, Banana downloads it and keeps it under its address, the
+/// song plays, and the card has that address. Soloist plays the same songs from the same queue.
+#[test]
+fn the_card_of_a_spotify_song_has_the_cover_its_add_on_named() {
+    use crate::{
+        art::MemoryArt,
+        discord_rpc::{activity_payload, presence_from_snapshot},
+    };
+    use banana_core::{discord::DiscordCard, queue::Origin, session::Command};
+    use banana_host::{HostMode, Router};
+
+    let mut harness = ready();
+    let art = Arc::new(MemoryArt::default());
+    harness.addons.covers = Some(Covers::with_fetch(
+        Arc::clone(&art),
+        Arc::new(|url| Ok(picture(url))),
+    ));
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    let image = |router: &Router, card: DiscordCard| {
+        let snapshot = router.current_with_art();
+        let song = presence_from_snapshot(&snapshot, card, |path| art.address_of(path), |_| None);
+        let card = activity_payload(song.as_ref(), 1, 1, 0);
+        card["args"]["activity"]["assets"]["large_image"].clone()
+    };
+
+    router.allow_addon_tracks(&kept(&mut harness, 1, SONG));
+    let out = harness.until(|out| {
+        out.iter()
+            .any(|message| matches!(message, Outbound::ProviderBrowseArt { .. }))
+    });
+    router.allow_addon_tracks(&out);
+    let track = kept_answer(&out, 1).unwrap().0.unwrap();
+    router.relay(banana_ipc::Inbound::Command(Command::PlayNow {
+        track,
+        origin: Origin::Pick,
+    }));
+    assert_eq!(image(&router, DiscordCard::default()), COVER);
+    // Without the cover the card has Banana's logo, which is at GitHub.
+    let hidden = DiscordCard {
+        cover: false,
+        ..DiscordCard::default()
+    };
+    let logo = image(&router, hidden);
+    assert!(
+        logo.as_str()
+            .unwrap()
+            .starts_with("https://raw.githubusercontent.com/banana-music/"),
+        "{logo}"
+    );
+}
+
 #[test]
 fn a_kept_song_and_listen_together_share_the_one_lookup_out() {
     let mut harness = ready();
