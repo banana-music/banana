@@ -209,6 +209,8 @@ pub const MEMORY_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const THUMB_ART_CAP: usize = 640;
 /// Keep paths from older searches without retaining their image bytes.
 const EVICTED_THUMB_CAP: usize = 2 * THUMB_ART_CAP;
+/// Keep enough addresses for a full Spotify playlist, even if its covers ran into the byte limit.
+const EVICTED_SPOTIFY_CAP: usize = 2_000;
 /// Total bytes the shared cover list may hold. The oldest covers go first. A 300 px cover is about 15 to 40 KB, so 640 of
 /// them fit; one cover is at most `COVER_MAX_BYTES` (256 KiB).
 pub const THUMB_ART_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -269,6 +271,8 @@ struct MemoryArtState {
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
     /// Reloadable SoundCloud thumbnails pushed out of the cover list, oldest first.
     evicted_thumbs: std::collections::VecDeque<MemoryArtEntry>,
+    /// Spotify cover paths that can still supply an address to Discord, oldest first.
+    evicted_spotify: std::collections::VecDeque<(ArtKey, ArtKind, String)>,
     /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
     /// insert their bytes after it.
     epoch: u64,
@@ -351,6 +355,14 @@ impl MemoryArtState {
                         self.evicted_thumbs.pop_front();
                     }
                     self.evicted_thumbs.push_back(old);
+                } else if old.addon.as_deref() == Some("spotify")
+                    && let Some(address) = old.address()
+                {
+                    if self.evicted_spotify.len() == EVICTED_SPOTIFY_CAP {
+                        self.evicted_spotify.pop_front();
+                    }
+                    self.evicted_spotify
+                        .push_back((old.key, old.kind, address.to_owned()));
                 }
             },
         );
@@ -536,7 +548,8 @@ impl MemoryArt {
     }
 
     /// The add-on of `addon` was turned off, removed or signed out: Banana asks for none of its pictures any more. The
-    /// ones in memory stay until others push them out, and the ones that rest are gone.
+    /// ones in memory stay until others push them out, and the ones that rest are gone. Its Spotify addresses are
+    /// no longer available to the Discord card.
     ///
     /// While it is `off`, that also counts for a picture that still arrives.
     pub fn let_go(&self, addon: &str, off: bool) {
@@ -544,6 +557,9 @@ impl MemoryArt {
         let state = &mut *state;
         if off {
             state.addons_off.insert(addon.to_owned());
+        }
+        if addon == "spotify" {
+            state.evicted_spotify.clear();
         }
         state
             .evicted_thumbs
@@ -646,20 +662,29 @@ impl MemoryArt {
             .and_then(|entry| entry.origin.clone())
     }
 
-    /// The web address of the image at `path`, while it is held in the main or cover list. An Apple image has the
-    /// address it was downloaded from; one that an add-on or SoundCloud named is stored under its address.
+    /// The web address of the image at `path` for the Discord card. Spotify addresses can outlive their images.
     pub fn address_of(&self, path: &str) -> Option<String> {
         let (key, kind) = parse_path(path)?;
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let entry = state
+        if let Some(entry) = state
             .entries
             .iter()
             .chain(state.thumbs.iter())
-            .find(|entry| entry.key == key && entry.kind == kind)?;
-        entry
-            .origin
-            .clone()
-            .or_else(|| (!entry.apple).then(|| entry.source.clone()))
+            .find(|entry| entry.key == key && entry.kind == kind)
+        {
+            if entry.let_go && entry.addon.as_deref() == Some("spotify") {
+                return None;
+            }
+            return entry
+                .origin
+                .clone()
+                .or_else(|| (!entry.apple).then(|| entry.source.clone()));
+        }
+        state
+            .evicted_spotify
+            .iter()
+            .find(|(stored, format, _)| *stored == key && *format == kind)
+            .map(|(_, _, address)| address.clone())
     }
 
     /// Stores a high-resolution cover in its own list, capped at [`HIRES_ART_CAP`] entries and [`HIRES_ART_MAX_BYTES`]

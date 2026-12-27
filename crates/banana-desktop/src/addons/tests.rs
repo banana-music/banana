@@ -1601,6 +1601,9 @@ mod browse_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 
+#[path = "discord_cover_tests.rs"]
+mod discord_cover_tests;
+
 #[path = "lookup_tests.rs"]
 mod lookup_tests;
 
