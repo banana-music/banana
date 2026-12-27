@@ -1017,7 +1017,7 @@ struct Following {
     matched: Option<TrackMeta>,
     /// The song and whether the guest has it, as the host last heard it.
     told: Option<(u32, bool)>,
-    /// The song number for which the guest's copy was paused because the host stopped in the middle of it.
+    /// The song number for which the guest's copy was paused because the host stopped.
     held_by_host: Option<u32>,
     state: Option<HostState>,
     follower: Follower,
@@ -2701,16 +2701,10 @@ impl Listen {
         ) {
             *to = (*to).min(ms.saturating_sub(END_SHORT_MS));
         }
-        // Paused in the middle because the host stopped, not by the guest, until both play again.
+        // Paused because the host stopped, not by the guest, until both play again.
         if local.playing && state.playing {
             following.held_by_host = None;
-        } else if local.playing
-            && decision.action == Some(banana_listen::clock::Action::Toggle)
-            && !matched
-                .as_ref()
-                .and_then(|track| track.duration_ms)
-                .is_some_and(|ms| expected > i64::from(ms) - END_SLACK_MS)
-        {
+        } else if local.playing && decision.action == Some(banana_listen::clock::Action::Toggle) {
             following.held_by_host = Some(state.n);
         }
         if let Some(error) = decision.error_ms {
