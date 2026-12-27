@@ -16,6 +16,8 @@ export function isMacPlatform(nav) {
  const p = (n.userAgentData && n.userAgentData.platform) || n.platform || n.userAgent || '';
  return MAC_RE.test(String(p));
 }
+/* What a sentence calls the computer: "on this Mac" there, "on this PC" anywhere else. */
+export const pcOrMac = () => isMacPlatform() ? 'Mac' : 'PC';
 
 const TOKENS = {
  Mod: (mac, spoken) => mac ? (spoken ? 'Command' : '⌘') : (spoken ? 'Ctrl' : 'Ctrl'),

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
 const env = installEnv();
@@ -33,4 +34,27 @@ test('a message raised while a dialog is open shows inside it', () => {
   open = [settings];
   toast("Couldn't save settings.");
   assert.equal(node.parentNode, settings);
+});
+
+// macOS 15 can have a web view without anchor(). It takes a declaration that also has var() in it for a good one, drops its value
+// only when it draws, and the toast ends up below the window.
+test('a web view without anchor() never sees the rules that place the toast and the update card with it', () => {
+  const styles = new URL('../../ui/styles/', import.meta.url);
+  let guarded = 0;
+  for (const file of readdirSync(styles).filter(name => name.endsWith('.css'))) {
+    const css = readFileSync(new URL(file, styles), 'utf8').replace(/\/\*[^]*?\*\//g, ''), around = [];
+    for (const [, text, brace] of css.matchAll(/([^{}]*)([{}])/g)) {
+      if (brace === '{') { around.push(text.trim()); continue; }
+      const rule = around.join(' '); around.pop();
+      // The mini player's window is on Windows only.
+      if (!/\banchor\(/.test(text) || rule.startsWith('html.mini-mode ')) continue;
+      assert.match(rule, /^@supports \(bottom:anchor\(top\)\) /, file + ': ' + rule);
+      guarded += 1;
+    }
+  }
+  assert.equal(guarded, 3, 'the toast on the card, both on the selection bar, and the toast there in a narrow window');
+  // What is left there: the places every web view knows.
+  assert.match(readFileSync(new URL('artist.css', styles), 'utf8'), /\n\.toast\{position:fixed;[^}]*;bottom:calc\(var\(--bar\) \+ 20px\);/);
+  const selection = readFileSync(new URL('selection.css', styles), 'utf8');
+  for (const above of ['toast', 'updnote']) assert.ok(selection.includes('\n.app:has(>.selbar:not([hidden])) ~ .' + above + '{bottom:calc(var(--bar) + 78px)}'), above);
 });

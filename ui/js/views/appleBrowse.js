@@ -14,6 +14,7 @@ import {fmt, plural} from '../logic/util.js';
 import {S, artistName, isCurrentSong, song} from '../state.js';
 import {artHtml, coverTint, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
+import {holdHeight} from '../ui/holdHeight.js';
 import {MARK_SMALL, icon} from '../ui/icons.js';
 import {addHomeService, artistShelfHead, serviceRows, serviceSectionHtml, serviceShelfHtml} from './homeServices.js';
 import {creditSegments} from '../logic/artistCredits.js';
@@ -431,7 +432,10 @@ export function appendAppleRows(entry, from, title) {
  else body.insertAdjacentHTML('beforeend', entry.items.slice(from).map((it, i) => appleRowHtml(it, from + i, entry, title)).join(''));
  v.querySelector('.listcount').textContent = listCountText(info, isPartial(entry));
  const focused = more.contains(document.activeElement);
+ // A page scrolled to its end stays there while Load more is replaced.
+ const release = holdHeight(v);
  more.outerHTML = appleMoreHtml(entry, title);
+ release();
  if (focused) (v.querySelector('[data-fk="lm"]') || (list ? rowElement(list.rows[from]) : body.rows[from])).focus({preventScroll: true});
  return true;
 }
