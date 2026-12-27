@@ -291,12 +291,44 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return box;
     }
 
+    // "Get a code" waits this long. The host's Banana gives the server at most 10 seconds to connect and 10 to answer, and
+    // nobody is told when it gives up.
+    const CODE_WAIT_MS = 20000;
+    const NO_CODE = "No code came. Try again";
+    let codeTimer = 0;
+    let noCode = false;
+    function askCode() {
+        clearTimeout(codeTimer);
+        noCode = false;
+        codeTimer = setTimeout(() => {
+            codeTimer = 0;
+            // The host stopped guests from inviting meanwhile: there is no button to try again.
+            if (!status.can || !status.can.invite) return;
+            noCode = true;
+            draw(false);
+            say(NO_CODE);
+        }, CODE_WAIT_MS);
+        send({ do: "more" });
+        draw(true);
+    }
+    // The code is here, or the Mash is over. A code that comes late shows like any other.
+    function codeSettled() {
+        clearTimeout(codeTimer);
+        codeTimer = 0;
+        noCode = false;
+    }
+
     // More people while the Mash runs: a code for one more, and friends online to invite.
     function morePart() {
         const box = el("div", "lt-more");
         if (status.more) {
             box.append(el("div", "mh", "Code for one more"), codeRow(status.more));
-        } else box.append(btn("Get a code", "ghost wide", () => send({ do: "more" })));
+        } else if (codeTimer) {
+            box.append(el("p", "lt-line", "Getting a code…"));
+        } else {
+            if (noCode) box.append(el("p", "lt-line lt-warn", NO_CODE));
+            box.append(btn("Get a code", "ghost wide", askCode));
+        }
         box.append(...friendsPart());
         return box;
     }
@@ -479,8 +511,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function songRow(m) {
         const row = el("div", "uprow");
         const cur = m && m.state.curSong();
-        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)").
-        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        // This side's own copy may be tagged a little differently ("neon coast", "Song (feat. X)", an accent after its letter).
+        const fold = (t) => String(t || "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         const a = fold(cur && cur.title), b = fold(status.title);
         const mine = cur && !status.missing && a && b && (a.startsWith(b) || b.startsWith(a));
         // The cover comes from Banana's own cover code: this side's copy of the song, with the page's colours from it.
@@ -499,7 +531,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function keepCover() {
         const cur = M && M.state.curSong();
         if (!cur || status.state !== "together" || status.role === "host" || status.own === true || status.missing || !status.title) return;
-        const fold = (t) => String(t || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const fold = (t) => String(t || "").normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
         // "Love Story" is not the host's "Love": the artist has to match as well.
         const same = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
         if (same(fold(cur.title), fold(status.title)) && same(fold(M.state.artistName(cur)), fold(status.artist))) hostCover = { key: hostKey(status), src: M.art.songCover(cur.id) };
@@ -594,7 +626,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
-        status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding,
+        status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding, codeTimer > 0, noCode,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
         // Whether friends show at all; what they show is drawn by drawFriends alone.
@@ -660,6 +692,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         drawn = "";
         rulesOpen = false;
         adding = false;
+        noCode = false;
         sendAccount({ do: "mashPopup", on: false });
         button.setAttribute("aria-expanded", "false");
         if (refocus || inside) button.focus();
@@ -680,7 +713,11 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
             text = reasonText(status);
         }
-        if (!text) return;
+        if (text) say(text);
+    }
+
+    // Banana's toast while the panel is closed, a polite announcement while it is open.
+    async function say(text) {
         if (isOpen()) {
             said.textContent = "";
             setTimeout(() => { said.textContent = text; }, 50);
@@ -766,6 +803,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 status = next;
                 keepCover();
                 heard = true;
+                if (status.more || status.state !== "together") codeSettled();
                 const offer = next.offer;
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
                     lastOffer = offer.n;

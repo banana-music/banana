@@ -77,3 +77,15 @@ fn a_sandboxed_process_reads_its_own_folder_and_not_the_users_files() {
     delete_sandbox(&name).expect("delete");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_sandboxed_process_has_no_console_not_even_a_hidden_one() {
+    // CONOUT$ opens only in a process with a console.
+    let probe = "(echo x>CONOUT$) && echo console || echo none";
+    assert_eq!(run(None, probe).trim(), "console");
+    let name = format!("Banana.Test.Console.{}", std::process::id());
+    let sandbox = Sandbox::open(&name, "Banana test sandbox").expect("sandbox");
+    assert_eq!(run(Some(&sandbox), probe).trim(), "none");
+    drop(sandbox);
+    delete_sandbox(&name).expect("delete");
+}

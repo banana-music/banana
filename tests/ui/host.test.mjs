@@ -163,12 +163,14 @@ test('a paged library replaces the current library only after its last page', t 
   onBridge({ op: 'libraryBegin', payload: { gen: 7 } });
   onBridge({ op: 'libraryPage', payload: { gen: 7, seq: 0, artists: next.artists, albums: next.albums } });
   assert.equal(host.PG.next, 1);
+  assert.equal(host.libraryPending(), true);
   assert.equal(host.requestLibrary(), false);
   assert.deepEqual([...Lib.albums.keys()], ['al.old']);
   onBridge({ op: 'libraryPage', payload: { gen: 7, seq: 1, songs: next.songs, last: true } });
   assert.equal(host.PG.gen, null);
   assert.equal(host.PG.applied, 7);
   assert.equal(host.LIB.got, true);
+  assert.equal(host.libraryPending(), false);
   assert.deepEqual([...Lib.albums.keys()], ['al.new']);
   assert.deepEqual(localLibraryIds(Lib), [localId(1), localId(2)]);
 });
@@ -179,8 +181,11 @@ test('a finished scan asks for the library again only when the library changed',
     onBridge(settingsMsg({ scan: scan('scanning'), ...before }));
     Object.assign(host.LIB, host.pullState('requestLibrary'), { got: true });
     env.take();
+    assert.equal(host.libraryPending(), true, 'the current scan has yet to finish');
     onBridge(settingsMsg({ scan: scan('idle'), ...after }));
-    return env.take().filter(([op]) => op === 'requestLibrary').length;
+    const requests = env.take().filter(([op]) => op === 'requestLibrary').length;
+    assert.equal(host.libraryPending(), requests > 0, 'a changed library has yet to arrive');
+    return requests;
   };
   assert.equal(asks({ libraryRev: 3 }, { libraryRev: 3 }), 0);
   assert.equal(asks({ libraryRev: 3 }, { libraryRev: 4 }), 1);

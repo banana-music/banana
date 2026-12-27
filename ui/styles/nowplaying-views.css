@@ -15,11 +15,13 @@
 .fs[hidden]{display:none}
 .fs:not(.in){pointer-events:none}
 .fs.in{opacity:1;transform:none}
-/* The background: the copies in one breathing layer, then a dark layer and a vignette. Only transform and filter animate. */
+/* The background: the copies in one breathing layer, then a dark layer and a vignette. Only transform and filter animate. The
+   page moves these animations on itself (fullscreenMotion.js); will-change keeps each part as a picture that is only moved, not
+   drawn again. */
 .fs-bg{position:absolute;inset:0;overflow:hidden;background:#0E0D0B;pointer-events:none}
 .fs-bg::after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(10,9,8,0) 45%,rgba(10,9,8,.6) 100%),rgba(10,9,8,.42)}
 .fs-breath{position:absolute;inset:0;animation:fsBreathe 4.8s ease-in-out infinite}
-.fs-copy{position:absolute;aspect-ratio:1;overflow:hidden}
+.fs-copy{position:absolute;aspect-ratio:1;overflow:hidden;will-change:transform}
 .fs-copy canvas,.fs-copy svg{display:block;width:100%;height:100%}
 /* The old picture over the new one during a crossfade (crossfadeBlend.js), inside the copy: one blur, one drift. */
 .fs-old{position:absolute;inset:0}
@@ -65,7 +67,7 @@
 .fs-art .art,.fs-art .fsart{position:relative;width:100%;height:100%;border-radius:22px;box-shadow:0 40px 100px rgba(0,0,0,.55)}
 /* The glow, in the cover's most saturated colour (--fs-glow), breathes with the background. Its peak is drawn once; the breath
    only fades and grows it (filter and transform). */
-.fs-art::before,.fs-oldglow::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 0 90px rgb(var(--fs-glow) / .16);filter:opacity(.375);transform:scale(.985);animation:fsGlow 4.8s ease-in-out infinite;pointer-events:none}
+.fs-art::before,.fs-oldglow::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 0 90px rgb(var(--fs-glow) / .16);filter:opacity(.375);transform:scale(.985);animation:fsGlow 4.8s ease-in-out infinite;will-change:transform,filter;pointer-events:none}
 .fs-oldglow{position:absolute;inset:0;pointer-events:none}
 @keyframes fsGlow{0%,100%{filter:opacity(.375);transform:scale(.985)}50%{filter:opacity(1);transform:scale(1.015)}}
 .fs.fs-live .fs-art::before,.fs.fs-live .fs-oldglow::before{animation:none;filter:opacity(calc(.375 + .625 * var(--fs-b,0)));transform:scale(calc(.985 + .03 * var(--fs-b,0)))}

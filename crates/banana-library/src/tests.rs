@@ -272,6 +272,115 @@ fn cache_round_trip_reuses_unchanged_records_and_discards_bad_files() {
     assert!(ScanCache::load(&temp.0).records.is_empty());
 }
 
+#[test]
+fn an_unchanged_library_is_kept_once_and_written_once() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    fs::write(music.join("one.wav"), wav()).unwrap();
+    let roots = [music.clone()];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let file = temp.0.join("library-cache.json");
+    // Marks the file, so that a second write shows.
+    let mark = || {
+        let old = fs::metadata(&file).unwrap().modified().unwrap() - Duration::from_secs(60);
+        let open = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        open.set_modified(old).unwrap();
+        old
+    };
+    let written = |mark| fs::metadata(&file).unwrap().modified().unwrap() != mark;
+
+    let first = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+    first.cache.save(&temp.0).unwrap();
+    let marked = mark();
+    let loaded = ScanCache::load(&temp.0);
+    let same = scan(&roots, &loaded, &art, &cancel, |_| {});
+    assert!(Arc::ptr_eq(&same.cache.records, &loaded.records));
+    same.cache.save(&temp.0).unwrap();
+    assert!(!written(marked));
+
+    // A new song is written, and the scan after it finds nothing to write again.
+    fs::write(music.join("two.wav"), wav()).unwrap();
+    let more = scan(&roots, &same.cache, &art, &cancel, |_| {});
+    more.cache.save(&temp.0).unwrap();
+    assert!(written(marked));
+    let saved = fs::metadata(&file).unwrap().modified().unwrap();
+    let again = scan(&roots, &more.cache, &art, &cancel, |_| {});
+    again.cache.save(&temp.0).unwrap();
+    assert!(!written(saved));
+    assert_eq!(ScanCache::load(&temp.0).records.len(), 2);
+
+    // Another choice is written although the songs are the same.
+    let other = ScanOptions {
+        prefer_embedded: false,
+    };
+    let chosen = scan_with(&roots, &again.cache, &art, &cancel, other, |_| {});
+    chosen.cache.save(&temp.0).unwrap();
+    assert!(ScanCache::load(&temp.0).folder_art_first);
+
+    // A file that is not the one this cache wrote is replaced, and so is one that is gone.
+    fs::write(&file, b"not JSON").unwrap();
+    chosen.cache.save(&temp.0).unwrap();
+    assert_eq!(ScanCache::load(&temp.0).records.len(), 2);
+    fs::remove_file(&file).unwrap();
+    chosen.cache.save(&temp.0).unwrap();
+    assert_eq!(ScanCache::load(&temp.0).records.len(), 2);
+
+    let bare = chosen.cache.without_art();
+    bare.save(&temp.0).unwrap();
+    let loaded = ScanCache::load(&temp.0);
+    assert!(loaded.records.values().all(|record| record.tags_read == 0));
+    assert!(
+        chosen
+            .cache
+            .records
+            .values()
+            .all(|record| record.tags_read > 0)
+    );
+}
+
+#[test]
+fn a_resting_cache_reads_its_records_again_for_the_next_scan() {
+    let temp = TempDir::new();
+    let music = temp.0.join("music");
+    fs::create_dir(&music).unwrap();
+    fs::write(music.join("one.wav"), wav()).unwrap();
+    let roots = [music.clone()];
+    let art = temp.0.join("art");
+    let cancel = AtomicBool::new(false);
+    let file = temp.0.join("library-cache.json");
+    let found = scan(&roots, &ScanCache::default(), &art, &cancel, |_| {});
+
+    // Without a file that holds them, the records stay.
+    let mut cache = found.cache.clone();
+    cache.rest();
+    assert_eq!(cache.records.len(), 1);
+    cache.save(&temp.0).unwrap();
+    cache.rest();
+    assert!(cache.records.is_empty());
+    let back = cache.clone().awake(&temp.0);
+    assert_eq!(back.records, found.cache.records);
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    let same = scan(&roots, &back, &art, &cancel, |_| {});
+    assert!(Arc::ptr_eq(&same.cache.records, &back.records));
+    same.cache.save(&temp.0).unwrap();
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
+
+    // The artwork was cleared meanwhile: that holds for the records that come back.
+    let bare = cache.without_art().awake(&temp.0);
+    assert!(bare.records.values().all(|record| record.tags_read == 0));
+    assert_eq!(bare.records.len(), 1);
+
+    // The file is gone: the next scan reads every song again and writes it.
+    fs::remove_file(&file).unwrap();
+    let empty = cache.awake(&temp.0);
+    assert!(empty.records.is_empty());
+    let again = scan(&roots, &empty, &art, &cancel, |_| {});
+    again.cache.save(&temp.0).unwrap();
+    assert_eq!(ScanCache::load(&temp.0).records, found.cache.records);
+}
+
 #[cfg(windows)]
 #[test]
 fn a_file_held_locked_by_another_program_is_busy_not_cached_and_found_once_released() {
@@ -354,12 +463,11 @@ fn opus_files_are_playable_except_surround_and_older_caches_are_read_again() {
     let song = |output: &ScanOutput, name: &str| {
         let (id, path) = output
             .paths
-            .0
             .iter()
             .find(|(_, path)| path.ends_with(name))
             .expect("path is indexed");
         let song = output.library.song(id).expect("song is listed").clone();
-        (song, path.clone())
+        (song, path.to_path_buf())
     };
     let (opus, opus_path) = song(&first, "tone.opus");
     assert_eq!(opus.title.as_str(), "440 Hz Tone");
@@ -380,7 +488,10 @@ fn opus_files_are_playable_except_surround_and_older_caches_are_read_again() {
 
     // A cache from a build that skipped Opus stored it as unsupported; the next scan tries it again.
     let mut old = first.cache.clone();
-    old.records.get_mut(&opus_path).unwrap().track = Err(Failure::Unsupported);
+    Arc::make_mut(&mut old.records)
+        .get_mut(&opus_path)
+        .unwrap()
+        .track = Err(Failure::Unsupported);
     let upgraded = scan(&roots, &old, &art, &cancel, |_| {});
     assert_eq!(upgraded.library, first.library);
     assert_eq!(upgraded.skipped.unsupported, 0);
@@ -389,7 +500,7 @@ fn opus_files_are_playable_except_surround_and_older_caches_are_read_again() {
     // which of them are surround.
     let mut old = first.cache.clone();
     for path in [&opus_path, &surround_path] {
-        let record = old.records.get_mut(path).unwrap();
+        let record = Arc::make_mut(&mut old.records).get_mut(path).unwrap();
         record.track.as_mut().unwrap().opus_channels = None;
     }
     let saved = serde_json::to_string(&old).unwrap();
@@ -618,7 +729,7 @@ fn a_release_type_tag_marks_singles_and_eps_and_nothing_else_does() {
 
     // Songs an older Banana scanned stay in the library and get their type with the next scan.
     let mut old = first.cache.clone();
-    for record in old.records.values_mut() {
+    for record in Arc::make_mut(&mut old.records).values_mut() {
         record.tags_read = 1;
         record.track.as_mut().unwrap().single = false;
     }
@@ -664,7 +775,7 @@ fn a_song_that_cannot_be_read_again_still_gets_the_folder_cover() {
         |_| {},
     )
     .cache;
-    for record in old.records.values_mut() {
+    for record in Arc::make_mut(&mut old.records).values_mut() {
         assert!(record.track.as_ref().unwrap().embedded_art.is_some());
         assert_eq!(record.folder_art, None);
         record.tags_read = 0;
@@ -910,6 +1021,72 @@ mod songs_that_used_to_go_missing {
     }
 
     #[test]
+    fn the_library_knows_which_file_names_are_titles_and_an_older_one_is_not_read_again_for_it() {
+        let temp = TempDir::new();
+        let art = TempDir::new();
+        for (name, title) in [
+            ("Blue Monday", Some("Blue Monday")),
+            ("Its OK", Some("It's OK!")),
+            ("Holiday 2026", None),
+            ("03 track", Some("Other Song")),
+        ] {
+            let tag = title.map(|title| format!("TITLE={title}"));
+            let tags: Vec<&[u8]> = tag.iter().map(String::as_bytes).collect();
+            fs::write(
+                temp.path().join(format!("{name}.flac")),
+                flac(&[tags.as_slice()]),
+            )
+            .unwrap();
+        }
+        let known = |paths: &PathIndex| -> BTreeMap<String, Option<bool>> {
+            paths
+                .iter()
+                .map(|(id, path)| {
+                    let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    (name, paths.tag_names_file(&LocalId::parse(id).unwrap()))
+                })
+                .collect()
+        };
+        let table = |answers: [Option<bool>; 4]| -> BTreeMap<String, Option<bool>> {
+            ["Blue Monday", "Its OK", "Holiday 2026", "03 track"]
+                .map(str::to_owned)
+                .into_iter()
+                .zip(answers)
+                .collect()
+        };
+        let first = run(temp.path(), &ScanCache::default(), &art);
+        let answers = [Some(true), Some(true), Some(false), Some(false)];
+        assert_eq!(known(&first.paths), table(answers));
+        for (_, path) in first.paths.iter() {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            assert_eq!(
+                read_tag_names_file(path),
+                table(answers)[name],
+                "the file itself says the same: {name}"
+            );
+        }
+        assert_eq!(read_tag_names_file(&temp.path().join("gone.flac")), None);
+
+        // As Banana 0.2.4 left it. The files hold nothing readable any more, at the same size and date.
+        let mut old = first.cache.clone();
+        for (path, record) in Arc::make_mut(&mut old.records) {
+            record.track.as_mut().unwrap().title_tagged = None;
+            let before = fs::metadata(path).unwrap();
+            fs::write(path, vec![0; before.len() as usize]).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(before.modified().unwrap()).unwrap();
+        }
+        let again = run(temp.path(), &old, &art);
+        assert_eq!(again.library, first.library);
+        assert!(
+            Arc::ptr_eq(&again.cache.records, &old.records),
+            "no song was read or saved again"
+        );
+        // Only a name that is the same leaves a question.
+        assert_eq!(known(&again.paths), table([None, None, None, Some(false)]));
+    }
+
+    #[test]
     fn refused_files_and_songs_without_a_year_are_read_again_once() {
         let temp = TempDir::new();
         let art = TempDir::new();
@@ -918,7 +1095,7 @@ mod songs_that_used_to_go_missing {
         let first = run(temp.path(), &ScanCache::default(), &art);
         // As the last Banana left them: one song refused, the other listed without its year.
         let mut old = first.cache.clone();
-        for (path, record) in &mut old.records {
+        for (path, record) in Arc::make_mut(&mut old.records) {
             record.tags_read = 2;
             if path.ends_with("a.flac") {
                 record.track.as_mut().unwrap().released.clear();
@@ -1175,6 +1352,27 @@ fn a_missing_folder_keeps_its_songs_until_it_returns_or_is_removed() {
 
     let unplugged = temp.0.join("unplugged");
     fs::rename(&drive, &unplugged).unwrap();
+    // The saved library shows at once, before a scan has asked for the folders. Another list of folders waits for one.
+    let shown = first.cache.snapshot(&roots, &art).unwrap().0;
+    assert_eq!(shown, first.library);
+    assert!(
+        first
+            .cache
+            .snapshot(std::slice::from_ref(&here), &art)
+            .is_none()
+    );
+    // A folder inside a listed one adds nothing to the list.
+    let inner = here.join("inner");
+    fs::create_dir(&inner).unwrap();
+    let both = scan(
+        &[here.clone(), inner.clone()],
+        &first.cache,
+        &art,
+        &cancel,
+        |_| {},
+    );
+    let shown = both.cache.snapshot(&[inner, here.clone()], &art).unwrap().0;
+    assert_eq!(shown, both.library);
     // A file deleted from a folder that is there still goes.
     fs::remove_file(here.join("02.wav")).unwrap();
     let away = scan(&roots, &first.cache, &art, &cancel, |_| {});

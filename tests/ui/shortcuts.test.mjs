@@ -202,7 +202,7 @@ test('list navigation handles arrows, Home, End and Page keys with clamping', ()
  assert.equal(listTargetIndex(5, 3, 'ArrowDown'), -1);
  assert.equal(listTargetIndex(1, 3, 'Enter'), -1);
  assert.deepEqual(LIST_KEYS, ['ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
- assert.match(MAIN, /moveRowFocus\(rows, t, e\.key\)/);
+ assert.match(MAIN, /moveRowFocus\(rows, rowEntry\(t\), e\.key\)/);
  assert.match(MAIN, /moveRowFocus\(rows, upRow, e\.key\)/);
  assert.match(MAIN, /if \(npShown\(\) && first\) \{ first\.focus\(\{preventScroll: true\}\); return true; \}/);
  assert.match(MAIN, /case 'togglePanel': \{/);

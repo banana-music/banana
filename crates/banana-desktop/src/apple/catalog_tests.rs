@@ -10,8 +10,9 @@
 
 use super::catalog::{
     Catalog, CatalogConfig, CatalogError, HelperLink, LinkRecv, MAX_IN_FLIGHT, MAX_LOOKUP_IDS,
-    MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Pending, REQUEST_TIMEOUT,
+    MAX_SEARCH_LIMIT, MAX_TERM_BYTES, Notices, Pending, Polled, REQUEST_TIMEOUT,
 };
+use crate::tests::PATIENCE;
 use banana_api::apple_json::{BrowseItem, BrowseTrack, SongList};
 use banana_apple::machine::Status;
 use banana_apple::protocol::{
@@ -35,7 +36,7 @@ fn catalog_id(s: &str) -> CatalogId {
 
 /// Waits for a pending request without ever hanging the test run.
 fn settle<T>(pending: Pending<T>) -> Result<T, CatalogError> {
-    let end = Instant::now() + Duration::from_secs(15);
+    let end = Instant::now() + PATIENCE;
     loop {
         if let Some(result) = pending.try_result() {
             return result;
@@ -72,7 +73,7 @@ struct Script {
     closed: bool,
     send_error: Option<fn() -> CommandError>,
     echo: Option<Echo>,
-    /// How long `try_notice` holds a notice back after taking it, as a drain thread that woke up late would.
+    /// How long the link holds a notice back after taking it, as a drain thread that woke up late would.
     stall: Duration,
 }
 
@@ -133,20 +134,23 @@ impl HelperLink for ScriptedLink {
         Ok(id)
     }
 
-    fn try_notice(&self) -> LinkRecv {
-        let mut s = self.script();
-        match s.inbox.pop_front() {
-            Some(notice) => {
-                let stall = s.stall;
-                drop(s);
-                if !stall.is_zero() {
-                    std::thread::sleep(stall);
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let link = self.clone();
+        Box::new(Polled(move || {
+            let mut s = link.script();
+            match s.inbox.pop_front() {
+                Some(notice) => {
+                    let stall = s.stall;
+                    drop(s);
+                    if !stall.is_zero() {
+                        std::thread::sleep(stall);
+                    }
+                    LinkRecv::Notice(notice)
                 }
-                LinkRecv::Notice(notice)
+                None if s.closed => LinkRecv::Closed,
+                None => LinkRecv::Empty,
             }
-            None if s.closed => LinkRecv::Closed,
-            None => LinkRecv::Empty,
-        }
+        }))
     }
 }
 
@@ -236,7 +240,7 @@ fn library_id(s: &str) -> LibraryId {
 
 /// Waits until `count` commands have been sent on the link.
 fn sent_at_least(link: &ScriptedLink, count: usize) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while link.sent_count() < count {
         assert!(Instant::now() < end, "commands were not sent");
         std::thread::sleep(Duration::from_millis(1));
@@ -736,7 +740,7 @@ fn notices_that_are_not_ours_are_forwarded_in_order_and_ours_are_not() {
     // An answer for an id nobody waits for is dropped, not passed on.
     link.push(answer_ok(mine + 2000, search_data(&["stray"])));
     assert_eq!(settle(pending).expect("answered").songs.len(), 1);
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").len() < 5 {
         assert!(Instant::now() < end, "notices were not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -777,7 +781,7 @@ fn notices_are_drained_on_a_dedicated_thread() {
     )
     .expect("starts");
     link.push(Notice::Status(Status::Ready));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while names.lock().expect("names").is_empty() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(2));
@@ -872,7 +876,7 @@ fn the_owner_is_told_after_every_answer_and_timeout() {
         quick(300),
     )
     .expect("starts");
-    let wait = Duration::from_secs(5);
+    let wait = PATIENCE;
     let good = catalog.search_songs(&us(), "good", 5, 0).expect("sent");
     sent_at_least(&link, 1);
     assert!(told.try_recv().is_err(), "nothing to see yet");
@@ -1000,7 +1004,7 @@ fn a_late_error_or_drop_for_an_expired_request_is_consumed_not_forwarded() {
     // A notice about some other command still reaches the owner of the link, in order, and so does one id seen twice.
     link.push(helper_error(Some(9_999), ErrorCode::Busy));
     link.push(helper_error(Some(id_one), ErrorCode::Busy));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").len() < 2 {
         assert!(Instant::now() < end, "the other notices were not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -1035,7 +1039,7 @@ fn the_memory_of_expired_requests_is_bounded() {
     }
     // The oldest id has been forgotten, so its late error is treated like any other notice.
     link.push(helper_error(Some(first_id), ErrorCode::Busy));
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENCE;
     while forwarded.lock().expect("sink").is_empty() {
         assert!(Instant::now() < end, "the notice was not forwarded");
         std::thread::sleep(Duration::from_millis(2));
@@ -1207,6 +1211,103 @@ fn dropping_the_catalog_fails_what_waits() {
     sent_at_least(&link, 1);
     drop(catalog);
     assert_eq!(settle(waiting).map(drop), Err(CatalogError::Stopped));
+}
+
+/// A link whose notices come through a channel, as the real one's do. It counts how often they are waited for, and with what.
+struct Counted {
+    notices: Option<std::sync::mpsc::Receiver<Notice>>,
+    waits: Arc<Mutex<Vec<Duration>>>,
+}
+
+struct CountedNotices(std::sync::mpsc::Receiver<Notice>, Arc<Mutex<Vec<Duration>>>);
+
+impl Notices for CountedNotices {
+    fn next(&mut self, wait: Duration) -> LinkRecv {
+        self.1.lock().expect("waits").push(wait);
+        self.0.next(wait)
+    }
+}
+
+impl HelperLink for Counted {
+    fn send(&self, _: &Command) -> Result<u32, CommandError> {
+        Ok(1)
+    }
+
+    fn notices(&mut self) -> Box<dyn Notices> {
+        let notices = self.notices.take().expect("asked for once");
+        Box::new(CountedNotices(notices, Arc::clone(&self.waits)))
+    }
+}
+
+#[test]
+fn a_quiet_link_lets_the_drain_thread_sleep_and_a_notice_or_a_deadline_wakes_it() {
+    let (to_link, notices) = std::sync::mpsc::channel();
+    let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+    let (tell, forwarded) = std::sync::mpsc::channel();
+    let catalog = Catalog::with_config(
+        Counted {
+            notices: Some(notices),
+            waits: Arc::clone(&waits),
+        },
+        move |_| {
+            let _ = tell.send(Instant::now());
+        },
+        || {},
+        CatalogConfig {
+            max_in_flight: MAX_IN_FLIGHT,
+            timeout: Duration::from_millis(1_500),
+        },
+    )
+    .expect("starts");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(*waits.lock().expect("waits"), [Duration::from_secs(1)]);
+
+    // A notice is passed on while the thread sleeps, not at its end.
+    let sent = Instant::now();
+    to_link.send(Notice::RestartSoon).expect("listening");
+    let seen = forwarded
+        .recv_timeout(Duration::from_millis(400))
+        .expect("woken");
+    assert!(seen.duration_since(sent) < Duration::from_millis(400));
+
+    // A request that is sent while it sleeps ends at its own deadline.
+    let lost = catalog.storefront().expect("sent");
+    let started = Instant::now();
+    assert_eq!(settle(lost).map(drop), Err(CatalogError::Timeout));
+    assert!(started.elapsed() < Duration::from_millis(2_400));
+    let asked = waits.lock().expect("waits").len();
+    assert!(asked < 10, "{asked} looks in two seconds");
+}
+
+#[test]
+fn dropping_the_catalog_lets_its_link_go_at_once() {
+    let (_to_link, notices) = std::sync::mpsc::channel();
+    let alive = Arc::new(Mutex::new(Vec::new()));
+    let catalog = Catalog::new(
+        Counted {
+            notices: Some(notices),
+            waits: Arc::clone(&alive),
+        },
+        |_| {},
+        || {},
+    )
+    .expect("starts");
+    // The test, the link and its notices.
+    assert_eq!(Arc::strong_count(&alive), 3);
+    // Dropped earlier, the thread may not have looked for its link yet, and would find none and end.
+    let started = Instant::now();
+    while alive.lock().expect("alive").is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never waited");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let started = Instant::now();
+    drop(catalog);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    // On a slow computer the sleep can be over by now, and then the thread is gone too.
+    assert!(
+        Arc::strong_count(&alive) <= 2,
+        "at most the sleeping thread"
+    );
 }
 
 #[test]
@@ -1737,7 +1838,7 @@ fn invalid_browse_requests_never_reach_the_helper() {
 
 #[test]
 fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_replies() {
-    let (catalog, link, forwarded) = scripted(quick(300));
+    let (catalog, link, forwarded) = plain();
     // Malformed answer.
     let bad = catalog.library_songs(25, 0, None).expect("sent");
     let id = link.script().browse_sent[0].0;
@@ -1813,7 +1914,9 @@ fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_repli
     assert_eq!(catalog.in_flight(), 0);
     assert!(forwarded.lock().expect("sink").is_empty());
 
-    // A browse request that never gets an answer times out and frees its slot.
+    // A browse request that never gets an answer times out and frees its slot. Only this one has a short deadline: above,
+    // it would also end the four held requests when the computer is slow.
+    let (catalog, _link, _forwarded) = scripted(quick(300));
     let timed_out = catalog.genres(&us(), 20, 0, None).expect("sent");
     assert_eq!(settle(timed_out).map(drop), Err(CatalogError::Timeout));
     assert_eq!(catalog.in_flight(), 0);
@@ -1855,7 +1958,7 @@ mod wire {
     struct PipeLink {
         stdin: Mutex<File>,
         next_id: AtomicU32,
-        notices: Mutex<Receiver<Notice>>,
+        notices: Option<Receiver<Notice>>,
         _child: banana_win32::ChildProcess,
         _job: KillOnCloseJob,
     }
@@ -1872,12 +1975,8 @@ mod wire {
             Ok(id)
         }
 
-        fn try_notice(&self) -> LinkRecv {
-            match self.notices.lock().expect("notices").try_recv() {
-                Ok(notice) => LinkRecv::Notice(notice),
-                Err(mpsc::TryRecvError::Empty) => LinkRecv::Empty,
-                Err(mpsc::TryRecvError::Disconnected) => LinkRecv::Closed,
-            }
+        fn notices(&mut self) -> Box<dyn Notices> {
+            Box::new(self.notices.take().expect("asked for once"))
         }
     }
 
@@ -1927,7 +2026,7 @@ mod wire {
             PipeLink {
                 stdin: Mutex::new(started.stdin),
                 next_id: AtomicU32::new(1),
-                notices: Mutex::new(rx),
+                notices: Some(rx),
                 _child: started.process,
                 _job: job,
             }
@@ -1943,7 +2042,7 @@ mod wire {
         }
 
         fn wait_for_requests(&self, count: usize) {
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + PATIENCE;
             while self.logged_requests().len() < count {
                 assert!(
                     Instant::now() < end,

@@ -4,7 +4,7 @@
 use crate::{ApiError, AppleCatalog, AppleLibrary, Page, PageCursor};
 use banana_core::ids::{CatalogId, LibraryId, SourceId, StorefrontId, TrackIdentity};
 use banana_core::track::{PlainText, SourceKind, SourceRef, TrackMeta};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
 
 const DEFAULT_STOREFRONT: &str = "us";
@@ -23,7 +23,9 @@ pub struct MockAppleCatalog {
     storefront: Option<StorefrontId>,
     songs: Vec<TrackMeta>,
     collections: Vec<CollectionFixture>,
-    library: Vec<TrackMeta>,
+    /// Made at the first use: the 50,000 songs of [`Self::demo`] take time and memory, and Local mode never asks for them.
+    library: OnceCell<Vec<TrackMeta>>,
+    generated: bool,
     failures: RefCell<VecDeque<ApiError>>,
 }
 
@@ -34,12 +36,12 @@ impl MockAppleCatalog {
     pub fn demo() -> Self {
         let songs = draft_seven_songs();
         let collections = draft_seven_collections(&songs);
-        let library = demo_library(&songs);
         Self {
             storefront: Some(storefront_id(DEFAULT_STOREFRONT)),
             songs,
             collections,
-            library,
+            library: OnceCell::new(),
+            generated: true,
             failures: RefCell::new(VecDeque::new()),
         }
     }
@@ -61,7 +63,17 @@ impl MockAppleCatalog {
 
     /// Number of library songs the demo fixture serves.
     pub fn library_len(&self) -> usize {
-        self.library.len()
+        self.library().len()
+    }
+
+    fn library(&self) -> &[TrackMeta] {
+        self.library.get_or_init(|| {
+            if self.generated {
+                demo_library(&self.songs)
+            } else {
+                Vec::new()
+            }
+        })
     }
 
     fn take_failure(&self) -> Result<(), ApiError> {
@@ -174,10 +186,10 @@ impl AppleLibrary for MockAppleCatalog {
             Some(c) => parse_offset(c.as_str())?,
             None => 0,
         };
-        let total = self.library.len();
+        let total = self.library().len();
         let start = start.min(total);
         let end = start.saturating_add(usize::from(limit)).min(total);
-        let items = self.library[start..end].to_vec();
+        let items = self.library()[start..end].to_vec();
         let next = if end < total {
             Some(cursor_for(&format!("/v1/mock/library/songs?offset={end}")))
         } else {
@@ -189,7 +201,7 @@ impl AppleLibrary for MockAppleCatalog {
     fn library_fingerprint(&self) -> Result<Option<String>, ApiError> {
         self.take_failure()?;
         let keys: Vec<String> = self
-            .library
+            .library()
             .iter()
             .take(crate::FINGERPRINT_SONGS)
             .map(|track| match &track.library_id {
@@ -211,7 +223,8 @@ impl MockAppleCatalog {
             storefront: Some(storefront_id(DEFAULT_STOREFRONT)),
             songs: Vec::new(),
             collections: Vec::new(),
-            library,
+            library: OnceCell::from(library),
+            generated: false,
             failures: RefCell::new(VecDeque::new()),
         }
     }

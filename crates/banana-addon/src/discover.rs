@@ -153,6 +153,20 @@ pub fn package_digest<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) 
 /// [`package_digest`] of everything in `folder`, read now. `None` when it cannot be a release: it holds a link of any
 /// kind, or more or bigger files than a release may.
 pub fn folder_digest(folder: &Path) -> Option<String> {
+    digest_of(&folder_files(folder)?)
+}
+
+/// The [`package_digest`] of `files`, as [`folder_files`] read them.
+pub(crate) fn digest_of(files: &[(PathBuf, String)]) -> Option<String> {
+    package_digest(
+        files
+            .iter()
+            .map(|(path, hash)| (path.as_path(), hash.as_str())),
+    )
+}
+
+/// Every file in `folder` with its path inside it and its hash, read now. `None` when it cannot be a release.
+pub(crate) fn folder_files(folder: &Path) -> Option<Vec<(PathBuf, String)>> {
     if !fs::symlink_metadata(folder).ok()?.is_dir() {
         return None;
     }
@@ -182,11 +196,7 @@ pub fn folder_digest(folder: &Path) -> Option<String> {
             }
         }
     }
-    package_digest(
-        files
-            .iter()
-            .map(|(path, hash)| (path.as_path(), hash.as_str())),
-    )
+    Some(files)
 }
 
 fn hex(bytes: &[u8]) -> String {

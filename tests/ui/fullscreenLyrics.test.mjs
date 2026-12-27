@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { installEnv, localId, localLibrary } from './env.mjs';
+import { installScreen } from './screen.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1600; globalThis.innerHeight = 1000;
@@ -290,6 +291,30 @@ test('the mode has its own lyrics timing control, and [ and ] move the line at o
   fs.toggleFsLyrics(false); pass(700);
   assert.equal(control.hidden, true, 'only in the mode');
   fs.closeFullscreen({ restoreFocus: false }); pass(400);
+});
+
+test('a line moves 60 times a second, on a screen with 60 frames as on one with 180, and in every frame of one with 90', () => {
+  pass(1000);
+  const screen = installScreen();
+  try {
+    play(30, 3000);
+    parts.linestage.children = [];
+    fs.openFullscreen(); fs.toggleFsLyrics(true); answer(30, timed);
+    for (const [hz, wanted] of [[180, 60], [90, 90], [60, 60]]) {
+      screen.run(6000, hz);
+      play(30, 4500);
+      const before = screen.turns;
+      screen.run(3000, hz);
+      const turns = (screen.turns - before) / 3;
+      assert.ok(turns >= wanted - 3 && turns <= wanted + 6, hz + ' frames a second: ' + turns);
+    }
+    play(30, 4500, false);
+    screen.run(2000, 180);
+    assert.equal(mode.lineModeState().running, false, 'a paused song holds still');
+    fs.closeFullscreen({ restoreFocus: false });
+    screen.run(1000, 180);
+    assert.equal(screen.waiting, 0, 'nothing waits once it is closed');
+  } finally { screen.remove(); }
 });
 
 test('the styles carry the board\'s numbers', () => {

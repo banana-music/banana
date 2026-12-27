@@ -245,3 +245,38 @@ fn a_playlist_count_with_music_videos_stays_neutral_instead_of_undercounting_son
     assert_eq!(cached, None, "the card keeps a neutral unknown count");
     assert!(rig.worker.browse.counts.is_empty());
 }
+
+#[test]
+fn a_playlist_with_more_songs_than_are_counted_is_read_once_when_apple_says_how_many() {
+    // Without a total the reading goes on to its limit, and ends without a number as well.
+    for (total, songs, reads, told) in [
+        (None, 1_500, 10, 0),
+        (Some(1_500), 1_500, 1, 0),
+        (Some(1_000), 1_000, 10, 1),
+        (Some(250), 250, 3, 1),
+    ] {
+        let mut rig = new_rig(&[]);
+        quick_browse(&mut rig);
+        let generation = sign_in_browse(&mut rig);
+        rig.send(browse_msg(201, req(AppleBrowseView::LibraryPlaylists)));
+        let out = rig.until(|seen| pages(seen).iter().any(|page| page.0 == 201));
+        let scope = page_for(&out, 201).expect("page").2;
+        rig.drain(Duration::from_millis(50));
+        {
+            let mut a = rig.link.0.lock().unwrap();
+            a.mine = numbered("9", songs);
+            a.browse_total = total;
+        }
+        let before = count_reads(&rig);
+        rig.worker.browse.counts.push(PlaylistCountJob {
+            playlist_id: LibraryId::new("p.mine").expect("id"),
+            ..live_count_job(generation, scope, 0)
+        });
+        let mut out = Vec::new();
+        while !rig.worker.browse.counts.is_empty() {
+            out.extend(rig.drain(Duration::from_millis(10)));
+        }
+        assert_eq!(count_reads(&rig) - before, reads, "{total:?}");
+        assert_eq!(counted_metas(&out), told, "{total:?}");
+    }
+}

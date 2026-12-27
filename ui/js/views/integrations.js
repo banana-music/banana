@@ -6,7 +6,7 @@ import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
 import {APPLE_FRUIT, MARK, MARK_SMALL} from '../ui/icons.js';
 import {H} from '../state.js';
-import {btnHtml, card, ic, logo, markHtml, moreHtml, row, segHtml, switchHtml, tileHtml} from './settingsKit.js';
+import {btnHtml, card, endHtml, ic, logo, markHtml, moreHtml, row, segHtml, switchHtml, tileHtml} from './settingsKit.js';
 import {infoOf} from './settingsPages.js';
 import {isLocked, refreshSettings, setSetting, settingsTab, valueOf} from './settings.js';
 
@@ -45,7 +45,7 @@ export function lineOrderMenu(btn) {
  });
 }
 // A row with help text names it for the screen reader too (k is the switch it belongs to).
-const optionRow = (label, control, info = '', k = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) + (k ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(info) + '</span>' : '') : '') + '<span class="ksp"></span>' + control + '</div>';
+const optionRow = (label, control, info = '', k = '') => '<div class="igrow"><span class="iglabel" aria-hidden="true">' + label + '</span>' + (info ? markHtml({kind: 'info', text: info}) + (k ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(info) + '</span>' : '') : '') + endHtml(control) + '</div>';
 const tile = (cls, face) => '<span class="ktile ' + cls + '">' + face + '</span>';
 
 /* Last.fm: run by its add-on (addons.js `lastfmView`). What it sends is in the mark and who is connected stands after the
@@ -121,7 +121,7 @@ function cardHtml(a) {
  const cover = a.large && a.large !== preview.logo ? artHtml({art: preview.art}, 'dccover', {tint: false}) : '<span class="dccover dclogo">' + MARK_SMALL + '</span>';
  const badge = a.small === preview.smallLogo
   ? '<span class="dcsmall dcwave">' + MARK_SMALL + '</span>'
-  : a.small ? '<span class="dcsmall dcartist">' + ARTIST_PICTURE + (preview.artistArt ? '<img alt="" src="' + preview.artistArt + '">' : '') + '</span>' : '';
+  : a.small ? '<span class="dcsmall dcartist' + (preview.artistArt ? ' haspic' : '') + '">' + ARTIST_PICTURE + (preview.artistArt ? '<img alt="" src="' + preview.artistArt + '">' : '') + '</span>' : '';
  const t = timeParts(a);
  const elapsedLine = t && t.total === undefined ? '<div class="dcline dcelapsed"><span class="dcnow">' + mmss(t.elapsed) + '</span> elapsed</div>' : '';
  // An SVG bar: the page's rules allow no style attribute in generated markup.

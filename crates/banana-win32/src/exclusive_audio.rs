@@ -329,17 +329,17 @@ pub fn probe_exclusive(
 }
 
 /// COM for the current thread, released when dropped if this call initialised it.
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
     #[allow(unsafe_code)]
-    fn init() -> Option<Self> {
+    pub(crate) fn init() -> Option<Self> {
         // SAFETY: no reserved pointer; the matching CoUninitialize runs in Drop on this same thread.
         let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if result.is_ok() {
             Some(Self(true))
         } else if result == RPC_E_CHANGED_MODE {
-            // COM was already set up on this thread in another apartment; WASAPI works in either.
+            // COM was already set up on this thread in another apartment; WASAPI and the picture codecs work in either.
             Some(Self(false))
         } else {
             None

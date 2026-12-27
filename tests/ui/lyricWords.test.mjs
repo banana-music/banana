@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { installEnv } from './env.mjs';
 
 installEnv();
-const { cleanWords, sungShare, wordClock, wordFrames, wordLayer, wordProgress, LAST_WORD_MS, LINE_WORDS } = await import('../../ui/js/logic/lyricWords.js');
+const { cleanWords, letterMoves, sungShare, wordClock, wordLayer, wordProgress, LAST_WORD_MS, LINE_WORDS } = await import('../../ui/js/logic/lyricWords.js');
 const { LYRICS_MOTION: M, letterFrames } = await import('../../ui/js/player/lyricsMotion.js');
 const { FSL, fslLayers } = await import('../../ui/js/logic/fullscreenLyricsMotion.js');
 const { focusLines } = await import('../../ui/js/logic/fullscreenLyricsLines.js');
@@ -83,11 +83,18 @@ test('only well formed word times are kept, and a bad one costs the line its wor
   assert.deepEqual(cleanLyrics({ synced: [{ atMs: 1000, text: TEXT, words: WORDS }] }).synced[0].words, WORDS);
 });
 
-test('without word times the panel gets the motion\'s own frames', () => {
-  const frame = { p: .4, t: 3, lineIndex: 2, state: 'active' };
-  assert.deepEqual(wordFrames(9, frame), letterFrames('x'.repeat(9), frame));
-  const split = wordFrames(9, frame, .6), wave = letterFrames('x'.repeat(9), frame), fill = letterFrames('x'.repeat(9), { ...frame, p: .6 });
-  split.forEach((f, k) => assert.deepEqual([f.ty, f.filter, f.background], [wave[k].ty, wave[k].filter, fill[k].background]));
+test('the panel\'s plain numbers are the design\'s motion, letter by letter', () => {
+  const number = /-?[\d.]+(?=%)/g;
+  for (const count of [1, 9, 40]) for (const lineIndex of [0, 2, 7]) for (let p = 0; p <= 1; p += .04) for (const fill of [p, Math.min(1, p + .13)]) {
+    const t = 3 + p * 5, what = [count, lineIndex, p, fill].join(' '), frame = { p, t, lineIndex, state: 'active' };
+    const wave = letterFrames('x'.repeat(count), frame), fills = letterFrames('x'.repeat(count), { ...frame, p: fill });
+    letterMoves(count, frame, fill).forEach((m, k) => {
+      assert.ok(Math.abs(m.ty - wave[k].ty) < 1e-9, 'lift ' + what);
+      const [sung, unsung] = fills[k].background.match(number).map(Number);
+      assert.ok(Math.abs(m.edge - unsung) <= .5 && Math.abs(m.edge - 60 - sung) <= .5, 'fill ' + what);
+      assert.equal(m.crest ? `drop-shadow(0 0 ${(3 + 6 * m.crest).toFixed(1)}px rgba(245,241,230,${(.5 * m.crest).toFixed(2)}))` : 'none', wave[k].filter, 'glow ' + what);
+    });
+  }
 });
 
 /* ---------- The panel ---------- */

@@ -5,7 +5,7 @@ fn cover_url(dir: &str) -> String {
 }
 
 fn large_url(dir: &str) -> String {
-    format!("https://is1-ssl.mzstatic.com/image/thumb/Music/v4/{dir}/cover.jpg/10000x10000-999.jpg")
+    format!("https://is1-ssl.mzstatic.com/image/thumb/Music/v4/{dir}/cover.jpg/2000x2000-999.jpg")
 }
 
 /// Downloads a cover through the worker's own cover path, as a search or browse page would, and returns the path shown.
@@ -146,7 +146,7 @@ fn a_large_cover_that_cannot_be_used_keeps_the_thumbnail_and_is_not_asked_for_ag
 fn a_large_cover_the_network_missed_is_downloaded_when_asked_again() {
     let mut rig = signed_in_rig(&[]);
     let shown = show_cover(&rig, "cc");
-    *rig.fetcher.fail_contains.lock().unwrap() = Some("10000x10000".into());
+    *rig.fetcher.fail_contains.lock().unwrap() = Some("2000x2000".into());
     rig.send(ask_hires(1, &shown));
     rig.until(|seen| hires_failed(seen, 1));
     *rig.fetcher.fail_contains.lock().unwrap() = None;

@@ -11,7 +11,7 @@ use lofty::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Seek},
+    io::{BufReader, Read, Seek},
     path::Path,
 };
 use symphonia::{
@@ -28,7 +28,7 @@ use symphonia::{
 const TAG_LIMIT: usize = 16 * 1024 * 1024;
 const MAX_DURATION_MS: u32 = 24 * 60 * 60 * 1000;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Track {
     pub title: PlainText,
     pub album: PlainText,
@@ -48,6 +48,9 @@ pub(crate) struct Track {
     /// The file's release type tag says single or EP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single: bool,
+    /// The title comes from the file's title tag, and is not the file's name. A cache of 0.2.4 or older does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_tagged: Option<bool>,
 }
 
 pub(crate) fn configure_tags() {
@@ -93,7 +96,9 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
         duration(file)?
     };
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
-    let title = field(tag, ItemKey::TrackTitle)
+    let own_title = field(tag, ItemKey::TrackTitle);
+    let title_tagged = Some(own_title.is_some());
+    let title = own_title
         .or_else(|| {
             path.file_stem()
                 .and_then(|name| name.to_str())
@@ -132,6 +137,7 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
             single: tag
                 .and_then(|tag| tag.get_string(ItemKey::MusicBrainzReleaseType))
                 .is_some_and(is_single),
+            title_tagged,
             duration_ms,
             released: tag.map_or_else(String::new, release_date),
             disc: tag.and_then(Accessor::disk).unwrap_or(0).min(999) as u16,
@@ -146,7 +152,8 @@ pub(crate) fn read(path: &Path) -> Result<(Track, Option<Vec<u8>>), Failure> {
 fn read_tags(file: &mut File, options: ParseOptions) -> Result<TaggedFile, Failure> {
     let mut parse = |options| {
         file.rewind()?;
-        Probe::new(&mut *file)
+        // Lofty reads many tags a few bytes at a time.
+        Probe::new(BufReader::new(&mut *file))
             .guess_file_type()?
             .options(options)
             .read()
