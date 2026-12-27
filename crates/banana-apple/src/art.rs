@@ -314,18 +314,19 @@ impl std::fmt::Debug for HttpFetcher {
 }
 
 fn art_agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .https_only(true)
-        .tls_config(banana_api::windows_roots())
-        .proxy(banana_api::system_proxy())
-        .max_redirects(0)
-        .max_response_header_size(16 * 1024)
-        .input_buffer_size(banana_api::HTTP_INPUT_BUFFER)
-        .output_buffer_size(banana_api::HTTP_OUTPUT_BUFFER)
-        .http_status_as_error(false)
-        .build()
-        .new_agent()
+    banana_api::http_agent(
+        ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .https_only(true)
+            .tls_config(banana_api::windows_roots())
+            .proxy(banana_api::system_proxy())
+            .max_redirects(0)
+            .max_response_header_size(16 * 1024)
+            .input_buffer_size(banana_api::HTTP_INPUT_BUFFER)
+            .output_buffer_size(banana_api::HTTP_OUTPUT_BUFFER)
+            .http_status_as_error(false)
+            .build(),
+    )
 }
 
 /// One GET with the agent's rules, reading at most `cap + 1` bytes.

@@ -76,20 +76,21 @@ impl Lrclib {
     }
 
     fn at(host: String, user_agent: &str, https_only: bool) -> Self {
-        let agent = Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .https_only(https_only)
-            .tls_config(crate::windows_roots())
-            .proxy(crate::system_proxy())
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .max_response_header_size(16 * 1024)
-            .input_buffer_size(crate::HTTP_INPUT_BUFFER)
-            .output_buffer_size(crate::HTTP_OUTPUT_BUFFER)
-            .http_status_as_error(false)
-            .user_agent(user_agent)
-            .build()
-            .new_agent();
+        let agent = crate::http_agent(
+            Agent::config_builder()
+                .timeout_global(Some(TIMEOUT))
+                .https_only(https_only)
+                .tls_config(crate::windows_roots())
+                .proxy(crate::system_proxy())
+                .max_redirects(0)
+                .max_redirects_will_error(false)
+                .max_response_header_size(16 * 1024)
+                .input_buffer_size(crate::HTTP_INPUT_BUFFER)
+                .output_buffer_size(crate::HTTP_OUTPUT_BUFFER)
+                .http_status_as_error(false)
+                .user_agent(user_agent)
+                .build(),
+        );
         Self { agent, host }
     }
 
