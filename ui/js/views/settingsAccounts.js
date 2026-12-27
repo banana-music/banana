@@ -3,14 +3,16 @@ import {addonRowsHtml, canProviderSearch, servicePlayable} from '../addons.js';
 import {appleOn, appleSays} from '../apple.js';
 import {hasOp} from '../host.js';
 import {SERVICES, SERVICE_NAMES} from '../logic/playlists.js';
+import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
 import {P, providerActionsAvailable} from '../providers.js';
 import {PLAY_FROM, store} from '../state.js';
 import {sources} from '../logic/searchSources.js';
+import {isMacPlatform} from '../shortcuts.js';
 import {esc} from '../ui/dom.js';
 import {askHtml, btnHtml, card, ic, logo, row, segHtml, switchHtml, tileHtml} from './settingsKit.js';
 
-const serviceRow = (id, {on = false, line = '', lineHtml, marks = [], control = ''}) => row({
- k: 'service-' + id, tile: true, leadHtml: tileHtml(SERVICE_NAMES[id], logo(id === 'apple' ? 'appleMusic' : id), {on}), name: SERVICE_NAMES[id], marks, line, lineHtml, status: true, control
+const serviceRow = (id, {on = false, plain = false, line = '', lineHtml, marks = [], control = ''}) => row({
+ k: 'service-' + id, tile: true, leadHtml: tileHtml(SERVICE_NAMES[id], logo(id === 'apple' ? 'appleMusic' : id), {on, plain}), name: SERVICE_NAMES[id], marks, line, lineHtml, status: true, control
 });
 const connectBtn = (id, disabled = false) => btnHtml('accountConnect', 'Connect ' + SERVICE_NAMES[id], 'plug', {data: {service: id}, disabled});
 const disconnectBtn = (id, disabled = false) => askHtml('accountDisconnect', 'Disconnect ' + SERVICE_NAMES[id], 'Disconnect', 'unplug', {service: id}, {disabled});
@@ -49,6 +51,8 @@ function serviceRowsHtml() {
  const rows = appleOn() ? [appleRowHtml()] : [];
  // With add-ons, Spotify and SoundCloud follow their add-on: Install, then Connect. Without them they wait for a later update.
  if (hasOp('installAddon')) rows.push(addonRowsHtml());
+ // On a Mac the add-ons are not there yet, so there is nothing to press.
+ else if (isMacPlatform()) rows.push(...['spotify', 'soundcloud'].map(id => serviceRow(id, {plain: true, line: MAC_UNAVAILABLE_NOTE})));
  else for (const id of ['spotify', 'soundcloud']) { const off = !hasOp('providerAction'); rows.push(serviceRow(id, {marks: [off && LATER], control: connectBtn(id, off)})); }
  return rows;
 }

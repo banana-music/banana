@@ -207,6 +207,8 @@ pub const MEMORY_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// covers other sections still showed, and their paths answered 404. 640 entries hold everything one screen and its
 /// neighbours show; a cover pushed out anyway is downloaded again when its list is asked for again.
 pub const THUMB_ART_CAP: usize = 640;
+/// Keep paths from older searches without retaining their image bytes.
+const EVICTED_THUMB_CAP: usize = 2 * THUMB_ART_CAP;
 /// Total bytes the shared cover list may hold. The oldest covers go first. A 300 px cover is about 15 to 40 KB, so 640 of
 /// them fit; one cover is at most `COVER_MAX_BYTES` (256 KiB).
 pub const THUMB_ART_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -265,6 +267,8 @@ struct MemoryArtState {
     entries: std::collections::VecDeque<MemoryArtEntry>,
     /// Shared search, artist and browse covers, oldest first.
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
+    /// Reloadable SoundCloud thumbnails pushed out of the cover list, oldest first.
+    evicted_thumbs: std::collections::VecDeque<MemoryArtEntry>,
     /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
     /// insert their bytes after it.
     epoch: u64,
@@ -313,6 +317,7 @@ impl MemoryArtState {
         incoming: usize,
         cap: usize,
         max_bytes: usize,
+        mut evicted: impl FnMut(MemoryArtEntry),
     ) {
         let mut total = list_bytes(entries);
         while !entries.is_empty()
@@ -324,15 +329,39 @@ impl MemoryArtState {
                 .unwrap_or(0);
             if let Some(old) = entries.remove(victim) {
                 total = total.saturating_sub(old.held());
+                evicted(old);
             }
         }
     }
 
-    /// Every entry of the three lists, the high-resolution ones last.
+    fn make_thumb_room(&mut self, incoming: usize) {
+        Self::make_room(
+            &mut self.thumbs,
+            &self.leases,
+            incoming,
+            THUMB_ART_CAP,
+            THUMB_ART_MAX_BYTES,
+            |mut old| {
+                if old.addon.as_deref() == Some("soundcloud")
+                    && !old.apple
+                    && old.address().is_some()
+                {
+                    old.bytes = None;
+                    if self.evicted_thumbs.len() == EVICTED_THUMB_CAP {
+                        self.evicted_thumbs.pop_front();
+                    }
+                    self.evicted_thumbs.push_back(old);
+                }
+            },
+        );
+    }
+
+    /// Every known cover, the high-resolution ones last.
     fn all(&self) -> impl Iterator<Item = &MemoryArtEntry> {
         self.entries
             .iter()
             .chain(self.thumbs.iter())
+            .chain(self.evicted_thumbs.iter())
             .chain(self.hires.iter())
     }
 
@@ -347,6 +376,21 @@ impl MemoryArtState {
 
     /// Gives a rested entry its bytes, unless its list has no room for them now.
     fn wake(&mut self, key: &ArtKey, kind: ArtKind, bytes: Arc<[u8]>, now: u64) {
+        if let Some(at) = self
+            .evicted_thumbs
+            .iter()
+            .position(|entry| entry.key == *key && entry.kind == kind)
+        {
+            if bytes.len() <= THUMB_ART_MAX_BYTES {
+                let mut entry = self.evicted_thumbs.remove(at).expect("entry found");
+                self.make_thumb_room(bytes.len());
+                entry.used.store(now, Ordering::Relaxed);
+                entry.len = bytes.len();
+                entry.bytes = Some(bytes);
+                self.thumbs.push_back(entry);
+            }
+            return;
+        }
         for (list, max_bytes) in [
             (&mut self.entries, MEMORY_ART_MAX_BYTES),
             (&mut self.thumbs, THUMB_ART_MAX_BYTES),
@@ -501,6 +545,9 @@ impl MemoryArt {
         if off {
             state.addons_off.insert(addon.to_owned());
         }
+        state
+            .evicted_thumbs
+            .retain(|entry| entry.addon.as_deref() != Some(addon));
         for list in [&mut state.entries, &mut state.thumbs] {
             list.retain(|e| e.bytes.is_some() || e.addon.as_deref() != Some(addon));
             for entry in list
@@ -552,13 +599,7 @@ impl MemoryArt {
             return route_path(&key, kind);
         }
         let key = self.fresh_key(state);
-        MemoryArtState::make_room(
-            &mut state.thumbs,
-            &state.leases,
-            bytes.len(),
-            THUMB_ART_CAP,
-            THUMB_ART_MAX_BYTES,
-        );
+        state.make_thumb_room(bytes.len());
         state.thumbs.push_back(MemoryArtEntry {
             key,
             kind,
@@ -808,6 +849,7 @@ impl MemoryArt {
             .entries
             .iter()
             .chain(state.thumbs.iter())
+            .chain(state.evicted_thumbs.iter())
             .any(|entry| entry.key == key && entry.kind == kind)
     }
 
@@ -932,6 +974,7 @@ impl MemoryArt {
             .entries
             .iter()
             .chain(state.thumbs.iter())
+            .chain(state.evicted_thumbs.iter())
             .find(|entry| entry.source == source && kind.is_none_or(|kind| entry.kind == kind))
     }
 
@@ -974,6 +1017,7 @@ impl MemoryArt {
             bytes.as_ref().map_or(0, |bytes| bytes.len()),
             MEMORY_ART_CAP,
             MEMORY_ART_MAX_BYTES,
+            |_| {},
         );
         state.entries.push_back(MemoryArtEntry {
             key,

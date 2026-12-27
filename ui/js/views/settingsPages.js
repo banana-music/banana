@@ -111,7 +111,7 @@ function cacheRow() {
 }
 export function systemHtml() {
  return card('Window', [
-  switchRow('openAtStartup', 'power', 'Open Banana when Windows starts'),
+  switchRow('openAtStartup', 'power', isMacPlatform() ? 'Open Banana when you log in' : 'Open Banana when Windows starts'),
   switchRow('keepInTray', 'music', 'Keep playing in the tray when closed')
  ]) + card('About', [
   switchRow('autoUpdate', 'download', 'Check for updates automatically', 'Asks GitHub about once a day.'),
