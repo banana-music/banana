@@ -218,3 +218,66 @@ fn an_owed_sign_out_goes_before_a_song_that_is_loaded_again() {
     );
     assert!(engine.owes_sign_out());
 }
+
+/// A song that was still waiting on a resting helper or a volume write before sign-out is not loaded again when the helper
+/// wakes or on a later sign-in.
+#[test]
+fn a_song_waiting_before_sign_out_is_not_reloaded_after_sign_out() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(0), auth(AuthState::SignedIn, None), &mut helper);
+    engine.notice(ms(0), Notice::Status(Status::Resting), &mut helper);
+    engine.player(
+        ms(1),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    let play = helper.last_id;
+    let queue = play - 1;
+    helper.take();
+
+    // Sign out while the play is still parked, then the supervisor drops the parked commands and wakes the helper.
+    engine.sign_out(&mut helper);
+    let out_q = engine.notice(ms(2), dropped(queue, DropReason::NotReady), &mut helper);
+    let out_p = engine.notice(ms(2), dropped(play, DropReason::NotReady), &mut helper);
+    assert!(
+        out_q.iter().chain(&out_p).any(|e| matches!(
+            e,
+            EngineOut::Event(AppleEvent::CommandFailed { busy: false })
+        )),
+        "dropped pre-sign-out load tells the page so nothing hangs on Starting"
+    );
+    helper.take();
+
+    // The wake triggered by SignOut must send only SignOut, never setQueue or play.
+    engine.notice(ms(3), Notice::Status(Status::Ready), &mut helper);
+    let sent = helper.take();
+    assert!(
+        !sent
+            .iter()
+            .any(|c| c.starts_with("setQueue") || c == "play"),
+        "pre-sign-out song must not reload on Ready: {sent:?}"
+    );
+    assert!(sent.contains(&"other".to_owned()), "{sent:?}");
+
+    // Even after sign-out finishes and a new sign-in completes, the old song stays gone; a newly picked song loads.
+    let sign_out_id = helper.last_id;
+    engine.notice(
+        ms(4),
+        auth(AuthState::SignedOut, Some(sign_out_id)),
+        &mut helper,
+    );
+    engine.notice(ms(5), auth(AuthState::SignedIn, None), &mut helper);
+    assert!(helper.take().is_empty());
+
+    engine.player(
+        ms(6),
+        window(2, Some(slot(2, "a2")), [None, None], true, 0),
+        &mut helper,
+    );
+    assert_eq!(
+        helper.take(),
+        ["target a2 0 playing", "setQueue a2", "play"]
+    );
+}

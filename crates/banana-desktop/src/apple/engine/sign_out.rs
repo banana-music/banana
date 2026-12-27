@@ -32,6 +32,20 @@ impl AppleEngine {
         self.sign_in_waits = None;
         self.signing_out.sign_in = None;
         self.signing_out.owed = true;
+        // Drop any song that was still waiting to load or play from before sign-out so a later Ready does not start it.
+        self.want_playing = false;
+        self.pending_since = None;
+        self.pending_seek = None;
+        self.seek_wait_since = None;
+        self.seek_sent = None;
+        self.stuck_tries = 0;
+        self.reload = None;
+        self.load_ids.clear();
+        let had_song = self.current.take().is_some();
+        self.forget_ahead();
+        if had_song {
+            self.feed_target(helper);
+        }
         self.send_sign_out(helper, &mut out);
         out
     }
