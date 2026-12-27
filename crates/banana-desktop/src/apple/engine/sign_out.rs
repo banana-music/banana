@@ -44,7 +44,10 @@ impl AppleEngine {
         self.reload = None;
         self.load_ids.clear();
         self.sent.clear();
-        if let Some(current) = &self.current {
+        if let Some(current) = &mut self.current {
+            current.accepted = false;
+            current.started = false;
+            current.needs_load = true;
             if was_playing {
                 out.push(EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
                     entry: current.entry,
@@ -53,7 +56,6 @@ impl AppleEngine {
             }
             self.feed_target(helper);
         }
-        self.current = None;
         self.forget_ahead();
         self.send_sign_out(helper, &mut out);
         out

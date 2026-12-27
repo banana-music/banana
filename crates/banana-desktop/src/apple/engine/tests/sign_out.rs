@@ -293,3 +293,72 @@ fn a_song_waiting_before_sign_out_is_not_reloaded_after_sign_out() {
         ["target a2 0 playing", "setQueue a2", "play"]
     );
 }
+
+/// Pressing Play after an unanswered or refused sign-out reloads the paused song and arms the start deadline so Starting
+/// never hangs.
+#[test]
+fn play_after_refused_or_unanswered_sign_out_reloads_and_arms_start_deadline() {
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(0), auth(AuthState::SignedIn, None), &mut helper);
+    engine.notice(ms(0), Notice::Status(Status::Resting), &mut helper);
+    engine.player(
+        ms(1),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    helper.take();
+
+    engine.sign_out(&mut helper);
+    helper.take();
+    engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper);
+    helper.take();
+
+    // Unanswered sign-out: Play reloads the song and arms the 30s start deadline.
+    engine.player(ms(3), PlayerCommand::Play, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a1 0 playing", "setQueue a1", "play"]
+    );
+    let deadline_out = engine.tick(ms(35_000), &mut helper);
+    assert!(
+        deadline_out.iter().any(|e| matches!(
+            e,
+            EngineOut::Event(AppleEvent::Report(PlayerReport::Paused {
+                entry,
+                position_ms: 0,
+            })) if *entry == EntryId::from_raw(1)
+        )),
+        "start deadline must end Starting if helper never confirms after Play: {deadline_out:?}"
+    );
+    helper.take();
+
+    // Refused sign-out on a fresh paused song: pressing Play reloads the song cleanly.
+    let mut engine = AppleEngine::default();
+    let mut helper = FakeHelper::default();
+    engine.notice(ms(0), Notice::Status(Status::Ready), &mut helper);
+    engine.notice(ms(0), auth(AuthState::SignedIn, None), &mut helper);
+    engine.notice(ms(0), Notice::Status(Status::Resting), &mut helper);
+    engine.player(
+        ms(1),
+        window(1, Some(slot(1, "a1")), [None, None], true, 0),
+        &mut helper,
+    );
+    helper.take();
+    engine.sign_out(&mut helper);
+    helper.take();
+    engine.notice(ms(2), Notice::Status(Status::Ready), &mut helper);
+    let sign_out_id = helper.last_id;
+    helper.take();
+    engine.notice(
+        ms(3),
+        auth(AuthState::SignedIn, Some(sign_out_id)),
+        &mut helper,
+    );
+    engine.player(ms(4), PlayerCommand::Play, &mut helper);
+    assert_eq!(
+        helper.take(),
+        ["target a1 0 playing", "setQueue a1", "play"]
+    );
+}
