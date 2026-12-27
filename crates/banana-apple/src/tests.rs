@@ -4851,3 +4851,149 @@ fn a_command_for_a_resting_helper_that_never_comes_back_is_dropped() {
     );
     handle.shutdown();
 }
+
+#[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
+fn sign_out_while_resting_drops_waiting_playback_commands() {
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle.sender().rest_after(Some(Duration::from_millis(200)));
+    wait_status(&handle, Status::Resting);
+
+    let queue_id = handle
+        .send(&Command::SetQueue {
+            ids: vec!["1".into()],
+            start_index: None,
+        })
+        .expect("sent");
+    let play_id = handle.send(&Command::Play).expect("sent");
+    let seek_id = handle.send(&Command::Seek { seconds: 5.0 }).expect("sent");
+    let next_id = handle.send(&Command::Next).expect("sent");
+    let sign_out_id = handle.send(&Command::SignOut).expect("sent");
+
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Status(Status::Ready)));
+    eventually(|| sb.read("received.log").lines().any(|l| l == "signOut"));
+    std::thread::sleep(Duration::from_millis(200));
+
+    for dropped_id in [queue_id, play_id, seek_id, next_id] {
+        assert!(
+            seen.iter().any(|n| matches!(
+                n,
+                Notice::Dropped { id, reason: DropReason::NotReady } if *id == dropped_id
+            )),
+            "expected command {dropped_id} to be dropped; saw {seen:?}"
+        );
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == sign_out_id)),
+        "signOut must not be dropped; saw {seen:?}"
+    );
+    let log = sb.read("received.log");
+    assert!(
+        !log.lines()
+            .any(|l| matches!(l, "play" | "setQueue" | "next" | "previous")
+                || l.starts_with("seek ")),
+        "no pre-signOut playback command may reach the helper: {log}"
+    );
+
+    // A play started after a new sign-in still works.
+    let after_id = handle.send(&Command::Play).expect("sent");
+    eventually(|| sb.read("received.log").lines().any(|l| l == "play"));
+    let mut later = Vec::new();
+    while let Ok(n) = handle.notices().try_recv() {
+        later.push(n);
+    }
+    assert!(
+        !later
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == after_id)),
+        "play after sign-out must not be dropped; saw {later:?}"
+    );
+    handle.shutdown();
+}
+
+#[test]
+#[cfg_attr(not(windows), ignore = "the Apple Music helper starts only on Windows")]
+fn sign_out_with_a_waiting_volume_write_drops_held_and_parked_plays() {
+    // Case 1: resting with a new volume waiting, then play, then signOut.
+    let sb = Sandbox::new("normal");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+    handle.sender().rest_after(Some(Duration::from_millis(200)));
+    wait_status(&handle, Status::Resting);
+
+    handle.send(&Command::Volume { level: 0.4 }).expect("sent");
+    let play_id = handle.send(&Command::Play).expect("sent");
+    let sign_out_id = handle.send(&Command::SignOut).expect("sent");
+
+    let seen = wait_for(&handle, |n| matches!(n, Notice::Status(Status::Ready)));
+    eventually(|| sb.read("received.log").lines().any(|l| l == "signOut"));
+    std::thread::sleep(Duration::from_millis(300));
+
+    assert!(
+        seen.iter().any(|n| matches!(
+            n,
+            Notice::Dropped { id, reason: DropReason::NotReady } if *id == play_id
+        )),
+        "parked play with waiting volume must be dropped; saw {seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == sign_out_id)),
+        "signOut must not be dropped; saw {seen:?}"
+    );
+    assert!(
+        !sb.read("received.log").lines().any(|l| l == "play"),
+        "play must not reach helper after signOut: {}",
+        sb.read("received.log")
+    );
+    handle.shutdown();
+
+    // Case 2: ready with an in-flight volume write holding a play behind the volume gate, then signOut.
+    let sb = Sandbox::new("busy-volume 1");
+    let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+    wait_status(&handle, Status::Ready);
+
+    handle.send(&Command::Volume { level: 0.4 }).expect("sent");
+    let held_play_id = handle.send(&Command::Play).expect("sent");
+    let sign_out_id = handle.send(&Command::SignOut).expect("sent");
+
+    let seen = wait_for(
+        &handle,
+        |n| matches!(n, Notice::Dropped { id, .. } if *id == held_play_id),
+    );
+    eventually(|| {
+        let log = sb.read("received.log");
+        log.lines().any(|l| l == "signOut")
+            && log.lines().filter(|l| *l == "volume 0.4").count() >= 2
+    });
+    std::thread::sleep(Duration::from_millis(200));
+
+    assert!(
+        seen.iter().any(|n| matches!(
+            n,
+            Notice::Dropped { id, reason: DropReason::NotReady } if *id == held_play_id
+        )),
+        "held play behind volume gate must be dropped; saw {seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|n| matches!(n, Notice::Dropped { id, .. } if *id == sign_out_id)),
+        "signOut must not be dropped; saw {seen:?}"
+    );
+    assert!(
+        !sb.read("received.log").lines().any(|l| l == "play"),
+        "held play must not reach helper after volume settles: {}",
+        sb.read("received.log")
+    );
+
+    // A play after a new sign-in still works.
+    handle.send(&Command::Play).expect("sent");
+    eventually(|| sb.read("received.log").lines().any(|l| l == "play"));
+    handle.shutdown();
+}

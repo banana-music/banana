@@ -157,6 +157,8 @@ enum Msg {
         output: Option<banana_playback::WebOutput>,
         /// The volume, the output or the equalizer: worth no helper of its own.
         setting: bool,
+        /// A sign-out drops any playback command still waiting for the helper to wake or for volume to settle.
+        sign_out: bool,
     },
     /// See [`Commander::rest_after`].
     RestAfter(Option<Duration>),
@@ -227,6 +229,7 @@ impl Commander {
                     command,
                     Command::Volume { .. } | Command::Output(_) | Command::Equalizer { .. }
                 ),
+                sign_out: matches!(command, Command::SignOut),
             })
             .map_err(|_| CommandError::Stopped)?;
         Ok(id)
@@ -551,13 +554,6 @@ impl<T: TokenSource> Core<T> {
                     self.drive(Input::Wake);
                 }
             }
-            Msg::User { setting: false, .. }
-                if self.machine.status() == Status::Resting && self.parked.len() < MAX_PARKED =>
-            {
-                self.needed_at = Instant::now();
-                self.parked.push_back(msg);
-                self.drive(Input::Wake);
-            }
             Msg::User {
                 id,
                 command,
@@ -566,7 +562,30 @@ impl<T: TokenSource> Core<T> {
                 volume,
                 output,
                 setting,
+                sign_out,
             } => {
+                if sign_out {
+                    self.drop_pending_playback();
+                    self.drive(Input::UserTransport(UserTransport::Pause));
+                }
+                if !setting
+                    && self.machine.status() == Status::Resting
+                    && self.parked.len() < MAX_PARKED
+                {
+                    self.needed_at = Instant::now();
+                    self.parked.push_back(Msg::User {
+                        id,
+                        command,
+                        transport,
+                        serial,
+                        volume,
+                        output,
+                        setting,
+                        sign_out,
+                    });
+                    self.drive(Input::Wake);
+                    return;
+                }
                 if !setting {
                     self.needed_at = Instant::now();
                 }
@@ -841,6 +860,33 @@ impl<T: TokenSource> Core<T> {
     fn cancel_held_play(&mut self) {
         // Everything held is a play, so a pause makes all of them stale.
         self.held.clear();
+    }
+
+    /// Drops parked transport commands and held plays so a sign-out never lets an earlier play start after it.
+    fn drop_pending_playback(&mut self) {
+        let mut kept = VecDeque::with_capacity(self.parked.len());
+        while let Some(msg) = self.parked.pop_front() {
+            match msg {
+                Msg::User {
+                    id,
+                    transport: Some(_),
+                    ..
+                } => self.notify(Notice::Dropped {
+                    id,
+                    reason: DropReason::NotReady,
+                }),
+                other => kept.push_back(other),
+            }
+        }
+        self.parked = kept;
+        while let Some(item) = self.held.pop_front() {
+            if let Held::UserPlay { id, .. } = item {
+                self.notify(Notice::Dropped {
+                    id,
+                    reason: DropReason::NotReady,
+                });
+            }
+        }
     }
 
     /// The helper gives no acknowledgement for a transport command, so a command counts as done when the helper reports its
