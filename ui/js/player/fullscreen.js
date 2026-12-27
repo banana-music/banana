@@ -2,6 +2,7 @@ import {onLeavingForPage, routeValid} from '../router.js';
 import {canProviderBrowse} from '../addons.js';
 import {clearSel, paintQueue} from '../selection.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {pcOrMac} from '../shortcuts.js';
 import {S, album, albumTitle, artist, artistName, curSong, currentLikeId, song} from '../state.js';
 import {serviceName} from '../logic/playlists.js';
 import {fmt} from '../logic/util.js';
@@ -11,6 +12,7 @@ import {patchCover, patchRows} from '../ui/artRegistry.js';
 import {reasonText} from '../logic/availability.js';
 import {$, $$, esc} from '../ui/dom.js';
 import {keepFocus} from '../ui/focus.js';
+import {holdHeight} from '../ui/holdHeight.js';
 import {WAVE_HTML, backgroundHtml, startMotion, stopMotion, syncMotion} from './fullscreenMotion.js';
 import {MARK, icon} from '../ui/icons.js';
 import {syncMarks} from '../ui/playingMark.js';
@@ -25,7 +27,7 @@ import {bigCoverArt} from './cover.js';
 import {queuedCreditKey, restoreUpRowFocus, restoreUpScroll, upFocusSpec, upMoreHtml, upRowHtml, upScroll, upShown} from './nowplaying.js';
 import {cancelWithin} from '../views/sidebarMotion.js';
 import {ctrlsHtml, progHtml, syncTransport, volumeHtml} from './transport.js';
-import {miniActive} from './mini.js';
+import {miniActive, openMiniState} from './mini.js';
 import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {playMotion} from '../appleArtistMotion.js';
 
@@ -92,7 +94,7 @@ export function updateNowPlayingActions() {
 }
 function redrawHooks() { if (open) { cache.slots = cache.tools = undefined; renderFullscreen(); } }
 
-const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This PC';
+const sourceLabel = s => s.sc ? 'SoundCloud' : s.apple ? 'Apple Music' : serviceName(s.service) || 'This ' + pcOrMac();
 /* The built-in card: what Banana itself knows about the song. Only rows with a value are drawn. */
 export function creditsHtml(s) {
  const rows = [['Artist', artistLinkHtml(s)],
@@ -132,7 +134,7 @@ export function headHtml(s) {
 export function toolsHtml() {
  const own = [...actions.values()].map(actionHtml).join('');
  return own + '<button class="iconbtn" data-act="fsQueue" id="fsQueueBtn" aria-controls="fsQueue" aria-pressed="' + queueOpen + '" aria-label="Up next" title="Up next">' + icon('queue', 2) + '</button>' +
-  '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>';
+  '<button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + openMiniState() + '>' + icon('mini', 2) + '</button>';
 }
 export function queueHtml() {
  const up = S.up.slice(0, upShown.fs);
@@ -183,6 +185,8 @@ function drawFullscreen(r) {
   if (art && !patchCover(art.querySelector('.fsart:not(.song-ghost)'), artHtml(s))) art.innerHTML = artHtml(s);
  }
  cache.cover = cover;
+ // In a short window the column may be scrolled, and it stays there.
+ const release = cache.song !== key || cache.slots === undefined ? holdHeight(part('main')?.firstElementChild) : null;
  if (cache.song !== key) {
   cache.song = key;
   const art = part('art'), head = part('head');
@@ -193,6 +197,7 @@ function drawFullscreen(r) {
  }
  syncMotion(s);
  if (cache.slots === undefined) { cache.slots = true; const el = part('slots'); if (el) el.innerHTML = slotsHtml(s); }
+ release?.();
  if (cache.tools === undefined) { cache.tools = true; const el = part('tools'); if (el) el.innerHTML = toolsHtml(); }
  const from = fromHtml();
  if (cache.from !== from) { cache.from = from; const el = part('from'); if (el) el.innerHTML = from; }

@@ -151,6 +151,8 @@
         if (waitingForLibrary !== null) await tryAddOld(m, waitingForLibrary);
     }
     function look(m) {
+        const dropped = new Set(m.state.droppedLikes);
+        m.state.droppedLikes?.clear();
         if (!syncing()) { snap = null; return; }
         const now = likesNow(m);
         if (!snap) { snap = atStart || now; atStart = null; }
@@ -161,7 +163,7 @@
             if (now.has(key)) continue;
             // Last seen before the library had the song.
             const song = last || (key.startsWith("p:") ? describe(m.state.Lib.songs.get(key.slice(2)), m.state) : null);
-            if (song && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
+            if (song && !dropped.has(key) && !trimmed(key, song, now, cap)) changes.push({ ...song, liked: false, at: Date.now() });
         }
         const before = snap;
         snap = new Map([...now].map(([key, song]) => [key, song ?? before.get(key) ?? null]));
@@ -410,7 +412,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
 .frview .frtop{flex:none;display:flex;gap:8px;padding:0 0 16px;margin:0}
 .frview .frtop[hidden]{display:none}
 .frview .frtop input{flex:1;min-width:0;height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--b3);background:transparent;color:var(--text);font:400 14px/1 var(--ui)}
-.frview .frtop input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.frview .frtop input:focus-visible{outline:2px solid var(--ring);outline-offset:1px}
 .frview .frbody{flex:1;min-height:0;display:flex;flex-direction:column}
 .frview .frscroll{flex:1;min-height:0;overflow-y:auto;margin:0 -12px 0 -10px;padding-right:8px;display:flex;flex-direction:column;gap:4px}
 .frview .frscroll::-webkit-scrollbar{width:4px}

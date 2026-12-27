@@ -22,7 +22,6 @@ use crate::art::MemoryArt;
 use crate::core_thread::CoreMsg;
 use crate::library_worker::Indexes;
 use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
-use banana_audio::PathResolver as _;
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_host::{ListenEvent, ListenId, ListenSong, Router, Sources};
 use friends::{Friends, Note, Op};
@@ -537,6 +536,8 @@ pub struct Account {
     problem: Option<Problem>,
     connect_url: Option<String>,
     busy: Option<Kind>,
+    /// The play ids or like op ids sent in the in-flight `Plays` or `LikesUp` request.
+    sent_batch: Vec<String>,
     /// The sign-in that waits for the browser: its number and its own cancel switch.
     sign_in: Option<(u32, Arc<AtomicBool>)>,
     attempts: u32,
@@ -705,6 +706,7 @@ impl Account {
             problem: None,
             connect_url: None,
             busy: None,
+            sent_batch: Vec::new(),
             sign_in: None,
             attempts: 0,
             old_parts: Vec::new(),
@@ -1057,6 +1059,7 @@ impl Account {
         self.now_refused = false;
         self.phase = Phase::SignedOut;
         self.saved = Saved::default();
+        self.sent_batch.clear();
         self.old_parts.clear();
         self.keep_refused = false;
         self.history_paused = false;
@@ -1066,12 +1069,18 @@ impl Account {
     }
 
     /// Whether a song from the PC has a title of its own. The library names a song without a title tag after its file,
-    /// and a file name may say anything, so such a song is never sent. Without the library's paths nothing is sent.
+    /// and a file name may say anything, so such a song is never sent. A title that matches the file name counts only when
+    /// the file's tag says it too. Without the library's paths nothing is sent.
     fn tagged(&self, id: &LocalId, title: &str) -> bool {
-        self.paths
-            .as_ref()
-            .and_then(|paths| paths.resolve(id))
-            .is_some_and(|path| has_own_title(&path, title))
+        let Some((path, tag_names_file)) = self.paths.as_ref().and_then(|paths| paths.titled(id))
+        else {
+            return false;
+        };
+        if has_own_title(&path, title) {
+            return true;
+        }
+        let folded = fold(title);
+        !folded.is_empty() && folded != "unknown title" && tag_names_file == Some(true)
     }
 
     /// Stops the sign-in that waits for the browser, if there is one. Only that attempt's own switch is set.
@@ -1143,6 +1152,7 @@ impl Account {
                 self.next_likes_down = Some(now);
                 self.friends.next_requests = Some(now);
                 self.dirty = true;
+                self.save(now, true);
             }
             Done::SignInFailed { attempt } => {
                 if self.current_sign_in(attempt) {
@@ -1180,6 +1190,7 @@ impl Account {
         router: &mut Router,
         now: Instant,
     ) {
+        let sent = std::mem::take(&mut self.sent_batch);
         if kind == Kind::Revoke {
             // The account's thread has taken the key out when it's over.
             if net::key_is_over(status) {
@@ -1239,28 +1250,14 @@ impl Account {
                 self.dirty = true;
                 return;
             }
-            // A batch the site can't read at all, or too big, would block every later call: it goes.
+            // A batch the site can't read at all, or too big, would block every later call: only what was sent goes.
             400 | 413 if kind == Kind::Plays => {
-                let batch: Vec<String> = self
-                    .saved
-                    .outbox
-                    .plays_batch()
-                    .into_iter()
-                    .map(|p| p.id)
-                    .collect();
-                self.saved.outbox.confirm_plays(&batch);
+                self.saved.outbox.confirm_plays(&sent);
                 self.dirty = true;
                 return;
             }
             400 | 413 if kind == Kind::LikesUp => {
-                let batch: Vec<String> = self
-                    .saved
-                    .outbox
-                    .likes_batch()
-                    .into_iter()
-                    .map(|c| c.op_id)
-                    .collect();
-                self.saved.outbox.confirm_likes(&batch);
+                self.saved.outbox.confirm_likes(&sent);
                 self.dirty = true;
                 return;
             }
@@ -1515,10 +1512,12 @@ impl Account {
 
     fn likes_down(&mut self, value: &serde_json::Value, now: Instant) {
         let first = !self.saved.merged;
-        let changes = value
-            .get("changes")
-            .and_then(serde_json::Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
+        let Some(changes) = value.get("changes").and_then(serde_json::Value::as_array) else {
+            return self.failed(now);
+        };
+        let Some(more) = value.get("more").and_then(serde_json::Value::as_bool) else {
+            return self.failed(now);
+        };
         if self.saved.incoming.len() + changes.len() > MAX_INCOMING {
             // No room for all of them: none is taken, the cursor stays, and the page is asked again once it caught up.
             self.next_likes_down = Some(now + SEND_AFTER);
@@ -1573,10 +1572,6 @@ impl Account {
         {
             self.saved.cursor = Some(cursor.to_owned());
         }
-        let more = value
-            .get("more")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
         if !more {
             self.saved.merged = true;
         }
@@ -1837,13 +1832,9 @@ impl Account {
             ));
         }
         if due(self.next_plays) && self.saved.outbox.waiting_plays() > 0 && !self.history_paused {
-            let plays: Vec<serde_json::Value> = self
-                .saved
-                .outbox
-                .plays_batch()
-                .iter()
-                .map(play_json)
-                .collect();
+            let batch = self.saved.outbox.plays_batch();
+            let plays: Vec<serde_json::Value> = batch.iter().map(play_json).collect();
+            self.sent_batch = batch.into_iter().map(|p| p.id).collect();
             let body = serde_json::Value::Array(plays).to_string();
             return self.send(net::Job::call(
                 Kind::Plays,
@@ -1854,13 +1845,9 @@ impl Account {
             ));
         }
         if due(self.next_likes_up) && self.saved.outbox.waiting_likes() > 0 {
-            let likes: Vec<serde_json::Value> = self
-                .saved
-                .outbox
-                .likes_batch()
-                .iter()
-                .map(like_json)
-                .collect();
+            let batch = self.saved.outbox.likes_batch();
+            let likes: Vec<serde_json::Value> = batch.iter().map(like_json).collect();
+            self.sent_batch = batch.into_iter().map(|c| c.op_id).collect();
             let body = serde_json::Value::Array(likes).to_string();
             return self.send(net::Job::call(
                 Kind::LikesUp,

@@ -25,12 +25,12 @@ function page(appleLikesMax = 3) {
  const Lib = { data: {}, songs: new Map() };
  const host = { pending: false, libraryPending: () => host.pending };
  const state = {
-  store, Lib, APPLE_LIKES_MAX: appleLikesMax, beforeWrite: new Set(),
+  store, Lib, APPLE_LIKES_MAX: appleLikesMax, beforeWrite: new Set(), droppedLikes: new Set(),
   artistName: s => s.artistName || '', albumTitle: s => s.albumName || '',
   nextAppleLikeAt: list => Math.max(0, ...Object.values(list).map(r => r.likedAt)) + 1,
   trimAppleLikes(list = store.appleLikes) {
    const keys = Object.keys(list).sort((a, b) => list[a].likedAt - list[b].likedAt);
-   for (const k of keys.slice(0, Math.max(0, keys.length - appleLikesMax))) delete list[k];
+   for (const k of keys.slice(0, Math.max(0, keys.length - appleLikesMax))) { delete list[k]; state.droppedLikes.add((list === store.scLikes ? 's:' : 'a:') + k); }
   },
   ensureAppleLikeSongs() {}, ensureScLikeSongs() {}, save() {}
  };
@@ -73,7 +73,7 @@ function page(appleLikesMax = 3) {
  vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]), Promise.resolve(__modules[2]),'), context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib, host, elements: settings,
+  sent, store, Lib, host, elements: settings, trim: state.trimAppleLikes,
   /* What state.js does right before the lists go to the host. */
   beforeWrite() { for (const f of state.beforeWrite) f(); },
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
@@ -120,6 +120,22 @@ test('a like pushed out of a full list is not an unlike, also when a website unl
  assert.equal(p.store.appleLikes['2'], undefined);
  await p.watch();
  assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['4', true]]);
+});
+
+test('a like pushed out of a full list is not an unlike, also when the new like is taken back before the next look', async () => {
+ const p = page();
+ p.store.appleLikes = Object.fromEntries([apple(1, 10), apple(2, 20), apple(3, 30)]);
+ p.status({});
+ await p.watch();
+ // A double click on a heart, or Apple Music's quick no: the like goes again, and the one it pushed out stays away.
+ p.store.appleLikes['4'] = apple(4, 40)[1];
+ p.trim();
+ delete p.store.appleLikes['4'];
+ await p.watch();
+ assert.deepEqual(p.likes(), []);
+ delete p.store.appleLikes['2'];
+ await p.watch();
+ assert.deepEqual(p.likes().map(c => [c.ref, c.liked]), [['2', false]], 'a real unlike after that still goes');
 });
 
 test('a real unlike still goes, also of the oldest one', async () => {

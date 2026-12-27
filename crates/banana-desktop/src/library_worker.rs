@@ -77,7 +77,7 @@ impl Indexes {
     }
 
     /// The song's file, and whether its title tag says the same as its name: see [`PathIndex::tag_names_file`].
-    #[cfg(feature = "listen-together")]
+    #[cfg(any(feature = "accounts", feature = "listen-together"))]
     pub fn titled(&self, id: &LocalId) -> Option<(PathBuf, Option<bool>)> {
         let paths = self.paths();
         Some((paths.get(id)?.to_path_buf(), paths.tag_names_file(id)))

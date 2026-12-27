@@ -8,7 +8,7 @@
 //! back through `window.__bananaListen`. Its panel is [`PANEL_SCRIPT`], injected only in these builds.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -37,10 +37,12 @@ use crate::addons::{FoundSong, Looked};
 use crate::core_thread::CoreMsg;
 use crate::diag_log::DiagLog;
 
+mod adds;
 mod internet;
 mod party;
 mod titles;
 
+use adds::{Adds, Outcome};
 use party::{Gone, Party};
 use titles::Titles;
 
@@ -603,11 +605,23 @@ struct Share {
     quiet_until: Option<Instant>,
     /// Songs guests added lately, by room, for [`ADDS_PER_GUEST`].
     adds: VecDeque<(u8, Instant)>,
+    /// The room of the guest who added a song, by the song's place in the host's queue ([`EntryId`]).
+    added_by: BTreeMap<EntryId, u8>,
 }
 
 /// A guest adds at most this many songs in [`ADDS_WINDOW`].
 const ADDS_PER_GUEST: usize = 10;
 const ADDS_WINDOW: Duration = Duration::from_secs(60);
+/// Of this many added songs the host keeps who added them: a Mash of eight adds at most 70 a minute.
+const ADDED_KEPT: usize = 4096;
+
+/// The last song of the host's queue.
+fn last_entry(router: &Router) -> Option<EntryId> {
+    match router.snapshot() {
+        QueueSnapshot::Open { tail, .. } => tail.last().map(|view| view.entry.id),
+        QueueSnapshot::Locked { .. } => None,
+    }
+}
 
 impl Share {
     /// Whether guest `room` may add one more song now; counts it if so.
@@ -621,47 +635,65 @@ impl Share {
         self.adds.push_back((room, now));
         true
     }
+
+    /// Keeps that the guest of `room` added `entry`. A song the host takes out and puts back is still that guest's, so
+    /// the oldest go only past [`ADDED_KEPT`].
+    fn added(&mut self, entry: EntryId, room: u8) {
+        self.added_by.insert(entry, room);
+        while self.added_by.len() > ADDED_KEPT {
+            self.added_by.pop_first();
+        }
+    }
 }
 
-/// The song a guest asked for, as the host plays it: from its service by its id, or the host's own copy of a song from a
-/// PC. `None` when the host has no way to play it.
-fn added_track(router: &Router, song: &Song) -> Option<TrackMeta> {
-    let identity = match &song.service {
-        Some(service) => match service.source {
-            Service::Spotify => TrackIdentity::Addon(
-                banana_core::ids::AddonTrackRef::new("spotify", &service.id).ok()?,
-            ),
-            Service::Soundcloud => TrackIdentity::SoundCloud(
-                banana_core::soundcloud::Permalink::parse(&service.id).ok()?,
-            ),
-            Service::Apple => TrackIdentity::Catalog(CatalogId::new(&service.id).ok()?),
-        },
-        None => {
-            return best_match(
-                song,
-                router.local_songs().map(|track| {
-                    (
-                        track,
-                        Candidate {
-                            title: track.title.as_str(),
-                            artist: track.artist.as_str(),
-                            album: track.album.as_ref().map(|album| album.as_str()),
-                            duration_ms: track.duration_ms,
-                        },
-                    )
-                }),
+/// The host's own copy of a song a guest asked for from its PC. `None` when the host has none.
+fn own_copy(router: &Router, song: &Song) -> Option<TrackMeta> {
+    best_match(
+        song,
+        router.local_songs().map(|track| {
+            (
+                track,
+                Candidate {
+                    title: track.title.as_str(),
+                    artist: track.artist.as_str(),
+                    album: track.album.as_ref().map(|album| album.as_str()),
+                    duration_ms: track.duration_ms,
+                },
             )
-            .cloned();
+        }),
+    )
+    .cloned()
+}
+
+/// Which song of a service a guest asked for. `None` when the host has no way to play it.
+fn added_identity(service: &ServiceSong) -> Option<TrackIdentity> {
+    Some(match service.source {
+        Service::Spotify => {
+            TrackIdentity::Addon(banana_core::ids::AddonTrackRef::new("spotify", &service.id).ok()?)
         }
-    };
-    Some(TrackMeta {
+        Service::Soundcloud => {
+            TrackIdentity::SoundCloud(banana_core::soundcloud::Permalink::parse(&service.id).ok()?)
+        }
+        Service::Apple => TrackIdentity::Catalog(CatalogId::new(&service.id).ok()?),
+    })
+}
+
+/// A guest's service song when the host's service gave no words for it now: as that service named it before, or else in the
+/// guest's words, and then true.
+fn added_track(router: &Router, song: &Song) -> Option<(TrackMeta, bool)> {
+    let identity = added_identity(song.service.as_ref()?)?;
+    if let Some(named) = router.named_song(&identity) {
+        return Some((named.clone(), false));
+    }
+    let asked = TrackMeta {
         identity,
         library_id: None,
         title: song.title.clone().into(),
         artist: song.artist.clone().into(),
         album: song.album.clone().map(Into::into),
         duration_ms: song.duration_ms,
-    })
+    };
+    Some((asked, true))
 }
 
 impl Share {
@@ -905,8 +937,14 @@ fn share_song(router: &Router, track: &TrackMeta, own: &OwnTitle) -> Option<Song
     )
 }
 
-/// The host's songs up next that it shares, the first [`wire::MAX_QUEUE`], and its Repeat.
-fn host_queue(router: &Router, own: &OwnTitle) -> (Vec<QueueSong>, Repeat) {
+/// The host's songs up next that it shares, the first [`wire::MAX_QUEUE`], and its Repeat. `added_by` says which room's
+/// guest added a song. A room keeps its number and no other room gets it ([`party::person_number`]), so a song's `by` never
+/// changes: somebody who comes or leaves doesn't make this a new queue, and the songs of somebody who left are nobody's.
+fn host_queue(
+    router: &Router,
+    own: &OwnTitle,
+    added_by: &BTreeMap<EntryId, u8>,
+) -> (Vec<QueueSong>, Repeat) {
     let QueueSnapshot::Open {
         picks,
         lane,
@@ -925,7 +963,10 @@ fn host_queue(router: &Router, own: &OwnTitle) -> (Vec<QueueSong>, Repeat) {
             let song = share_song(router, &view.entry.track, own)?;
             // The low half of the entry's number: it stays the same while the song waits.
             let id = u32::try_from(view.entry.id.get() & u64::from(u32::MAX)).unwrap_or(0);
-            Some(QueueSong { id, song, by: None })
+            let by = added_by
+                .get(&view.entry.id)
+                .map(|room| party::person_number(*room));
+            Some(QueueSong { id, song, by })
         })
         .take(wire::MAX_QUEUE)
         .collect();
@@ -977,6 +1018,8 @@ struct Leading {
     /// The people list as the guests last heard it.
     people_sent: Option<Vec<Person>>,
     people_at: Option<Instant>,
+    /// Guests' songs on their way into the queue.
+    adds: Adds,
 }
 
 /// The guest's side.
@@ -1908,6 +1951,7 @@ impl Listen {
                         invite: Who::Host,
                         people_sent: None,
                         people_at: None,
+                        adds: Adds::default(),
                     })),
                     Err(end) => Role::Ended("host", end),
                 };
@@ -2088,27 +2132,34 @@ impl Listen {
                     leading.off_ms = Some(i64::from(ms));
                 }
             }
-            // A guest's song for the queue. The host decides: its switch, a limit per guest, and whether it can play it.
+            // A guest's song for the queue. The host decides: its switch, a limit per guest, and whether it can play it. A
+            // song of a service first gets its name from the host's own service (see `adds.rs`).
             Event::Message(ToHost::Add { ask, song }) => {
-                let refused = if leading.add == Who::Host {
-                    Some(Refused::HostOnly)
-                } else if !leading.share.room_to_add(room, Instant::now()) {
+                let now = Instant::now();
+                let known = if leading.add == Who::Host {
+                    Some(Outcome::Refused(Refused::HostOnly))
+                } else if !leading.share.room_to_add(room, now) {
                     // Counted before the host looks for the song: that search goes through its whole library.
-                    Some(Refused::TooMany)
-                } else if let Some(track) = added_track(router, &song) {
-                    match track.identity {
-                        TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
-                        TrackIdentity::Local(_) => {}
-                        _ => router.allow_addon_track(&track),
-                    }
-                    out = router.relay(Inbound::Command(Command::AddToEnd { track }));
-                    None
+                    Some(Outcome::Refused(Refused::TooMany))
                 } else {
-                    Some(Refused::NotFound)
+                    match &song.service {
+                        None => Some(
+                            own_copy(router, &song)
+                                .map_or(Outcome::Refused(Refused::NotFound), Outcome::Track),
+                        ),
+                        Some(service) if added_identity(service).is_none() => {
+                            Some(Outcome::Refused(Refused::NotFound))
+                        }
+                        Some(_) => None,
+                    }
                 };
-                leading
-                    .party
-                    .send_to(room, &ToGuest::Added { ask, refused });
+                if !leading.adds.push(room, ask, song, known, now) {
+                    let refused = Some(Refused::TooMany);
+                    leading
+                        .party
+                        .send_to(room, &ToGuest::Added { ask, refused });
+                }
+                out = self.add_settled(router);
             }
             Event::Message(ToHost::Hello { .. } | ToHost::Bye) => {}
             // One guest leaving or losing the connection leaves the others alone; the last one ends it, as before.
@@ -2138,6 +2189,63 @@ impl Listen {
             }
         }
         out
+    }
+
+    /// Puts guests' settled songs at the end of the host's queue and tells each guest what became of its song.
+    fn add_settled(&mut self, router: &mut Router) -> Vec<Outbound> {
+        let mut out = Vec::new();
+        let Role::Leading(leading) = &mut self.role else {
+            return out;
+        };
+        for (adding, outcome) in leading.adds.settled() {
+            let track = match outcome {
+                // The host may have changed its rule while the song waited for its name.
+                _ if leading.add == Who::Host => Err(Refused::HostOnly),
+                Outcome::Refused(refused) => Err(refused),
+                Outcome::Track(track) => Ok((track, false)),
+                Outcome::AsAsked => added_track(router, &adding.song).ok_or(Refused::NotFound),
+            };
+            let refused = match track {
+                Ok((track, as_asked)) => {
+                    match track.identity {
+                        TrackIdentity::Local(_) => {}
+                        _ if as_asked => router.allow_song_as_asked(&track),
+                        TrackIdentity::Catalog(_) => router.allow_apple_listen_track(&track),
+                        _ => router.allow_addon_track(&track),
+                    }
+                    let last = last_entry(router);
+                    out.extend(router.relay(Inbound::Command(Command::AddToEnd { track })));
+                    if let Some(entry) = last_entry(router).filter(|entry| Some(*entry) != last) {
+                        leading.share.added(entry, adding.room);
+                    }
+                    None
+                }
+                Err(refused) => Some(refused),
+            };
+            leading.party.send_to(
+                adding.room,
+                &ToGuest::Added {
+                    ask: adding.ask,
+                    refused,
+                },
+            );
+        }
+        out
+    }
+
+    /// Asks the host's own services for the names of guests' songs, and puts in the ones that are settled.
+    fn step_adds(&mut self, router: &mut Router, now: Instant) -> Vec<Outbound> {
+        let Role::Leading(leading) = &mut self.role else {
+            return Vec::new();
+        };
+        if leading.add == Who::Host {
+            // The host turned adding off: nothing more is asked for the songs that wait.
+            leading.adds.refuse_waiting(Refused::HostOnly);
+        }
+        if let Some(ask) = leading.adds.step(now, &mut self.next_lookup) {
+            self.asks.push(ask);
+        }
+        self.add_settled(router)
     }
 
     fn guest_event(&mut self, event: Event<ToGuest>, router: &mut Router) -> Vec<Outbound> {
@@ -2286,7 +2394,7 @@ impl Listen {
         let mut out = match &self.role {
             Role::Leading(_) => {
                 self.lead(router, now);
-                Vec::new()
+                self.step_adds(router, now)
             }
             Role::Following(_) => self.follow(router, now),
             Role::Off | Role::Ended(..) => Vec::new(),
@@ -2411,7 +2519,8 @@ impl Listen {
                 .is_none_or(|at| now.saturating_duration_since(at) >= QUEUE_EVERY)
             {
                 leading.share.looked = Some(now);
-                let (queue, repeat) = host_queue(router, &self.titles.own_in_queue());
+                let (queue, repeat) =
+                    host_queue(router, &self.titles.own_in_queue(), &leading.share.added_by);
                 leading.share.queue(queue, now);
                 let rules = ToGuest::Rules {
                     add: leading.add,
@@ -2667,9 +2776,13 @@ impl Listen {
     }
 
     /// What the guest's add-on found for lookup `lookup`. A song it gave may play; the guest's screen says why not, the host
-    /// only hears that the guest doesn't have it.
+    /// only hears that the guest doesn't have it. For the host it is the name of a song a guest added.
     pub fn looked(&mut self, lookup: u32, looked: Looked, router: &mut Router) -> Vec<Outbound> {
         let now = Instant::now();
+        if let Role::Leading(leading) = &mut self.role {
+            leading.adds.answer(lookup, looked, now);
+            return self.add_settled(router);
+        }
         let Role::Following(following) = &mut self.role else {
             return Vec::new();
         };
@@ -3443,7 +3556,7 @@ mod tests {
             mode: RepeatMode::One,
         }));
         let own: OwnTitle = Box::new(|_, _| false);
-        let (queue, repeat) = host_queue(&router, &own);
+        let (queue, repeat) = host_queue(&router, &own, &BTreeMap::new());
         let titles: Vec<&str> = queue.iter().map(|song| song.song.title.as_str()).collect();
         assert_eq!(titles, ["Next", "Later"], "up next, not the song playing");
         assert!(queue.iter().all(|song| song.song.service.is_some()));
@@ -3571,6 +3684,156 @@ mod tests {
         assert_eq!(share.sent.as_ref(), Some(&queue(59)));
     }
 
+    /// A full Mash: who added a song stays the same number while people come and go, so the queue goes to nobody again.
+    #[test]
+    fn a_guests_song_names_that_guest_and_people_who_come_and_go_send_no_queue_again() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        while party(&mut listen).room_for_more() {
+            let next = party(&mut listen).next_id();
+            party(&mut listen).add(party::tests::room());
+            listen.host_event(next, Event::Joined, &mut router);
+        }
+        assert_eq!(
+            usize::from(party(&mut listen).guests()) + 1,
+            party::MAX_PEOPLE
+        );
+        // The host's own song first, then two of each guest.
+        let (own, _) = added_track(&router, &spotify_wire(99, "The Host's")).unwrap();
+        router.allow_addon_track(&own);
+        router.relay(Inbound::Command(Command::AddToEnd { track: own }));
+        for n in 0..14 {
+            let song = spotify_wire(n, &format!("Song {n}"));
+            add(
+                &mut listen,
+                &mut router,
+                u8::try_from(n % 7).unwrap(),
+                n,
+                song,
+            );
+        }
+        assert_eq!(
+            services_say(&mut listen, &mut router, |_, _| Looked::NoService),
+            14
+        );
+        // The queue as sent, by title, and who was sent one since the last look.
+        let mut now = Instant::now();
+        let mut look = |listen: &mut Listen, router: &Router| {
+            now += Duration::from_secs(60);
+            for step in 0..8 {
+                listen.lead(router, now + QUEUE_PART_GAP * step);
+            }
+            let rooms: BTreeSet<u8> = std::mem::take(&mut party(listen).heard)
+                .into_iter()
+                .filter_map(|(room, kind)| (kind == "queue").then_some(room))
+                .collect();
+            let Role::Leading(leading) = &listen.role else {
+                panic!("hosting");
+            };
+            let sent: Vec<(String, Option<u8>)> = leading
+                .share
+                .sent
+                .iter()
+                .flatten()
+                .map(|queued| (queued.song.title.clone(), queued.by))
+                .collect();
+            let people: Vec<String> = leading
+                .people_sent
+                .iter()
+                .flatten()
+                .map(|person| person.id.clone())
+                .collect();
+            (rooms, sent, people)
+        };
+        let (rooms, sent, people) = look(&mut listen, &router);
+        assert_eq!(rooms.len(), 7, "a changed queue goes to everybody");
+        assert_eq!(sent[0], ("The Host's".into(), None));
+        for (n, (title, by)) in sent[1..].iter().enumerate() {
+            assert_eq!(*title, format!("Song {n}"));
+            let by = by.expect("a guest's song");
+            assert_eq!(usize::from(by), n % 7 + 1);
+            assert!(people.contains(&format!("p{by}")), "p{by} in {people:?}");
+        }
+        // The guest of room 2 leaves: its songs name nobody, everybody else's stay as they were, and no queue goes.
+        assert_eq!(party(&mut listen).ended(2), party::Gone::One);
+        let (rooms, after, people) = look(&mut listen, &router);
+        assert!(rooms.is_empty(), "sent to {rooms:?}");
+        assert_eq!(after, sent);
+        assert!(!people.contains(&"p3".to_owned()));
+        // It comes back, in a new room: only it gets the queue. Its old songs are nobody's, and the next one is its own.
+        let back = party(&mut listen).next_id();
+        party(&mut listen).add(party::tests::room());
+        listen.host_event(back, Event::Joined, &mut router);
+        let (rooms, after, people) = look(&mut listen, &router);
+        assert_eq!(rooms, BTreeSet::from([back]));
+        assert_eq!(after, sent);
+        assert!(!people.contains(&"p3".to_owned()) && people.contains(&format!("p{}", back + 1)));
+        add(&mut listen, &mut router, back, 50, spotify_wire(50, "Back"));
+        assert_eq!(
+            services_say(&mut listen, &mut router, |_, _| Looked::NoService),
+            1
+        );
+        // A song that didn't go in leaves the last one as it was.
+        listen.page(PageRequest::Rules {
+            add: Some(Who::Host),
+            invite: None,
+        });
+        add(&mut listen, &mut router, 0, 51, spotify_wire(51, "Refused"));
+        // The host moves a guest's song to the front: it stays that guest's.
+        let QueueSnapshot::Open { tail, .. } = router.snapshot() else {
+            panic!("a queue");
+        };
+        router.relay(Inbound::Command(Command::MoveTo {
+            entry: tail[4].entry.id,
+            before: Some(tail[0].entry.id),
+        }));
+        let (rooms, after, _) = look(&mut listen, &router);
+        assert_eq!(rooms.len(), 7);
+        assert_eq!(after[0], ("Song 3".into(), Some(4)));
+        assert_eq!(after.last(), Some(&("Back".into(), Some(back + 1))));
+    }
+
+    #[test]
+    fn who_added_a_song_costs_a_full_queue_a_few_hundred_bytes_and_the_host_keeps_only_so_many() {
+        let bytes = |queue: &[QueueSong]| -> (usize, usize) {
+            let parts = wire::queue_parts(1, queue);
+            let sizes = parts.iter().map(|part| wire::encode(part).unwrap().len());
+            (parts.len(), sizes.sum())
+        };
+        let usual: Vec<QueueSong> = (0..50)
+            .map(|n| QueueSong {
+                id: 1000 + n,
+                song: spotify_wire(n, "A Song With A Usual Title"),
+                by: None,
+            })
+            .collect();
+        for queue in [usual, biggest_queue(1000)] {
+            let named: Vec<QueueSong> = queue
+                .iter()
+                .cloned()
+                .map(|song| QueueSong {
+                    by: Some(u8::MAX),
+                    ..song
+                })
+                .collect();
+            let (before, after) = (bytes(&queue), bytes(&named));
+            assert!(after.1 - before.1 <= 50 * 10 + 60, "{before:?} {after:?}");
+        }
+        let mut share = Share::default();
+        for n in 1..=ADDED_KEPT as u64 + 5 {
+            share.added(EntryId::from_raw(n), 3);
+        }
+        assert_eq!(share.added_by.len(), ADDED_KEPT);
+        assert!(
+            share
+                .added_by
+                .contains_key(&EntryId::from_raw(ADDED_KEPT as u64 + 5))
+        );
+    }
+
     /// Fifty songs with the longest names the wire takes: the biggest queue there is.
     fn biggest_queue(id: u32) -> Vec<QueueSong> {
         let long = "\u{4e2d}".repeat(200);
@@ -3691,6 +3954,9 @@ mod tests {
         listen.host_event(0, Event::Joined, &mut router);
         assert_eq!(queues(&mut listen), [0], "the first guest");
         add(&mut listen, &mut router, 0, 1, spotify_wire(1, "Next"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Next")
+        });
         now += Duration::from_secs(30);
         listen.lead(&router, now);
         assert_eq!(queues(&mut listen), [0], "a change");
@@ -3712,6 +3978,9 @@ mod tests {
         listen.lead(&router, now);
         queues(&mut listen);
         add(&mut listen, &mut router, 0, 2, spotify_wire(2, "Later"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Later")
+        });
         now += Duration::from_secs(30);
         listen.lead(&router, now);
         assert_eq!(queues(&mut listen), [0, next]);
@@ -3740,6 +4009,7 @@ mod tests {
             invite: Who::Host,
             people_sent: None,
             people_at: None,
+            adds: Adds::default(),
         }));
     }
 
@@ -4304,6 +4574,184 @@ mod tests {
         listen.host_event(room, Event::Message(ToHost::Add { ask, song }), router);
     }
 
+    /// The host's services answer every lookup that is out, until none is left.
+    fn services_say(
+        listen: &mut Listen,
+        router: &mut Router,
+        says: impl Fn(&str, &str) -> Looked,
+    ) -> usize {
+        let mut asked = 0;
+        loop {
+            listen.step(router, Instant::now());
+            let asks = listen.take_asks();
+            if asks.is_empty() {
+                return asked;
+            }
+            for ask in asks {
+                let Ask::Song { lookup, source, id } = ask else {
+                    panic!("a song is looked up by its id, never searched for: {ask:?}");
+                };
+                asked += 1;
+                listen.looked(lookup, says(source, &id), router);
+            }
+        }
+    }
+
+    fn found_as(identity: TrackIdentity, title: &str) -> Looked {
+        Looked::Found(TrackMeta {
+            identity,
+            library_id: None,
+            title: title.to_owned().into(),
+            artist: "Real Artist".to_owned().into(),
+            album: Some("Real Album".to_owned().into()),
+            duration_ms: Some(321_000),
+        })
+    }
+
+    fn spotify_id(id: &str) -> TrackIdentity {
+        TrackIdentity::Addon(banana_core::ids::AddonTrackRef::new("spotify", id).unwrap())
+    }
+
+    #[test]
+    fn a_guests_song_goes_in_under_the_name_the_hosts_own_service_gives_it() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        router.enable_soundcloud();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        let link = "https://soundcloud.com/someone/a-song";
+        let as_ = |service, id: &str| {
+            Song::bounded("False Title", "False Artist", Some("False"), Some(1_000))
+                .on(ServiceSong::new(service, id))
+        };
+        for (ask, song) in [
+            (1, spotify_wire(1, "False Title")),
+            (2, as_(Service::Soundcloud, link)),
+            (3, as_(Service::Apple, "1440857781")),
+        ] {
+            add(&mut listen, &mut router, 0, ask, song);
+        }
+        assert!(
+            tail_titles(&router).is_empty(),
+            "no song goes in before its service named it"
+        );
+        let asked = services_say(&mut listen, &mut router, |source, id| match source {
+            "spotify" => found_as(spotify_id(id), "Real Spotify"),
+            "soundcloud" => found_as(
+                TrackIdentity::SoundCloud(banana_core::soundcloud::Permalink::parse(id).unwrap()),
+                "Real SoundCloud",
+            ),
+            _ => found_as(
+                TrackIdentity::Catalog(CatalogId::new(id).unwrap()),
+                "Real Apple",
+            ),
+        });
+        assert_eq!(asked, 3);
+        assert_eq!(
+            tail_titles(&router),
+            ["Real Spotify", "Real SoundCloud", "Real Apple"]
+        );
+        // What the other guests hear is the host's queue, so the real words too.
+        let own: OwnTitle = Box::new(|_, _| true);
+        let Role::Leading(leading) = &listen.role else {
+            panic!("hosting");
+        };
+        let (queue, _) = host_queue(&router, &own, &leading.share.added_by);
+        assert!(queue.iter().all(|song| song.by == Some(1)));
+        let first = &queue[0].song;
+        assert_eq!(
+            (
+                first.artist.as_str(),
+                first.album.as_deref(),
+                first.duration_ms
+            ),
+            ("Real Artist", Some("Real Album"), Some(321_000))
+        );
+        let text = serde_json::to_string(&queue).unwrap();
+        assert!(!text.contains("False"), "{text}");
+        // A song the service doesn't know is refused.
+        add(&mut listen, &mut router, 0, 4, spotify_wire(4, "False"));
+        services_say(&mut listen, &mut router, |_, _| Looked::NotHere);
+        assert_eq!(tail_titles(&router).len(), 3);
+    }
+
+    #[test]
+    fn without_an_answer_the_name_the_service_gave_before_counts_and_only_then_the_guests() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        // The host's own search named this one.
+        let Looked::Found(known) =
+            found_as(spotify_id(&format!("spotify:track:{:0>22}", 1)), "Known")
+        else {
+            unreachable!()
+        };
+        router.allow_addon_track(&known);
+        add(&mut listen, &mut router, 0, 1, spotify_wire(1, "False"));
+        add(
+            &mut listen,
+            &mut router,
+            0,
+            2,
+            spotify_wire(2, "Guest's Words"),
+        );
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
+        assert_eq!(tail_titles(&router), ["Known", "Guest's Words"]);
+        assert_eq!(
+            router.named_song(&known.identity),
+            Some(&known),
+            "a guest's words never replace what the service said"
+        );
+        // Nor do they stand for the service's: the next guest's song goes in under its own words, until the service answers.
+        add(&mut listen, &mut router, 0, 3, spotify_wire(2, "Right"));
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
+        add(&mut listen, &mut router, 0, 4, spotify_wire(2, "x"));
+        services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Real")
+        });
+        add(&mut listen, &mut router, 0, 5, spotify_wire(2, "x"));
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
+        assert_eq!(
+            tail_titles(&router),
+            ["Known", "Guest's Words", "Right", "Real", "Real"]
+        );
+    }
+
+    #[test]
+    fn a_waiting_song_follows_the_hosts_newest_rule_and_an_old_answer_changes_nothing() {
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        router.enable_addons();
+        let mut listen = Listen::new(mpsc::channel().0, None);
+        hosting(&mut listen);
+        listen.host_event(0, Event::Joined, &mut router);
+        add(&mut listen, &mut router, 0, 1, spotify_wire(1, "x"));
+        listen.page(PageRequest::Rules {
+            add: Some(Who::Host),
+            invite: None,
+        });
+        let asked = services_say(&mut listen, &mut router, |_, id| {
+            found_as(spotify_id(id), "Too Late")
+        });
+        assert_eq!(asked, 0, "nothing is looked up for a song that can't go in");
+        assert!(tail_titles(&router).is_empty(), "only the host adds now");
+        // The Mash ended while a lookup was out: its answer adds nothing to the next one.
+        listen.page(PageRequest::Rules {
+            add: Some(Who::All),
+            invite: None,
+        });
+        add(&mut listen, &mut router, 0, 2, spotify_wire(2, "x"));
+        listen.step(&mut router, Instant::now());
+        let Some(Ask::Song { lookup, id, .. }) = listen.take_asks().pop() else {
+            panic!("a lookup");
+        };
+        hosting(&mut listen);
+        listen.looked(lookup, found_as(spotify_id(&id), "Old"), &mut router);
+        assert!(tail_titles(&router).is_empty());
+    }
+
     fn spotify_wire(n: u32, title: &str) -> Song {
         Song::bounded(title, "Band", None, Some(200_000)).on(ServiceSong::new(
             Service::Spotify,
@@ -4326,6 +4774,7 @@ mod tests {
             1,
             spotify_wire(1, "From A Guest"),
         );
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
         assert_eq!(tail_titles(&router), ["From A Guest"]);
         // A song the host has no way to play, here one from the guest's PC that the host doesn't have.
         add(
@@ -4364,6 +4813,7 @@ mod tests {
                 spotify_wire(n, &format!("Song {n}")),
             );
         }
+        services_say(&mut listen, &mut router, |_, _| Looked::NoService);
         assert_eq!(
             tail_titles(&router).len(),
             ADDS_PER_GUEST - 1,

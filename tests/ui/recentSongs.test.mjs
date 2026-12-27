@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
-import {installEnv, localId, localLibrary} from './env.mjs';
+import {installEnv, localId, localLibrary, onMac} from './env.mjs';
 
 const env = installEnv();
 const {RECENT_KEEP, RECENT_SONGS, readRecentSongs, recentEntry} = await import('../../ui/js/logic/recentSongs.js');
@@ -279,6 +279,17 @@ test('the question on Home: only while unanswered and the row holds a service so
  store.settings.keepRecent = true;
  assert.doesNotMatch(viewHome(), /recentAsk/);
  assert.equal(saved().recentSongs[0].soundcloud, LINK, 'after Yes it is saved');
+});
+
+test('the question and the setting name no PC on a Mac', () => {
+ start();
+ delete store.settings.keepRecent;
+ played(scSong('q13'));
+ for (const [draw, sentence] of [[viewHome, 'Remember songs from Apple Music, SoundCloud and Spotify here too?</p>'], [() => sectionHtml('playback'), 'Shown on Home under Jump back in.<']]) {
+  const mac = onMac(draw);
+  assert.ok(mac.includes(sentence), sentence);
+  assert.doesNotMatch(mac, /\bPC\b/);
+ }
 });
 
 test('a Spotify song kept from an earlier day does not choose Home\'s More from until it plays again', async () => {

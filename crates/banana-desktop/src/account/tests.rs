@@ -2017,3 +2017,173 @@ fn a_picture_reaches_the_page_as_a_local_path_and_a_failed_one_is_not_asked_for_
     let path = pics(&mut account)[0].clone().expect("a path");
     assert!(art.holds(&path));
 }
+
+fn waiting_play(id: &str) -> banana_account::PlayRecord {
+    banana_account::PlayRecord {
+        id: id.into(),
+        at_ms: 1,
+        tz_minutes: 0,
+        heard_ms: 100_000,
+        song: banana_account::Song::new("Song", "Band", None, Some(200_000), Source::Pc, None)
+            .expect("song"),
+    }
+}
+
+#[test]
+fn a_refused_batch_drops_only_what_was_in_it() {
+    let (mut account, jobs) = signed_in();
+    let mut router = router();
+    let now = Instant::now();
+    account.saved.outbox.push_play(waiting_play("sent"));
+    account.next_plays = Some(now);
+    account.next_state = Some(now + STATE_EVERY);
+    account.step(&mut router, now);
+    assert!(matches!(call_of(&jobs), Some((Kind::Plays, ..))));
+    // Counted while the call was out.
+    account.saved.outbox.push_play(waiting_play("later"));
+    answer(&mut account, &mut router, Kind::Plays, 400, "{}");
+    let left = account.saved.outbox.plays_batch();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, "later");
+
+    // Same for likes: a like added while a batch is out survives a 413 on that batch.
+    let first = Song::new("First", "Band", None, Some(200_000), Source::Pc, None).unwrap();
+    let second = Song::new("Second", "Band", None, Some(200_000), Source::Pc, None).unwrap();
+    account
+        .saved
+        .outbox
+        .push_like(account.saved.book.local("op1".into(), first, true, 1));
+    account.next_plays = Some(now + STATE_EVERY);
+    account.next_likes_up = Some(now);
+    account.step(&mut router, now);
+    assert!(matches!(call_of(&jobs), Some((Kind::LikesUp, ..))));
+    account
+        .saved
+        .outbox
+        .push_like(account.saved.book.local("op2".into(), second, true, 2));
+    answer(&mut account, &mut router, Kind::LikesUp, 413, "{}");
+    let left = account.saved.outbox.likes_batch();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].op_id, "op2");
+}
+
+#[test]
+fn an_answer_that_is_not_the_sites_does_not_end_the_first_merge() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    for body in ["<html>Blocked</html>", "{}", r#"{"changes":[]}"#] {
+        answer(&mut account, &mut router, Kind::LikesDown, 200, body);
+        assert!(!account.saved.merged, "{body}");
+    }
+    let end = r#"{"changes":[],"cursor":"c_1","more":false}"#;
+    answer(&mut account, &mut router, Kind::LikesDown, 200, end);
+    assert!(account.saved.merged);
+}
+
+#[test]
+fn sign_in_saves_account_json_at_once_even_right_after_sign_out() {
+    let dir = std::env::temp_dir().join(format!("banana-acct-signin-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (jobs_tx, _jobs_rx) = mpsc::channel();
+    let mut account = Account::blank(None, Some(jobs_tx), Some(&dir));
+    let mut router = router();
+
+    // Sign out sets last_save right now; a sign-in within SAVE_EVERY must still write account.json at once.
+    account.page(PageRequest::SignOut, &mut router);
+    assert!(account.last_save.is_some());
+    account.page(PageRequest::SignIn, &mut router);
+    let attempt = account.attempts;
+    account.done(
+        Done::SignedIn {
+            attempt,
+            token: key("fresh-token"),
+            handle: "nate".into(),
+            name: "Nate".into(),
+        },
+        &mut router,
+    );
+    assert!(dir.join(STATE_FILE).exists());
+    let reloaded = account.read_file();
+    assert_eq!(reloaded.key_check, key_check("fresh-token"));
+    assert!(reloaded.sync);
+    assert!(!reloaded.asked_old);
+    assert_eq!(reloaded.handle, "nate");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pc_song_whose_title_tag_equals_its_file_name_is_sent() {
+    let dir = std::env::temp_dir().join(format!("banana-acct-titles-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let music = dir.join("music");
+    let art = dir.join("art");
+    fs::create_dir_all(&music).unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../banana-library/tests/fixtures/good");
+    // Tagged with title "440 Hz Tone", named "440 Hz Tone.flac": title tag matches the file name.
+    fs::copy(fixtures.join("tone.flac"), music.join("440 Hz Tone.flac")).unwrap();
+    // Untagged file named "Private memo.flac": title falls back to the file name.
+    fs::copy(
+        fixtures.join("untagged.flac"),
+        music.join("Private memo.flac"),
+    )
+    .unwrap();
+
+    let scan = banana_library::scan(
+        std::slice::from_ref(&music),
+        &banana_library::ScanCache::default(),
+        &art,
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    let (library, paths, art_index) = scan.cache.snapshot(&[music], &art).unwrap();
+    let indexes = Indexes::new();
+    indexes.swap(paths, art_index);
+
+    let (mut account, _jobs) = signed_in();
+    account.paths = Some(Arc::clone(&indexes));
+
+    let tagged_song = library
+        .songs
+        .iter()
+        .find(|s| s.title.as_str() == "440 Hz Tone")
+        .expect("tagged song");
+    let untagged_song = library
+        .songs
+        .iter()
+        .find(|s| s.title.as_str() == "Private memo")
+        .expect("untagged song");
+
+    let tagged_id = LocalId::parse(&tagged_song.id).unwrap();
+    let untagged_id = LocalId::parse(&untagged_song.id).unwrap();
+    assert!(account.tagged(&tagged_id, "440 Hz Tone"));
+    assert!(!account.tagged(&untagged_id, "Private memo"));
+    assert!(!account.tagged(&tagged_id, "Unknown Title"));
+
+    // Likes follow the same rule.
+    let like = |title: &str, id: &LocalId| PageLike {
+        title: title.to_owned(),
+        artist: "Banana Synth".to_owned(),
+        album: String::new(),
+        length_ms: Some(1_000),
+        source: Source::Pc,
+        reference: None,
+        liked: true,
+        at: None,
+        local: Some(id.as_str().to_owned()),
+    };
+    account.likes(
+        vec![
+            like("440 Hz Tone", &tagged_id),
+            like("Private memo", &untagged_id),
+        ],
+        Instant::now(),
+    );
+    let waiting = account.saved.outbox.likes_batch();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].song.title, "440 Hz Tone");
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -459,12 +459,12 @@ test('shelves keep the HANDOFF row of 6 cards and 7 artists when the panel is of
 
 // R3 chrome: settings window, player bar, Now playing and motion.
 const controls = (html, key) => [...html.matchAll(new RegExp('<(?:button|select|input)\\b[^>]*data-(?:set|drop)="' + key + '"[^>]*>', 'g'))].map(m => m[0]);
-// One row of Settings by its key: the words of its marks, what its control points a screen reader to, and its HTML.
+// One row of Settings by its key: its name, the words of its marks, what its control points a screen reader to, and its HTML.
 const settingRow = (html, key) => {
   const row = html.split(/<div class="krow|<\/section>/).find(r => r.includes('id="lbl-' + key + '"'));
   assert.ok(row, 'no row for ' + key);
   const plain = s => s.replace(/&#39;/g, '\'').replace(/&quot;/g, '"');
-  return { marks: [...row.matchAll(/<button type="button" class="kmark[^>]*? aria-label="([^"]*)"/g)].map(m => plain(m[1])), said: plain(new RegExp('id="dsc-' + key + '">([^<]*)<').exec(row)?.[1] ?? ''), html: row };
+  return { name: plain(new RegExp('id="lbl-' + key + '">([^<]*)<').exec(row)[1]), marks: [...row.matchAll(/<button type="button" class="kmark[^>]*? aria-label="([^"]*)"/g)].map(m => plain(m[1])), said: plain(new RegExp('id="dsc-' + key + '">([^<]*)<').exec(row)?.[1] ?? ''), html: row };
 };
 // The Audio quality page with its list of format choices open.
 const audioOpen = () => { setListOpen('fmt', true); try { return sectionHtml('audio'); } finally { setListOpen('fmt', false); } };
@@ -951,6 +951,93 @@ test('folder watching needs a host that sends the saved choice', () => {
   assert.equal(isLocked('watchFolders'), true);
 });
 
+test('folder watching stays off on a Mac, whatever the host saved', () => {
+  const press = () => settingControl({ dataset: { set: 'watchFolders' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  for (const watchFolders of [undefined, false, true]) {
+    onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, watchFolders } });
+    env.take();
+    onMac(() => {
+      assert.deepEqual(lockOf('watchFolders'), { value: false, note: 'Not available on Mac yet.' });
+      assert.match(sectionHtml('library'), /data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
+      assert.deepEqual(settingRow(sectionHtml('library'), 'watchFolders').marks, ['Not available on Mac yet.']);
+      press();
+      assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+    });
+    // The same host message on Windows: a saved choice can still be changed.
+    assert.equal(isLocked('watchFolders'), watchFolders === undefined);
+  }
+});
+
+test('media keys and the tray stay off on a Mac, and are the saved choice on Windows', () => {
+  const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  for (const saved of [true, false]) {
+    onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: saved, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+    env.take();
+    for (const [key, section] of [['mediaKeys', 'shortcuts'], ['keepInTray', 'system']]) {
+      onMac(() => {
+        assert.deepEqual(lockOf(key), { value: false, note: 'Not available on Mac yet.' }, key);
+        const html = sectionHtml(section), row = settingRow(html, key);
+        assert.deepEqual([row.marks, row.said], [['Not available on Mac yet.'], 'Not available on Mac yet.'], key);
+        assert.match(controls(html, key)[0], / aria-checked="false"[^>]* disabled data-locked="true">$/, key);
+        press(key);
+        assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+      });
+      const html = sectionHtml(section), [found] = controls(html, key);
+      assert.deepEqual(settingRow(html, key).marks, [], key);
+      assert.ok(found.includes('aria-checked="' + saved + '"'), key);
+      assert.doesNotMatch(found, / disabled|data-locked/, key);
+      press(key);
+      assert.deepEqual(env.take(), [['setSetting', { key, value: !saved }]]);
+    }
+  }
+});
+
+test('exclusive mode stays off on a Mac and keeps bit depth locked, and is the saved choice on Windows', () => {
+  const press = () => settingControl({ dataset: { set: 'exclusive' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  const refused = 'Exclusive mode is on, but this system has no exclusive mode';
+  const before = S.cur;
+  S.cur = null;
+  try {
+    for (const exclusive of [true, false]) {
+      const audioOutput = { selected: '', devices: [], quality: { exclusive, sampleRate: 'source', bitDepth: '24', resampler: 'balanced' }, path: { sourceRate: 44100, streamRate: 48000, mode: 'shared', exclusiveRefused: exclusive ? 'unsupported' : null } };
+      onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput } });
+      env.take();
+      onMac(() => {
+        const html = audioOpen(), row = settingRow(html, 'exclusive');
+        assert.deepEqual(lockOf('exclusive'), { value: false, note: 'Not available on Mac yet.' });
+        assert.deepEqual(row.marks, ['Takes the output device for local files; other apps go silent until paused. Not available on Mac yet.']);
+        assert.equal(row.said, row.marks[0]);
+        assert.match(controls(html, 'exclusive')[0], /class="ksw" role="switch" data-set="exclusive" aria-checked="false"[^>]* disabled data-locked="true">$/);
+        assert.equal(lockOf('bitDepth').note, 'Exclusive mode only.');
+        assert.deepEqual(settingRow(html, 'bitDepth').marks, ['Exclusive mode only.']);
+        assert.equal(controls(html, 'bitDepth').length, 4);
+        for (const c of controls(html, 'bitDepth')) assert.match(c, / disabled data-locked="true"/);
+        assert.ok(!html.includes('Exclusive mode is on'), 'nothing on the page says a switch that shows off is on');
+        press();
+        setSetting('exclusive', !exclusive);
+        setSetting('bitDepth', '16');
+        assert.deepEqual(env.take(), [], 'a locked control sends nothing');
+      });
+      const html = sectionHtml('audio');
+      assert.equal(lockOf('exclusive'), null);
+      assert.ok(controls(html, 'exclusive')[0].includes('aria-checked="' + exclusive + '"'));
+      assert.equal(isLocked('bitDepth'), !exclusive);
+      assert.equal(html.includes(refused), exclusive);
+      press();
+      assert.deepEqual(env.take(), [['setSetting', { key: 'exclusive', value: !exclusive }]]);
+    }
+    // A SoundCloud song locks the output choices with their saved values. The switch still shows off on a Mac.
+    Lib.songs.set('sc-mac', { id: 'sc-mac', title: 'Set', artistName: 'x', albumName: 'y', durationMs: 1000, sc: true });
+    S.cur = { song: 'sc-mac', key: 'ksc' };
+    H.settings.audioOutput.quality.exclusive = true;
+    assert.deepEqual(lockOf('exclusive'), { value: true, note: 'Not used for SoundCloud.' });
+    onMac(() => assert.deepEqual(lockOf('exclusive'), { value: false, note: 'Not available on Mac yet.' }));
+  } finally {
+    S.cur = before;
+    Lib.songs.delete('sc-mac');
+  }
+});
+
 test('the sample rate stays at Match source on a Mac and says why, and is the saved choice on Windows', () => {
   const note = 'Banana follows your Mac\'s output rate.';
   const press = rate => settingControl({ dataset: { set: 'sampleRate', val: rate }, disabled: false, getAttribute: () => 'radio', setAttribute() {} });
@@ -1012,6 +1099,17 @@ test('Settings names the rate of a Mac device that runs above 384 kHz', () => {
   for (const [rate, text] of [[705600, '705.6 kHz'], [768000, '768 kHz']])
     assert.equal(line(44100, rate), 'Source 44.1 kHz 16-bit, output stream ' + text + '. Resampled by Banana. Shared mode: macOS mixes this stream with other apps and may convert it.');
   assert.equal(line(44100, 768001), 'Play a local file to see its format.');
+});
+
+test('a switch the host cannot offer says so in words that fit the computer', () => {
+  onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, openAtStartup: false, locked: ['openAtStartup'] } });
+  for (const [key, section] of [['openAtStartup', 'system'], ['discord', 'integrations'], ['watchFolders', 'library']]) {
+    assert.deepEqual(lockOf(key), { value: false, note: 'Not available on this PC.' }, key);
+    onMac(() => {
+      assert.deepEqual(lockOf(key), { value: false, note: 'Not available on Mac yet.' }, key);
+      assert.doesNotMatch(sectionHtml(section), /Not available on this PC/, section);
+    });
+  }
 });
 
 test('resume needs a local host that sends the saved choice', () => {
