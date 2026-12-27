@@ -4,7 +4,7 @@ import {PER_PAGE, chartAlbums, clampPage, fanSlots, localGenreTiles, mergeCovers
 import {fold} from '../logic/searchDiscovery.js';
 import {go, route} from '../router.js';
 import {Lib, song, store} from '../state.js';
-import {artHtml} from '../ui/art.js';
+import {artHtml, fileCover} from '../ui/art.js';
 import {demandSources, pageHooks, scheduleDemand} from '../ui/artRegistry.js';
 import {esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
@@ -46,9 +46,9 @@ export function coversHtml(list) {
  const order = ['f1', 'f3', 'f2'].filter(k => slots[k]);
  if (!order.length) return '';
  // A tile cover is 64px and takes no part in the page's tint: it is not sampled when it loads (that reads the whole picture).
- return '<span class="gcovers" aria-hidden="true">' + order.map(k => '<span class="gc ' + k + '">' + artHtml(coverSrc(slots[k]), 'gcart', {tint: false}) + '</span>').join('') + '</span>';
+ return '<span class="gcovers" aria-hidden="true">' + order.map(k => '<span class="gc ' + k + '">' + artHtml(coverSrc(slots[k]), 'gcart', {tint: false, px: 64}) + '</span>').join('') + '</span>';
 }
-const localCover = album => ({key: 'l:' + album.id, src: {cover: album.cover, art: album.art}});
+const localCover = album => ({key: 'l:' + album.id, src: fileCover(album)});
 
 /* The albums of one Apple genre's chart, each with the song they came from. A pick keeps that page song and its placeholder
    cover: the lists are few, so a chart list may leave the page (and take its songs with it) before the host names the covers.

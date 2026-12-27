@@ -50,8 +50,10 @@ export function cleanDiscordCard(card) {
 }
 const bitsOf = b => Number.isInteger(b) && b >= 8 && b <= 32 ? b : null;
 const channelsOf = c => Number.isInteger(c) && c >= 1 && c <= 32 ? c : null;
+const rateOk = (r, highest) => Number.isInteger(r) && r >= 8000 && r <= highest;
 function cleanPath(p) {
- if (!p || ![p.sourceRate, p.streamRate].every(r => Number.isInteger(r) && r >= 8000 && r <= 384000)) return null;
+ // Banana plays files at up to 384 kHz. On a Mac the stream takes the rate of the device, and some devices run at up to 768 kHz.
+ if (!p || !rateOk(p.sourceRate, 384000) || !rateOk(p.streamRate, 768000)) return null;
  return {sourceRate: p.sourceRate, streamRate: p.streamRate, usedSystemFallback: p.usedSystemFallback === true,
   sourceBits: bitsOf(p.sourceBits), sourceChannels: channelsOf(p.sourceChannels), streamChannels: channelsOf(p.streamChannels), mode: p.mode === 'exclusive' ? 'exclusive' : 'shared', streamBits: p.mode === 'exclusive' ? bitsOf(p.streamBits) : null,
   streamFloat: p.mode === 'exclusive' && p.streamFloat === true, exclusiveRefused: REFUSALS.includes(p.exclusiveRefused) ? p.exclusiveRefused : null};

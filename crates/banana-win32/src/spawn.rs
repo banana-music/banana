@@ -7,7 +7,8 @@
 //! * `PROC_THREAD_ATTRIBUTE_JOB_LIST` puts the new process in the job as part of its creation;
 //! * `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` limits inheritance to the three pipe ends given as standard handles, so no other handle
 //!   of Banana (a socket, a file, another helper's pipe) can leak into the child;
-//! * the environment is the exact block the caller passes (`CREATE_UNICODE_ENVIRONMENT`) and no console window is created.
+//! * the environment is the exact block the caller passes (`CREATE_UNICODE_ENVIRONMENT`) and no console window is created. A
+//!   sandboxed child gets no console at all.
 //!
 //! The pipes are anonymous, the parent's ends are not inheritable, and the creation of the pipes and the process is serialised
 //! by a lock so two simultaneous spawns from this crate cannot pick up each other's child ends.
@@ -28,12 +29,12 @@ use windows::Win32::Foundation::{
 use windows::Win32::Security::{SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -437,6 +438,13 @@ pub(crate) fn spawn_locked(
     startup.StartupInfo.hStdError = inherited[2];
     startup.lpAttributeList = attributes.pointer();
 
+    // A hidden console is a conhost.exe that runs as long as the child does. An add-on speaks through its pipes alone and
+    // needs none. The other children keep theirs, or a console program that one of them starts would open a window.
+    let console = if sandbox.is_some() {
+        DETACHED_PROCESS
+    } else {
+        CREATE_NO_WINDOW
+    };
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: `exe` and `command` are NUL-terminated UTF-16 buffers (the command line may be modified by the call, so it is a
     // mutable copy); `environment` is a complete Unicode block ending in two NULs; `startup` is an initialised STARTUPINFOEXW
@@ -449,7 +457,7 @@ pub(crate) fn spawn_locked(
             None,
             None,
             true,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | console,
             Some(environment.as_ptr().cast()),
             PCWSTR::null(),
             (&raw const startup).cast::<STARTUPINFOW>(),

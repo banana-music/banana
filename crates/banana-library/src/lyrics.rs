@@ -16,7 +16,7 @@ use lofty::{
 };
 use std::{
     fs::{self, File},
-    io::{Read, Seek},
+    io::{BufReader, Read, Seek},
     panic::catch_unwind,
     path::Path,
 };
@@ -56,6 +56,18 @@ pub fn read_names(path: &Path) -> Option<SongNames> {
     .unwrap_or_default()
 }
 
+/// Whether the song's own title tag says the same as its file name. None when the file cannot be read just now. Reads the
+/// disk, for a song whose saved record does not say it: see [`crate::PathIndex::tag_names_file`].
+pub fn read_tag_names_file(path: &Path) -> Option<bool> {
+    catch_unwind(|| {
+        let (_, tagged, _) = probe(path)?;
+        let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
+        let title = media::field(tag, ItemKey::TrackTitle);
+        Some(title.is_some_and(|title| crate::names_file(path, title.as_str())))
+    })
+    .unwrap_or_default()
+}
+
 /// `song.lrc` beside `song.flac`. A link, a hidden file and a file over the size cap are left alone.
 fn sidecar(path: &Path) -> Option<LyricsText> {
     let beside = path.with_extension("lrc");
@@ -82,7 +94,8 @@ fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
         .read_properties(false)
         .read_cover_art(false)
         .parsing_mode(ParsingMode::Relaxed);
-    let tagged = Probe::new(&mut file)
+    // Lofty reads many tags a few bytes at a time.
+    let tagged = Probe::new(BufReader::new(&mut file))
         .guess_file_type()
         .ok()?
         .options(options)
@@ -121,6 +134,7 @@ fn embedded(path: &Path) -> Option<LyricsText> {
 fn format_specific(file: &mut File, kind: FileType, options: ParseOptions) -> Option<LyricsText> {
     let comments = |tag: Option<&VorbisComments>| lyrics::parse(tag?.get("SYNCEDLYRICS")?);
     file.rewind().ok()?;
+    let file = &mut BufReader::new(file);
     match kind {
         FileType::Mpeg => timed_frame(MpegFile::read_from(file, options).ok()?.id3v2()),
         FileType::Wav => timed_frame(WavFile::read_from(file, options).ok()?.id3v2()),

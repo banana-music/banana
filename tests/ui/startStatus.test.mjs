@@ -1,5 +1,5 @@
-// The Apple status at start-up. The desktop drops what it sends while the page still loads, and settings that it sends on its
-// own carry no Apple status, so the page has to notice that the status is missing.
+// The Apple status at start-up. What the desktop sent before the page's first request is gone, and settings that it sends on
+// its own carry no Apple status, so the page has to notice that the status is missing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installEnv} from './env.mjs';

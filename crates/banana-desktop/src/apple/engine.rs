@@ -1708,7 +1708,8 @@ impl AppleEngine {
                 Some(match why {
                     Why::BadDataDir => AppleReason::DataDirUnusable,
                     Why::AnotherInstance => AppleReason::AnotherInstance,
-                    Why::ConfigureFailed | Why::HelperAltered => AppleReason::ConfigureFailed,
+                    Why::ConfigureFailed => AppleReason::ConfigureFailed,
+                    Why::HelperAltered => AppleReason::HelperAltered,
                     Why::TokenFailed => AppleReason::TokenInvalid,
                     Why::HelperFailing => AppleReason::HelperFailing,
                 }),

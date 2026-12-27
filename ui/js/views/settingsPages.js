@@ -1,3 +1,4 @@
+import {BLACKOUT} from '../logic/blackout.js';
 import {cacheState} from '../artCache.js';
 import {galleryButton, galleryHtml} from '../themeGallery.js';
 import {activeTheme, canOpenThemesFolder, themeColor, themeLines, themeOptions, themeSwatch} from '../themes.js';
@@ -30,7 +31,9 @@ const BANANA_YELLOW = '#FFD23F';
 const dot = (color, size) => '<svg width="' + size + '" height="' + size + '" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="' + esc(color) + '"/></svg>';
 function colorThemeRow() {
  const choices = themeOptions().map(([v, label]) => {
-  const icon = dot(themeSwatch(v) || BANANA_YELLOW, 14);
+  const icon = v === BLACKOUT.id
+   ? '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.5" fill="#000" stroke="#909090"/></svg>'
+   : dot(themeSwatch(v) || BANANA_YELLOW, 14);
   return {v, label, icon, html: icon + '<span class="kddt">' + esc(label) + '</span>'};
  });
  const folder = canOpenThemesFolder() ? btnHtml('openThemesFolder', 'Open your themes folder', 'folder-open', {kind: 'bare'}) : '';

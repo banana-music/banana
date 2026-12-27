@@ -7,6 +7,7 @@ import {SECTION_VIEWS, activeSection, cleanLibSection, libState, sectionsFor} fr
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {sameRef} from '../logic/appleWire.js';
 import {sortStateOf} from '../logic/listTools.js';
+import {listOf, rowElement} from '../logic/rowWindow.js';
 import {focusView, route} from '../router.js';
 import {store} from '../state.js';
 import {$} from '../ui/dom.js';
@@ -66,6 +67,8 @@ export function nearListEnd(entry) {
 /* The focus target of item i on a list page: a track row has the key itself, and so does a song card that can't play; any
    other card is reached by its first control (the open button), whose key is the item key plus a suffix. */
 function itemTarget(v, i) {
+ const long = listOf(v.querySelector('.atable'))?.rows[i];
+ if (long) return rowElement(long);
  return v.querySelector('[data-fk="i' + i + '"]') || v.querySelector('[data-fk^="i' + i + ':"]');
 }
 /* After Load more, the first new item takes focus. When nothing was added the button is gone, so focus goes to the last

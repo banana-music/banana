@@ -20,32 +20,50 @@ pub(super) fn page_limit(key: &BrowseCollectionKey) -> usize {
 }
 
 impl<P: HelperPort> Worker<P> {
-    /// Stores one answer of the Favorite Songs playlist as pages of [`BROWSE_PAGE_ROWS`] rows. The first one answers the
-    /// request; the others wait in the cache, where the cursor of the page before finds them without another read.
-    pub(super) fn commit_favorites(
+    /// Stores one answer that holds more than a page of songs as pages of [`BROWSE_PAGE_ROWS`] rows. The first one answers
+    /// the request; the others wait in the cache, where the cursor of the page before finds them without another read.
+    pub(super) fn commit_tracks(
         &mut self,
         job: BrowseJob,
         page: TrackPage,
         out: &mut Vec<WorkerOut>,
         now: Duration,
     ) {
-        // Numbers only: enough to tell a list that ended from one that was cut off.
-        out.push(WorkerOut::Log(format!(
-            "apple browse favorites: from {}, {} songs, {} not shown, total {}, next {}",
-            job.offset,
-            page.tracks.len(),
-            page.unplayable + page.unsupported + page.malformed,
-            page.total.map_or("unknown".to_owned(), |n| n.to_string()),
-            page.next_offset
-                .map_or("none".to_owned(), |n| n.to_string()),
-        )));
-        let (first, view, generation, revision, active_id) = (
+        if job.key == BrowseCollectionKey::Favorites {
+            // Numbers only: enough to tell a list that ended from one that was cut off.
+            out.push(WorkerOut::Log(format!(
+                "apple browse favorites: from {}, {} songs, {} not shown, total {}, next {}",
+                job.offset,
+                page.tracks.len(),
+                page.unplayable + page.unsupported + page.malformed,
+                page.total.map_or("unknown".to_owned(), |n| n.to_string()),
+                page.next_offset
+                    .map_or("none".to_owned(), |n| n.to_string()),
+            )));
+        }
+        let (first, view, generation, key, revision, active_id) = (
             job.offset,
             job.template.view,
             job.generation,
+            job.key.clone(),
             job.revision,
             job.active_id,
         );
+        // Only the first page is shown now. The songs right behind it may fill up a lookup of artists.
+        let behind: Vec<CatalogId> = (page.tracks.iter())
+            .skip(BROWSE_PAGE_ROWS)
+            .take(MAX_LOOKUP_IDS)
+            .filter_map(|track| {
+                let track = match track {
+                    BrowseTrack::Catalog(song) => &song.track,
+                    BrowseTrack::Library(song) => &song.track,
+                };
+                match &track.identity {
+                    TrackIdentity::Catalog(id) => Some(id.clone()),
+                    _ => None,
+                }
+            })
+            .collect();
         let (total, next_offset) = (page.total, page.next_offset);
         let mut hidden = (page.unplayable, page.unsupported, page.malformed);
         let mut tracks = page.tracks.into_iter().peekable();
@@ -76,7 +94,7 @@ impl<P: HelperPort> Worker<P> {
                 },
                 refresh: false,
                 generation,
-                key: BrowseCollectionKey::Favorites,
+                key: key.clone(),
                 revision,
                 scope: self.browse.scope(),
                 offset,
@@ -88,7 +106,7 @@ impl<P: HelperPort> Worker<P> {
                 in_flight: false,
                 not_before: now,
             });
-            self.browse_commit(job, BrowseOutcome::Tracks(part), out, now);
+            self.browse_commit(job, BrowseOutcome::Tracks(part), &behind, out, now);
             if last {
                 return;
             }
@@ -96,11 +114,13 @@ impl<P: HelperPort> Worker<P> {
         }
     }
 
-    /// Stores one successful page, issues its opaque next cursor, enforces the bounded cache and answers waiters.
+    /// Stores one successful page, issues its opaque next cursor, enforces the bounded cache and answers waiters. `behind`
+    /// are songs of the same answer that the page shows later.
     pub(super) fn browse_commit(
         &mut self,
         job: BrowseJob,
         outcome: BrowseOutcome,
+        behind: &[CatalogId],
         out: &mut Vec<WorkerOut>,
         now: Duration,
     ) {
@@ -298,7 +318,7 @@ impl<P: HelperPort> Worker<P> {
         }
         // After the page, so the host already lists its songs when their artists arrive.
         if delivered {
-            self.browse_artist_links(&items, out);
+            self.browse_artist_links(&items, behind, out);
         }
         // Emit the page first, then name its covers. A page that was not kept in the cache has no live scope to bind its
         // art to, so it gets placeholder covers. The covers of a page nobody has seen yet are named when it is served.

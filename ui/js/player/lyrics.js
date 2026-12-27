@@ -123,7 +123,7 @@ function createView(variant) {
  const synced = () => !!(song.data && song.data.synced);
  // Only the panel's synced lines move (lyricsPanel.js); full screen keeps its own look.
  const motion = variant === 'np' ? createPanelMotion({element: () => el, visible: () => view.visible()}) : null;
- let moves = false;
+ let moves = false, unseen = false;
  const lineNodes = () => typeof el.querySelectorAll === 'function' ? el.querySelectorAll('.lyr-line') : [];
  const nodeAt = i => i >= 0 && typeof el.querySelector === 'function' ? el.querySelector('[data-i="' + i + '"]') : null;
  const focusInside = () => typeof el.contains === 'function' && typeof document !== 'undefined' && el.contains(document.activeElement);
@@ -220,6 +220,10 @@ function createView(variant) {
    if (had && !timing.shown && typeof el.focus === 'function') el.focus({preventScroll: true});
   }
   if (!on || !synced()) { if (motion) motion.stop(); return; }
+  // Nobody sees the panel's lines slide under the full screen view or in a hidden window. Back in sight they stand at the line
+  // that is sung by then.
+  if (moves && !view.visible()) { motion.stop(); unseen = true; return; }
+  if (unseen) { unseen = false; smooth = false; current = -2; }
   const lines = song.data.synced, i = lineAt(lines, lyricsTime());
   if (i === current) { if (moves) motion.update(); return; }
   current = i;

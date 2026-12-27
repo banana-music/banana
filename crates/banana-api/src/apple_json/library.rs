@@ -619,6 +619,18 @@ pub fn parse_library_playlist_tracks(
     parse_track_page(value, &path, &["limit", "l"], offset, &filters)
 }
 
+/// [`parse_library_playlist_tracks`] for counting the songs, with how many entries Apple says the playlist has.
+pub fn parse_library_playlist_count(
+    value: &Value,
+    playlist_id: &str,
+    limit: u8,
+    offset: u32,
+) -> Result<TrackPage, AppleJsonError> {
+    let mut page = parse_library_playlist_tracks(value, playlist_id, limit, offset, None)?;
+    page.total = value.as_object().and_then(meta_total);
+    Ok(page)
+}
+
 /// A page of the Favorite Songs playlist. The helper looked the playlist up, so its id is read from `next`.
 ///
 /// Apple can leave the link out, or send one that is not known, in the middle of the list. The host never uses the link itself,

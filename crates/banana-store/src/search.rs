@@ -3,7 +3,11 @@
 use banana_core::account::{AccountScoped, WipeReason};
 use banana_core::ids::{AccountId, TrackIdentity};
 use banana_core::track::TrackMeta;
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+use std::sync::Arc;
 
 /// Index-local document identifier. Equals insertion order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -20,7 +24,7 @@ impl DocId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub doc: DocId,
-    pub track: TrackMeta,
+    pub track: Arc<TrackMeta>,
     pub score: u32,
 }
 
@@ -44,12 +48,43 @@ impl Field {
 /// How many points an exact (not just prefix) token match adds.
 const EXACT_MATCH_BONUS: u32 = 1;
 
+/// A track found by its identity, without a second copy of it.
+#[derive(Debug)]
+struct ByIdentity(Arc<TrackMeta>);
+
+impl Borrow<TrackIdentity> for ByIdentity {
+    fn borrow(&self) -> &TrackIdentity {
+        &self.0.identity
+    }
+}
+
+impl PartialEq for ByIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.identity == other.0.identity
+    }
+}
+
+impl Eq for ByIdentity {}
+
+impl PartialOrd for ByIdentity {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ByIdentity {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.identity.cmp(&other.0.identity)
+    }
+}
+
 /// Bounded in-memory search index for one account.
 #[derive(Debug)]
 pub struct SearchIndex {
-    docs: Vec<TrackMeta>,
-    seen: BTreeSet<TrackIdentity>,
-    postings: Vec<(String, DocId, Field)>,
+    docs: Vec<Arc<TrackMeta>>,
+    seen: BTreeSet<ByIdentity>,
+    /// Every word once, with the tracks it is in, in insertion order.
+    postings: BTreeMap<Box<str>, Vec<(DocId, Field)>>,
     account: AccountId,
 }
 
@@ -61,7 +96,7 @@ impl SearchIndex {
         Self {
             docs: Vec::new(),
             seen: BTreeSet::new(),
-            postings: Vec::new(),
+            postings: BTreeMap::new(),
             account,
         }
     }
@@ -69,11 +104,19 @@ impl SearchIndex {
     /// Ignores tracks beyond MAX_DOCS and returns how many were indexed.
     /// Duplicate identities are indexed once.
     pub fn insert_batch(&mut self, account: &AccountId, tracks: &[TrackMeta]) -> usize {
+        self.insert_shared(account, tracks.iter().cloned().map(Arc::new))
+    }
+
+    /// [`Self::insert_batch`] for tracks the caller keeps too, so both hold the same ones.
+    pub fn insert_shared(
+        &mut self,
+        account: &AccountId,
+        tracks: impl IntoIterator<Item = Arc<TrackMeta>>,
+    ) -> usize {
         if account != &self.account {
             return 0;
         }
         let mut added = 0usize;
-        let mut new_postings: Vec<(String, DocId, Field)> = Vec::new();
         for track in tracks {
             if self.docs.len() >= Self::MAX_DOCS {
                 break;
@@ -82,54 +125,37 @@ impl SearchIndex {
                 continue;
             }
             let doc = DocId(self.docs.len() as u32);
-            self.seen.insert(track.identity.clone());
-            let mut tokens = Vec::new();
-            collect_tokens(track.title.as_str(), Field::Title, doc, &mut tokens);
-            collect_tokens(track.artist.as_str(), Field::Artist, doc, &mut tokens);
+            self.seen.insert(ByIdentity(Arc::clone(&track)));
+            self.add_words(track.title.as_str(), Field::Title, doc);
+            self.add_words(track.artist.as_str(), Field::Artist, doc);
             if let Some(album) = &track.album {
-                collect_tokens(album.as_str(), Field::Album, doc, &mut tokens);
+                self.add_words(album.as_str(), Field::Album, doc);
             }
-            new_postings.extend(tokens);
-            self.docs.push(track.clone());
+            self.docs.push(track);
             added += 1;
         }
-        if !new_postings.is_empty() {
-            new_postings.sort_unstable();
-            new_postings.dedup();
-            if self.postings.is_empty() {
-                self.postings = new_postings;
-            } else {
-                let old = std::mem::take(&mut self.postings);
-                let mut merged = Vec::with_capacity(old.len() + new_postings.len());
-                let mut left = old.into_iter().peekable();
-                let mut right = new_postings.into_iter().peekable();
-                loop {
-                    match (left.peek(), right.peek()) {
-                        (Some(l), Some(r)) => {
-                            if l <= r {
-                                merged.extend(left.next());
-                            } else {
-                                merged.extend(right.next());
-                            }
-                        }
-                        (Some(_), None) => merged.extend(left.next()),
-                        (None, Some(_)) => merged.extend(right.next()),
-                        (None, None) => break,
-                    }
+        added
+    }
+
+    fn add_words(&mut self, text: &str, field: Field, doc: DocId) {
+        for word in words(text) {
+            if let Some(found) = self.postings.get_mut(word.as_str()) {
+                // A word twice in one field counts once.
+                if found.last() != Some(&(doc, field)) {
+                    found.push((doc, field));
                 }
-                self.postings = merged;
+            } else {
+                self.postings
+                    .insert(word.into_boxed_str(), vec![(doc, field)]);
             }
         }
-        added
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
         if limit == 0 || self.docs.is_empty() {
             return Vec::new();
         }
-        let mut query_tokens = Vec::new();
-        collect_plain_tokens(query, &mut query_tokens);
-        query_tokens.truncate(Self::MAX_QUERY_TOKENS);
+        let query_tokens: Vec<String> = words(query).take(Self::MAX_QUERY_TOKENS).collect();
         if query_tokens.is_empty() {
             return Vec::new();
         }
@@ -166,7 +192,7 @@ impl SearchIndex {
             .into_iter()
             .map(|(doc, score)| SearchHit {
                 doc,
-                track: self.docs[doc.0 as usize].clone(),
+                track: Arc::clone(&self.docs[doc.0 as usize]),
                 score,
             })
             .collect();
@@ -192,10 +218,8 @@ impl SearchIndex {
 
     fn matches_for_token(&self, token: &str) -> BTreeMap<DocId, u32> {
         let mut scores: BTreeMap<DocId, u32> = BTreeMap::new();
-        let start = self
-            .postings
-            .partition_point(|(entry, _, _)| entry.as_str() < token);
-        for (entry, doc, field) in &self.postings[start..] {
+        let from = (Bound::Included(token), Bound::Unbounded);
+        for (entry, found) in self.postings.range::<str, _>(from) {
             if !entry.starts_with(token) {
                 break;
             }
@@ -204,8 +228,9 @@ impl SearchIndex {
             } else {
                 0
             };
-            let contribution = field.weight() + bonus;
-            *scores.entry(*doc).or_insert(0) += contribution;
+            for (doc, field) in found {
+                *scores.entry(*doc).or_insert(0) += field.weight() + bonus;
+            }
         }
         scores
     }
@@ -217,26 +242,9 @@ impl AccountScoped for SearchIndex {
     }
 }
 
-fn collect_tokens(text: &str, field: Field, doc: DocId, out: &mut Vec<(String, DocId, Field)>) {
-    for piece in text.split(|c: char| !c.is_alphanumeric()) {
-        if piece.is_empty() {
-            continue;
-        }
-        let lowered: String = piece.chars().flat_map(char::to_lowercase).collect();
-        if !lowered.is_empty() {
-            out.push((lowered, doc, field));
-        }
-    }
-}
-
-fn collect_plain_tokens(text: &str, out: &mut Vec<String>) {
-    for piece in text.split(|c: char| !c.is_alphanumeric()) {
-        if piece.is_empty() {
-            continue;
-        }
-        let lowered: String = piece.chars().flat_map(char::to_lowercase).collect();
-        if !lowered.is_empty() {
-            out.push(lowered);
-        }
-    }
+/// The words of a text in lower case.
+fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(|piece| piece.chars().flat_map(char::to_lowercase).collect())
+        .filter(|word: &String| !word.is_empty())
 }
