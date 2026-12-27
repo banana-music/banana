@@ -262,7 +262,7 @@
       lastProgress = -Infinity;
       withTime(data?.currentPosition, positionMs => {
         player.positionMs = positionMs;
-        publish("progress", { positionMs });
+        publish("seeked", { positionMs });
       });
     });
     bind(events.ERROR, () => fail("widgetError"));

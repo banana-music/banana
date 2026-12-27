@@ -65,19 +65,31 @@ const PING_FIRST: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(2);
 /// The guest's own copy may end a little earlier: it does not start the song again in its last seconds.
 const END_SLACK_MS: i64 = 2_000;
+/// A guest's copy is never sent closer to its end than this.
+const END_SHORT_MS: u32 = 500;
 /// A guest's copy that stands at its end starts again only when the host went this far back in the song.
 const BACK_FROM_END_MS: i64 = 15_000;
 
 /// Whether the guest leaves its copy alone at the end of the song: the host is in its last seconds and the guest's copy
 /// isn't playing, or the copy already ended. A Play on a copy that ended starts it again from the beginning, so a copy
 /// that ended sooner than the host's song (another version, a few seconds ahead) would play the same song again and again.
-fn leave_at_end(expected: i64, duration_ms: Option<u32>, local: &LocalState) -> bool {
+/// A copy that was paused for the host and stands far back is not left once the host stopped at the end: the host's song
+/// stood still and then ended.
+fn leave_at_end(
+    expected: i64,
+    host_playing: bool,
+    held_by_host: bool,
+    duration_ms: Option<u32>,
+    local: &LocalState,
+) -> bool {
     let Some(ms) = duration_ms.map(i64::from) else {
         return false;
     };
     let host_ending = expected > ms - END_SLACK_MS;
     let copy_ended = local.on_song && !local.playing && i64::from(local.pos_ms) > ms - END_SLACK_MS;
-    (host_ending && (!local.on_song || !local.playing))
+    let stood_back =
+        held_by_host && !host_playing && i64::from(local.pos_ms) <= ms - BACK_FROM_END_MS;
+    (host_ending && (!local.on_song || (!local.playing && !stood_back)))
         || (copy_ended && expected > ms - BACK_FROM_END_MS)
 }
 /// The guest looks a song up at most this often, and tells the host whether it has it once the song held this long.
@@ -1035,6 +1047,8 @@ struct Following {
     matched: Option<TrackMeta>,
     /// The song and whether the guest has it, as the host last heard it.
     told: Option<(u32, bool)>,
+    /// The song number for which the guest's copy was paused because the host stopped.
+    held_by_host: Option<u32>,
     state: Option<HostState>,
     follower: Follower,
     off_ms: Option<i64>,
@@ -1102,6 +1116,7 @@ fn following(guest: net::Guest) -> Following {
         song: None,
         matched: None,
         told: None,
+        held_by_host: None,
         state: None,
         follower: Follower::default(),
         off_ms: None,
@@ -2698,10 +2713,12 @@ impl Listen {
         let expected = state.expected_ms(now_us, offset);
         let ending = leave_at_end(
             expected,
+            state.playing,
+            following.held_by_host == Some(state.n),
             matched.as_ref().and_then(|track| track.duration_ms),
             &local,
         );
-        let decision = if ending {
+        let mut decision = if ending {
             banana_listen::clock::Decision {
                 action: None,
                 error_ms: None,
@@ -2712,6 +2729,19 @@ impl Listen {
                 .follower
                 .decide(now_us, &state, offset, &local, matched.is_some())
         };
+        // A seek onto the very end could end the copy and start it over: it stops just short.
+        if let (Some(banana_listen::clock::Action::Seek(to)), Some(ms)) = (
+            &mut decision.action,
+            matched.as_ref().and_then(|track| track.duration_ms),
+        ) {
+            *to = (*to).min(ms.saturating_sub(END_SHORT_MS));
+        }
+        // Paused because the host stopped, not by the guest, until both play again.
+        if local.playing && state.playing {
+            following.held_by_host = None;
+        } else if local.playing && decision.action == Some(banana_listen::clock::Action::Toggle) {
+            following.held_by_host = Some(state.n);
+        }
         if let Some(error) = decision.error_ms {
             following.off_ms = Some(error);
             if following
@@ -3427,35 +3457,51 @@ mod tests {
         };
         for host_at in [195_000, 190_000, 199_000, 230_000] {
             assert!(
-                leave_at_end(host_at, Some(200_000), &ended),
+                leave_at_end(host_at, true, false, Some(200_000), &ended),
                 "host at {host_at} ms: the copy that ended stays ended"
             );
         }
         // The host went back in the song: the copy follows it there.
-        assert!(!leave_at_end(60_000, Some(200_000), &ended));
+        assert!(!leave_at_end(60_000, true, false, Some(200_000), &ended));
         // Paused in the middle, or still playing near the end: the follower decides as always.
         let paused = LocalState {
             pos_ms: 100_000,
             ..ended
         };
-        assert!(!leave_at_end(100_500, Some(200_000), &paused));
+        assert!(!leave_at_end(100_500, true, false, Some(200_000), &paused));
         let playing = LocalState {
             playing: true,
             pos_ms: 199_000,
             ..ended
         };
-        assert!(!leave_at_end(199_000, Some(200_000), &playing));
+        assert!(!leave_at_end(199_000, true, false, Some(200_000), &playing));
         // The host's last seconds, with the guest's copy not playing: left alone, as before.
         let elsewhere = LocalState {
             on_song: false,
             pos_ms: 0,
             ..ended
         };
-        assert!(leave_at_end(199_000, Some(200_000), &elsewhere));
+        assert!(leave_at_end(
+            199_000,
+            true,
+            false,
+            Some(200_000),
+            &elsewhere
+        ));
         assert!(
-            !leave_at_end(195_000, None, &ended),
+            !leave_at_end(195_000, true, false, None, &ended),
             "no length: nothing known"
         );
+        // The host's song stood still and ended: the copy that waited where it froze goes to the end.
+        let frozen = LocalState {
+            pos_ms: 35_000,
+            ..ended
+        };
+        assert!(!leave_at_end(200_000, false, true, Some(200_000), &frozen));
+        // Paused by the guest, not for the host: left alone, as before.
+        assert!(leave_at_end(200_000, false, false, Some(200_000), &frozen));
+        assert!(leave_at_end(200_000, true, true, Some(200_000), &frozen));
+        assert!(leave_at_end(200_000, false, false, Some(200_000), &ended));
     }
 
     #[test]

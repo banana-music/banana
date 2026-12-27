@@ -26,7 +26,7 @@ pub struct HttpOEmbed(Agent);
 
 impl HttpOEmbed {
     pub fn new() -> Self {
-        Self(
+        Self(crate::http_agent(
             Agent::config_builder()
                 .timeout_global(Some(TIMEOUT))
                 .https_only(true)
@@ -37,9 +37,8 @@ impl HttpOEmbed {
                 .input_buffer_size(crate::HTTP_INPUT_BUFFER)
                 .output_buffer_size(crate::HTTP_OUTPUT_BUFFER)
                 .http_status_as_error(false)
-                .build()
-                .new_agent(),
-        )
+                .build(),
+        ))
     }
 }
 

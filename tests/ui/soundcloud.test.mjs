@@ -137,6 +137,7 @@ test("SoundCloud events carry load ID, validated times and no remote error text"
   widget.emit("PLAY_PROGRESS", { currentPosition: 15.9 });
   host.advance(200);
   widget.emit("PLAY_PROGRESS", { currentPosition: 210.9 });
+  widget.emit("SEEK", { currentPosition: 3141.6 });
   widget.emit("PAUSE");
   widget.index = 1;
   widget.emit("PLAY");
@@ -147,6 +148,7 @@ test("SoundCloud events carry load ID, validated times and no remote error text"
     { type: "duration", loadId: 8, durationMs: 207561 },
     { type: "progress", loadId: 8, positionMs: 10 },
     { type: "progress", loadId: 8, positionMs: 211 },
+    { type: "seeked", loadId: 8, positionMs: 3142 },
     { type: "pause", loadId: 8 },
     { type: "play", loadId: 8 },
     { type: "duration", loadId: 8, durationMs: 207561 },
