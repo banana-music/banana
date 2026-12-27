@@ -12,6 +12,23 @@ pub const MAX_PLAYS_WAITING: usize = 10_000;
 pub const MAX_LIKES_WAITING: usize = 20_000;
 /// The most items in one request.
 pub const BATCH: usize = 200;
+/// The site refuses a request over 256 KB. An item is sent a few bytes longer than it is counted here.
+const BATCH_BYTES: usize = 240 * 1024;
+
+/// The oldest items that fit one request: up to [`BATCH`], and fewer when their texts are long.
+fn batch<T: Serialize + Clone>(items: &VecDeque<T>) -> Vec<T> {
+    let mut bytes = 0;
+    let mut out = Vec::new();
+    for item in items.iter().take(BATCH) {
+        let len = serde_json::to_string(item).map_or(0, |text| text.len() + 1);
+        if !out.is_empty() && bytes + len > BATCH_BYTES {
+            break;
+        }
+        bytes += len;
+        out.push(item.clone());
+    }
+    out
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,13 +70,13 @@ impl Outbox {
         self.likes.push_back(change);
     }
 
-    /// The oldest plays, up to [`BATCH`], without taking them out: they leave only when the site confirmed them.
+    /// The oldest plays that fit one request, without taking them out: they leave only when the site confirmed them.
     pub fn plays_batch(&self) -> Vec<PlayRecord> {
-        self.plays.iter().take(BATCH).cloned().collect()
+        batch(&self.plays)
     }
 
     pub fn likes_batch(&self) -> Vec<LikeChange> {
-        self.likes.iter().take(BATCH).cloned().collect()
+        batch(&self.likes)
     }
 
     /// The site has these, or refused them for good. Ids that aren't waiting are ignored.

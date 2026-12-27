@@ -640,6 +640,70 @@ fn start_core(
     (core, worker, events, indexes)
 }
 
+#[test]
+fn a_damaged_folder_list_is_copied_aside_and_a_missing_one_is_a_first_start() {
+    let half = br#"{"schema":1,"roots":["C:\\Mus"#;
+    // What library.json holds, and whether that is damage.
+    for (tag, file, damaged) in [
+        ("roots-half", Some(&half[..]), true),
+        ("roots-empty", Some(&b""[..]), true),
+        ("roots-none", None, false),
+        (
+            "roots-good",
+            Some(&br#"{"schema":1,"roots":[]}"#[..]),
+            false,
+        ),
+    ] {
+        let scratch = Scratch::new(tag);
+        let path = scratch.0.join("library.json");
+        if let Some(bytes) = file {
+            fs::write(&path, bytes).unwrap();
+        }
+        let (saved, reset) = crate::library_worker::saved_roots(&roots_backend(&path));
+        assert!(saved.roots.is_empty());
+        assert_eq!(reset, damaged, "{tag}");
+        assert_eq!(fs::read(&path).ok().as_deref(), file, "the file stays");
+        assert_eq!(
+            fs::read(scratch.0.join("library.json.damaged"))
+                .ok()
+                .as_deref(),
+            file.filter(|_| damaged),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn the_page_hears_of_a_lost_folder_list_when_the_window_says_so_and_not_at_its_first_request() {
+    let scratch = Scratch::new("roots-told");
+    fs::write(scratch.0.join("library.json"), b"{").unwrap();
+    let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+    let (core, worker, events, _indexes) = start_core(&scratch, &[], ScanCache::default(), scanner);
+    let ask = || core.send(ui_frame("requestSettings", json!({}))).unwrap();
+    // The page asks while it still loads. The window drops the answers to that.
+    core.activate().unwrap();
+    ask();
+    ask();
+    core.send(CoreMsg::FoldersReset).unwrap();
+    ask();
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    let told: Vec<_> = events
+        .try_iter()
+        .filter_map(|event| match event {
+            CoreEvent::Deliver(messages) => Some(messages),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|message| match message {
+            Outbound::Settings(_) => Some("settings"),
+            Outbound::FoldersReset => Some("folders"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["settings", "settings", "folders", "settings"]);
+}
+
 /// The next folder-picker request, skipping deliveries.
 fn next_pick(events: &mpsc::Receiver<CoreEvent>) -> Vec<String> {
     loop {

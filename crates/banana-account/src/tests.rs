@@ -399,3 +399,39 @@ fn a_like_that_comes_back_without_its_service_id_is_found_by_its_own_key() {
     );
     assert_eq!(book.mark(&spotify).map(|m| m.liked), Some(false));
 }
+
+#[test]
+fn a_batch_stays_under_what_the_site_takes_and_the_rest_waits() {
+    let long = "あ".repeat(200);
+    let mut outbox = Outbox::default();
+    let mut book = LikeBook::default();
+    for n in 0..200 {
+        let song = Song::new(
+            &format!("{n}{long}"),
+            &long,
+            Some(&long),
+            Some(200_000),
+            Source::Pc,
+            None,
+        )
+        .expect("song");
+        outbox.push_play(PlayRecord {
+            song: song.clone(),
+            ..play(&format!("p{n}"))
+        });
+        outbox.push_like(book.local(format!("op{n}"), song, true, n + 1));
+    }
+    // The site refuses a request over 256 KB, and the app drops what was refused.
+    let size = |json: serde_json::Result<String>| json.expect("json").len();
+    assert!(size(serde_json::to_string(&outbox.plays_batch())) < 250 * 1024);
+    assert!(size(serde_json::to_string(&outbox.likes_batch())) < 250 * 1024);
+    // Everything still goes, over more requests.
+    let mut sent = 0;
+    while outbox.waiting_plays() > 0 {
+        let ids: Vec<String> = outbox.plays_batch().into_iter().map(|p| p.id).collect();
+        assert!(!ids.is_empty());
+        sent += ids.len();
+        outbox.confirm_plays(&ids);
+    }
+    assert_eq!(sent, 200);
+}
