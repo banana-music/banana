@@ -145,6 +145,7 @@ export function likeCurrentShortcut() {
  const playing = curSong();
  const s = playing && (song(currentLikeId(playing)) || playing);
  if (!s) return false;
+ if (addonSong(s)) return false;
  if (s.apple || s.sc) {
   if (!likeSlot(s)) return false;
   toggleLike(s.id);
