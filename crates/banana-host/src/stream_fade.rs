@@ -374,6 +374,11 @@ impl StreamFade {
                         ramp.from_ms = *position_ms;
                     }
                 }
+                // The first position can still be the end of the song before. The fade then goes on from the real one, or
+                // this song would be silent until it got that far.
+                if let Some(ramp) = &mut song.fade_in {
+                    ramp.from_ms = ramp.from_ms.min(*position_ms);
+                }
                 song.move_to(*position_ms);
             }
             PlayerReport::Duration { entry, duration_ms } if *entry == song.entry => {
