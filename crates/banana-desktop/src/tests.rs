@@ -84,6 +84,65 @@ fn t_nav_allows_only_root_ui_origin_and_denies_new_windows() {
     }
 }
 
+/// No web view can open in a unit test, so this reads the source: every use of these must stay shut.
+#[test]
+fn the_mac_window_keeps_the_page_shut_in() {
+    // Without its comments, because an option in one is off. On one line, so the values below hold however the file is
+    // wrapped.
+    let source = include_str!("mac.rs");
+    assert!(!source.contains("/*"), "a comment here starts with //");
+    // Its own tests repeat some of these lines, and open no page.
+    let source = source
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap()
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    for (option, value) in [
+        (".with_incognito(", "true)"),
+        (".with_devtools(", "false)"),
+        // `mac.rs` tests what that function lets through.
+        (
+            ".with_navigation_handler(",
+            "move |uri| { may_go(&uri, &arrived, |link| { \
+             let _ = link_proxy.send_event(UserEvent::OpenLink(link)); }) })",
+        ),
+        (
+            ".with_new_window_req_handler(",
+            "|_, _| NewWindowResponse::Deny)",
+        ),
+        (".with_download_started_handler(", "|_, _| false)"),
+        // Another test there shows whose messages count.
+        (
+            ".with_ipc_handler(",
+            "move |request| { \
+             receive(&ipc, &request, &core, generation, &listens, |event| { \
+             let _ = proxy.send_event(event); }); })",
+        ),
+        // Without this the page has no Banana to talk to, and shows its preview.
+        (".with_initialization_script(", "BRIDGE_INIT_SCRIPT)"),
+        (
+            ".with_background_throttling(",
+            "BackgroundThrottlingPolicy::Disabled)",
+        ),
+        // Shown once the page has loaded, so nobody sees it empty.
+        (".with_visible(", "false)"),
+    ] {
+        let mut uses = source.split(option).skip(1).peekable();
+        assert!(uses.peek().is_some(), "{option} is missing");
+        assert!(uses.all(|rest| rest.starts_with(value)), "{option}{value}");
+    }
+    // wry takes a script under more than one name.
+    assert_eq!(
+        source.matches("initialization_script").count(),
+        1,
+        "the page gets another script"
+    );
+}
+
 #[test]
 fn t_external_links_are_only_the_service_pages_banana_links_to() {
     for uri in [

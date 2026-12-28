@@ -4,7 +4,7 @@
 
 The app is only for Macs with Apple silicon, from macOS 15 on. The script needs such a Mac too, and it refuses a program that isn't for Apple silicon alone, also one from `--binary`.
 
-Banana doesn't run on macOS yet: outside Windows the program prints a message and closes. Until it does, `--binary` is there to try the script with another program.
+On macOS Banana opens, plays the listener's own files and keeps their settings, likes and playlists. Apple Music, SoundCloud, Spotify and some smaller parts aren't there yet. [FEATURES.md](../FEATURES.md#not-on-a-mac-yet) lists them.
 
 ```
 sh tools/macos/package.sh
@@ -77,13 +77,23 @@ The script can't tell which crates are in a program that comes with `--binary`. 
 
 ## Removing the app
 
-1. Quit Banana.
+1. Quit Banana. Closing the window isn't enough: Banana stays in the Dock and the music plays on.
 2. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
 3. Drag `Banana.app` to the Trash.
 
-What Banana has saved for the listener is not in the app, so it stays.
+What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
+
+- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes and the log. The music files are not in it.
+- `~/Library/WebKit/io.github.banana-music.banana`. macOS makes this folder for the page and keeps a list of Apple's web privacy rules in it.
+- `~/Library/Preferences/io.github.banana-music.banana.plist`. macOS makes this file too. It has the version of that list, the size of the folder dialog and the last folder the dialog showed.
+- The folders with `io.github.banana-music.banana` in their name, in the folder that `getconf DARWIN_USER_CACHE_DIR` prints. macOS keeps compiled graphics code for the page there.
+- Files that start with `Banana` in `~/Library/Logs/DiagnosticReports`, only if Banana crashed.
+
+The Finder hides the Library folder. Choose **Go**, then **Go to Folder**, and paste the path.
+
+A Banana started with `cargo run` is not in an app, so macOS uses the program's name instead: `~/Library/WebKit/banana` and `~/Library/Preferences/banana.plist`. Banana's own folder is the same.
 
 ## Missing before a release
 
-- A try on other Macs: download the disk image, install Banana and allow it, on macOS 15 and on the latest macOS. macOS may block the unsigned image too.
-- The Apple Music helper. The script doesn't pack it.
+- The parts that [aren't on a Mac yet](../FEATURES.md#not-on-a-mac-yet), or a decision to release without them. For Apple Music the script would also have to pack the helper, which it doesn't do.
+- A try on other Macs. So far the app has run on one Mac only, with macOS 27. Download the disk image, install Banana and allow it, on macOS 15 and on the latest macOS. macOS may block the unsigned image too.

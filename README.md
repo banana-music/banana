@@ -46,13 +46,14 @@ By installing or using Banana, you agree to the [Terms of Service](TERMS.md). Th
 
 ## For developers
 
-Banana pairs a Rust desktop host with a plain JavaScript web UI. You can build it from source on Windows.
+Banana pairs a Rust desktop host with a plain JavaScript web UI. You can build it from source on Windows, or on a Mac, where [some parts are missing](FEATURES.md#on-a-mac).
 
 **You need:**
 
 - Git
 - Rust. The repo pins `1.97.1` in `rust-toolchain.toml`, so `rustup` picks it up for you.
-- Microsoft Edge WebView2 Runtime. It's already on most Windows 10 and 11 PCs.
+- On Windows, the Microsoft Edge WebView2 Runtime. It's already on most Windows 10 and 11 PCs.
+- On a Mac, Apple's Command Line Tools (`xcode-select --install`) and CMake.
 - Node.js 22, only if you want to run the UI tests.
 
 ```powershell

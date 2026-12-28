@@ -87,7 +87,7 @@ jobs:
           }
           node tests/verify-banana-ui.mjs
 
-  # Banana does not run on macOS yet. This keeps the code building there and its tests passing.
+  # The released version of Banana is for Windows. This keeps it building on macOS and its tests passing.
   # A test of something only Windows has is marked `#[cfg_attr(not(windows), ignore = "why")]` and shows as ignored here.
   macos:
     runs-on: macos-15

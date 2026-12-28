@@ -218,16 +218,25 @@ test('the Now playing header buttons sit in one row, so the mini player button i
   assert.equal(find('.nphbtns', 'gap'), '4px');
 });
 
+// The main window's sizes, from the Windows source and from the macOS one.
+const windowSizes = file => Object.fromEntries([...readFileSync(join(ROOT, 'crates/banana-desktop/src', file), 'utf8').matchAll(/with_(min_inner_size|inner_size)\(LogicalSize::new\(([\d.]+),\s*([\d.]+)\)\)/g)].map(([, name, width, height]) => [name, [+width, +height]]));
+
 test('the desktop window minimum leaves the main area usable beside the fixed sidebar', () => {
-  const main = readFileSync(join(ROOT, 'crates/banana-desktop/src/main.rs'), 'utf8');
-  const min = /with_min_inner_size\(LogicalSize::new\(([\d.]+),\s*([\d.]+)\)\)/.exec(main);
-  assert.ok(min, 'desktop sets a minimum window size');
   const sidebar = parseFloat(/--sidebar:\s*(\d+)px/.exec(css['tokens.css'])?.[1]);
   assert.ok(sidebar > 0, 'the sidebar width is a fixed pixel token');
-  assert.ok(+min[1] - sidebar >= 480, 'the main area is ' + (+min[1] - sidebar) + 'px at the minimum width');
-  assert.ok(+min[2] >= 560, 'the minimum height ' + min[2] + 'px keeps the bar, the top bar and a song row in view');
-  // The flexible bar tier (960px and below) is the one that applies at the minimum width.
-  assert.ok(+min[1] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), 'the narrow bar tier covers the minimum width');
+  for (const file of ['main.rs', 'mac.rs']) {
+    const min = windowSizes(file).min_inner_size;
+    assert.ok(min, file + ' sets a minimum window size');
+    assert.ok(min[0] - sidebar >= 480, file + ': the main area is ' + (min[0] - sidebar) + 'px at the minimum width');
+    assert.ok(min[1] >= 560, file + ': the minimum height ' + min[1] + 'px keeps the bar, the top bar and a song row in view');
+    // The flexible bar tier (960px and below) is the one that applies at the minimum width.
+    assert.ok(min[0] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), file + ': the narrow bar tier covers the minimum width');
+  }
+});
+
+test('the macOS window opens at the size of the Windows one', () => {
+  assert.deepEqual(windowSizes('mac.rs'), windowSizes('main.rs'));
+  assert.deepEqual(windowSizes('mac.rs').inner_size, [1366, 860]);
 });
 
 // R1 shell (HANDOFF "Layout" and "Visual rules", measured on the 1920x1080 stills).

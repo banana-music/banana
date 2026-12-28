@@ -100,7 +100,7 @@
 - Blend the end of one song into the next with Crossfade in Settings under Playback. It's off by default and you can adjust the overlap. Between songs from your PC, the album cover fades into the next one along with the sound. In full screen the background fades too.
 - Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
-- Choose an output device during playback in Settings under Audio quality. It applies to local files, Apple Music and SoundCloud. Settings says when a device can't be used and the sound goes to the Windows default.
+- Choose an output device during playback in Settings under Audio quality. It applies to local files, Apple Music and SoundCloud. Settings says when a device can't be used and the sound goes to the system default.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
 - Match the source or choose a sample rate and bit depth where the output device supports them.
 - Pick a resampler quality for files whose sample rate differs from the output.
@@ -195,7 +195,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Turn everything true black with the Blackout color theme in Settings under Appearance.
 - Give Banana a Christmas look with the Christmas color theme in Settings under Appearance: night blue colors, light falling snow and the Christmas logo in the window, taskbar and tray.
 - Add your own color themes: open your themes folder in Settings under Appearance, put them in it and pick one. [The guide](docs/themes.md) has a sample to start from.
-- Choose a dark or light theme or follow Windows in Settings under Appearance.
+- Choose a dark or light theme or match your system in Settings under Appearance.
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
 - Get more color themes from the theme gallery in Settings under Appearance: see a small picture of each, then install, update or remove it.
@@ -240,3 +240,30 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 - Preview the playing and paused cards before sharing.
 - Share what you're playing in Settings under Integrations. This is off by default and needs Discord running with your account signed in and a Banana build with Discord support.
 - Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
+
+## On a Mac
+The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
+
+### Different on a Mac
+- Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Press Cmd where this list says Ctrl, and Option where it says Alt.
+- The Christmas logo shows in the window only. The icon in the Dock stays the same.
+
+### Not on a Mac yet
+Banana hides these on a Mac, greys them out or says they aren't there yet:
+
+- Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
+- Apple Music.
+- Banana accounts, and with them Friends.
+- Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
+- Discord.
+- Exclusive mode.
+- Mash.
+- Media keys and Control Center.
+- Mini player.
+- Notices of a newer version.
+- Seeing when another app holds your sound output for itself.
+- SoundCloud links.
+- Starting Banana when you log in.
+- Theme gallery. Your own themes work.
+- Watching folders for changes. Press Rescan now in Settings under Library instead.

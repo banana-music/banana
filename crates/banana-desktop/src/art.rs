@@ -1487,6 +1487,12 @@ impl ArtReader {
         Self::spawn_with(source, shrink, COPY_PAUSE, from_the_web)
     }
 
+    /// For a system where Banana has nothing that makes a small copy, as on a Mac: every cover is shown whole. None is marked
+    /// as tried, because a later Banana that makes copies would pass over it.
+    pub fn spawn_without_copies(source: Arc<dyn ArtSource>) -> io::Result<Self> {
+        Self::read_from(source, mpsc::channel().0, from_the_web)
+    }
+
     pub(crate) fn spawn_with(
         source: Arc<dyn ArtSource>,
         shrink: Shrink,
@@ -1497,6 +1503,15 @@ impl ArtReader {
         thread::Builder::new()
             .name("banana-small-art".into())
             .spawn(move || make_small_covers(wanted, shrink, pause))?;
+        Self::read_from(source, covers, connect)
+    }
+
+    /// Starts the reader. A cover whose small copy was asked for and never tried goes to `covers`.
+    fn read_from(
+        source: Arc<dyn ArtSource>,
+        covers: mpsc::Sender<PathBuf>,
+        connect: Connect,
+    ) -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<ArtJob>();
         thread::Builder::new()
             .name("banana-art".into())

@@ -83,7 +83,8 @@ const fn discord_available_on(windows: bool, application_id: bool) -> bool {
 pub(crate) const APPLE_ROUTE_READY: bool = true;
 
 /// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
-/// Apple Music is read or started). `local_app_data` is `%LOCALAPPDATA%`; `art` is the store served on the art route.
+/// Apple Music is read or started). `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
+/// the store served on the art route.
 pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
     crate::apple::wiring::starter(local_app_data.to_path_buf(), art)
 }
@@ -434,7 +435,7 @@ pub enum CoreEvent {
     },
     /// Open the release page of this version in the user's browser, on the main thread. Sent only after they asked.
     OpenReleasePage(String),
-    /// Open the themes folder in Explorer, on the main thread. Sent only after the listener asked.
+    /// Open the themes folder in Explorer or the Finder, on the main thread. Sent only after the listener asked.
     OpenThemesFolder,
     /// Open the file dialog for Soloist's zip on the main thread. It answers with [`CoreMsg::SoloistPicked`].
     PickSoloist,

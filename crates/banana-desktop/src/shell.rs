@@ -3,6 +3,7 @@
 //! testable without a window. `main.rs` only wires it to the event loop.
 
 use banana_os::{CloseOutcome, on_window_close};
+use std::io::Write;
 
 /// Window class and single-instance id. Must equal `config::WINDOW_CLASS`,
 /// because the second instance finds the first by its window class.
@@ -51,6 +52,21 @@ impl StartupError {
             Self::Setup(step) => format!("Banana could not start ({step})."),
         }
     }
+}
+
+/// The exit code for how a run ended. When it could not start, the terminal gets the reason, and then `show`: who opened
+/// Banana from its icon sees no terminal. `show` may wait until that message is closed.
+pub fn exit_code(
+    ended: Result<u8, StartupError>,
+    terminal: &mut dyn Write,
+    show: impl FnOnce(&str),
+) -> u8 {
+    ended.unwrap_or_else(|error| {
+        let message = error.message();
+        let _ = writeln!(terminal, "{message}");
+        show(&message);
+        error.exit_code()
+    })
 }
 
 /// Whether a close request while the mini player is open asks Banana to end. The main window is hidden then, so its
@@ -258,6 +274,7 @@ pub(crate) mod tests {
     use banana_core::track::{PlainText, TrackMeta};
     use banana_ipc::TrayActionWire;
     use banana_os::{MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, TrayAction};
+    use std::cell::RefCell;
     use std::sync::{Arc, Mutex};
 
     #[derive(Debug, Default)]
@@ -368,6 +385,41 @@ pub(crate) mod tests {
                 .message()
                 .contains("WebView2 did not start")
         );
+    }
+
+    #[test]
+    fn t_a_start_that_fails_says_why_in_the_terminal_and_in_the_message() {
+        struct Terminal<'a>(&'a RefCell<Vec<String>>);
+        impl Write for Terminal<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let text = String::from_utf8(bytes.to_vec()).unwrap();
+                self.0.borrow_mut().push(format!("terminal: {text}"));
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for error in [StartupError::WebView2Missing, StartupError::Setup("window")] {
+            let told = RefCell::new(Vec::new());
+            let code = exit_code(Err(error.clone()), &mut Terminal(&told), |message| {
+                told.borrow_mut().push(format!("message: {message}"));
+            });
+            assert_eq!(code, error.exit_code());
+            // The message comes last, because it waits until it is closed.
+            let mut told = told.into_inner();
+            let reason = error.message();
+            assert_eq!(told.pop(), Some(format!("message: {reason}")));
+            assert_eq!(
+                told.concat().replace("terminal: ", ""),
+                format!("{reason}\n")
+            );
+        }
+        for code in [0, EXIT_FATAL] {
+            let mut terminal = Vec::new();
+            let ended = exit_code(Ok(code), &mut terminal, |message| panic!("{message}"));
+            assert_eq!((ended, terminal), (code, Vec::new()));
+        }
     }
 
     #[test]

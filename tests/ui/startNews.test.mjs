@@ -65,3 +65,14 @@ test('the desktop app sends these once the page has loaded and never before, whe
   assert.equal(core.split('Outbound::' + message).length, 2, 'the core passes ' + message + ' on and does not send it by itself');
  }
 });
+
+test('the Mac window sends these once, when its page listens and before it asks for the song', () => {
+ const source = name => readFileSync(new URL('../../crates/banana-desktop/src/' + name, import.meta.url), 'utf8');
+ const mac = source('mac_window.rs');
+ const listens = /fn page_listens\(&mut self\) \{([\s\S]*?)self\.core\.activate\(\)/.exec(mac)?.[1];
+ assert.ok(listens, 'what the window does when the page listens');
+ for (const [lost, message] of [['settings_reset', 'SettingsReset'], ['folders_reset', 'FoldersReset']]) {
+  assert.match(listens, new RegExp('if std::mem::take\\(&mut self\\.' + lost + '\\) \\{\\s*let _ = self\\.core\\.send\\(CoreMsg::' + message + '\\);'));
+  assert.equal(mac.split('CoreMsg::' + message).length, 2, message + ' is sent there and nowhere else');
+ }
+});

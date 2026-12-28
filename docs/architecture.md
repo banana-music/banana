@@ -2,13 +2,13 @@
 
 ## Overview
 
-Banana is one Windows process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
 ```mermaid
 flowchart LR
-    page["Interface<br/>ui/ (WebView2)"]
+    page["Interface<br/>ui/ (WebView2 or WKWebView)"]
     shell["Desktop shell<br/>banana-desktop"]
     router["Router<br/>banana-host"]
     core["Session and queue<br/>banana-core"]
@@ -89,6 +89,8 @@ Three kinds of thread do the work:
 The window thread also checks every two seconds that the page still answers (`Probe` in `crates/banana-desktop/src/bridge.rs`). WebView2 slows a page down while its window is covered or minimized, so the check is patient. It rebuilds the web view only when the page has not answered for 30 seconds (two minutes while the window is minimized or in the tray), when a load has not finished in time, or when WebView2 reports that the page's process ended. After three rebuilds in ten minutes the next one waits, and the music keeps playing meanwhile. Banana quits only if no new web view can be built at all. The window stays hidden until the page has loaded. If that takes longer than 45 seconds, Banana asks whether to close or keep waiting (`crates/banana-desktop/src/start_watch.rs`). Each start step, slow answer, rebuild and process failure is written to `%LOCALAPPDATA%\Banana\logs\webview.log`, which starts over at 256 KB and keeps the older part in `webview.old.log`.
 
 While the window is minimized or in the tray, nobody sees the page and it draws nothing. Banana then asks WebView2 to use less memory and holds back every `position` (`UnseenPage` in `crates/banana-desktop/src/bridge.rs`). The page gets the last one, with its age, as soon as the window is back. All other messages go out as always.
+
+On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. Closing the window only hides it: the music plays on, the page isn't asked while the window is closed, and a click on Banana in the Dock brings the window back. The log is in `~/Library/Application Support/Banana/logs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
 
 The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
 
