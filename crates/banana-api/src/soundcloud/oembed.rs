@@ -72,7 +72,11 @@ impl OEmbedFetcher for HttpOEmbed {
             404 => return Err(ApiError::NotFound),
             429 => {
                 return Err(ApiError::RateLimited {
-                    retry_after_ms: None,
+                    retry_after_ms: response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+                        .map(|seconds| seconds.saturating_mul(1000)),
                 });
             }
             status @ 500..=599 => return Err(ApiError::Server { status }),
@@ -182,14 +186,7 @@ pub(crate) fn typed_artwork(bytes: Vec<u8>) -> Result<Artwork, ApiError> {
 }
 
 pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<Metadata, ApiError> {
-    let mut url = Url::parse("https://soundcloud.com/oembed").expect("static oEmbed URL");
-    url.query_pairs_mut()
-        .append_pair("format", "json")
-        .append_pair("url", permalink.as_str());
-    let bytes = fetcher.fetch(&url)?;
-    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err(ApiError::Decode);
-    }
+    let bytes = oembed(fetcher, permalink.as_str())?;
     // Keep literal credit text and validate the optional artwork URL.
     #[derive(Deserialize)]
     struct Response {
@@ -207,6 +204,51 @@ pub fn metadata(fetcher: &impl OEmbedFetcher, permalink: &Permalink) -> Result<M
         author: response.author_name,
         thumbnail_url: response.thumbnail_url.as_deref().and_then(thumbnail_url),
     })
+}
+
+/// The public uploader profile of a checked track link. A playlist's owner need not own its songs.
+pub fn artist_profile(track: &Permalink) -> Option<&str> {
+    if track.is_playlist() {
+        return None;
+    }
+    track.as_str().rsplit_once('/').map(|(profile, _)| profile)
+}
+
+/// Looks up the uploader's avatar, with no session and without reading embed markup.
+pub fn artist_picture(
+    fetcher: &impl OEmbedFetcher,
+    track: &Permalink,
+) -> Result<Option<String>, ApiError> {
+    #[derive(Deserialize)]
+    struct Response {
+        thumbnail_url: Option<String>,
+    }
+    let profile = artist_profile(track).ok_or(ApiError::Decode)?;
+    let bytes = oembed(fetcher, profile)?;
+    let response: Response = serde_json::from_slice(&bytes).map_err(|_| ApiError::Decode)?;
+    Ok(response
+        .thumbnail_url
+        .as_deref()
+        .and_then(artist_picture_url))
+}
+
+/// An avatar that can be drawn in the Discord card. SoundCloud's placeholder is not a picture of the artist.
+pub fn artist_picture_url(listed: &str) -> Option<String> {
+    let url = crate::covers::cover_url("soundcloud", listed)?;
+    let path = Url::parse(&url).ok()?.path().to_ascii_lowercase();
+    (!path.contains("default_avatar")).then_some(url)
+}
+
+fn oembed(fetcher: &impl OEmbedFetcher, target: &str) -> Result<Vec<u8>, ApiError> {
+    let mut url = Url::parse("https://soundcloud.com/oembed").expect("static oEmbed URL");
+    url.query_pairs_mut()
+        .append_pair("format", "json")
+        .append_pair("url", target);
+    let bytes = fetcher.fetch(&url)?;
+    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(ApiError::Decode);
+    }
+    Ok(bytes)
 }
 
 /// The same artwork check for a picture the official widget names for a playlist song: only a public `i<n>.sndcdn.com`
@@ -319,6 +361,40 @@ mod tests {
             large_cover_url("https://i1.sndcdn.com/avatars-a-large.jpg").as_deref(),
             Some("https://i1.sndcdn.com/avatars-a-t500x500.jpg")
         );
+    }
+
+    #[test]
+    fn an_artist_picture_looks_up_the_public_profile_and_refuses_placeholders() {
+        struct Profile(&'static str);
+        impl OEmbedFetcher for Profile {
+            fn fetch(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
+                assert_eq!(url.host_str(), Some("soundcloud.com"));
+                assert_eq!(url.path(), "/oembed");
+                let target = url.query_pairs().find(|(key, _)| key == "url").unwrap().1;
+                assert_eq!(target, "https://soundcloud.com/dj");
+                Ok(serde_json::to_vec(&serde_json::json!({"thumbnail_url": self.0})).unwrap())
+            }
+        }
+        let track = Permalink::parse("https://www.soundcloud.com/dj/song/").unwrap();
+        let picture = "https://i1.sndcdn.com/avatars-dj-t500x500.jpg";
+        assert_eq!(
+            artist_picture(&Profile(picture), &track)
+                .unwrap()
+                .as_deref(),
+            Some(picture)
+        );
+        for refused in [
+            "https://i1.sndcdn.com/default_avatar.jpg",
+            "https://soundcloud.com/images/fb_placeholder.png",
+            "https://not-soundcloud.test/avatars-dj-t500x500.jpg",
+        ] {
+            assert_eq!(artist_picture(&Profile(refused), &track).unwrap(), None);
+        }
+        let playlist = Permalink::parse("https://soundcloud.com/dj/sets/list").unwrap();
+        assert!(matches!(
+            artist_picture(&Profile(picture), &playlist),
+            Err(ApiError::Decode)
+        ));
     }
 
     struct Response(Vec<u8>);

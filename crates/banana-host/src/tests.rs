@@ -3719,6 +3719,89 @@ fn an_add_on_song_is_heard_where_its_last_report_put_it() {
     assert_eq!(router.playhead().map(|head| head.position_ms), Some(0));
 }
 
+/// The page draws the covers of Spotify songs itself, so the router gives one only for the song that plays, to Discord.
+#[test]
+fn a_spotify_song_that_plays_has_the_cover_of_its_own_answer() {
+    use banana_core::{
+        ids::{AddonTrackRef, TrackIdentity},
+        track::TrackMeta,
+    };
+    use banana_ipc::ProviderCover;
+    const ONE: &str = "/art/0123456789abcdef0123456789abcdef.jpg";
+    const TWO: &str = "/art/fedcba9876543210fedcba9876543210.jpg";
+    let song = |identity: TrackIdentity| TrackMeta {
+        identity,
+        library_id: None,
+        title: "Song".to_owned().into(),
+        artist: "Band".to_owned().into(),
+        album: None,
+        duration_ms: Some(200_000),
+    };
+    let spotify = |id: &str| {
+        song(TrackIdentity::Addon(
+            AddonTrackRef::new("spotify", &format!("spotify:track:{id}")).unwrap(),
+        ))
+    };
+    let soundcloud = song(TrackIdentity::SoundCloud(
+        banana_core::soundcloud::Permalink::parse("https://soundcloud.com/artist/song").unwrap(),
+    ));
+    let found = |source: &str, query_id, tracks| Outbound::ProviderSearchResults {
+        source: source.into(),
+        query_id,
+        tracks,
+        credits: Vec::new(),
+        dates: Vec::new(),
+        failed: false,
+        problem: None,
+    };
+    let covers = |source: &str, query_id, covers: &[(u32, &str)]| Outbound::ProviderSearchArt {
+        source: source.into(),
+        query_id,
+        covers: covers
+            .iter()
+            .map(|(index, path)| ProviderCover {
+                index: *index,
+                art_url: (*path).into(),
+                of: None,
+            })
+            .collect(),
+    };
+    let (first, second) = (spotify("one"), spotify("two"));
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_addons();
+    // One search asks both services under one number: each cover goes to the song of its own service.
+    router.allow_addon_tracks(&[
+        found("spotify", 7, vec![first.clone(), second.clone()]),
+        found("soundcloud", 7, vec![soundcloud]),
+        covers("soundcloud", 7, &[(0, TWO)]),
+    ]);
+    let play = |router: &mut Router, track: &TrackMeta| {
+        router.relay(Inbound::Command(Command::PlayNow {
+            track: track.clone(),
+            origin: Origin::Pick,
+        }));
+    };
+    let art = |snapshot: QueueSnapshot| match snapshot {
+        QueueSnapshot::Open { current, .. } => current.unwrap().art_url,
+        QueueSnapshot::Locked { .. } => panic!("open snapshot"),
+    };
+    play(&mut router, &first);
+    assert_eq!(art(router.current_with_art()), None);
+    // It arrives while the song plays, and the page is not sent the queue again for it.
+    router.allow_addon_tracks(&[covers("spotify", 7, &[(0, ONE)])]);
+    assert_eq!(art(router.current_with_art()).as_deref(), Some(ONE));
+    assert_eq!(art(router.snapshot()), None);
+    assert!(
+        !router
+            .tick(10)
+            .iter()
+            .any(|message| matches!(message, Outbound::Snapshot(_)))
+    );
+    // The next song never has the cover of the one before.
+    play(&mut router, &second);
+    assert_eq!(art(router.current_with_art()), None);
+}
+
 #[test]
 fn a_kept_song_is_looked_up_by_its_add_on_and_plays_once_the_answer_named_it() {
     use banana_core::{

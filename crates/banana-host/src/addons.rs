@@ -7,7 +7,8 @@
 //! page may only queue such a track from the router's own copy of an add-on search result.
 //!
 //! The same holds for a SoundCloud song that an add-on listed: the copy has the credit the song plays with, so it needs no
-//! lookup before it is queued. Its cover arrives after the answer, and the router puts it on the queue entries itself.
+//! lookup before it is queued. Its cover arrives after the answer, and the router puts it on the queue entries itself. The
+//! page keeps the covers of other add-on songs, and the router knows them for the song that plays ([`Addons::addon_art`]).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -139,9 +140,10 @@ struct Listed {
     as_asked: bool,
 }
 
-/// Which SoundCloud song each cover of an answer belongs to, by the place `providerSearchArt` or `providerBrowseArt` gives.
+/// Which song each cover of an answer belongs to, by the place `providerSearchArt` or `providerBrowseArt` gives.
 #[derive(Debug)]
 struct Answer {
+    source: String,
     query_id: u32,
     browse: bool,
     songs: Vec<Option<TrackIdentity>>,
@@ -231,12 +233,15 @@ impl Addons {
     }
 
     /// Remembers which songs the covers of an answer will be for.
-    fn expect_covers(&mut self, query_id: u32, browse: bool, tracks: &[TrackMeta]) {
+    fn expect_covers(&mut self, source: &str, query_id: u32, browse: bool, tracks: &[TrackMeta]) {
         // Place 0 of a page is its own picture.
         let songs: Vec<_> = std::iter::repeat_n(None, usize::from(browse))
             .chain(tracks.iter().map(|track| {
-                matches!(track.identity, TrackIdentity::SoundCloud(_))
-                    .then(|| track.identity.clone())
+                matches!(
+                    track.identity,
+                    TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_)
+                )
+                .then(|| track.identity.clone())
             }))
             .collect();
         if songs.iter().all(Option::is_none) {
@@ -246,19 +251,17 @@ impl Addons {
             self.answers.pop_front();
         }
         self.answers.push_back(Answer {
+            source: source.to_owned(),
             query_id,
             browse,
             songs,
         });
     }
 
-    fn take_covers(&mut self, query_id: u32, browse: bool, covers: &[ProviderCover]) {
-        let Some(answer) = self
-            .answers
-            .iter()
-            .rev()
-            .find(|answer| answer.query_id == query_id && answer.browse == browse)
-        else {
+    fn take_covers(&mut self, source: &str, query_id: u32, browse: bool, covers: &[ProviderCover]) {
+        let Some(answer) = self.answers.iter().rev().find(|answer| {
+            answer.source == source && answer.query_id == query_id && answer.browse == browse
+        }) else {
             return;
         };
         for cover in covers {
@@ -271,8 +274,24 @@ impl Addons {
                 && listed.art.as_ref() != Some(&cover.art_url)
             {
                 listed.art = Some(cover.art_url.clone());
-                self.covers_due = true;
+                // The page draws the queue of any other add-on with the covers it was sent itself.
+                self.covers_due |= matches!(listed.track.identity, TrackIdentity::SoundCloud(_));
             }
+        }
+    }
+
+    /// Gives the current song the cover its add-on listed for it, for what Banana shows outside the page. SoundCloud songs
+    /// have theirs from [`Addons::soundcloud_art`].
+    pub(crate) fn addon_art(&self, snapshot: &mut QueueSnapshot) {
+        if let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = snapshot
+            && view.art_url.is_none()
+            && matches!(view.entry.track.identity, TrackIdentity::Addon(_))
+            && let Some(listed) = self.tracks.get(&view.entry.track.identity)
+        {
+            view.art_url.clone_from(&listed.art);
         }
     }
 
@@ -427,45 +446,80 @@ impl Router {
     /// Remembers the add-on tracks of search and browse results on their way to the page.
     pub fn allow_addon_tracks(&mut self, messages: &[Outbound]) {
         for message in messages {
-            let (query_id, browse, tracks) = match message {
+            let (source, query_id, browse, tracks) = match message {
                 Outbound::ProviderSearchResults {
-                    query_id, tracks, ..
-                } => (*query_id, false, tracks),
+                    source,
+                    query_id,
+                    tracks,
+                    ..
+                } => (source, *query_id, false, tracks),
                 Outbound::ProviderArtist {
-                    query_id, tracks, ..
+                    source,
+                    query_id,
+                    tracks,
+                    ..
                 }
                 | Outbound::ProviderCollection {
-                    query_id, tracks, ..
+                    source,
+                    query_id,
+                    tracks,
+                    ..
                 }
                 | Outbound::ProviderArtistTracks {
-                    query_id, tracks, ..
+                    source,
+                    query_id,
+                    tracks,
+                    ..
                 }
                 | Outbound::ProviderLibrary {
-                    query_id, tracks, ..
+                    source,
+                    query_id,
+                    tracks,
+                    ..
                 }
                 | Outbound::ProviderHome {
-                    query_id, tracks, ..
+                    source,
+                    query_id,
+                    tracks,
+                    ..
                 }
                 | Outbound::ProviderRelated {
-                    query_id, tracks, ..
-                } => (*query_id, true, tracks),
+                    source,
+                    query_id,
+                    tracks,
+                    ..
+                } => (source, *query_id, true, tracks),
                 Outbound::ProviderLookup {
-                    track: Some(track), ..
+                    source,
+                    query_id,
+                    track: Some(track),
+                    ..
                 } => {
                     // The add-on's own answer, as for a search result: the song may play from now on.
                     self.addons.allow(track);
+                    // A SoundCloud song gets a cover of its own as it starts.
+                    if matches!(track.identity, TrackIdentity::Addon(_)) {
+                        let one = std::slice::from_ref(track);
+                        self.addons.expect_covers(source, *query_id, true, one);
+                    }
                     continue;
                 }
                 Outbound::ProviderSearchArt {
-                    query_id, covers, ..
+                    source,
+                    query_id,
+                    covers,
+                    ..
                 } => {
-                    self.addons.take_covers(*query_id, false, covers);
+                    self.addons.take_covers(source, *query_id, false, covers);
                     continue;
                 }
                 Outbound::ProviderBrowseArt {
-                    query_id, covers, ..
+                    source,
+                    query_id,
+                    covers,
+                    ..
                 } => {
-                    self.addons.take_covers(*query_id, true, covers);
+                    self.addons.take_covers(source, *query_id, true, covers);
                     continue;
                 }
                 _ => continue,
@@ -473,7 +527,7 @@ impl Router {
             for track in tracks {
                 self.addons.allow(track);
             }
-            self.addons.expect_covers(query_id, browse, tracks);
+            self.addons.expect_covers(source, query_id, browse, tracks);
         }
     }
 
@@ -516,5 +570,359 @@ impl Router {
             self.addons.commands.push(PlayerCommand::ResetSession);
         }
         self.apply(Input::Player(report)).0
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+    use crate::HostMode;
+    use banana_core::{ids::AddonTrackRef, session::Command};
+    use banana_ipc::{CoverOf, Inbound};
+
+    fn track_meta(identity: TrackIdentity) -> TrackMeta {
+        TrackMeta {
+            identity,
+            library_id: None,
+            title: "S".to_owned().into(),
+            artist: "B".to_owned().into(),
+            album: None,
+            duration_ms: Some(200_000),
+        }
+    }
+    fn spotify_track(n: usize) -> TrackMeta {
+        track_meta(TrackIdentity::Addon(
+            AddonTrackRef::new("spotify", &format!("spotify:track:{n:022}")).unwrap(),
+        ))
+    }
+    fn soundcloud_track(n: usize) -> TrackMeta {
+        track_meta(TrackIdentity::SoundCloud(
+            Permalink::parse(&format!("https://soundcloud.com/artist/song-{n}")).unwrap(),
+        ))
+    }
+    fn path(n: usize) -> String {
+        format!("/art/{n:032x}.jpg")
+    }
+    fn router() -> Router {
+        let mut r = Router::new(HostMode::Demo);
+        r.enable_soundcloud();
+        r.enable_addons();
+        r
+    }
+    fn play(r: &mut Router, t: &TrackMeta) {
+        r.relay(Inbound::Command(Command::PlayNow {
+            track: t.clone(),
+            origin: Origin::Pick,
+        }));
+        let QueueSnapshot::Open {
+            current: Some(v), ..
+        } = r.snapshot()
+        else {
+            panic!("no current track")
+        };
+        assert_eq!(v.entry.track.identity, t.identity);
+    }
+    fn current_art(r: &Router) -> Option<String> {
+        match r.current_with_art() {
+            QueueSnapshot::Open { current, .. } => current.unwrap().art_url,
+            _ => panic!(),
+        }
+    }
+    fn covers(
+        source: &str,
+        query_id: u32,
+        browse: bool,
+        of: Option<CoverOf>,
+        list: &[(u32, usize)],
+    ) -> Outbound {
+        let covers = list
+            .iter()
+            .map(|(index, n)| ProviderCover {
+                index: *index,
+                art_url: path(*n),
+                of,
+            })
+            .collect();
+        if browse {
+            Outbound::ProviderBrowseArt {
+                source: source.into(),
+                query_id,
+                covers,
+            }
+        } else {
+            Outbound::ProviderSearchArt {
+                source: source.into(),
+                query_id,
+                covers,
+            }
+        }
+    }
+    /// The reply from each route, by name.
+    fn answer(way: &str, source: &str, query_id: u32, tracks: Vec<TrackMeta>) -> Outbound {
+        let source = source.to_owned();
+        match way {
+            "search" => Outbound::ProviderSearchResults {
+                source,
+                query_id,
+                tracks,
+                credits: vec![],
+                dates: vec![],
+                failed: false,
+                problem: None,
+            },
+            "artist" => Outbound::ProviderArtist {
+                source,
+                query_id,
+                artist: None,
+                tracks,
+                credits: vec![],
+                dates: vec![],
+                collections: vec![],
+                failed: false,
+                problem: None,
+            },
+            "album" => Outbound::ProviderCollection {
+                source,
+                query_id,
+                collection: None,
+                tracks,
+                credits: vec![],
+                dates: vec![],
+                failed: false,
+                problem: None,
+            },
+            "playlist" => Outbound::ProviderArtistTracks {
+                source,
+                query_id,
+                tracks,
+                dates: vec![],
+                next: None,
+                partial: false,
+                failed: false,
+                problem: None,
+            },
+            "likes" => Outbound::ProviderLibrary {
+                source,
+                query_id,
+                list: LibraryList::Likes,
+                tracks,
+                credits: vec![],
+                collections: vec![],
+                artists: vec![],
+                next: None,
+                partial: false,
+                failed: false,
+                problem: None,
+            },
+            "home" => Outbound::ProviderHome {
+                source,
+                query_id,
+                shelf: HomeShelf::Picks,
+                tracks,
+                rows: vec![],
+                failed: false,
+                problem: None,
+            },
+            "related" => Outbound::ProviderRelated {
+                source,
+                query_id,
+                tracks,
+                failed: false,
+            },
+            _ => panic!("{way}"),
+        }
+    }
+    const WAYS: [&str; 7] = [
+        "search", "artist", "album", "playlist", "likes", "home", "related",
+    ];
+
+    #[test]
+    fn each_add_on_browse_route_matches_covers_to_the_right_songs() {
+        for (w, way) in WAYS.iter().enumerate() {
+            let mut r = router();
+            let q = u32::try_from(w).unwrap() + 1;
+            let first = u32::from(*way != "search");
+            let songs: Vec<_> = (0..5).map(spotify_track).collect();
+            r.allow_addon_tracks(&[answer(way, "spotify", q, songs.clone())]);
+            // Covers arrive out of order, with the page cover (0) and one past the end. Song 3 has none.
+            for n in [4u32, 0, 2, 1] {
+                r.allow_addon_tracks(&[covers(
+                    "spotify",
+                    q,
+                    first == 1,
+                    None,
+                    &[(n + first, 100 + n as usize)],
+                )]);
+            }
+            if first == 1 {
+                r.allow_addon_tracks(&[covers("spotify", q, true, None, &[(0, 900)])]);
+            }
+            r.allow_addon_tracks(&[covers("spotify", q, first == 1, None, &[(5 + first, 901)])]);
+            for round in 0..3 {
+                for (n, song) in songs.iter().enumerate() {
+                    play(&mut r, song);
+                    assert_eq!(
+                        current_art(&r),
+                        (n != 3).then(|| path(100 + n)),
+                        "{way} {n} round {round}"
+                    );
+                }
+            }
+        }
+        // Liked and recently played songs are looked up one at a time, each with its own number.
+        let mut r = router();
+        for n in 0..3u32 {
+            r.allow_addon_tracks(&[Outbound::ProviderLookup {
+                source: "spotify".into(),
+                query_id: 50 + n,
+                track: Some(spotify_track(n as usize)),
+                problem: None,
+            }]);
+        }
+        for n in [2u32, 0] {
+            r.allow_addon_tracks(&[covers(
+                "spotify",
+                50 + n,
+                true,
+                None,
+                &[(1, 200 + n as usize)],
+            )]);
+        }
+        for n in 0..3 {
+            play(&mut r, &spotify_track(n));
+            assert_eq!(
+                current_art(&r),
+                (n != 1).then(|| path(200 + n)),
+                "lookup {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_query_ids_and_catalog_art_do_not_mix_songs() {
+        let mut r = router();
+        r.allow_addon_tracks(&[
+            answer(
+                "search",
+                "spotify",
+                7,
+                vec![spotify_track(1), spotify_track(2)],
+            ),
+            answer(
+                "playlist",
+                "spotify",
+                7,
+                vec![spotify_track(3), spotify_track(4)],
+            ),
+            answer(
+                "search",
+                "soundcloud",
+                7,
+                vec![soundcloud_track(1), soundcloud_track(2)],
+            ),
+            answer(
+                "playlist",
+                "soundcloud",
+                7,
+                vec![soundcloud_track(3), soundcloud_track(4)],
+            ),
+            covers("spotify", 7, false, None, &[(1, 12)]),
+            covers("soundcloud", 7, false, None, &[(1, 22)]),
+            covers("spotify", 7, true, None, &[(1, 13)]),
+            covers("soundcloud", 7, true, None, &[(1, 23)]),
+            // Artist and album pictures from the same search must leave the bare song alone.
+            covers("spotify", 7, false, Some(CoverOf::Artist), &[(0, 98)]),
+            covers("spotify", 7, false, Some(CoverOf::Collection), &[(0, 99)]),
+        ]);
+        for (t, want) in [
+            (spotify_track(1), None),
+            (spotify_track(2), Some(12)),
+            (spotify_track(3), Some(13)),
+            (spotify_track(4), None),
+            (soundcloud_track(1), None),
+            (soundcloud_track(2), Some(22)),
+            (soundcloud_track(3), Some(23)),
+            (soundcloud_track(4), None),
+        ] {
+            play(&mut r, &t);
+            assert_eq!(current_art(&r), want.map(path), "{:?}", t.identity);
+        }
+    }
+
+    #[test]
+    fn spotify_covers_do_not_send_the_queue_to_the_page_again() {
+        let mut r = router();
+        r.allow_addon_tracks(&[
+            answer(
+                "playlist",
+                "spotify",
+                1,
+                vec![spotify_track(1), spotify_track(2)],
+            ),
+            covers("spotify", 1, true, None, &[(1, 11), (2, 12)]),
+            answer("playlist", "soundcloud", 2, vec![soundcloud_track(1)]),
+            covers("soundcloud", 2, true, None, &[(1, 21)]),
+        ]);
+        play(&mut r, &spotify_track(1));
+        r.tick(5);
+        for t in [spotify_track(2), soundcloud_track(1)] {
+            r.relay(Inbound::Command(Command::PlayNext { track: t }));
+        }
+        let all = |s: QueueSnapshot| match s {
+            QueueSnapshot::Open {
+                current,
+                picks,
+                lane,
+                tail,
+                ..
+            } => current
+                .into_iter()
+                .chain(picks)
+                .chain(lane)
+                .chain(tail)
+                .map(|v| (v.entry.track.identity, v.art_url))
+                .collect::<Vec<_>>(),
+            _ => panic!(),
+        };
+        let Outbound::Snapshot(page) = r.snapshot_message(r.snapshot()) else {
+            panic!()
+        };
+        for (id, art) in all(page) {
+            assert_eq!(
+                art,
+                matches!(id, TrackIdentity::SoundCloud(_)).then(|| path(21)),
+                "page snapshot: {id:?}"
+            );
+        }
+        // A new Spotify cover is for the playing song alone. A SoundCloud cover still sends the queue.
+        r.allow_addon_tracks(&[covers("spotify", 1, true, None, &[(1, 31)])]);
+        assert!(r.soundcloud_covers().is_none());
+        assert_eq!(current_art(&r), Some(path(31)));
+        r.allow_addon_tracks(&[covers("soundcloud", 2, true, None, &[(1, 32)])]);
+        assert!(r.soundcloud_covers().is_some());
+    }
+
+    #[test]
+    fn long_add_on_browsing_keeps_bounded_answer_and_track_lists() {
+        let mut r = router();
+        for page in 0..300usize {
+            let tracks = (page * 50..page * 50 + 50).map(spotify_track).collect();
+            let q = u32::try_from(page).unwrap();
+            r.allow_addon_tracks(&[
+                answer("playlist", "spotify", q, tracks),
+                covers("spotify", q, true, None, &[(1, page)]),
+            ]);
+            r.allow_addon_tracks(&[Outbound::ProviderLookup {
+                source: "spotify".into(),
+                query_id: 10_000 + q,
+                track: Some(spotify_track(page)),
+                problem: None,
+            }]);
+            assert!(
+                r.addons.answers.len() <= MAX_COVER_ANSWERS
+                    && r.addons.tracks.len() <= MAX_ALLOWED_TRACKS
+            );
+        }
+        assert_eq!((r.addons.answers.len(), r.addons.tracks.len()), (100, 5000));
     }
 }

@@ -209,6 +209,8 @@ pub const MEMORY_ART_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const THUMB_ART_CAP: usize = 640;
 /// Keep paths from older searches without retaining their image bytes.
 const EVICTED_THUMB_CAP: usize = 2 * THUMB_ART_CAP;
+/// Keep enough addresses for a full Spotify playlist, even if its covers ran into the byte limit.
+const EVICTED_SPOTIFY_CAP: usize = 2_000;
 /// Total bytes the shared cover list may hold. The oldest covers go first. A 300 px cover is about 15 to 40 KB, so 640 of
 /// them fit; one cover is at most `COVER_MAX_BYTES` (256 KiB).
 pub const THUMB_ART_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -269,6 +271,8 @@ struct MemoryArtState {
     thumbs: std::collections::VecDeque<MemoryArtEntry>,
     /// Reloadable SoundCloud thumbnails pushed out of the cover list, oldest first.
     evicted_thumbs: std::collections::VecDeque<MemoryArtEntry>,
+    /// Spotify cover paths that can still supply an address to Discord, oldest first.
+    evicted_spotify: std::collections::VecDeque<(ArtKey, ArtKind, String)>,
     /// Bumped by every [`MemoryArt::clear_thumbs`] under the same lock: fetches started before an account reset cannot
     /// insert their bytes after it.
     epoch: u64,
@@ -351,6 +355,14 @@ impl MemoryArtState {
                         self.evicted_thumbs.pop_front();
                     }
                     self.evicted_thumbs.push_back(old);
+                } else if old.addon.as_deref() == Some("spotify")
+                    && let Some(address) = old.address()
+                {
+                    if self.evicted_spotify.len() == EVICTED_SPOTIFY_CAP {
+                        self.evicted_spotify.pop_front();
+                    }
+                    self.evicted_spotify
+                        .push_back((old.key, old.kind, address.to_owned()));
                 }
             },
         );
@@ -518,14 +530,26 @@ impl MemoryArt {
     /// Stores a shared cover directly, regardless of epoch. The worker uses [`MemoryArt::insert_thumb_at`].
     pub fn insert_thumb(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_thumb_locked(&mut state, source, kind, bytes, true)
+        self.insert_thumb_locked(&mut state, source, kind, bytes, true, None)
     }
 
     /// Like [`MemoryArt::insert_cover`] for a picture an add-on of `addon` named.
     pub fn insert_from(&self, addon: &str, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         // One lock for both steps, or another cover could be the newest one by the second.
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false);
+        // A returning Spotify cover takes back its own path. The queue may still have it, and
+        // the cover must use only one place in the list when it is pushed out again.
+        let old_key = if addon == "spotify" {
+            state
+                .evicted_spotify
+                .iter()
+                .position(|(_, format, address)| *format == kind && address == source)
+                .and_then(|at| state.evicted_spotify.remove(at))
+                .map(|(key, _, _)| key)
+        } else {
+            None
+        };
+        let path = self.insert_thumb_locked(&mut state, source, kind, bytes, false, old_key);
         let state = &mut *state;
         let new = state.thumbs.back_mut();
         if let Some(entry) = new.filter(|e| e.source == source && e.kind == kind) {
@@ -536,7 +560,8 @@ impl MemoryArt {
     }
 
     /// The add-on of `addon` was turned off, removed or signed out: Banana asks for none of its pictures any more. The
-    /// ones in memory stay until others push them out, and the ones that rest are gone.
+    /// ones in memory stay until others push them out, and the ones that rest are gone. Evicted Spotify addresses
+    /// are forgotten. An image still held must be named again before its address can outlive it.
     ///
     /// While it is `off`, that also counts for a picture that still arrives.
     pub fn let_go(&self, addon: &str, off: bool) {
@@ -544,6 +569,9 @@ impl MemoryArt {
         let state = &mut *state;
         if off {
             state.addons_off.insert(addon.to_owned());
+        }
+        if addon == "spotify" {
+            state.evicted_spotify.clear();
         }
         state
             .evicted_thumbs
@@ -569,7 +597,7 @@ impl MemoryArt {
     /// Apple account goes.
     pub fn insert_cover(&self, source: &str, kind: ArtKind, bytes: Vec<u8>) -> String {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        self.insert_thumb_locked(&mut state, source, kind, bytes, false)
+        self.insert_thumb_locked(&mut state, source, kind, bytes, false, None)
     }
 
     /// Like [`MemoryArt::insert_thumb`], but only when no [`MemoryArt::clear_thumbs`] happened since `epoch` was read.
@@ -582,7 +610,7 @@ impl MemoryArt {
     ) -> Option<String> {
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
         (state.epoch == epoch)
-            .then(|| self.insert_thumb_locked(&mut state, source, kind, bytes, true))
+            .then(|| self.insert_thumb_locked(&mut state, source, kind, bytes, true, None))
     }
 
     fn insert_thumb_locked(
@@ -592,13 +620,14 @@ impl MemoryArt {
         kind: ArtKind,
         bytes: Vec<u8>,
         apple: bool,
+        old_key: Option<ArtKey>,
     ) -> String {
         let now = self.at(Instant::now());
         if let Some(key) = Self::find(state, source, Some(kind)).map(|found| found.key) {
             state.wake(&key, kind, bytes.into(), now);
             return route_path(&key, kind);
         }
-        let key = self.fresh_key(state);
+        let key = old_key.unwrap_or_else(|| self.fresh_key(state));
         state.make_thumb_room(bytes.len());
         state.thumbs.push_back(MemoryArtEntry {
             key,
@@ -646,20 +675,26 @@ impl MemoryArt {
             .and_then(|entry| entry.origin.clone())
     }
 
-    /// The web address of the image at `path`, while it is held in the main or cover list. An Apple image has the
-    /// address it was downloaded from; a SoundCloud one is stored under its address.
+    /// The web address of the image at `path` for the Discord card. Spotify addresses can outlive their images.
     pub fn address_of(&self, path: &str) -> Option<String> {
         let (key, kind) = parse_path(path)?;
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        let entry = state
+        if let Some(entry) = state
             .entries
             .iter()
             .chain(state.thumbs.iter())
-            .find(|entry| entry.key == key && entry.kind == kind)?;
-        entry
-            .origin
-            .clone()
-            .or_else(|| (!entry.apple).then(|| entry.source.clone()))
+            .find(|entry| entry.key == key && entry.kind == kind)
+        {
+            return entry
+                .origin
+                .clone()
+                .or_else(|| (!entry.apple).then(|| entry.source.clone()));
+        }
+        state
+            .evicted_spotify
+            .iter()
+            .find(|(stored, format, _)| *stored == key && *format == kind)
+            .map(|(_, _, address)| address.clone())
     }
 
     /// Stores a high-resolution cover in its own list, capped at [`HIRES_ART_CAP`] entries and [`HIRES_ART_MAX_BYTES`]
@@ -725,6 +760,25 @@ impl MemoryArt {
     pub fn find_source(&self, source: &str) -> Option<String> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
         Self::find(&state, source, None).map(|found| route_path(&found.key, found.kind))
+    }
+
+    /// A reply from the running add-on named a cover again. A Spotify cover still held can now keep its address
+    /// after eviction, even if the next supervisor tick has not noticed the add-on's restart yet.
+    pub(crate) fn find_addon_cover(&self, addon: &str, source: &str) -> Option<String> {
+        if addon != "spotify" {
+            return self.find_source(source);
+        }
+        let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let entry = state
+            .entries
+            .iter_mut()
+            .chain(state.thumbs.iter_mut())
+            .find(|entry| entry.source == source)?;
+        if entry.addon.as_deref() == Some(addon) {
+            entry.let_go = false;
+        }
+        Some(route_path(&entry.key, entry.kind))
     }
 
     /// Takes a lease on the image of `source`, whether or not it is held yet. Leases add up, one per consumer.

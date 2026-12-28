@@ -33,7 +33,10 @@ use zeroize::Zeroizing;
 
 use crate::addons::{CHECK_EVERY, CHECK_SPREAD, RETRY_AFTER, RETRY_SPREAD};
 use crate::{
-    addons::{AddonEvent, Addons, EventSink, SignInWindowCommand, install::Releases},
+    addons::{
+        AddonEvent, Addons, EventSink, SignInWindowCommand, artist_pictures::ArtistListening,
+        install::Releases,
+    },
     art::{ArtKind, MemoryArt},
     bridge::ShellIds,
     discord_rpc::{
@@ -193,9 +196,24 @@ struct DiscordPreview {
     current: Option<Preview>,
     shown: Option<(Option<Preview>, Instant)>,
     picture: ArtistPicture,
+    listening: ArtistListening,
 }
 
 impl DiscordPreview {
+    fn artist_song<'a>(
+        &mut self,
+        snapshot: &'a QueueSnapshot,
+        preferences: &Preferences,
+        now: Instant,
+    ) -> Option<&'a TrackIdentity> {
+        self.listening.ready(
+            snapshot,
+            preferences.discord,
+            preferences.discord_card.small_image,
+            now,
+        )
+    }
+
     /// The message for the page when the preview changed since it was last sent.
     fn due(&mut self, now: Instant) -> Option<Outbound> {
         let changed = match &self.shown {
@@ -300,6 +318,11 @@ pub enum CoreMsg {
     SoundCloudListing(Listing),
     /// A listed playlist, settled song by song on its worker.
     SoundCloudPlaylist(Box<ResolvedPlaylist>),
+    /// The public profile lookup for the Discord card.
+    SoundCloudArtistPicture {
+        track: Permalink,
+        result: Result<Option<String>, banana_api::ApiError>,
+    },
     /// The artist picture for the Discord preview was downloaded, or could not be.
     PreviewPicture {
         address: String,
@@ -1004,11 +1027,32 @@ struct Startup {
     telling: mpsc::Sender<()>,
 }
 
-/// A SoundCloud artist picture for the Discord preview in Settings, with the same hosts, checks and size limit as
-/// covers. `url` passed [`soundcloud::cover_url`].
-fn fetch_soundcloud_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
-    let picture = soundcloud::artwork(&HttpOEmbed::new(), url).ok()?;
+/// A Spotify or SoundCloud picture for the Discord preview, through the existing cover download checks.
+fn fetch_addon_picture(url: &str) -> Option<(ArtKind, Vec<u8>)> {
+    let picture = banana_api::covers::HttpCovers::new().fetch(url).ok()?;
     Some((picture.kind.into(), picture.bytes))
+}
+
+fn ask_soundcloud_artist(
+    supervisor: &mut Addons,
+    track: Permalink,
+    tx: &mpsc::Sender<CoreMsg>,
+    now: Instant,
+) {
+    let (back, asked) = (tx.clone(), track.clone());
+    if thread::Builder::new()
+        .name("banana-discord-profile".into())
+        .spawn(move || {
+            let result = soundcloud::artist_picture(&HttpOEmbed::new(), &asked);
+            let _ = back.send(CoreMsg::SoundCloudArtistPicture {
+                track: asked,
+                result,
+            });
+        })
+        .is_err()
+    {
+        supervisor.soundcloud_artist_picture(&track, Err(banana_api::ApiError::Offline), now);
+    }
 }
 
 /// Carries out what the page asked about Soloist. A step that fails shows in the view's `problem`, and the page gets
@@ -1587,6 +1631,11 @@ fn run(
                     break;
                 }
             }
+            Ok(CoreMsg::SoundCloudArtistPicture { track, result }) => {
+                if let Some(supervisor) = addons.as_mut() {
+                    supervisor.soundcloud_artist_picture(&track, result, Instant::now());
+                }
+            }
             Ok(CoreMsg::PreviewPicture { address, path }) => {
                 preview.picture.arrived(&address, path);
             }
@@ -1921,7 +1970,8 @@ fn run(
             }
         }
         let now = Instant::now();
-        if now >= beat.next {
+        let ticked = now >= beat.next;
+        if ticked {
             #[cfg(windows)]
             if let Some(runtime) = library.as_mut()
                 && runtime.watch_for_changes(router.preferences().watch_folders, now)
@@ -1973,12 +2023,11 @@ fn run(
             if let Some(presence) = &discord {
                 let discord_on = router.preferences().discord;
                 if discord_on || last_discord_on {
-                    let (snapshot, track) = if discord_on {
+                    let (snapshot, track, artist_scope) = if discord_on {
                         let artist_picture = |song: &TrackIdentity| match song {
-                            TrackIdentity::SoundCloud(link) => addons
-                                .as_ref()?
-                                .artist_picture(link.as_str())
-                                .map(str::to_owned),
+                            TrackIdentity::SoundCloud(_) | TrackIdentity::Addon(_) => {
+                                addons.as_ref()?.artist_picture(song).map(str::to_owned)
+                            }
                             _ => router.artist_picture(song).map(str::to_owned),
                         };
                         let address_of = |path: &str| discord_art.as_ref()?.address_of(path);
@@ -1995,7 +2044,7 @@ fn run(
                             None => preview
                                 .kept
                                 .take()
-                                .and_then(|kept| kept.kept_after(&snapshot, card)),
+                                .and_then(|kept| kept.kept_after(&snapshot, card, artist_picture)),
                         };
                         preview.current = Some(
                             preview
@@ -2007,8 +2056,11 @@ fn run(
                         if let Some(current) = &mut preview.current {
                             current.set_lyrics(lyrics.clone());
                         }
+                        let can_ask_for_picture = preview
+                            .artist_song(&snapshot, router.preferences(), now)
+                            .is_some();
                         // The page draws only Banana's own pictures, so the artist's is downloaded off this thread: a
-                        // SoundCloud one here, an Apple one by the Apple side.
+                        // SoundCloud or Spotify one here, an Apple one by the Apple side.
                         if let Some(current) = &mut preview.current
                             && let Some((art, tx)) = &soundcloud
                         {
@@ -2016,18 +2068,33 @@ fn run(
                             if let Some(address) =
                                 preview.picture.wanted(current.artist_address(), held)
                             {
-                                if let Some(url) = soundcloud::cover_url(&address) {
-                                    let (art, tx) = (Arc::clone(art), tx.clone());
-                                    // A thread that cannot start leaves the drawn figure.
-                                    let _ = thread::Builder::new()
-                                        .name("banana-preview-art".into())
-                                        .spawn(move || {
-                                            let path = fetch_soundcloud_picture(&url).map(
-                                                |(kind, bytes)| art.insert(&address, kind, bytes),
-                                            );
-                                            let _ =
-                                                tx.send(CoreMsg::PreviewPicture { address, path });
-                                        });
+                                if let Some(url) =
+                                    banana_api::covers::cover_url("soundcloud", &address).or_else(
+                                        || banana_api::covers::cover_url("spotify", &address),
+                                    )
+                                {
+                                    if let Some(path) = art.find_source(&address) {
+                                        preview.picture.arrived(&address, Some(path));
+                                    } else if can_ask_for_picture {
+                                        let (art, tx) = (Arc::clone(art), tx.clone());
+                                        // A thread that cannot start leaves the drawn figure.
+                                        let _ = thread::Builder::new()
+                                            .name("banana-preview-art".into())
+                                            .spawn(move || {
+                                                let path = fetch_addon_picture(&url).map(
+                                                    |(kind, bytes)| {
+                                                        art.insert(&address, kind, bytes)
+                                                    },
+                                                );
+                                                let _ = tx.send(CoreMsg::PreviewPicture {
+                                                    address,
+                                                    path,
+                                                });
+                                            });
+                                    } else {
+                                        // Wait before downloading an uncached picture, just as for its address.
+                                        preview.picture.wanted(None, held);
+                                    }
                                 } else if let Some(side) = apple.as_mut() {
                                     side.send(vec![AppleRequest::PreviewPicture { address }]);
                                 }
@@ -2043,11 +2110,20 @@ fn run(
                                     track.lyrics = lyrics;
                                     track
                                 });
-                        (Some(snapshot), track)
+                        let artist_scope = match &snapshot {
+                            QueueSnapshot::Open {
+                                current: Some(view),
+                                ..
+                            } => addons.as_ref().and_then(|addons| {
+                                addons.artist_picture_scope(&view.entry.track.identity)
+                            }),
+                            _ => None,
+                        };
+                        (Some(snapshot), track, artist_scope)
                     } else {
-                        (None, None)
+                        (None, None, None)
                     };
-                    presence.show(discord_on, snapshot.as_ref(), track);
+                    presence.show(discord_on, snapshot.as_ref(), track, artist_scope);
                     last_discord_on = discord_on;
                 }
             }
@@ -2402,6 +2478,17 @@ fn run(
         {
             break;
         }
+        // Foreground add-on requests and playback commands go first.
+        if ticked
+            && discord.is_some()
+            && let Some(supervisor) = addons.as_mut()
+            && let Some((_, tx)) = &soundcloud
+            && let Some(song) =
+                preview.artist_song(&router.current_only(), router.preferences(), now)
+            && let Some(track) = supervisor.request_artist_picture(song, now)
+        {
+            ask_soundcloud_artist(supervisor, track, tx, now);
+        }
         // After the pump, so a change it made goes out now.
         if let Some(view) = spotify_route
             .as_deref_mut()
@@ -2591,7 +2678,13 @@ mod soloist_request_tests {
 
 #[cfg(test)]
 mod discord_tests {
-    use super::{discord_available, discord_available_on};
+    use super::*;
+    use crate::discord_rpc::tests::sample_snapshot;
+    use banana_core::discord::SmallImage;
+    use banana_ipc::{
+        Inbound,
+        settings::{DiscordCardChange, SettingKey},
+    };
 
     #[test]
     fn discord_needs_windows_and_an_application_id() {
@@ -2601,5 +2694,54 @@ mod discord_tests {
         assert!(!discord_available_on(false, false));
         // The system asked about is the one this build is for.
         assert_eq!(discord_available(true), cfg!(windows));
+    }
+
+    #[test]
+    fn discord_artist_the_core_uses_the_two_settings_before_requesting_a_picture() {
+        let mut router = Router::new(HostMode::Demo);
+        router.enable_discord();
+        let mut preview = DiscordPreview::default();
+        let start = Instant::now();
+        let at = |seconds, position, preview: &mut DiscordPreview, router: &Router| {
+            let mut song = sample_snapshot("Song", "Band", None, true, position, Some(200_000));
+            if let QueueSnapshot::Open {
+                current: Some(view),
+                ..
+            } = &mut song
+            {
+                view.entry.track.identity = TrackIdentity::SoundCloud(
+                    Permalink::parse("https://soundcloud.com/band/song").unwrap(),
+                );
+            }
+            preview
+                .artist_song(
+                    &song,
+                    router.preferences(),
+                    start + Duration::from_secs(seconds),
+                )
+                .is_some()
+        };
+        assert!(!at(0, 0, &mut preview, &router));
+        for (seconds, enabled, small_image, expected) in [
+            (3, false, SmallImage::Artist, false),
+            (4, true, SmallImage::Logo, false),
+            (5, true, SmallImage::None, false),
+            (6, true, SmallImage::Artist, true),
+            (7, false, SmallImage::Artist, false),
+        ] {
+            router.relay(Inbound::SetSetting {
+                key: SettingKey::Discord,
+                value: enabled,
+            });
+            router.relay(Inbound::SetDiscordCard(DiscordCardChange {
+                small_image: Some(small_image),
+                ..DiscordCardChange::default()
+            }));
+            assert_eq!(
+                at(seconds, seconds as u32 * 1_000, &mut preview, &router),
+                expected,
+                "Discord on: {enabled}, small image: {small_image:?}",
+            );
+        }
     }
 }

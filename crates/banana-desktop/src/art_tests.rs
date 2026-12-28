@@ -841,6 +841,107 @@ fn an_old_soundcloud_search_cover_reloads_at_the_same_path() {
     assert!(!memory.has_bytes(&second));
 }
 
+fn spotify_cover(n: usize) -> String {
+    format!("https://i.scdn.co/image/{n:040x}")
+}
+
+#[test]
+fn long_spotify_playlists_keep_every_cover_address_within_the_image_limits() {
+    for (total, size) in [(1_000, 20_000), (2_000, 64 * 1024)] {
+        let memory = MemoryArt::default();
+        let paths: Vec<_> = (0..total)
+            .map(|n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![0; size]))
+            .collect();
+        let stored = THUMB_ART_CAP.min(THUMB_ART_MAX_BYTES / size);
+        assert_eq!(memory.len(), stored);
+        assert_eq!(memory.held_bytes(), stored * size);
+        assert!(!memory.holds(&paths[0]), "the picture cannot be reloaded");
+        assert!(memory.has_bytes(paths.last().unwrap()));
+        for (n, path) in paths.iter().enumerate() {
+            assert_eq!(
+                memory.address_of(path),
+                Some(spotify_cover(n)),
+                "song {n} of {total}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_spotify_playlist_played_twice_keeps_the_original_cover_paths() {
+    let memory = MemoryArt::default();
+    let playlist = || {
+        (0..2_000)
+            .map(|n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]))
+            .collect::<Vec<_>>()
+    };
+    let first = playlist();
+    let second = playlist();
+    assert!(!memory.has_bytes(&first[0]));
+    assert_eq!(memory.len(), THUMB_ART_CAP);
+    for (n, path) in first.iter().enumerate() {
+        assert_eq!(memory.address_of(path), Some(spotify_cover(n)), "song {n}");
+    }
+    assert_eq!(first, second, "each cover keeps its key when fetched again");
+}
+
+#[test]
+fn the_spotify_address_list_drops_the_oldest_address_at_its_limit() {
+    let memory = MemoryArt::default();
+    let insert = |n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]);
+    let first = insert(0);
+    let second = insert(1);
+    for n in 2..=2_000 + THUMB_ART_CAP {
+        insert(n);
+    }
+    assert_eq!(memory.address_of(&first), None);
+    assert_eq!(memory.address_of(&second), Some(spotify_cover(1)));
+}
+
+#[test]
+fn spotify_cover_addresses_are_forgotten_when_the_add_on_leaves() {
+    for off in [false, true] {
+        let memory = MemoryArt::default();
+        let insert = |n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]);
+        let evicted = insert(0);
+        let held = insert(1);
+        for n in 2..=THUMB_ART_CAP {
+            insert(n);
+        }
+        assert_eq!(memory.address_of(&evicted), Some(spotify_cover(0)));
+        assert_eq!(memory.address_of(&held), Some(spotify_cover(1)));
+
+        memory.let_go("spotify", off);
+        assert_eq!(memory.address_of(&evicted), None);
+        assert_eq!(memory.address_of(&held), Some(spotify_cover(1)));
+        assert!(memory.has_bytes(&held));
+        // An image kept on screen must not put its old address back when it is pushed out later.
+        insert(THUMB_ART_CAP + 1);
+        assert_eq!(memory.address_of(&held), None);
+        memory.welcome("spotify");
+        let new = insert(0);
+        assert_eq!(memory.address_of(&new), Some(spotify_cover(0)));
+    }
+}
+
+#[test]
+fn clearing_apple_thumbnails_keeps_held_and_evicted_spotify_addresses() {
+    let memory = MemoryArt::default();
+    let insert = |n| memory.insert_from("spotify", &spotify_cover(n), ArtKind::Jpeg, vec![1]);
+    let evicted = insert(0);
+    let held = insert(1);
+    for n in 2..=THUMB_ART_CAP {
+        insert(n);
+    }
+    assert!(!memory.holds(&evicted));
+    assert!(memory.has_bytes(&held));
+
+    memory.clear_thumbs();
+
+    assert_eq!(memory.address_of(&evicted), Some(spotify_cover(0)));
+    assert_eq!(memory.address_of(&held), Some(spotify_cover(1)));
+}
+
 #[test]
 fn covers_that_arrive_at_the_same_time_all_keep_their_add_on() {
     let memory = MemoryArt::default();

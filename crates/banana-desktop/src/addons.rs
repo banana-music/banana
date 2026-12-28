@@ -48,6 +48,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod artist_pictures;
 pub mod covers;
 mod home;
 pub mod install;
@@ -71,8 +72,6 @@ const KILLED_WAIT: Duration = Duration::from_secs(1);
 pub const ADDONS_DIR: &str = "addons";
 /// The most timed-out requests remembered per add-on. An answer to an older one counts as a protocol break.
 pub const MAX_LATE: usize = 64;
-/// Artists whose picture address is remembered. Past this the memory starts over.
-const MAX_ARTIST_PICTURES: usize = 256;
 /// How often an add-on is asked whether a waiting sign-in went through.
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 /// The longest a sign-in waits for the user.
@@ -352,8 +351,7 @@ pub struct Addons {
     spotify_news: Vec<SpotifyNews>,
     /// Soloist and the choice between it and the add-on, carried to the core thread with the supervisor.
     spotify_route: Option<Box<crate::soloist::SpotifyRoute>>,
-    /// The picture address of each artist an add-on described, by profile link, for the Discord card.
-    artist_pictures: BTreeMap<String, String>,
+    soundcloud_artists: artist_pictures::PublicPictures,
 }
 
 impl std::fmt::Debug for Addons {
@@ -434,6 +432,7 @@ struct Running {
     /// The service asked to slow down: until then Banana's own reads of it (Home's artist pages, covers and Listen
     /// together's lookups) are not sent. Any request's `rateLimited` answer sets it.
     limited_until: Option<Instant>,
+    artist: artist_pictures::AddonPictures,
 }
 
 /// How long Banana's own reads of a service wait after it asked to slow down: as long as Home waits.
@@ -448,6 +447,7 @@ struct Pending {
     until: Instant,
     /// The epoch of the account whose private playlists the add-on may open, when one was signed in at the time.
     account: Option<u32>,
+    artist_epoch: u32,
 }
 
 /// What a request that is out asked for.
@@ -459,9 +459,15 @@ enum Request {
     Catalog(u32),
     /// An artist page request, with the page's query id.
     Artist(u32),
+    /// A picture and a saved track lookup for Discord alone.
+    DiscordArtist,
+    DiscordTrack,
     /// An album or playlist page request, with the page's query id. With `cover_only` the page wants its picture and none of
     /// its tracks.
-    Collection { query_id: u32, cover_only: bool },
+    Collection {
+        query_id: u32,
+        cover_only: bool,
+    },
     /// A page of an artist's tracks, with the page's query id.
     ArtistTracks(u32),
     /// The songs similar to one track, with the page's query id.
@@ -489,10 +495,16 @@ enum Request {
         epoch: Option<u32>,
     },
     /// An account request. Its answer counts only while `epoch` is still the account's.
-    Account { action: AccountAction, epoch: u32 },
+    Account {
+        action: AccountAction,
+        epoch: u32,
+    },
     /// An `accountToken`: the session from the sign-in window (`restore` false) or the one kept from an earlier run
     /// (`restore` true). Answered with an `account` message.
-    Token { epoch: u32, restore: bool },
+    Token {
+        epoch: u32,
+        restore: bool,
+    },
 }
 
 #[derive(Default)]
@@ -764,6 +776,7 @@ impl Running {
                 request,
                 until: now + REQUEST_TIMEOUT,
                 account,
+                artist_epoch: self.artist.epoch(),
             },
         );
         true
@@ -775,6 +788,7 @@ impl Running {
             return;
         };
         if action != AccountAction::Status {
+            self.artist.clear();
             account.epoch = account.epoch.wrapping_add(1);
             account.view.problem = None;
         }
@@ -862,6 +876,8 @@ impl Running {
             Request::Search(_)
             | Request::Catalog(_)
             | Request::Artist(_)
+            | Request::DiscordArtist
+            | Request::DiscordTrack
             | Request::Collection { .. }
             | Request::ArtistTracks(_)
             | Request::Related(_)
@@ -1078,17 +1094,6 @@ impl Addons {
         self.spotify_route.take()
     }
 
-    /// The picture address of the artist whose profile the SoundCloud song at `link` belongs to, when their page was opened.
-    pub fn artist_picture(&self, link: &str) -> Option<&str> {
-        let owner = link
-            .strip_prefix("https://soundcloud.com/")?
-            .split('/')
-            .next()?;
-        self.artist_pictures
-            .get(&format!("https://soundcloud.com/{owner}"))
-            .map(String::as_str)
-    }
-
     /// Where the covers of search results come from.
     pub fn with_covers(mut self, covers: Covers) -> Self {
         self.covers = Some(covers);
@@ -1146,7 +1151,7 @@ impl Addons {
             reports: Vec::new(),
             spotify_news: Vec::new(),
             spotify_route: None,
-            artist_pictures: BTreeMap::new(),
+            soundcloud_artists: artist_pictures::PublicPictures::default(),
         }
     }
 
@@ -1822,6 +1827,7 @@ impl Addons {
                     Some(account) => {
                         let before = (account.view.state, account.view.problem);
                         account.signed_out(Some(RECONNECT));
+                        running.artist.clear();
                         // Said again while already signed out: the page's list stays as it is.
                         if before == (account.view.state, account.view.problem) {
                             Vec::new()
@@ -2016,6 +2022,9 @@ impl Addons {
                     Request::Artist(query_id) => {
                         let why = Some(BrowseProblem::TimedOut);
                         out.push(failed_artist(&running.source, query_id, why));
+                    }
+                    Request::DiscordArtist | Request::DiscordTrack => {
+                        running.artist.timed_out(pending.artist_epoch, now);
                     }
                     Request::Collection { query_id, .. } => {
                         let why = Some(BrowseProblem::TimedOut);
@@ -2882,6 +2891,7 @@ impl Addons {
             events: (now, 0),
             hearing: None,
             limited_until: None,
+            artist: artist_pictures::AddonPictures::default(),
         })
     }
 
@@ -3362,10 +3372,12 @@ impl Addons {
         let Some(running) = self.slots.get_mut(id).and_then(|s| s.running.as_mut()) else {
             return Vec::new();
         };
-        let Some((asked, account)) = running
-            .pending
-            .get(&request)
-            .map(|pending| (pending.request, pending.account))
+        let Some(&Pending {
+            request: asked,
+            account,
+            artist_epoch,
+            ..
+        }) = running.pending.get(&request)
         else {
             // The first answer to a request that timed out is just late. Anything else (a second answer, or an id Banana
             // never sent) breaks the protocol.
@@ -3390,6 +3402,14 @@ impl Addons {
         if matches!(reply, Reply::Error(ErrorCode::RateLimited)) {
             running.limited(now);
         }
+        if matches!(asked, Request::DiscordArtist | Request::DiscordTrack) {
+            running.pending.remove(&request);
+            running.artist.finished(artist_epoch, reply, now);
+            if refused && running.artist.epoch() == artist_epoch {
+                running.doubt_sign_in(now);
+            }
+            return Vec::new();
+        }
         let before = running.account.as_ref().map(|account| account.view.clone());
         let source = running.source.clone();
         let plays = running.capabilities.contains(&Capability::Play);
@@ -3403,6 +3423,19 @@ impl Addons {
             | Reply::Home { tracks, .. } => tracks,
             _ => &[][..],
         };
+        let picture_current = running.artist.epoch() == artist_epoch
+            && !running.pending.values().any(|pending| {
+                matches!(
+                    pending.request,
+                    Request::Account {
+                        action: AccountAction::SignOut,
+                        ..
+                    }
+                )
+            });
+        if picture_current && source == SPOTIFY_SOURCE {
+            running.artist.tracks(named, plays);
+        }
         self.isrcs.extend(named.iter().filter_map(|track| {
             let code = track.checked_isrc()?.to_owned();
             let meta = banana_addon::to_track_meta(&source, track, plays)?;
@@ -3497,11 +3530,8 @@ impl Addons {
                         .and_then(|listed| banana_api::covers::banner_url(&source, listed))
                         .filter(|_| self.covers.is_some());
                     view.banner = banner.is_some();
-                    if let Some(picture) = picture.clone() {
-                        if self.artist_pictures.len() >= MAX_ARTIST_PICTURES {
-                            self.artist_pictures.clear();
-                        }
-                        self.artist_pictures.insert(view.permalink.clone(), picture);
+                    if picture_current {
+                        running.artist.page(&source, &view, picture.as_deref());
                     }
                     let tracks = listed::from_addon(&source, tracks, plays);
                     // A release without a picture of its own shows the artist's, unless it is someone else's.
@@ -3873,6 +3903,16 @@ impl Addons {
         };
         out.extend(Self::send_waiting(running, now));
         out.extend(Self::send_waiting_catalog(running, now));
+        if before
+            .as_ref()
+            .is_some_and(|view| view.state == AccountState::SignedIn)
+            && running
+                .account
+                .as_ref()
+                .is_none_or(|account| account.view.state != AccountState::SignedIn)
+        {
+            running.artist.clear();
+        }
         if settled || before != running.account.as_ref().map(|account| account.view.clone()) {
             out.extend(self.views());
         }
@@ -4261,7 +4301,10 @@ fn fail_open(running: &mut Running, looked: &mut Vec<(u32, Looked)>) -> Vec<Outb
                 let why = Some(BrowseProblem::Off);
                 Some(failed_home(&source, query_id, shelf, why))
             }
-            Request::Account { .. } | Request::Token { .. } => None,
+            Request::Account { .. }
+            | Request::Token { .. }
+            | Request::DiscordArtist
+            | Request::DiscordTrack => None,
         })
         .collect();
     out.extend(

@@ -1,3 +1,5 @@
+mod artist_pictures;
+
 use super::*;
 use crate::tests::PATIENCE;
 use banana_addon::{AccountState, AccountView, AddonView, MANIFEST_FILE};
@@ -1601,6 +1603,9 @@ mod browse_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 
+#[path = "discord_cover_tests.rs"]
+mod discord_cover_tests;
+
 #[path = "lookup_tests.rs"]
 mod lookup_tests;
 
@@ -3188,15 +3193,21 @@ fn browse_requires_capability_and_routes_artist_and_collection_replies() {
     }
     // The artist's picture is kept for the Discord card of their songs, and only theirs.
     assert_eq!(
-        harness
-            .addons
-            .artist_picture("https://soundcloud.com/uploader/night-drive"),
+        harness.addons.artist_picture(&TrackIdentity::SoundCloud(
+            banana_core::soundcloud::Permalink::parse(
+                "https://soundcloud.com/uploader/night-drive"
+            )
+            .unwrap()
+        )),
         Some("https://i1.sndcdn.com/avatars-42.jpg")
     );
     assert_eq!(
-        harness
-            .addons
-            .artist_picture("https://soundcloud.com/someone-else/night-drive"),
+        harness.addons.artist_picture(&TrackIdentity::SoundCloud(
+            banana_core::soundcloud::Permalink::parse(
+                "https://soundcloud.com/someone-else/night-drive"
+            )
+            .unwrap()
+        )),
         None
     );
 

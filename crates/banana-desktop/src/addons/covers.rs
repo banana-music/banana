@@ -192,7 +192,7 @@ impl Covers {
         let mut missing: VecDeque<PendingCover> = VecDeque::new();
         let mut queued = HashMap::new();
         for (of, index, url, max) in wanted {
-            match self.art.find_source(&url) {
+            match self.art.find_addon_cover(source, &url) {
                 Some(art_url) => held.push(ProviderCover { index, art_url, of }),
                 None => match queued.entry(url.clone()) {
                     Entry::Occupied(at) => missing[*at.get()].2.push((of, index)),

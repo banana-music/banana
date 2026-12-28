@@ -45,6 +45,14 @@ pub(super) fn from_addon(source: &str, tracks: &[AddonTrack], plays: bool) -> Ve
         .collect()
 }
 
+/// The first credited Spotify artist, only for a track Banana can play.
+pub(super) fn first_spotify_artist(track: &AddonTrack, plays: bool) -> Option<String> {
+    to_track_meta("spotify", track, plays)?;
+    to_credits("spotify", track.artists.get(..1)?)
+        .pop()
+        .map(|credit| credit.id)
+}
+
 /// The lists a page message carries: the tracks, and the credits and the day of each in the same order.
 pub(super) struct ForPage {
     pub(super) tracks: Vec<TrackMeta>,

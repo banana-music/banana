@@ -556,12 +556,13 @@ impl Router {
         self.session.snapshot()
     }
 
-    /// The current song with its cover, as the page gets it, and none of the songs after it. For Discord, which is asked
+    /// The current song with its cover, as the page draws it, and none of the songs after it. For Discord, which is asked
     /// about four times a second.
     pub fn current_with_art(&self) -> QueueSnapshot {
         let mut snapshot = self.session.snapshot_of_current();
         self.apple_art(&mut snapshot);
         self.addons.soundcloud_art(&mut snapshot);
+        self.addons.addon_art(&mut snapshot);
         self.queue_cover(&mut snapshot);
         snapshot
     }
