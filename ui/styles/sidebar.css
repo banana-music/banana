@@ -23,7 +23,8 @@
 .iconbtn:hover,.iconbtn.hv{background:var(--hover2);color:var(--text)}
 .iconbtn svg{width:16px;height:16px}
 .plhead .iconbtn svg{width:18px;height:18px}
-.iconbtn[aria-pressed="true"],.iconbtn[aria-expanded="true"]{background:var(--s5)}
+/* The Now playing panel's arrow says it by the way it points. */
+.iconbtn[aria-pressed="true"],.iconbtn[aria-expanded="true"]:not(.nparrow){background:var(--s5)}
 .iconbtn.on,.iconbtn[aria-pressed="true"]{color:var(--accent-text)}
 /* The playlist search field and the row folds live in sidebar-motion.css. */
 .pllist{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;display:flex;flex-direction:column;gap:0;margin-top:7px;margin-right:-4px;padding-bottom:6px;scroll-padding-block:32px}

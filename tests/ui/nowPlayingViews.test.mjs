@@ -23,10 +23,12 @@ const sliders = await import('../../ui/js/player/sliders.js');
 const transport = await import('../../ui/js/player/transport.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
 const mini = await import('../../ui/js/player/mini.js');
-const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const np = await import('../../ui/js/player/nowplaying.js');
+const { renderNP } = np;
 const { likeableSong } = await import('../../ui/js/views/shared.js');
 const { shortcutGroups, resolveShortcut } = await import('../../ui/js/shortcuts.js');
 const reorder = await import('../../ui/js/reorder.js');
+const { icon } = await import('../../ui/js/ui/icons.js');
 
 const read = rel => readFileSync(new URL('../../' + rel, import.meta.url), 'utf8');
 const ids = DEMO.songs.map(s => s.id);
@@ -57,6 +59,70 @@ const playing = (index = 0, up = 4) => {
 };
 const reduce = on => { if (on) env.classes.add('reduce-motion'); else env.classes.delete('reduce-motion'); };
 const key = (k, target) => { let prevented = false; return { key: k, target, preventDefault() { prevented = true; }, get prevented() { return prevented; } }; };
+
+test('the player bar ends with volume and Full screen, and the panel arrow has left it', () => {
+ bar.buildBar();
+ const right = /<div class="right">[^]*$/.exec(env.el('#bar').innerHTML)[0];
+ const at = ['id="muteBtn"', 'id="vol"', 'id="fsBtn"'].map(k => right.indexOf(k));
+ assert.ok(at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), 'mute, volume, Full screen');
+ assert.doesNotMatch(right, /npBtn|toggleNP/);
+ // Mash and, without the panel, Friends come in before the mute button, so they lead the row.
+ assert.match(read('crates/banana-desktop/assets/listen/panel.js'), /right\.insertBefore\(button, mute\);/);
+});
+
+test('one arrow in the corner opens and closes the panel: it points right while open and left while closed', () => {
+ const arrow = env.el('#npBtn'), was = store.settings.showNowPlaying;
+ const seen = {};
+ arrow.setAttribute = (k, v) => { seen[k] = v; };
+ for (const [open, name, label] of [[true, 'right', 'Hide Now playing panel'], [false, 'left', 'Show Now playing panel']]) {
+  store.settings.showNowPlaying = open; delete bar.barCache.np; bar.renderBar();
+  assert.equal(arrow.innerHTML, icon(name, 2));
+  assert.equal(seen['aria-expanded'], String(open));
+  assert.equal(seen.title, label);
+ }
+ store.settings.showNowPlaying = was; delete bar.barCache.np; bar.renderBar();
+ // The button is in the page itself, outside the panel and the top bar, so a redraw or the slide never takes it or its focus away.
+ const page = read('ui/index.html');
+ assert.equal((page.match(/data-act=toggleNP/g) || []).length, 1);
+ assert.match(page, /<\/main>\s*<button class="iconbtn nparrow" id=npBtn data-act=toggleNP aria-controls=np [^>]*><\/button>\s*<aside class=np id=np/);
+ assert.match(read('ui/js/player/fullscreen.js'), /const BEHIND = '[^']*#npBtn[^']*';/, 'full screen covers it, so it stops taking focus there');
+ // One place for both states, with its room kept free in the header and, with the panel closed, in the top bar.
+ const css = read('ui/styles/player.css');
+ assert.match(css, /\.nparrow\{position:absolute;top:24px;right:23px;z-index:21\}/);
+ assert.equal((css.match(/\.nparrow\{/g) || []).length, 1);
+ assert.doesNotMatch(css, /no-np[^{]*\.nparrow/, 'the closed panel does not move it');
+ assert.match(css, /\.nphbtns\{[^}]*margin-right:32px\}/);
+ assert.match(css, /\.app\.no-np \.topbar\{padding-right:59px\}/);
+});
+
+test('in a narrow window the arrow stays, opens the panel over the page, and a wide window shows it by itself', () => {
+ const arrow = env.el('#npBtn'), was = store.settings.showNowPlaying;
+ const points = () => arrow.innerHTML === icon('right', 2) ? 'right' : arrow.innerHTML === icon('left', 2) ? 'left' : '';
+ store.settings.showNowPlaying = true; np.onPlayerChange();
+ try {
+  assert.deepEqual([np.npShown(), points()], [true, 'right']);
+  env.os.set(np.NP_NARROW, true);
+  assert.deepEqual([np.npShown(), points()], [false, 'left'], 'it starts closed there');
+  np.setPanelOver(true);
+  assert.deepEqual([np.npShown(), points()], [true, 'right']);
+  np.setPanelOver(false);
+  assert.deepEqual([np.npShown(), points()], [false, 'left']);
+  assert.equal(store.settings.showNowPlaying, true, 'closing it there leaves the saved choice alone');
+  env.os.set(np.NP_NARROW, false);
+  assert.deepEqual([np.npShown(), points()], [true, 'right'], 'wide again: it shows by itself');
+  // Open over the page, then wide, then narrow again: closed once more.
+  env.os.set(np.NP_NARROW, true); np.setPanelOver(true); env.os.set(np.NP_NARROW, false); env.os.set(np.NP_NARROW, true);
+  assert.equal(np.npShown(), false);
+  env.os.set(np.NP_NARROW, false);
+  // Turned off by the listener in a wide window: it stays off.
+  store.settings.showNowPlaying = false; np.onPlayerChange();
+  env.os.set(np.NP_NARROW, true); env.os.set(np.NP_NARROW, false);
+  assert.deepEqual([np.npShown(), points()], [false, 'left']);
+ } finally { env.os.set(np.NP_NARROW, false); store.settings.showNowPlaying = was; np.onPlayerChange(); }
+ const main = read('ui/js/main.js');
+ assert.match(main, /case 'toggleNP': showPanel\(!npShown\(\)\); break;/);
+ assert.match(main, /npNarrow\(\) && npShown\(\)\) \{ e\.preventDefault\(\);[^\n]*showPanel\(false\);/, 'Esc puts it away');
+});
 
 test('the full-screen markup is a view of the bar: its controls carry the bar\'s own actions and its sliders the shared slider hooks', () => {
  const html = fs.shellHtml();
@@ -489,9 +555,9 @@ test('the views are wired into the page: elements, styles, preloads, actions, ke
  const barSrc = read('ui/js/player/bar.js');
  assert.match(barSrc, /id="fsBtn" data-act="openFS" aria-label="Full screen Now playing"/);
  const np = read('ui/js/player/nowplaying.js');
- assert.match(np, /data-act="openMini"[^]*data-act="openFS"[^]*data-act="hideNP"/);
+ assert.match(np, /data-act="openMini"[^]*data-act="lyrics"/);
+ assert.doesNotMatch(np, /data-act="openFS" aria-label="Open full screen/, 'Full screen is in the player bar only');
  assert.match(np, /renderBar\(\); renderFullscreen\(\); renderMini\(\);/, 'both redraw with every player change');
- assert.match(read('ui/styles/responsive.css'), /@media \(max-width:1180px\)\{#npBtn\{display:none\}\}/, 'the panel button gives way to Full screen where the panel is hidden');
  // the song transition has the view as a place
  const st = read('ui/js/player/songTransition.js');
  assert.match(st, /fs: placeShown\('fs'\)/);

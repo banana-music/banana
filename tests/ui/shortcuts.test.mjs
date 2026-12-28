@@ -205,8 +205,8 @@ test('list navigation handles arrows, Home, End and Page keys with clamping', ()
  assert.match(MAIN, /moveRowFocus\(rows, rowEntry\(t\), e\.key\)/);
  assert.match(MAIN, /moveRowFocus\(rows, upRow, e\.key\)/);
  assert.match(MAIN, /if \(npShown\(\) && first\) \{ first\.focus\(\{preventScroll: true\}\); return true; \}/);
- assert.match(MAIN, /case 'togglePanel': \{/);
- assert.match(MAIN, /setSetting\('showNowPlaying', next\)/);
+ assert.match(MAIN, /case 'togglePanel': showPanel\(!npShown\(\)\); return true;/);
+ assert.match(MAIN, /if \(!npNarrow\(\)\) \{ setSetting\('showNowPlaying', on\); return; \}/);
 });
 
 test('the shortcut sheet opens, refuses a second copy and closes through its dialog', () => {

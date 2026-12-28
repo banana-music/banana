@@ -3,9 +3,9 @@
 //! (apple/wiring.rs), and Soloist how far a song got (soloist.rs). A release build has no console, so without this file nothing would be
 //! left to read after a failure.
 //!
-//! The file is `logs\webview.log` in Banana's data folder (`%LOCALAPPDATA%\Banana`). Once it passes
-//! [`MAX_LOG_BYTES`] it becomes `webview.old.log`, replacing the older one, so the two together stay under about
-//! half a megabyte. Lines hold times, counts and fixed words only: no song, path or account.
+//! The file is `webview.log` in the folder `logs` of Banana's data folder ([`crate::config::app_data_directory`]). Once
+//! it passes [`MAX_LOG_BYTES`] it becomes `webview.old.log`, replacing the older one, so the two together stay under
+//! about half a megabyte. Lines hold times, counts and fixed words only: no song, path or account.
 
 use std::{
     fs::{self, OpenOptions},

@@ -1,8 +1,14 @@
 /* Now playing panel */
 .np{grid-area:np;position:relative;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 23px 0 24px}
-.nphead{display:flex;align-items:center;justify-content:space-between;gap:4px;height:82px;flex:none}
+.nphead{display:flex;align-items:center;justify-content:space-between;gap:4px;height:76px;margin-bottom:6px;flex:none}
 .nphead h2{font:500 14px/1 var(--ui);color:var(--text2);margin-right:auto}
-.nphbtns{display:flex;align-items:center;gap:4px}
+/* The arrow that opens and closes the panel. One button in the window's corner, on the line of the top bar and the panel's
+   header, so it is in the same place in both states. The header and the top bar keep its room free. */
+.nparrow{position:absolute;top:24px;right:23px;z-index:21}
+.nphbtns{display:flex;align-items:center;gap:4px;margin-right:32px}
+.app.no-np .topbar{padding-right:59px}
+.app.np-moving .topbar{transition:background var(--t),padding-right 220ms cubic-bezier(.2,.8,.2,1)}
+.app.np-moving.no-np .topbar{transition-duration:var(--t),170ms}
 .nphead .iconbtn{flex:none}
 .np .iconbtn{color:var(--text2)}
 .np .bigart{width:100%;aspect-ratio:1;border-radius:12px;margin-top:-6px}

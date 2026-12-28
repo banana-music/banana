@@ -21,7 +21,6 @@ html.light{--lift-bg:var(--s5);--lift-shadow:rgba(60,48,20,.3);--sel-bg:rgba(255
 .app.no-np .selbar{right:0}
 .app.np-moving .selbar{transition:right 220ms cubic-bezier(.2,.8,.2,1)}
 .app.np-moving.no-np .selbar{transition-duration:170ms}
-@media (max-width:1180px){.app .selbar{right:0}}
 .selbar[hidden]{display:none}
 .selpill{pointer-events:auto;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;max-width:100%;padding:8px 8px 8px 18px;border-radius:16px;background:var(--s5);border:1px solid var(--b3);box-shadow:var(--shadow);opacity:0;transform:translateY(14px);transition:transform calc(200*1ms*var(--k)) cubic-bezier(.2,.8,.2,1),opacity calc(120*1ms*var(--k)) cubic-bezier(.2,.8,.2,1)}
 .selpill.in{opacity:1;transform:none}

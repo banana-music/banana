@@ -1,0 +1,1074 @@
+//! Banana's window on macOS: its own event loop, the window, the page in it and the core behind them. The page gets its
+//! files from memory and its messages go to the core once they are checked, as on Windows.
+//!
+//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
+//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+
+#[cfg(feature = "cdp-test")]
+use banana_desktop::mac_script::TestScript;
+use banana_desktop::{
+    art::{ArtReader, ArtSources, MemoryArt},
+    bridge::{IpcBridge, LocalFrame, is_delivery_url},
+    config,
+    core_thread::{CoreEvent, CoreHandle, CoreMsg},
+    diag_log::DiagLog,
+    library_worker::{
+        ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine, saved_roots,
+    },
+    listener::{self, ListenerData},
+    mac_alert,
+    mac_folder::FolderPicker,
+    mac_links::LinkOpener,
+    mac_lock::{self, SingleCopy},
+    mac_menu,
+    mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
+    responses::PageFiles,
+    shell::StartupError,
+    start_watch::{StartLog, StartWatch},
+    themes::{self, InstalledThemes},
+};
+use banana_host::HostMode;
+use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
+use banana_library::ScanOptions;
+use banana_os::Frame;
+use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
+use serde::Deserialize;
+use std::{
+    cell::Cell,
+    fmt::Display,
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
+#[cfg(any(test, feature = "cdp-test"))]
+use tao::event_loop::ControlFlow;
+use tao::{
+    dpi::LogicalSize,
+    event_loop::{EventLoopBuilder, EventLoopProxy},
+    platform::{
+        macos::{EventLoopExtMacOS, WindowBuilderExtMacOS},
+        run_return::EventLoopExtRunReturn,
+    },
+    window::{Window, WindowBuilder},
+};
+use wry::{
+    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder,
+    WebViewBuilderExtDarwin, http::Request,
+};
+
+/// Off in a test run, which opens beside whatever the person at this Mac is doing.
+const TAKES_FOCUS: bool = !cfg!(feature = "cdp-test");
+
+/// What becomes of an address the page wants to go to.
+#[derive(Debug, PartialEq, Eq)]
+enum Destination<'a> {
+    /// The page itself.
+    Page,
+    /// The listener's browser.
+    Browser(&'a str),
+    Nowhere,
+}
+
+fn destination(uri: &str) -> Destination<'_> {
+    if config::is_navigation_allowed(uri) {
+        Destination::Page
+    } else {
+        config::external_link(uri).map_or(Destination::Nowhere, Destination::Browser)
+    }
+}
+
+/// Whether the page may go to `uri`. It goes to its own address once, when it is made, and never again: a page that loads a
+/// second time gets the likes and playlists of Banana's start out of WebKit's memory, and would save them over the new ones.
+/// A listed link goes to the browser instead.
+fn may_go(uri: &str, arrived: &Cell<bool>, open_link: impl FnOnce(String)) -> bool {
+    match destination(uri) {
+        Destination::Page => !arrived.replace(true),
+        Destination::Browser(link) => {
+            open_link(link.to_owned());
+            false
+        }
+        Destination::Nowhere => false,
+    }
+}
+
+/// What the window does for the core, or `None` for what a Mac does not have yet. Every event has its name here: a new
+/// one stops the build until somebody decides what it does on a Mac.
+fn from_core(event: CoreEvent) -> Option<UserEvent> {
+    match event {
+        CoreEvent::Deliver(messages) => Some(UserEvent::Deliver(messages)),
+        CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
+        CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
+        CoreEvent::Quit => Some(UserEvent::Quit),
+        // Closing always keeps the music on here, so `keep_in_tray` changes nothing.
+        CoreEvent::Settings { .. }
+        | CoreEvent::SoundCloud(_)
+        | CoreEvent::SoundCloudFade(_)
+        | CoreEvent::SoundCloudOutput(_)
+        | CoreEvent::SoundCloudList(_)
+        | CoreEvent::SoundCloudSignIn(_)
+        | CoreEvent::SignInWindow(_)
+        | CoreEvent::OpenSignIn(_)
+        | CoreEvent::OpenReleasePage(_)
+        | CoreEvent::PickSoloist
+        | CoreEvent::OpenSoloistPage(_) => None,
+        #[cfg(feature = "listen-together")]
+        CoreEvent::Listen(_) => None,
+    }
+}
+
+/// Hands an event of the core to the window with `send`, which gives false once the window is gone. That ends the core.
+/// What a Mac does not have yet must not.
+fn to_window(event: CoreEvent, send: impl FnOnce(UserEvent) -> bool) -> bool {
+    from_core(event).is_none_or(send)
+}
+
+/// What the window does for a message that the page sent to it and not to the core.
+fn from_page(frame: LocalFrame) -> Option<UserEvent> {
+    match frame {
+        LocalFrame::Theme(frame) => Some(UserEvent::WindowTheme(frame)),
+        LocalFrame::Window(mode) => mode.mini.then_some(UserEvent::CloseMini),
+    }
+}
+
+/// Whether the page asks for its library or its settings here. It asks as soon as it listens, and never before that.
+fn asks_for_its_data(body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Message {
+        op: OpName,
+    }
+    serde_json::from_str(body)
+        .is_ok_and(|Message { op }| matches!(op, OpName::RequestLibrary | OpName::RequestSettings))
+}
+
+/// Takes a message that wry got from a document. It counts only when that document is the page itself, which the bridge sees
+/// by the address that came with it. `listens` is false until the page of `generation` listens.
+fn receive(
+    ipc: &IpcBridge,
+    request: &Request<String>,
+    core: &CoreHandle,
+    generation: u64,
+    listens: &Cell<bool>,
+    send: impl Fn(UserEvent),
+) {
+    let source = request.uri().to_string();
+    // Before the core gets it, so the window hears of it before the answer comes.
+    if !listens.get() && is_delivery_url(&source) && asks_for_its_data(request.body()) {
+        listens.set(true);
+        send(UserEvent::PageListens { generation });
+    }
+    ipc.receive_local(&source, request.body(), core, |frame| {
+        if let Some(event) = from_page(frame) {
+            send(event);
+        }
+    });
+}
+
+/// What the window hears of a load in the page of `generation`. Only the page itself counts, and no other document.
+fn page_load(generation: u64, event: &PageLoadEvent, url: &str) -> Option<UserEvent> {
+    is_delivery_url(url).then_some(UserEvent::PageLoad {
+        generation,
+        finished: matches!(event, PageLoadEvent::Finished),
+    })
+}
+
+/// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
+#[cfg(any(test, feature = "cdp-test"))]
+fn earlier(watch: ControlFlow, script: ControlFlow) -> ControlFlow {
+    match (watch, script) {
+        (ControlFlow::WaitUntil(beat), ControlFlow::WaitUntil(question)) => {
+            ControlFlow::WaitUntil(beat.min(question))
+        }
+        _ => script,
+    }
+}
+
+pub fn run() -> Result<u8, StartupError> {
+    let application_support =
+        config::base_data_directory().ok_or(StartupError::Setup("application support folder"))?;
+    let data_dir = config::app_data_directory(
+        &application_support,
+        std::env::var_os("BANANA_DATA_DIR").as_deref(),
+        cfg!(feature = "cdp-test"),
+    );
+    alone(&data_dir, |copy| run_in(&data_dir, copy))
+}
+
+/// Calls `run` with the hold on the data folder, which lasts until that is over. When another copy has the folder, this one
+/// ends, which is no error.
+fn alone(
+    data_dir: &Path,
+    run: impl FnOnce(&SingleCopy) -> Result<u8, StartupError>,
+) -> Result<u8, StartupError> {
+    match mac_lock::acquire(data_dir) {
+        Ok(Some(copy)) => run(&copy),
+        Ok(None) => {
+            log("banana is already open with this data folder");
+            Ok(0)
+        }
+        Err(error) => {
+            log(&format!("single instance check failed: {error}"));
+            Err(StartupError::Setup("single instance check"))
+        }
+    }
+}
+
+/// Opens the log. Whether an earlier run left anything in the folder is looked up first, because the log is one of those
+/// things. The page has no profile on disk here.
+fn open_log(data_dir: &Path) -> DiagLog {
+    listener::note_earlier_run(listener::earlier_run(data_dir, false));
+    let diag = DiagLog::new(data_dir);
+    log_both(&diag, "banana started");
+    diag
+}
+
+/// Banana from its first file to its last. It asks for the hold on the folder because nothing in there may be read or
+/// written without it, the log too.
+fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
+    let diag = open_log(data_dir);
+    let start = StartLog::new(diag.clone());
+    let failed = |step: &'static str, error: &dyn Display| {
+        log(&format!("{step} failed: {error}"));
+        start.failed(step, "");
+    };
+
+    #[cfg(feature = "cdp-test")]
+    let mut test_script = TestScript::from_env().map_err(|error| {
+        failed("test script", &error);
+        StartupError::Setup("test script")
+    })?;
+
+    start.step("settings");
+    let (prefs_store, prefs, settings_reset) = saved_settings(data_dir);
+    let (library, folders_reset) = saved_library(data_dir, &prefs);
+    // One table of the library's files: the scan fills it, and the covers are read through it.
+    let indexes = Arc::clone(&library.indexes);
+    let (listener, listener_start) = ListenerData::open(data_dir);
+    if !matches!(listener_start, ListenerStart::Fresh | ListenerStart::Loaded) {
+        log(&format!("listener data start={listener_start:?}"));
+    }
+    // The page sends its theme once it has loaded. Christmas is known before that, so the window starts in it.
+    let start_frame = if listener.starts_in_christmas() {
+        Frame::Christmas
+    } else {
+        Frame::Dark
+    };
+
+    let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    event_loop.set_activate_ignoring_other_apps(TAKES_FOCUS);
+    // Held to the end of the run: without it the menu bar is empty.
+    let _menu = mac_menu::install(&event_loop).map_err(|error| {
+        failed("menu bar", &error);
+        StartupError::Setup("menu bar")
+    })?;
+    let proxy = event_loop.create_proxy();
+    let late_proxy = proxy.clone();
+    let late = StartWatch::spawn(
+        diag.clone(),
+        move || {
+            let _ = late_proxy.send_event(UserEvent::PageLate);
+            false
+        },
+        || {},
+    );
+
+    start.step("window");
+    let window = WindowBuilder::new()
+        .with_title(config::WINDOW_TITLE)
+        // The sidebar is a fixed 240 px, so below 720 px the main area gets too narrow to use.
+        .with_min_inner_size(LogicalSize::new(720.0, 560.0))
+        .with_inner_size(LogicalSize::new(1366.0, 860.0))
+        .with_background_color(start_frame.background())
+        // A title bar with no color of its own shows the window's. The title is not drawn in it: macOS picks black or
+        // white text by its own appearance, which can be the opposite of Banana's theme. Mission Control, the Dock and
+        // VoiceOver still name the window.
+        .with_titlebar_transparent(true)
+        .with_title_hidden(true)
+        .with_visible(false)
+        .build(&event_loop)
+        .map_err(|error| {
+            failed("window", &error);
+            StartupError::Setup("window")
+        })?;
+
+    start.step("core");
+    let memory_art = Arc::new(MemoryArt::default());
+    let core_proxy = proxy.clone();
+    let (core, worker) = CoreHandle::spawn_desktop_with_apple(
+        HostMode::Demo,
+        prefs,
+        Box::new(prefs_store),
+        Some(library),
+        Some(Arc::clone(&memory_art)),
+        // No Apple Music.
+        None,
+        move |event| to_window(event, |event| core_proxy.send_event(event).is_ok()),
+        |_| {},
+    )
+    .map_err(|error| {
+        failed("core", &error);
+        StartupError::Setup("core thread")
+    })?;
+    // Sent before the page exists, so its first document finds the file ready.
+    let saved = listener.page();
+    let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+
+    let sources = ArtSources::new(indexes, memory_art);
+    let art = ArtReader::spawn_without_copies(Arc::new(sources)).map_err(|error| {
+        failed("art reader", &error);
+        StartupError::Setup("art reader")
+    })?;
+    // No theme gallery.
+    let themes = InstalledThemes::new(&themes::read(data_dir), false);
+    let files = PageFiles::new(saved, themes, art);
+
+    let screen = Screen {
+        window,
+        links: LinkOpener::default(),
+        data_dir: data_dir.to_owned(),
+        files: Arc::new(files),
+        ipc: Rc::new(IpcBridge::default()),
+        core: core.clone(),
+        proxy: proxy.clone(),
+    };
+    let clock = Instant::now();
+    let mut life = Lifecycle::new(Start {
+        window: screen,
+        frame: start_frame,
+        takes_focus: TAKES_FOCUS,
+        settings_reset,
+        folders_reset,
+        core,
+        diag,
+        start_log: start,
+        late,
+        send: Arc::new(move |event| {
+            let _ = proxy.send_event(event);
+        }),
+        now_ms: Box::new(move || elapsed_ms(clock)),
+    });
+    let status = event_loop.run_return(|event, _, control_flow| {
+        *control_flow = life.turn(event).control_flow(clock);
+        #[cfg(feature = "cdp-test")]
+        if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
+            if loaded {
+                script.page_loaded(page);
+            }
+            let watch = *control_flow;
+            script.step(page, control_flow);
+            *control_flow = earlier(watch, *control_flow);
+        }
+    });
+    if worker.join().is_err() {
+        log("the core thread ended with an error");
+    }
+    life.end(status, mac_alert::show)
+}
+
+/// The saved settings and the file they are in. True when they could not be read: then these are the defaults, and a copy of
+/// the file stays for anyone who wants to look, before the next change saves the defaults over it.
+fn saved_settings(data_dir: &Path) -> (FileBackend, Preferences, bool) {
+    let store = FileBackend::new(data_dir.join(config::PREFS_FILE));
+    let (prefs, warning) = load_prefs(&store);
+    if warning.is_some() {
+        log("settings reset to defaults");
+        if store.keep_damaged_copy().is_err() {
+            log("settings copy not kept");
+        }
+    }
+    (store, prefs, warning.is_some())
+}
+
+/// The library as it was left: its folders and what the last scan found in them. True when the folders could not be read.
+fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
+    let roots_store = roots_backend(data_dir.join(config::LIBRARY_FILE));
+    let (roots, reset) = saved_roots(&roots_store);
+    let library = LibrarySetup {
+        roots,
+        roots_store: Box::new(roots_store),
+        cache: SavedCache::load(data_dir),
+        data_dir: data_dir.to_owned(),
+        art_dir: data_dir.join(ART_DIR_NAME),
+        indexes: Indexes::new(),
+        scanner: Arc::new(DiskScanner),
+        scan_options: ScanOptions {
+            prefer_embedded: prefs.prefer_embedded_art,
+        },
+        engine: Box::new(|indexes| native_engine(indexes)),
+    };
+    (library, reset)
+}
+
+/// The window on the screen, and what a page in it is made from.
+struct Screen {
+    window: Window,
+    links: LinkOpener,
+    /// Banana's own folder, where the themes folder is.
+    data_dir: PathBuf,
+    files: Arc<PageFiles>,
+    ipc: Rc<IpcBridge>,
+    core: CoreHandle,
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+impl mac_window::Window for Screen {
+    type Page = WebView;
+
+    fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<WebView> {
+        let (files, ipc, core) = (
+            Arc::clone(&self.files),
+            Rc::clone(&self.ipc),
+            self.core.clone(),
+        );
+        let (load_proxy, end_proxy) = (self.proxy.clone(), self.proxy.clone());
+        let (link_proxy, proxy) = (self.proxy.clone(), self.proxy.clone());
+        let (arrived, listens) = (Cell::new(false), Cell::new(false));
+        // The page is the window's whole content. As a view beside others in it, it would miss the Command keys.
+        WebViewBuilder::new()
+            .with_background_color(frame.background())
+            .with_focused(focused)
+            .with_incognito(true)
+            .with_devtools(false)
+            // The page's timers keep running while other windows cover Banana.
+            .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
+            .with_allow_link_preview(false)
+            // macOS asks this first, for every link, so a link for the browser is seen here and not as a new window.
+            .with_navigation_handler(move |uri| {
+                may_go(&uri, &arrived, |link| {
+                    let _ = link_proxy.send_event(UserEvent::OpenLink(link));
+                })
+            })
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_asynchronous_custom_protocol(
+                config::CUSTOM_SCHEME.into(),
+                move |_, request, responder| {
+                    files.answer(&request, move |response| responder.respond(response));
+                },
+            )
+            .with_ipc_handler(move |request| {
+                receive(&ipc, &request, &core, generation, &listens, |event| {
+                    let _ = proxy.send_event(event);
+                });
+            })
+            .with_initialization_script(BRIDGE_INIT_SCRIPT)
+            .with_on_page_load_handler(move |event, url| {
+                if let Some(event) = page_load(generation, &event, &url) {
+                    let _ = load_proxy.send_event(event);
+                }
+            })
+            // Told at once. The watch would notice it too, only later.
+            .with_on_web_content_process_terminate_handler(move || {
+                let _ = end_proxy.send_event(UserEvent::PageProcessEnded { generation });
+            })
+            .with_url(config::INITIAL_URL)
+            .build(&self.window)
+    }
+
+    fn show(&self, shown: bool) {
+        self.window.set_visible(shown);
+    }
+
+    fn restore(&self) {
+        self.window.set_minimized(false);
+    }
+
+    fn focus(&self) {
+        self.window.set_focus();
+    }
+
+    fn paint(&self, frame: Frame) {
+        self.window.set_background_color(Some(frame.background()));
+    }
+
+    fn is_minimized(&self) -> bool {
+        self.window.is_minimized()
+    }
+
+    fn is_focused(&self) -> bool {
+        self.window.is_focused()
+    }
+
+    fn is_full_screen(&self) -> bool {
+        self.window.fullscreen().is_some()
+    }
+
+    fn leave_full_screen(&self) {
+        self.window.set_fullscreen(None);
+    }
+
+    fn is_resizable(&self) -> bool {
+        self.window.is_resizable()
+    }
+
+    fn set_resizable(&self, resizable: bool) {
+        self.window.set_resizable(resizable);
+    }
+
+    fn pick_folder(
+        &self,
+        roots: Vec<String>,
+        closed: impl Fn() + Send + Sync + 'static,
+    ) -> FolderPicker {
+        FolderPicker::open(&self.window, roots, closed)
+    }
+
+    fn open_link(&mut self, link: &str) -> io::Result<()> {
+        self.links.open(link)
+    }
+
+    fn open_themes_folder(&mut self) -> io::Result<()> {
+        self.links.open_themes_folder(&self.data_dir)
+    }
+}
+
+fn elapsed_ms(clock: Instant) -> u64 {
+    clock.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_desktop::{addons::SignInWindowCommand, bridge::WindowMode};
+    use banana_host::ListRequest;
+    use banana_ipc::{Outbound, SoloistPage};
+    use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
+    use banana_store::{MemoryPrefsBackend, PrefsBackend};
+    use std::{cell::RefCell, fs, sync::mpsc, time::Duration};
+
+    /// How long a test waits for another thread, which can be slow on a busy Mac.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn the_page_stays_at_its_address_and_only_a_listed_link_goes_to_the_browser() {
+        assert_eq!(destination(config::INITIAL_URL), Destination::Page);
+        for link in [
+            "https://soundcloud.com/some-artist/some-song",
+            "https://music.apple.com/us/song/1440857781",
+            "https://github.com/banana-music/banana/blob/main/PRIVACY.md",
+        ] {
+            assert_eq!(destination(link), Destination::Browser(link));
+        }
+        for uri in [
+            "",
+            "about:blank",
+            "banana://localhost",
+            "banana://localhost/js/main.js",
+            "https://banana.localhost/",
+            "https://example.com/",
+            "http://soundcloud.com/some-artist/some-song",
+            "file:///System/Applications/Calculator.app",
+            "javascript:void(0)",
+        ] {
+            assert_eq!(destination(uri), Destination::Nowhere, "{uri}");
+        }
+    }
+
+    #[test]
+    fn the_page_loads_once_and_a_link_does_not_count() {
+        let arrived = Cell::new(false);
+        let links = RefCell::new(Vec::new());
+        let may_go = |uri: &str| may_go(uri, &arrived, |link| links.borrow_mut().push(link));
+        let link = "https://soundcloud.com/some-artist/some-song";
+        assert!(!may_go(link));
+        assert!(!may_go("https://example.com/"));
+        assert!(may_go(config::INITIAL_URL));
+        for _ in 0..2 {
+            assert!(!may_go(config::INITIAL_URL), "a reload");
+        }
+        assert!(!may_go(link));
+        assert_eq!(links.into_inner(), [link, link]);
+    }
+
+    #[test]
+    fn the_core_reaches_the_window_only_for_what_a_mac_has() {
+        let messages = vec![Outbound::SettingsReset];
+        assert!(matches!(
+            from_core(CoreEvent::Deliver(messages)),
+            Some(UserEvent::Deliver(messages)) if matches!(messages[..], [Outbound::SettingsReset])
+        ));
+        let roots = vec!["/Users/x/Music".to_owned()];
+        assert!(matches!(
+            from_core(CoreEvent::PickFolder { roots: roots.clone() }),
+            Some(UserEvent::PickFolder(saved)) if saved == roots
+        ));
+        assert!(matches!(
+            from_core(CoreEvent::OpenThemesFolder),
+            Some(UserEvent::OpenThemesFolder)
+        ));
+        assert!(matches!(from_core(CoreEvent::Quit), Some(UserEvent::Quit)));
+
+        let permalink = banana_api::soundcloud::Permalink::parse(
+            "https://soundcloud.com/some-artist/some-song",
+        )
+        .unwrap();
+        for event in [
+            CoreEvent::Settings {
+                keep_in_tray: true,
+                media_keys: true,
+            },
+            CoreEvent::SoundCloud(Vec::new()),
+            CoreEvent::SoundCloudFade(Vec::new()),
+            CoreEvent::SoundCloudOutput(WebOutput {
+                seq: 1,
+                device: None,
+            }),
+            CoreEvent::SoundCloudList(ListRequest { id: 1, permalink }),
+            CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
+            CoreEvent::SignInWindow(None),
+            CoreEvent::OpenSignIn("https://example.com/".into()),
+            CoreEvent::OpenReleasePage("0.2.0".into()),
+            CoreEvent::PickSoloist,
+            CoreEvent::OpenSoloistPage(SoloistPage::Key),
+        ] {
+            let name = format!("{event:?}");
+            assert!(from_core(event).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_core_ends_with_the_window_and_not_for_what_a_mac_does_not_have() {
+        for there in [true, false] {
+            assert_eq!(to_window(CoreEvent::Quit, |_| there), there);
+            assert!(to_window(CoreEvent::SignInWindow(None), |_| there));
+        }
+    }
+
+    #[test]
+    fn the_page_is_sent_back_from_a_mini_player_that_has_no_window() {
+        let asked = |mini, on_top| from_page(LocalFrame::Window(WindowMode { mini, on_top }));
+        assert!(matches!(asked(true, true), Some(UserEvent::CloseMini)));
+        assert!(matches!(asked(true, false), Some(UserEvent::CloseMini)));
+        // It is back already.
+        assert!(asked(false, false).is_none());
+        assert!(matches!(
+            from_page(LocalFrame::Theme(Frame::Light)),
+            Some(UserEvent::WindowTheme(Frame::Light))
+        ));
+    }
+
+    #[test]
+    fn a_message_counts_only_from_the_address_of_the_page() {
+        let (core, worker) = CoreHandle::spawn(HostMode::Demo, |_| true, |_| {}).unwrap();
+        let ipc = IpcBridge::new();
+        let theme = r#"{"v":1,"id":1,"sender":"ui","op":"windowTheme","payload":{"light":true}}"#;
+        let events_from = |address: &str| {
+            let request = Request::builder().uri(address).body(theme.to_owned());
+            let events = RefCell::new(Vec::new());
+            receive(
+                &ipc,
+                &request.unwrap(),
+                &core,
+                0,
+                &Cell::new(false),
+                |event| {
+                    events.borrow_mut().push(event);
+                },
+            );
+            events.into_inner()
+        };
+
+        assert!(matches!(
+            events_from(config::INITIAL_URL)[..],
+            [UserEvent::WindowTheme(Frame::Light)]
+        ));
+        assert_eq!(ipc.drop_counts(), (0, 0));
+        let others = [
+            "banana://elsewhere/",
+            "https://banana.localhost/",
+            "https://localhost/",
+            "https://example.com/",
+        ];
+        for address in others {
+            assert!(events_from(address).is_empty(), "{address}");
+        }
+        assert_eq!(ipc.drop_counts(), (others.len() as u64, 0));
+
+        assert!(core.save_and_stop(PATIENCE));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn the_window_hears_once_that_the_page_listens_and_before_the_core_answers() {
+        let (sender, answers) = mpsc::channel();
+        let heard = RefCell::new(Vec::new());
+        let (core, worker) = CoreHandle::spawn(
+            HostMode::Demo,
+            move |event| to_window(event, |event| sender.send(event).is_ok()),
+            |_| {},
+        )
+        .unwrap();
+        let (ipc, listens) = (IpcBridge::new(), Cell::new(false));
+        let is_song = |message: &Outbound| matches!(message, Outbound::Snapshot(_));
+        let message = |address: &str, op: &str, payload: &str| {
+            let body = format!(r#"{{"v":1,"id":1,"sender":"ui","op":"{op}","payload":{payload}}}"#);
+            let request = Request::builder().uri(address).body(body).unwrap();
+            receive(&ipc, &request, &core, 5, &listens, |event| {
+                // The core answers in order. If it had the question already, that answer would come before this one.
+                if matches!(event, UserEvent::PageListens { .. }) {
+                    core.activate().unwrap();
+                    loop {
+                        let answer = answers.recv_timeout(PATIENCE).unwrap();
+                        let done = matches!(&answer, UserEvent::Deliver(messages) if messages.iter().any(is_song));
+                        heard.borrow_mut().push(answer);
+                        if done {
+                            break;
+                        }
+                    }
+                }
+                heard.borrow_mut().push(event);
+            });
+            listens.get()
+        };
+
+        assert!(!message("https://example.com/", "requestSettings", "{}"));
+        // The page can say this one before it listens.
+        assert!(!message(
+            config::INITIAL_URL,
+            "windowTheme",
+            r#"{"light":true}"#
+        ));
+        assert!(message(config::INITIAL_URL, "requestLibrary", "{}"));
+        assert!(message(config::INITIAL_URL, "requestSettings", "{}"));
+        assert!(core.save_and_stop(PATIENCE));
+        worker.join().unwrap();
+        let mut heard = heard.into_inner();
+        heard.extend(answers.try_iter());
+        let library = heard.iter().position(|event| {
+            matches!(event, UserEvent::Deliver(messages)
+                if messages.iter().any(|message| matches!(message, Outbound::Library(_))))
+        });
+        let listening =
+            |event: &UserEvent| matches!(event, UserEvent::PageListens { generation: 5 });
+        assert!(library.is_some());
+        assert!(heard.iter().position(listening) < library);
+        assert_eq!(heard.iter().filter(|event| listening(event)).count(), 1);
+    }
+
+    #[test]
+    fn only_the_page_itself_loads_and_it_says_which_one_it_is() {
+        for (event, done) in [
+            (PageLoadEvent::Started, false),
+            (PageLoadEvent::Finished, true),
+        ] {
+            assert!(matches!(
+                page_load(5, &event, config::INITIAL_URL),
+                Some(UserEvent::PageLoad { generation: 5, finished }) if finished == done
+            ));
+            for other in ["", "about:blank", "https://example.com/"] {
+                assert!(page_load(5, &event, other).is_none(), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_test_run_stays_behind_and_banana_comes_to_the_front() {
+        assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
+    }
+
+    /// The signal is worth something only as long as the page asks after it listens.
+    #[test]
+    fn the_page_listens_before_it_asks_for_its_data() {
+        let page = include_str!("../../../ui/js/main.js");
+        let listens = page.find("if (live) connectHost();");
+        assert!(listens.is_some());
+        assert!(listens < page.find("requestLibrary();"));
+        assert!(listens < page.find("requestSettings();"));
+        let host = include_str!("../../../ui/js/host.js");
+        let connect = host.split("export function connectHost() {").nth(1);
+        let connect = connect.and_then(|rest| rest.split("\n}").next()).unwrap();
+        assert!(connect.contains("window.banana.onMessage(onBridge);"));
+        for op in ["requestLibrary", "requestSettings"] {
+            assert!(asks_for_its_data(&format!(r#"{{"op":"{op}"}}"#)), "{op}");
+        }
+        for other in [
+            r#"{"op":"windowTheme"}"#,
+            r#"{"op":"saveListenerData"}"#,
+            "{}",
+            "",
+        ] {
+            assert!(!asks_for_its_data(other), "{other}");
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("banana-window-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Who had an earlier version is asked before the page keeps more, and who is new is not. The answer holds for the
+    /// whole process, so only this test opens a log.
+    #[test]
+    fn a_first_start_tells_the_page_that_nothing_was_there_before() {
+        let scratch = Scratch::new("first-start");
+        open_log(&scratch.0);
+        assert!(listener::earlier_run(&scratch.0, false), "the log is there");
+        let page = ListenerData::open(&scratch.0).0.page();
+        let (_, _, module) = page.serve("GET", listener::SAVED_URL).unwrap();
+        let module = String::from_utf8_lossy(&module);
+        assert!(module.contains("earlier: false"), "{module}");
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_reported_and_leave_a_copy() {
+        let scratch = Scratch::new("settings");
+        let file = scratch.0.join("prefs.json");
+        let copy = scratch.0.join("prefs.json.damaged");
+        let (_, first, reset) = saved_settings(&scratch.0);
+        assert_eq!((&first, reset), (&Preferences::default(), false));
+
+        fs::write(&file, r#"{"schema":1,"volume":7,"muted":true}"#).unwrap();
+        let (_, prefs, reset) = saved_settings(&scratch.0);
+        assert_eq!((prefs.volume, prefs.muted, reset), (7, true, false));
+        assert!(!copy.exists());
+
+        let damaged = br#"{"schema":1,"volume":7,"mut"#;
+        fs::write(&file, damaged).unwrap();
+        let (store, prefs, reset) = saved_settings(&scratch.0);
+        assert_eq!(
+            (prefs.volume, prefs.muted, reset),
+            (first.volume, false, true)
+        );
+        assert_eq!(fs::read(copy).unwrap(), damaged);
+        assert_eq!(store.read().unwrap().unwrap(), damaged, "the same file");
+    }
+
+    #[test]
+    fn the_library_comes_back_as_it_was_left() {
+        let scratch = Scratch::new("library");
+        let roots = r#"{"schema":1,"roots":["/Users/x/Music"]}"#;
+        fs::write(scratch.0.join("library.json"), roots).unwrap();
+        for prefer_embedded in [false, true] {
+            let prefs = Preferences {
+                prefer_embedded_art: prefer_embedded,
+                ..Preferences::default()
+            };
+            let (library, reset) = saved_library(&scratch.0, &prefs);
+            assert!(!reset);
+            assert_eq!(library.roots.roots, [PathBuf::from("/Users/x/Music")]);
+            assert_eq!(library.data_dir, scratch.0);
+            assert_eq!(library.art_dir, scratch.0.join("art"));
+            assert_eq!(library.scan_options.prefer_embedded, prefer_embedded);
+        }
+
+        fs::write(scratch.0.join("library.json"), "{").unwrap();
+        let (library, reset) = saved_library(&scratch.0, &Preferences::default());
+        assert!(library.roots.roots.is_empty() && reset);
+        assert!(scratch.0.join("library.json.damaged").exists());
+    }
+
+    #[test]
+    fn a_folder_that_is_added_is_there_at_the_next_start() {
+        let (scratch, prefs) = (Scratch::new("added"), Preferences::default());
+        let library = LibrarySetup {
+            // No test plays anything.
+            engine: Box::new(|_| Box::new(FakePlaybackEngine::new(FakeScript::default()))),
+            ..saved_library(&scratch.0, &prefs).0
+        };
+        let (core, worker) = CoreHandle::spawn_with_library(
+            HostMode::Demo,
+            prefs.clone(),
+            Box::new(MemoryPrefsBackend::default()),
+            Some(library),
+            |_| true,
+            |_| {},
+        )
+        .unwrap();
+        let folder = "/Users/x/Music".to_owned();
+        core.send(CoreMsg::RootAdded(folder.clone())).unwrap();
+        assert!(core.save_and_stop(PATIENCE));
+        worker.join().unwrap();
+        assert_eq!(saved_library(&scratch.0, &prefs).0.roots.roots, [folder]);
+    }
+
+    #[test]
+    fn a_second_copy_ends_and_the_first_holds_the_folder_as_long_as_it_runs() {
+        let scratch = Scratch::new("alone");
+        let second = || alone(&scratch.0, |_| panic!("two copies run"));
+        assert_eq!(
+            alone(&scratch.0, |_| {
+                assert_eq!(second(), Ok(0));
+                Ok(3)
+            }),
+            Ok(3)
+        );
+        assert_eq!(alone(&scratch.0, |_| Ok(4)), Ok(4), "the next one gets in");
+
+        // A folder that cannot be used is not a second copy.
+        let file = scratch.0.join("file");
+        fs::write(&file, "").unwrap();
+        assert_eq!(
+            alone(&file, |_| panic!("it runs without its folder")),
+            Err(StartupError::Setup("single instance check"))
+        );
+    }
+
+    #[test]
+    fn the_loop_wakes_up_for_the_watch_or_the_test_script_whichever_is_first() {
+        let soon = Instant::now();
+        let later = soon + Duration::from_secs(1);
+        let (soon, later) = (ControlFlow::WaitUntil(soon), ControlFlow::WaitUntil(later));
+        assert_eq!(earlier(soon, later), soon);
+        assert_eq!(earlier(later, soon), soon);
+        // The window is hidden, so there is no beat.
+        assert_eq!(earlier(ControlFlow::Wait, later), later);
+        // The script ends the run.
+        assert_eq!(earlier(soon, ControlFlow::Exit), ControlFlow::Exit);
+    }
+
+    /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
+    /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
+    fn source() -> String {
+        let code = include_str!("mac.rs").split("#[cfg(test)]").next().unwrap();
+        code.lines()
+            .map(|line| line.split_once(" // ").map_or(line, |(code, _)| code))
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Nobody would miss one of these lines here. The listener would: their data is lost, or the window stays empty.
+    #[test]
+    fn nothing_that_the_listener_needs_falls_out_of_the_run() {
+        let source = source();
+        for (what, code) in [
+            (
+                "the core has the saved settings, the library and its covers",
+                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)),",
+            ),
+            (
+                "and the likes and playlists",
+                "core.send(CoreMsg::Listener(Box::new(listener)))",
+            ),
+            (
+                "which the page starts with",
+                "PageFiles::new(saved, themes, art)",
+            ),
+            ("the page has an address", ".with_url(config::INITIAL_URL)"),
+            (
+                "and the files that it asks for there",
+                "config::CUSTOM_SCHEME.into(), move |_, request, responder| { \
+                 files.answer(&request, move |response| responder.respond(response)); }",
+            ),
+            (
+                "the page of a listener whose settings or music folders are gone hears of it",
+                "takes_focus: TAKES_FOCUS, settings_reset, folders_reset,",
+            ),
+            (
+                "what happens later comes back to the loop, on one clock",
+                "late, send: Arc::new(move |event| { let _ = proxy.send_event(event); }), \
+                 now_ms: Box::new(move || elapsed_ms(clock)),",
+            ),
+            (
+                "the window hears of everything and says how the loop goes on",
+                ".turn(event).control_flow(clock);",
+            ),
+        ] {
+            assert!(source.contains(code), "{what}: {code}");
+        }
+        // The late start, the core, the window itself, and four from the page: a link, its messages, that it has loaded and
+        // that it is gone.
+        assert!(source.matches(".send_event(").count() >= 7);
+    }
+
+    /// A second copy ends before it touches a file of the first. What does so is only reached with the hold on the folder.
+    #[test]
+    fn the_folder_is_locked_before_anything_in_it_is_read_or_written() {
+        let source = source();
+        let lock = source.find("mac_lock::acquire(");
+        assert!(lock.is_some());
+        for later in [
+            "open_log(",
+            "DiagLog::new(",
+            "saved_settings(",
+            "saved_library(",
+            "FileBackend::new(",
+            "roots_backend(",
+            "SavedCache::load(",
+            "ListenerData::open(",
+            "themes::read(",
+        ] {
+            assert!(lock < source.find(later), "{later}");
+        }
+    }
+
+    /// With a table or a store of its own the art reader would find no cover.
+    #[test]
+    fn the_covers_come_from_the_library_that_the_core_scans() {
+        let source = source();
+        assert_eq!(source.matches("Indexes::new()").count(), 1);
+        assert!(source.contains("let indexes = Arc::clone(&library.indexes);"));
+        assert_eq!(source.matches("MemoryArt::default()").count(), 1);
+        assert!(source.contains("ArtSources::new(indexes, memory_art)"));
+        // The other way writes an empty file beside every cover that gets no small copy, which here is every cover.
+        assert!(source.contains("ArtReader::spawn_without_copies("));
+    }
+
+    /// macOS sends the Command keys through the menus. They can only be made once the event loop is there, and they are
+    /// gone as soon as the value that holds them is.
+    #[test]
+    fn the_menus_are_there_before_the_window_and_to_the_end_of_the_run() {
+        let source = source();
+        let menu = source.find("let _menu = mac_menu::install(&event_loop)");
+        assert!(menu > source.find("::with_user_event().build()"));
+        assert!(menu < source.find("WindowBuilder::new()"));
+    }
+
+    /// What the window is asked for goes on to tao, one call for each.
+    #[test]
+    fn the_window_on_the_screen_does_what_it_is_asked_for() {
+        let source = source();
+        for call in [
+            "self.window.set_visible(shown)",
+            "self.window.set_minimized(false)",
+            "self.window.set_focus()",
+            "self.window.set_background_color(Some(frame.background()))",
+            "self.window.is_minimized()",
+            "self.window.is_focused()",
+            "self.window.fullscreen().is_some()",
+            "self.window.set_fullscreen(None)",
+            "self.window.is_resizable()",
+            "self.window.set_resizable(resizable)",
+            "FolderPicker::open(&self.window, roots, closed)",
+            "self.links.open(link)",
+            "self.links.open_themes_folder(&self.data_dir)",
+        ] {
+            assert!(source.contains(call), "{call}");
+        }
+    }
+
+    /// What a page has said and where it has been counts for that page alone, and its messages carry its number.
+    #[test]
+    fn a_page_starts_with_nothing_of_the_one_before_it() {
+        let source = source();
+        let make = source.split("fn make_page(").nth(1).unwrap();
+        let (marks, page) = make.split_once("WebViewBuilder::new()").unwrap();
+        assert_eq!(marks.matches("Cell::new(false)").count(), 2);
+        assert_eq!(source.matches("Cell::new(").count(), 2);
+        for code in [
+            ".with_background_color(frame.background())",
+            ".with_focused(focused)",
+            "receive(&ipc, &request, &core, generation, &listens,",
+            "page_load(generation, ",
+            "UserEvent::PageProcessEnded { generation }",
+        ] {
+            assert!(page.contains(code), "{code}");
+        }
+        assert!(!page.contains("WebViewBuilder::new()"));
+    }
+}

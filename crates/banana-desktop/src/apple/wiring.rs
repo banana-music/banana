@@ -199,8 +199,8 @@ fn status(core: &Sender<CoreMsg>, state: AppleState, reason: Option<AppleReason>
     let _ = core.send(CoreMsg::Apple(AppleEvent::Status { state, reason }));
 }
 
-/// The Apple side's builder, or `None` while either gate is off. `local_app_data` is `%LOCALAPPDATA%`; `art` is the
-/// desktop's in-memory art store, served on the `/art/` route.
+/// The Apple side's builder, or `None` while either gate is off. `local_app_data` is the folder of
+/// [`config::base_data_directory`]; `art` is the desktop's in-memory art store, served on the `/art/` route.
 pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<AppleStart> {
     starter_with(
         APPLE_ROUTE_READY,

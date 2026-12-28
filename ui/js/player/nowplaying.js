@@ -4,6 +4,7 @@ import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt, plural} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {setPanelShown} from '../panelMotion.js';
 import {createGtaMode, isGtaTrack} from '../gtaMode.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
@@ -12,7 +13,7 @@ import {openMiniState, renderMini} from './mini.js';
 import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
-import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
+import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongPlace, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {canBlend, captureBlend, holdBlend, startBlend, syncBlend} from './crossfadeBlend.js';
 import {S, albumTitle, artistName, curSong, save, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
@@ -138,15 +139,22 @@ export function restoreUpScroll(root, top) {
 }
 export const UP_NEXT = UP_NEXT_CAP, UP_NEXT_EXPANDED = UP_NEXT_CAP;
 
-/* Whether the Now playing panel is on screen: the setting is on and the window is wide enough (responsive.css hides the panel
-   at this width). A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
+/* Whether the Now playing panel is on screen. In a wide window the setting says so. At this width or less the panel has no
+   column of its own: it starts closed and the arrow opens it over the page (responsive.css). That choice is not saved, so a
+   window made wide again shows the panel by itself unless the listener turned it off.
+   A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
 export const NP_NARROW = '(max-width:1180px)';
 const mqNarrow = typeof matchMedia === 'function' ? matchMedia(NP_NARROW) : null;
-export const npShown = () => store.settings.showNowPlaying !== false && !(mqNarrow && mqNarrow.matches);
+export const npNarrow = () => !!(mqNarrow && mqNarrow.matches);
+let openOver = false;
+export const npShown = () => store.settings.showNowPlaying !== false && (!npNarrow() || openOver);
+/* Opens or closes the panel over the page in a narrow window. */
+export function setPanelOver(on) { openOver = !!on && npNarrow(); syncPanel(); }
+function syncPanel() { setPanelShown(npShown()); if (!npShown()) settleSongPlace('np'); syncNPShown(); }
 let lastShown = null;
 /* The panel was shown or hidden (the setting or the window width): it is drawn again, so its cover can ask now. */
 export function syncNPShown() { if (lastNPKey && npShown() !== lastShown) onPlayerChange(); }
-if (mqNarrow && typeof mqNarrow.addEventListener === 'function') mqNarrow.addEventListener('change', () => syncNPShown());
+if (mqNarrow && typeof mqNarrow.addEventListener === 'function') mqNarrow.addEventListener('change', () => { openOver = false; syncPanel(); });
 
 /* An unavailable Up next row keeps a short visible label and carries the full instruction in its tooltip and
    screen-reader text, so a narrow row never trims the explanation to a guess. */
@@ -194,8 +202,8 @@ let focusHideAfterClear = false;
 export function focusHideOnQueueClear() { focusHideAfterClear = true; }
 
 /* Replacing the panel markup drops the clicked queue button. Put focus back on the moved row's same control, or on the
-   row that took the removed row's place; an emptied queue falls back to the panel's hide button. */
-export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
+   row that took the removed row's place; an emptied queue falls back to the panel's arrow. */
+export function restoreUpRowFocus(np, spec, fallback = null) {
  const find = sel => typeof np.querySelector === 'function' ? np.querySelector(sel) : null;
  const key = typeof spec.key === 'string' && /^\d+$/.test(spec.key) ? spec.key : null;
  let target = key && spec.act !== 'removeQ' ? find('[data-act="' + spec.act + '"][data-key="' + key + '"]') : null;
@@ -207,7 +215,7 @@ export function restoreUpRowFocus(np, spec, fallback = '[data-act="hideNP"]') {
   const jump = find('[data-act="jump"][data-key="' + key + '"]');
   target = [...jump?.closest('.uprow').querySelectorAll('[data-act="go"]') || []].find(l => l.dataset.id === spec.id) || jump;
  }
- if (!target) target = find(fallback);
+ if (!target) target = fallback ? find(fallback) : $('#npBtn');
  if (target && typeof target.focus === 'function') target.focus({preventScroll: true});
 }
 
@@ -250,11 +258,10 @@ const npWarnHtml = () => S.cur && S.cur.unavailable ? '<div class="npwarn"><span
 
 export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar(), lyrics = npLyricsOn();
-// Full screen and the mini player open from here too; Lyrics follows; the panel's own hide button stays last.
+// The mini player and Lyrics. Friends (account.js) comes before them, and the panel's arrow (#npBtn) sits after them.
  const lyricsLabel = lyrics ? 'Hide lyrics' : 'Show lyrics';
- const head = '<div class="nphead"><h2>' + (lyrics ? 'Lyrics' : 'Now playing') + '</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + openMiniState() + '>' + icon('mini', 2) + '</button><button class="iconbtn" data-act="openFS" aria-label="Open full screen Now playing" title="Full screen">' + icon('expand', 2) + '</button>'
-  + '<button class="iconbtn" data-act="lyrics" aria-pressed="' + lyrics + '" aria-label="' + lyricsLabel + '" title="' + lyricsLabel + '">' + icon('lyrics', 2) + '</button>'
-  + '<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">' + icon('right', 2) + '</button></span></div>';
+ const head = '<div class="nphead"><h2>' + (lyrics ? 'Lyrics' : 'Now playing') + '</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + openMiniState() + '>' + icon('mini', 2) + '</button>'
+  + '<button class="iconbtn" data-act="lyrics" aria-pressed="' + lyrics + '" aria-label="' + lyricsLabel + '" title="' + lyricsLabel + '">' + icon('lyrics', 2) + '</button></span></div>';
  // Rebuilding the header drops a focused button in it; focus goes back to the same one.
  const active = typeof document !== 'undefined' ? document.activeElement : null;
  const headAct = active && typeof active.closest === 'function' && typeof np.contains === 'function' && np.contains(active) && active.closest('.nphead') ? active.dataset.act : null;
@@ -294,14 +301,14 @@ function renderNPSong(np, s, side, head) {
  const list = mash !== null ? mash : up.length ? up.map((e, i) => upRowHtml(e, i, S.up)).join('') + upMoreHtml(up.length) : '<div class="upempty">' + (notice ? esc(notice) : 'Nothing queued.') + '</div>';
  cancelWithin(np);
  const focusSpec = upFocusSpec(np);
- keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length && mash === null ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '[data-act="hideNP"]');
+ keepFocus(np, () => { np.innerHTML = head + body + '<div class="rule"></div><div class="uphead"><h2 id="uph">Up next</h2>' + (S.up.length && mash === null ? '<button class="linkbtn" data-act="clearQ">Clear</button>' : '') + '</div><div class="uplist" role="list" aria-labelledby="uph" tabindex="-1">' + list + '</div>'; }, '#npBtn');
  afterQueueRender();
  fillMashPics(np);
  restoreUpScroll(np, scrolled);
  if (focusHideAfterClear) {
   focusHideAfterClear = false;
-  const hide = typeof np.querySelector === 'function' ? np.querySelector('[data-act="hideNP"]') : null;
-  if (hide && typeof hide.focus === 'function') hide.focus({preventScroll: true});
+  const arrow = $('#npBtn');
+  if (arrow && typeof arrow.focus === 'function') arrow.focus({preventScroll: true});
  } else if (focusSpec) restoreUpRowFocus(np, focusSpec);
 }
 /* Lays the covers as they are now on the panel as it is drawn. False when there is nothing to lay them on. */

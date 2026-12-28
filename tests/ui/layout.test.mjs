@@ -144,7 +144,15 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   assert.ok(center, 'centre column has a max width at 960px');
   assert.ok(all.some(([m, sels, b]) => m === 960 && sels.includes('.now') && sels.includes('.center') && decl(b, 'flex') === '1 1 0'));
   const hidden640 = all.filter(([m, , b]) => m === 640 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
-  assert.ok(hidden640.includes('#npBtn') && hidden640.includes('.right .vol'), 'panel button and volume slider leave below 640px');
+  assert.ok(hidden640.includes('.right .vol'), 'the volume slider leaves below 640px');
+  assert.equal(find('#npBtn', 'display', 1180), null, 'the arrow stays at every width');
+  // Without a column of its own the panel lies over the page, under the arrow.
+  assert.equal(find('.app .np', 'display', 1180), null);
+  assert.equal(find('.app .np', 'position', 1180), 'absolute');
+  assert.equal(find('.app .np', 'width', 1180), 'var(--np)');
+  assert.equal(find('.app .np', 'bottom', 1180), '0', 'down to the player bar, whose row is not the panel\'s');
+  for (const s of ['.help', '.gear']) assert.equal(find('.app:not(.no-np) .topbar ' + s, 'visibility', 1180), 'hidden', s + ' takes no focus under the open panel');
+  assert.ok(+find('.app .np', 'z-index', 1180) < +find('.nparrow', 'z-index'), 'the arrow is above the panel');
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   for (const s of ['#shufBtn', '#repBtn', '.now>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // The duration and play controls are never hidden at any width.
@@ -210,16 +218,25 @@ test('the Now playing header buttons sit in one row, so the mini player button i
   assert.equal(find('.nphbtns', 'gap'), '4px');
 });
 
+// The main window's sizes, from the Windows source and from the macOS one.
+const windowSizes = file => Object.fromEntries([...readFileSync(join(ROOT, 'crates/banana-desktop/src', file), 'utf8').matchAll(/with_(min_inner_size|inner_size)\(LogicalSize::new\(([\d.]+),\s*([\d.]+)\)\)/g)].map(([, name, width, height]) => [name, [+width, +height]]));
+
 test('the desktop window minimum leaves the main area usable beside the fixed sidebar', () => {
-  const main = readFileSync(join(ROOT, 'crates/banana-desktop/src/main.rs'), 'utf8');
-  const min = /with_min_inner_size\(LogicalSize::new\(([\d.]+),\s*([\d.]+)\)\)/.exec(main);
-  assert.ok(min, 'desktop sets a minimum window size');
   const sidebar = parseFloat(/--sidebar:\s*(\d+)px/.exec(css['tokens.css'])?.[1]);
   assert.ok(sidebar > 0, 'the sidebar width is a fixed pixel token');
-  assert.ok(+min[1] - sidebar >= 480, 'the main area is ' + (+min[1] - sidebar) + 'px at the minimum width');
-  assert.ok(+min[2] >= 560, 'the minimum height ' + min[2] + 'px keeps the bar, the top bar and a song row in view');
-  // The flexible bar tier (960px and below) is the one that applies at the minimum width.
-  assert.ok(+min[1] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), 'the narrow bar tier covers the minimum width');
+  for (const file of ['main.rs', 'mac.rs']) {
+    const min = windowSizes(file).min_inner_size;
+    assert.ok(min, file + ' sets a minimum window size');
+    assert.ok(min[0] - sidebar >= 480, file + ': the main area is ' + (min[0] - sidebar) + 'px at the minimum width');
+    assert.ok(min[1] >= 560, file + ': the minimum height ' + min[1] + 'px keeps the bar, the top bar and a song row in view');
+    // The flexible bar tier (960px and below) is the one that applies at the minimum width.
+    assert.ok(min[0] <= 960 && all.some(([m, sels]) => m === 960 && sels.includes('.bar')), file + ': the narrow bar tier covers the minimum width');
+  }
+});
+
+test('the macOS window opens at the size of the Windows one', () => {
+  assert.deepEqual(windowSizes('mac.rs'), windowSizes('main.rs'));
+  assert.deepEqual(windowSizes('mac.rs').inner_size, [1366, 860]);
 });
 
 // R1 shell (HANDOFF "Layout" and "Visual rules", measured on the 1920x1080 stills).

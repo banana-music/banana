@@ -620,7 +620,7 @@ test('Now playing shows the song, its heart and the real queue', () => {
   onBridge({ op: 'snapshot', payload: { state: 'open', current: { entry: { id: 1, track: t(1) }, availability: { state: 'confirmed' } }, lane: [{ entry: { id: 2, track: t(2) }, availability: { state: 'queued' } }, { entry: { id: 3, track: t(3) }, availability: { state: 'unavailable', reason: 'fileMissing' } }], picks: [], playing: true, position_ms: 0, can_next: true } });
   renderNP();
   const np = env.el('#np').innerHTML;
-  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns"><button class="iconbtn" data-act="openMini"[^>]*>.*?<\/button><button class="iconbtn" data-act="openFS"[^>]*>.*?<\/button><button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">/);
+  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns"><button class="iconbtn" data-act="openMini"[^>]*>.*?<\/button><button class="iconbtn" data-act="lyrics"[^>]*>.*?<\/button><\/span><\/div>/);
   assert.match(np, /<h3 class="ellipsis" tabindex="0">Song 1<\/h3>/);
   assert.doesNotMatch(np, /class="heart|data-act="like"/, 'the panel has no heart');
   assert.match(nowHtml(Lib.songs.get(S.cur.song)), /<button class="heart " data-act="like" data-id="l\.0{31}1" aria-pressed="false" aria-label="Like Song 1">/, 'the play bar heart is the one like button for the current song');
@@ -968,22 +968,54 @@ test('folder watching stays off on a Mac, whatever the host saved', () => {
   }
 });
 
-test('media keys and the tray stay off on a Mac, and are the saved choice on Windows', () => {
+test('media keys stay off on a Mac, and are the saved choice on Windows', () => {
+  const press = () => settingControl({ dataset: { set: 'mediaKeys' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  for (const saved of [true, false]) {
+    onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
+    env.take();
+    onMac(() => {
+      assert.deepEqual(lockOf('mediaKeys'), { value: false, note: 'Not available on Mac yet.' });
+      const html = sectionHtml('shortcuts'), row = settingRow(html, 'mediaKeys');
+      assert.deepEqual([row.marks, row.said], [['Not available on Mac yet.'], 'Not available on Mac yet.']);
+      assert.match(controls(html, 'mediaKeys')[0], / aria-checked="false"[^>]* disabled data-locked="true">$/);
+      press();
+      assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+    });
+    const html = sectionHtml('shortcuts'), [found] = controls(html, 'mediaKeys');
+    assert.deepEqual(settingRow(html, 'mediaKeys').marks, []);
+    assert.ok(found.includes('aria-checked="' + saved + '"'));
+    assert.doesNotMatch(found, / disabled|data-locked/);
+    press();
+    assert.deepEqual(env.take(), [['setSetting', { key: 'mediaKeys', value: !saved }]]);
+  }
+});
+
+test('on a Mac closing always keeps the music on, and it is the saved choice on Windows', () => {
   const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  const rows = [
+    ['keepInTray', 'system', 'Keep playing in the tray when closed', { label: 'Keep playing when closed', value: true, note: 'Banana stays in the Dock.' }]
+  ];
   for (const saved of [true, false]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: saved, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
     env.take();
-    for (const [key, section] of [['mediaKeys', 'shortcuts'], ['keepInTray', 'system']]) {
+    for (const [key, section, label, mac] of rows) {
       onMac(() => {
-        assert.deepEqual(lockOf(key), { value: false, note: 'Not available on Mac yet.' }, key);
+        assert.deepEqual(lockOf(key), { value: mac.value, note: mac.note }, key);
         const html = sectionHtml(section), row = settingRow(html, key);
-        assert.deepEqual([row.marks, row.said], [['Not available on Mac yet.'], 'Not available on Mac yet.'], key);
-        assert.match(controls(html, key)[0], / aria-checked="false"[^>]* disabled data-locked="true">$/, key);
+        assert.equal(row.name, mac.label);
+        assert.deepEqual([row.marks, row.said], [[mac.note], mac.note], key);
+        // It can never change there, so it has the lock of such a row and no switch.
+        assert.match(row.html, /class="klock" role="img" tabindex="0" aria-label="Always on" data-tip>/, key);
+        assert.deepEqual(controls(html, key), [], key);
+        assert.equal(valueOf(key), mac.value);
         press(key);
-        assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+        assert.deepEqual(env.take(), [], 'a locked row sends nothing');
       });
-      const html = sectionHtml(section), [found] = controls(html, key);
-      assert.deepEqual(settingRow(html, key).marks, [], key);
+      // Windows has the same row as before, with no note.
+      const row = settingRow(sectionHtml(section), key);
+      assert.deepEqual([row.name, row.marks, row.said], [label, [], ''], key);
+      assert.doesNotMatch(row.html, /klock/, key);
+      const [found] = controls(sectionHtml(section), key);
       assert.ok(found.includes('aria-checked="' + saved + '"'), key);
       assert.doesNotMatch(found, / disabled|data-locked/, key);
       press(key);

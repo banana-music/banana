@@ -4,7 +4,7 @@ Local mode plays music files from folders the listener adds in Settings. Three p
 
 ## Library scanning
 
-`LibraryRuntime` in `library_worker.rs` keeps the saved folders in `library.json` and a scan cache, both under `%LOCALAPPDATA%\Banana`. `LibraryWorker` runs one scan at a time on its own thread. A new scan cancels the running one, and only the newest scan reports a result.
+`LibraryRuntime` in `library_worker.rs` keeps the saved folders in `library.json` and a scan cache, both in Banana's data folder: `%LOCALAPPDATA%\Banana`, on a Mac `~/Library/Application Support/Banana`. `LibraryWorker` runs one scan at a time on its own thread. A new scan cancels the running one, and only the newest scan reports a result.
 
 `banana_library::scan` walks each folder and keeps files with these extensions: `flac`, `m4a`, `mp4`, `alac`, `aac`, `mp3`, `wav`, `aif`, `aiff`, `ogg`, `oga` and `opus`. It skips hidden and system files and folders below the chosen folder, not the chosen folder itself, because Windows marks the top of every drive that way. It reads tags and embedded covers with lofty, leniently: a field written wrongly is left out, and a file whose tags cannot be read at all is listed under its file name if the audio is fine. A tag over the size limit still refuses the file. The year is kept from a full date, a date with a time and a month. The scan cache lets a later scan read only the files whose size or time changed, and after an update that reads more it also reads again the files that were refused and the songs that had no year.
 

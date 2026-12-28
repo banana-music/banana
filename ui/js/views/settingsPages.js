@@ -9,7 +9,7 @@ import {H} from '../state.js';
 import {esc} from '../ui/dom.js';
 import {MARK} from '../ui/icons.js';
 import {UPDATE, checkResult, updateLine} from '../updates.js';
-import {btnHtml, card, descAttr, dropHtml, ic, isDone, listOpen, markHtml, row, segHtml, setListOpen, sliderHtml, switchHtml} from './settingsKit.js';
+import {btnHtml, card, descAttr, dropHtml, ic, isDone, listOpen, lockHtml, markHtml, row, segHtml, setListOpen, sliderHtml, switchHtml} from './settingsKit.js';
 import {isLocked, lockOf, valueOf} from './settings.js';
 
 /* ---------- Settings: Appearance, Shortcuts and System ----------
@@ -109,10 +109,13 @@ function cacheRow() {
  const info = real ? 'Local artwork; rescanned when needed.' : 'Artwork and waveforms. Nothing is cached yet.';
  return row({k: 'cache', lead: 'hard-drive', name: 'Cache', marks: [{kind: 'info', text: info}], control: btnHtml('clearArtCache', state === 'done' ? 'Done' : 'Clear cache', 'brush-cleaning', {state, keep: true, disabled: !real || scanning && state !== 'working', attrs: descAttr('cache', [info])})});
 }
+/* Closing the window of a Mac app never ends it: a lock, and the reason in its mark. */
+const keepPlayingRow = () => isMacPlatform() ? row({k: 'keepInTray', lead: 'music', name: 'Keep playing when closed', marks: infoOf('keepInTray'), control: lockHtml()})
+ : switchRow('keepInTray', 'music', 'Keep playing in the tray when closed');
 export function systemHtml() {
  return card('Window', [
   switchRow('openAtStartup', 'power', isMacPlatform() ? 'Open Banana when you log in' : 'Open Banana when Windows starts'),
-  switchRow('keepInTray', 'music', 'Keep playing in the tray when closed')
+  keepPlayingRow()
  ]) + card('About', [
   switchRow('autoUpdate', 'download', 'Check for updates automatically', 'Asks GitHub about once a day.'),
   versionRow(),

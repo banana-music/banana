@@ -400,7 +400,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const FRIENDS_CSS = `
 #frBtn{position:relative}
 .nphead:has(#frBtn) h2{font-size:13px}
-.nphead .nphbtns:has(#frBtn){gap:0}
+.nphead .nphbtns:has(#frBtn){gap:0;margin-right:28px}
 #frBtn .mk{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--np-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
 #frBtn.req .mk{transform:scale(1)}
 #frBtn.ctl .mk{top:6px;right:6px;box-shadow:0 0 0 2px var(--bar-bg)}
@@ -500,6 +500,8 @@ second. Without steps the screen shows every frame it can for them. Under the fu
     const visibleRequests = () => (Array.isArray(friendsData()?.incoming) ? friendsData().incoming : []);
     const NARROW = "(max-width:1180px)";
     const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matches;
+    // Hidden by the listener, or not opened in a small window.
+    const panelGone = () => !!document.querySelector(".app.no-np");
     const colour = (handle) => { let h = 0; for (const c of String(handle)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return "c" + (h % 8 + 1); };
     const initial = (name) => (Array.from(String(name).trim())[0] || "?").toUpperCase();
     // The six faces a person can pick on the website, drawn as there (its web/js/drawn.js).
@@ -543,7 +545,7 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         const head = document.querySelector("#np .nphead .nphbtns"), right = document.querySelector("#bar .right");
         if (!status.available) { fr.button?.remove(); return; }
         // Without the right panel (a small window, or hidden by the listener) the button is in the player bar.
-        const bar = !!right && (narrow() || !!document.querySelector(".app.no-np"));
+        const bar = !!right && panelGone();
         if (!bar && !head) return;
         if (!fr.button) {
             const b = el("button");
@@ -611,7 +613,7 @@ second. Without steps the screen shows every frame it can for them. Under the fu
     async function openFriends() {
         const m = await frLoad().catch(() => null);
         if (!m || !status.available || fr.on) return;
-        if (m.fs.fsOpen() || narrow()) {
+        if (m.fs.fsOpen() || (narrow() && panelGone())) {
             fr.where = "fs";
             fr.back = { fs: m.fs.fsOpen(), q: m.fs.fsQueueOpen() };
             if (!fr.back.fs && !m.fs.openFullscreen({ from: fr.button })) return;
@@ -906,7 +908,7 @@ second. Without steps the screen shows every frame it can for them. Under the fu
         const m = await frLoad().catch(() => null);
         if (!m || !fr.on) return;
         const gone = fr.where === "np"
-            ? m.state.store.settings.showNowPlaying === false || narrow()
+            ? panelGone()
             : !m.fs.fsOpen() || !m.fs.fsQueueOpen();
         if (gone) closeFriends(true);
         else placeView();

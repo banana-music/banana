@@ -447,25 +447,23 @@ test('the Friends button is at the top of the panel, and in the player bar where
   const head = list(), right = list();
   right.insertBefore = (x, before) => { x.remove(); put(right, x, right.kids.indexOf(before)); };
   right.querySelector = sel => right.kids.find(k => '#' + k.id === sel) ?? null;
-  for (const id of ['fsBtn', 'ltBtn', 'muteBtn']) put(right, node(id), right.kids.length);
+  for (const id of ['ltBtn', 'muteBtn', 'fsBtn']) put(right, node(id), right.kids.length);
   put(head, node('miniBtn'), 0);
-  const world = { narrow: false, hidden: false };
+  const world = { hidden: false };
   const code = source.slice(source.indexOf('function seatButton()'), source.indexOf('// Where the view sits now'));
-  const context = { world, status: { available: true }, fr: { on: false, button: null }, FRIEND_ICON: '', visibleRequests: () => [], toggleFriends() {}, narrow: () => world.narrow, el: () => node(''),
-    document: { activeElement: null, querySelector: sel => ({ '#np .nphead .nphbtns': head, '#bar .right': right, '.app.no-np': world.hidden ? {} : null })[sel] ?? null } };
+  const context = { world, status: { available: true }, fr: { on: false, button: null }, FRIEND_ICON: '', visibleRequests: () => [], toggleFriends() {}, panelGone: () => world.hidden, el: () => node(''),
+    document: { activeElement: null, querySelector: sel => ({ '#np .nphead .nphbtns': head, '#bar .right': right })[sel] ?? null } };
   const seat = () => { vm.runInNewContext(code + '; seatButton()', context); return [head.kids.map(k => k.id).join(' '), right.kids.map(k => k.id).join(' '), context.fr.button?.className]; };
-  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn']);
-  world.narrow = true;
-  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'a small window has no right panel');
-  assert.deepEqual(seat(), ['miniBtn', 'fsBtn ltBtn frBtn muteBtn', 'ctl'], 'and it stays where it is');
-  world.narrow = false; world.hidden = true;
-  assert.equal(seat()[1], 'fsBtn ltBtn frBtn muteBtn', 'nor has a window whose panel the listener hid');
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'ltBtn muteBtn fsBtn', 'iconbtn']);
+  world.hidden = true;
+  assert.deepEqual(seat(), ['miniBtn', 'ltBtn frBtn muteBtn fsBtn', 'ctl'], 'no right panel: hidden by the listener, or a small window');
+  assert.deepEqual(seat(), ['miniBtn', 'ltBtn frBtn muteBtn fsBtn', 'ctl'], 'and it stays where it is');
   world.hidden = false;
-  assert.deepEqual(seat(), ['frBtn miniBtn', 'fsBtn ltBtn muteBtn', 'iconbtn'], 'back at the top of the panel, and only there');
-  right.querySelector('#ltBtn').remove(); world.narrow = true;
-  assert.equal(seat()[1], 'fsBtn frBtn muteBtn', 'without Mash it is before the volume');
+  assert.deepEqual(seat(), ['frBtn miniBtn', 'ltBtn muteBtn fsBtn', 'iconbtn'], 'back at the top of the panel, and only there');
+  right.querySelector('#ltBtn').remove(); world.hidden = true;
+  assert.equal(seat()[1], 'frBtn muteBtn fsBtn', 'without Mash it is before the volume');
   context.status.available = false;
-  assert.equal(seat()[1], 'fsBtn muteBtn');
+  assert.equal(seat()[1], 'muteBtn fsBtn');
 });
 
 test('the bars beside a friend\'s song all move in the same 30 frames a second, and rest under the full screen view', () => {

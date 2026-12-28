@@ -31,6 +31,20 @@ pub mod listen;
 pub mod listener;
 mod lyrics_index;
 mod lyrics_worker;
+#[cfg(target_os = "macos")]
+pub mod mac_alert;
+#[cfg(target_os = "macos")]
+pub mod mac_folder;
+#[cfg(target_os = "macos")]
+pub mod mac_links;
+#[cfg(target_os = "macos")]
+pub mod mac_lock;
+#[cfg(target_os = "macos")]
+pub mod mac_menu;
+#[cfg(any(test, all(target_os = "macos", feature = "cdp-test")))]
+pub mod mac_script;
+#[cfg(target_os = "macos")]
+pub mod mac_window;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod media;
 mod online_lyrics;

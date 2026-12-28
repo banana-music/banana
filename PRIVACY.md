@@ -119,6 +119,18 @@ If you only need to remove one thing, **Clear cache** deletes cached artwork, **
 
 Without a Banana account, the Banana project has no copy of this information, so deleting it on your PC removes it from Banana. With one, the plays and likes Banana sent stay on the Banana website until you delete them or your account there. Records held by other services, such as GitHub, SoundCloud, Spotify or Discord, are not deleted by this and need to be handled through those services. Separate credentials or browser data are covered by the leftover checks above.
 
+## On a Mac
+
+The released version of Banana is for Windows. If you build Banana from source on a Mac, this is different there:
+
+- **Banana's files** are in `~/Library/Application Support/Banana`, with the names in the [table above](#what-stays-on-your-pc). Not all of them are there: a Mac has no `WebView2` folder, for example. One more, `banana.lock`, is always empty. It keeps a second copy of Banana out of the folder.
+- **macOS keeps a few things of its own** for Banana. The folder `~/Library/WebKit/io.github.banana-music.banana` has a list of Apple's web privacy rules. The file `~/Library/Preferences/io.github.banana-music.banana.plist` has the version of that list, the size of the folder dialog and the last folder the dialog showed. macOS also remembers which folders you let Banana read, and its cache has compiled graphics code for the page. If Banana crashes, macOS can save a report in `~/Library/Logs/DiagnosticReports`. The page runs in a private session, so its web storage is gone after you quit.
+- **A proxy.** For online lyrics, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one.
+- **Certificate checks** work as described [below](#certificate-checks), except that macOS does them instead of Windows.
+- **Copy and Share** put the text on your Mac's clipboard. Deleting Banana's folder does not clear it.
+
+To delete all of this, quit Banana, then delete the two folders, the file and any crash report. The [macOS guide](docs/macos-app.md#removing-the-app) has the steps, also for the folders you allowed, the cache and a copy started with `cargo run`.
+
 ## Who Banana contacts
 
 ### Banana account

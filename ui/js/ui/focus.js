@@ -33,7 +33,8 @@ export function keepFocus(root, draw, fallback) {
  // The control is still there, or the redraw moved focus somewhere on purpose.
  if (now && now !== document.body && (now !== had || had.isConnected !== false)) return;
  for (const selector of [key, loose, fallback]) {
-  const el = selector ? root.querySelector(selector) : null;
+  // The fallback may sit outside the part that was drawn again, like the Now playing panel's arrow.
+  const el = selector ? root.querySelector(selector) || (selector === fallback ? document.querySelector(selector) : null) : null;
   if (el && !el.disabled && typeof el.focus === 'function') { el.focus({preventScroll: true}); return; }
  }
 }

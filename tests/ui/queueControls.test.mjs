@@ -202,10 +202,9 @@ test('Remove notices keep their Undo action and Undo sends the notice token back
 test('Clear asks for confirmation before sending clearQueue, and Cancel keeps the queue untouched', () => {
  liveQueue();
  const dialog = env.el('#clearQ');
- const npEl = env.el('#np');
- const realNpQuery = npEl.querySelector;
- const hide = { focused: 0, focus() { this.focused += 1; } };
- npEl.querySelector = sel => sel === '[data-act="hideNP"]' ? hide : realNpQuery ? realNpQuery.call(npEl, sel) : null;
+ const arrow = env.el('#npBtn'), realFocus = arrow.focus;
+ let focused = 0;
+ arrow.focus = () => { focused += 1; };
  fire('click', { target: button({ act: 'clearQ' }) });
  assert.equal(dialog.open, true, 'Clear opens the confirmation dialog');
  assert.match(dialog.innerHTML, /<h2 id="clearQTitle">Clear Up next\?<\/h2><p>This removes 5 songs\. You can undo it right after\.<\/p>/);
@@ -222,12 +221,12 @@ test('Clear asks for confirmation before sending clearQueue, and Cancel keeps th
  // The dialog wording is singular for one queued song; a custom Undo notice after the clear keeps the rows until the host snapshot arrives.
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 2, playing: true, position_ms: 0, shuffle: false, repeat: 'off', can_next: false, has_history: false,
   current: view(100, 1, 'pick', { state: 'confirmed' }), picks: [], lane: [], tail: [view(104, 5, 'queued')] } });
- assert.equal(hide.focused, 1, 'after keyboard Clear the emptied panel focuses its hide button instead of dropping focus to the body');
+ assert.equal(focused, 1, 'after keyboard Clear the emptied panel focuses its arrow instead of dropping focus to the body');
  env.take();
  fire('click', { target: button({ act: 'clearQ' }) });
  assert.match(dialog.innerHTML, /This removes 1 song\./);
  fire('click', { target: button({ clear: 'cancel' }) });
- npEl.querySelector = realNpQuery;
+ arrow.focus = realFocus;
 });
 
 test('SoundCloud entries in Up next keep Remove by entry id and carry the grip', () => {

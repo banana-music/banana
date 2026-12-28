@@ -189,13 +189,13 @@ test('Copy actions report success and failure through the clipboard, and Share c
  });
 });
 
-test('Now Playing shows the lyrics toggle where song info was, beside the hide button', () => {
+test('Now Playing shows the lyrics toggle where song info was, last in the header', () => {
  reset();
  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, playing: false, position_ms: 0, picks: [], lane: [] } });
  const np = env.el('#np').innerHTML;
  assert.match(np, /^<div class="nphead"><h2>Now playing<\/h2><span class="nphbtns">/);
- assert.match(np, /<button class="iconbtn" data-act="hideNP" aria-label="Hide Now playing panel">[^]*?<\/button><\/span><\/div>/);
- assert.match(np, /data-act="openFS"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><button class="iconbtn" data-act="hideNP"/);
+ assert.match(np, /data-act="openMini"[^]*?<\/button><button class="iconbtn" data-act="lyrics" aria-pressed="false" aria-label="Show lyrics" title="Show lyrics">[^]*?<\/button><\/span><\/div>/);
+ assert.doesNotMatch(np, /<span class="nphbtns">[^]*data-act="openFS"[^]*<\/span><\/div><button class="bigart/, 'no Full screen button in the header');
  assert.doesNotMatch(np, /data-act="songInfo"/, 'song info stays in the song menu and full screen');
 });
 
