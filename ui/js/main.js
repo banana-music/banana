@@ -262,7 +262,6 @@ document.addEventListener('click', e => {
   case 'repeat': A.repeat(); break;
   case 'mute': toggleMute(); break;
   case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
-  case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
   // Full-screen Now playing and the mini player (player/fullscreen.js, player/mini.js).
   case 'openFS': openFullscreen({from: b}); break;
   case 'closeFS': closeFullscreen(); break;
@@ -428,9 +427,10 @@ function runShortcut(action, target) {
   case 'back': back(); return true;
   case 'fwd': fwd(); return true;
   case 'togglePanel': {
-   const next = !store.settings.showNowPlaying, a = document.activeElement;
+   // Asked before the change: the panel is drawn again with it, which takes the focused button out of the page.
+   const next = !store.settings.showNowPlaying, a = document.activeElement, inside = !!a?.closest?.('#np');
    setSetting('showNowPlaying', next);
-   if (!next && a && typeof a.closest === 'function' && a.closest('#np')) { const b = $('[data-act="toggleNP"]'); if (b && typeof b.focus === 'function') b.focus(); }
+   if (!next && inside) { const b = $('[data-act="toggleNP"]'); if (b && typeof b.focus === 'function') b.focus(); }
    return true;
   }
   case 'focusQueue': {

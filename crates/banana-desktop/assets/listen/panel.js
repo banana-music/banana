@@ -856,7 +856,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             button.innerHTML = ICON + '<span class="dot"></span>';
             button.addEventListener("click", () => (isOpen() ? close(true) : open()));
         }
-        // Between the Now playing (queue) button and the volume, like its neighbours.
+        // First in the row, before the volume. Full screen stays last.
         right.insertBefore(button, mute);
         draw(false);
     }

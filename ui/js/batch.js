@@ -135,7 +135,8 @@ export function removeSelected() {
   // Put keyboard focus back in the active queue before the bar disappears.
   const list = $('#fs:not([hidden]) .fs-uplist, #np:not([inert]) .uplist');
   const next = list?.querySelector('.uprow:not(.selected) .upbtn[data-key]');
-  (next || list?.closest?.('#fsQueue, #np')?.querySelector('[data-act="fsQueue"], [data-act="hideNP"]'))?.focus();
+  const drawer = list?.closest?.('#fsQueue');
+  (next || (drawer ? drawer.querySelector('[data-act="fsQueue"]') : list && $('#npBtn')))?.focus();
   if (A.removeMany(keys) === false) return false;
   clearSel();
   return true;

@@ -144,7 +144,8 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   assert.ok(center, 'centre column has a max width at 960px');
   assert.ok(all.some(([m, sels, b]) => m === 960 && sels.includes('.now') && sels.includes('.center') && decl(b, 'flex') === '1 1 0'));
   const hidden640 = all.filter(([m, , b]) => m === 640 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
-  assert.ok(hidden640.includes('#npBtn') && hidden640.includes('.right .vol'), 'panel button and volume slider leave below 640px');
+  assert.ok(hidden640.includes('.right .vol'), 'the volume slider leaves below 640px');
+  assert.equal(find('#npBtn', 'display', 1180), 'none', 'the arrow leaves where the panel is hidden');
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   for (const s of ['#shufBtn', '#repBtn', '.now>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // The duration and play controls are never hidden at any width.

@@ -400,7 +400,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const FRIENDS_CSS = `
 #frBtn{position:relative}
 .nphead:has(#frBtn) h2{font-size:13px}
-.nphead .nphbtns:has(#frBtn){gap:0}
+.nphead .nphbtns:has(#frBtn){gap:0;margin-right:28px}
 #frBtn .mk{position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--np-bg);transform:scale(0);transition:transform .26s cubic-bezier(.2,1.6,.4,1)}
 #frBtn.req .mk{transform:scale(1)}
 #frBtn.ctl .mk{top:6px;right:6px;box-shadow:0 0 0 2px var(--bar-bg)}

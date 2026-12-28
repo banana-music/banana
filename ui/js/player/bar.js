@@ -38,7 +38,15 @@ export function buildBar() {
  $('#bar').innerHTML = '<div class="now" id="barNow"></div>' +
   '<div class="center"><div class="ctrls"><button class="ctl tg" id="shufBtn" data-act="shuffle" aria-label="Shuffle">' + icon('shuffle') + '<span class="dot"></span></button><button class="ctl" id="prevBtn" data-act="prev" aria-label="Previous">' + icon('prev') + '</button><button class="ctl big" id="playBtn" data-act="toggle"><span class="pmbox" aria-hidden="true"><span class="pm" id="pmL"></span><span class="pm" id="pmR"></span></span></button><button class="ctl" id="nextBtn" data-act="next" aria-label="Next">' + icon('next') + '</button><button class="ctl tg" id="repBtn" data-act="repeat" data-mode="off">' + icon('repeat') + '<span class="one">1</span><span class="dot"></span></button></div>' +
   '<div class="prog"><span class="tm" id="tPos">0:00</span>' + slider('seek', 'Seek', ' aria-valuenow="0" aria-valuemax="1" aria-disabled="true"') + '<span class="tm" id="tDur">0:00</span></div></div>' +
-  '<div class="right"><button class="ctl" id="fsBtn" data-act="openFS" aria-label="Full screen Now playing" title="Full screen">' + icon('expand') + '</button><button class="ctl" id="npBtn" data-act="toggleNP" aria-label="Now playing panel">' + icon('queue') + '</button><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '</div>';
+  '<div class="right"><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '<button class="ctl" id="fsBtn" data-act="openFS" aria-label="Full screen Now playing" title="Full screen">' + icon('expand') + '</button></div>';
+}
+/* The arrow in the window's top right corner opens and closes the Now playing panel. It points to where the panel goes:
+   right while it is open, left while it is closed. index.html holds the button, so it stays put while the panel slides. */
+function drawPanelArrow(open) {
+ const b = $('#npBtn'), label = open ? 'Hide Now playing panel' : 'Show Now playing panel';
+ b.innerHTML = icon(open ? 'right' : 'left', 2);
+ b.setAttribute('aria-label', label);
+ b.setAttribute('title', label);
 }
 const drawNow = s => keepFocus($('#bar'), () => { $('#barNow').outerHTML = nowHtml(s); }, '#playBtn');
 export function renderBar() {
@@ -52,7 +60,7 @@ export function renderBar() {
  setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); $('#pmL').style.clipPath = v ? SHAPES.pauseL : SHAPES.playL; $('#pmR').style.clipPath = v ? SHAPES.pauseR : SHAPES.playR; b.setAttribute('aria-label', playLabel(v)); });
  setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.dataset.mode = v; b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', repeatLabel(v)); });
  setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.setAttribute('aria-valuemax', Math.max(1, Math.round(dur / 1000))); r.setAttribute('aria-disabled', String(!s)); r.tabIndex = s ? 0 : -1; $('#tDur').textContent = fmt(dur); });
- setOnce('np', store.settings.showNowPlaying, v => { const b = $('#npBtn'); b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); });
+ setOnce('np', store.settings.showNowPlaying, drawPanelArrow);
  renderVolume(); tickProgress();
 }
 /* While the seek bar is dragged the time it shows is the dragged time, not the playing clock (sliders.js sets it). */
