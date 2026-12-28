@@ -72,6 +72,27 @@ test('reduced motion and the narrow window switch at once', () => {
  env.os.set(NP_NARROW, false);
 });
 
+test('focus goes to the arrow when its place closes or is covered, and stays otherwise', () => {
+ const arrow = env.el('#npBtn'), was = arrow.focus;
+ let focused = 0;
+ arrow.focus = () => { focused++; };
+ // An element that sits only in the given place, by any of the selectors the module may ask for.
+ const inPlace = place => ({ closest: sel => sel.split(',').some(s => s.trim() === place) ? {} : null });
+ const move = (place, on, narrow) => {
+  env.os.set(NP_NARROW, narrow); document.activeElement = null; setPanelShown(!on);
+  focused = 0; document.activeElement = inPlace(place); setPanelShown(on);
+  return focused;
+ };
+ try {
+  assert.equal(move('#np', false, false), 1, 'the panel closes in a wide window');
+  assert.equal(move('#np', false, true), 1, 'the panel closes in a narrow window');
+  assert.equal(move('#topbar .gear', true, true), 1, 'the open panel covers Settings in a narrow window');
+  assert.equal(move('#topbar .gear', true, false), 0, 'a wide window covers nothing');
+  assert.equal(move('#view', false, false), 0);
+  assert.equal(move('#view', true, true), 0);
+ } finally { arrow.focus = was; document.activeElement = null; env.os.set(NP_NARROW, false); setPanelShown(true); end(); }
+});
+
 test('the CSS times match the module', () => {
  const css = readFileSync(new URL('../../ui/styles/layout.css', import.meta.url), 'utf8');
  assert.match(css, new RegExp(`\\.app\\.np-moving\\{transition:grid-template-columns ${PANEL_OPEN_MS}ms cubic-bezier\\(\\.2,\\.8,\\.2,1\\)\\}`));

@@ -433,13 +433,7 @@ function runShortcut(action, target) {
   case 'fullscreen': toggleFullscreen({from: target}); return true;
   case 'back': back(); return true;
   case 'fwd': fwd(); return true;
-  case 'togglePanel': {
-   // Asked before the change: the panel is drawn again with it, which takes the focused button out of the page.
-   const next = !npShown(), inside = !!document.activeElement?.closest?.('#np');
-   showPanel(next);
-   if (!next && inside) $('#npBtn').focus();
-   return true;
-  }
+  case 'togglePanel': showPanel(!npShown()); return true;
   case 'focusQueue': {
    if (!npShown()) showPanel(true);
    toggleNPLyrics(false);
@@ -483,7 +477,7 @@ document.addEventListener('keydown', e => {
   }
   if (!document.querySelector('dialog[open]') && homeEditKeys(e)) return;
   // The panel lies over the page only in a narrow window, and Esc puts it away.
-  if (!document.querySelector('dialog[open]') && npNarrow() && npShown()) { e.preventDefault(); const inside = !!t.closest?.('#np'); showPanel(false); if (inside) $('#npBtn').focus(); return; }
+  if (!document.querySelector('dialog[open]') && npNarrow() && npShown()) { e.preventDefault(); showPanel(false); return; }
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);

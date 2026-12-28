@@ -77,7 +77,7 @@ test('one arrow in the corner opens and closes the panel: it points right while 
  for (const [open, name, label] of [[true, 'right', 'Hide Now playing panel'], [false, 'left', 'Show Now playing panel']]) {
   store.settings.showNowPlaying = open; delete bar.barCache.np; bar.renderBar();
   assert.equal(arrow.innerHTML, icon(name, 2));
-  assert.equal(seen['aria-label'], label);
+  assert.equal(seen['aria-expanded'], String(open));
   assert.equal(seen.title, label);
  }
  store.settings.showNowPlaying = was; delete bar.barCache.np; bar.renderBar();

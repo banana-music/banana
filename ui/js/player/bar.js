@@ -42,12 +42,13 @@ export function buildBar() {
   '<div class="right"><button class="ctl" data-act="mute" id="muteBtn" aria-label="Mute" data-spk="w1 w2">' + SPEAKER + '</button>' + slider('vol', 'Volume', ' aria-valuemax="100"') + '<button class="ctl" id="fsBtn" data-act="openFS" aria-label="Full screen Now playing" title="Full screen">' + icon('expand') + '</button></div>';
 }
 /* The arrow in the window's top right corner opens and closes the Now playing panel. It points to where the panel goes:
-   right while it is open, left while it is closed. index.html holds the button, so it stays put while the panel slides. */
+   right while it is open, left while it is closed. index.html holds the button, so it stays put while the panel slides. It comes
+   right before the panel, so Tab goes from the arrow into what it opened. */
 function drawPanelArrow(open) {
- const b = $('#npBtn'), label = open ? 'Hide Now playing panel' : 'Show Now playing panel';
+ const b = $('#npBtn');
  b.innerHTML = icon(open ? 'right' : 'left', 2);
- b.setAttribute('aria-label', label);
- b.setAttribute('title', label);
+ b.setAttribute('aria-expanded', String(!!open));
+ b.setAttribute('title', open ? 'Hide Now playing panel' : 'Show Now playing panel');
 }
 const drawNow = s => keepFocus($('#bar'), () => { $('#barNow').outerHTML = nowHtml(s); }, '#playBtn');
 export function renderBar() {

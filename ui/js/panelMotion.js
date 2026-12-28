@@ -48,9 +48,12 @@ export function setPanelShown(on) {
  const first = shown === null;
  if (shown === on && !first) return;
  shown = on;
+ const narrow = typeof matchMedia === 'function' && matchMedia(NP_NARROW).matches;
+ // Focus in the panel that closes, or on a top bar button that the panel covers in a narrow window, goes to the arrow.
+ const lost = !on ? '#np' : narrow ? '#topbar .help, #topbar .gear' : null;
+ if (!first && lost && document.activeElement?.closest?.(lost)) $('#npBtn').focus({preventScroll: true});
  if ('inert' in p) p.inert = !on;
  // A narrow window gives the panel no column to grow: it opens over the page (responsive.css).
- const narrow = typeof matchMedia === 'function' && matchMedia(NP_NARROW).matches;
  const still = first || motionReduced() || narrow || !!document.hidden;
  if (still) {
   a.classList.toggle('no-np', !on);

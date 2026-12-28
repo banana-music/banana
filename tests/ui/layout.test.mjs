@@ -151,6 +151,7 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   assert.equal(find('.app .np', 'position', 1180), 'absolute');
   assert.equal(find('.app .np', 'width', 1180), 'var(--np)');
   assert.equal(find('.app .np', 'bottom', 1180), '0', 'down to the player bar, whose row is not the panel\'s');
+  for (const s of ['.help', '.gear']) assert.equal(find('.app:not(.no-np) .topbar ' + s, 'visibility', 1180), 'hidden', s + ' takes no focus under the open panel');
   assert.ok(+find('.app .np', 'z-index', 1180) < +find('.nparrow', 'z-index'), 'the arrow is above the panel');
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   for (const s of ['#shufBtn', '#repBtn', '.now>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
