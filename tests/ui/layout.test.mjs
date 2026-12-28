@@ -145,7 +145,13 @@ test('the player bar gives way to narrow windows down to the window minimum', ()
   assert.ok(all.some(([m, sels, b]) => m === 960 && sels.includes('.now') && sels.includes('.center') && decl(b, 'flex') === '1 1 0'));
   const hidden640 = all.filter(([m, , b]) => m === 640 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   assert.ok(hidden640.includes('.right .vol'), 'the volume slider leaves below 640px');
-  assert.equal(find('#npBtn', 'display', 1180), 'none', 'the arrow leaves where the panel is hidden');
+  assert.equal(find('#npBtn', 'display', 1180), null, 'the arrow stays at every width');
+  // Without a column of its own the panel lies over the page, under the arrow.
+  assert.equal(find('.app .np', 'display', 1180), null);
+  assert.equal(find('.app .np', 'position', 1180), 'absolute');
+  assert.equal(find('.app .np', 'width', 1180), 'var(--np)');
+  assert.equal(find('.app .np', 'bottom', 1180), '0', 'down to the player bar, whose row is not the panel\'s');
+  assert.ok(+find('.app .np', 'z-index', 1180) < +find('.nparrow', 'z-index'), 'the arrow is above the panel');
   const hidden420 = all.filter(([m, , b]) => m === 420 && decl(b, 'display') === 'none').flatMap(([, s]) => s);
   for (const s of ['#shufBtn', '#repBtn', '.now>.barcover']) assert.ok(hidden420.includes(s), s + ' leaves below 420px');
   // The duration and play controls are never hidden at any width.

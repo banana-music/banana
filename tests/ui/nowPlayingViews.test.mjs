@@ -23,7 +23,8 @@ const sliders = await import('../../ui/js/player/sliders.js');
 const transport = await import('../../ui/js/player/transport.js');
 const fs = await import('../../ui/js/player/fullscreen.js');
 const mini = await import('../../ui/js/player/mini.js');
-const { renderNP } = await import('../../ui/js/player/nowplaying.js');
+const np = await import('../../ui/js/player/nowplaying.js');
+const { renderNP } = np;
 const { likeableSong } = await import('../../ui/js/views/shared.js');
 const { shortcutGroups, resolveShortcut } = await import('../../ui/js/shortcuts.js');
 const reorder = await import('../../ui/js/reorder.js');
@@ -92,6 +93,35 @@ test('one arrow in the corner opens and closes the panel: it points right while 
  assert.doesNotMatch(css, /no-np[^{]*\.nparrow/, 'the closed panel does not move it');
  assert.match(css, /\.nphbtns\{[^}]*margin-right:32px\}/);
  assert.match(css, /\.app\.no-np \.topbar\{padding-right:59px\}/);
+});
+
+test('in a narrow window the arrow stays, opens the panel over the page, and a wide window shows it by itself', () => {
+ const arrow = env.el('#npBtn'), was = store.settings.showNowPlaying;
+ const points = () => arrow.innerHTML === icon('right', 2) ? 'right' : arrow.innerHTML === icon('left', 2) ? 'left' : '';
+ store.settings.showNowPlaying = true; np.onPlayerChange();
+ try {
+  assert.deepEqual([np.npShown(), points()], [true, 'right']);
+  env.os.set(np.NP_NARROW, true);
+  assert.deepEqual([np.npShown(), points()], [false, 'left'], 'it starts closed there');
+  np.setPanelOver(true);
+  assert.deepEqual([np.npShown(), points()], [true, 'right']);
+  np.setPanelOver(false);
+  assert.deepEqual([np.npShown(), points()], [false, 'left']);
+  assert.equal(store.settings.showNowPlaying, true, 'closing it there leaves the saved choice alone');
+  env.os.set(np.NP_NARROW, false);
+  assert.deepEqual([np.npShown(), points()], [true, 'right'], 'wide again: it shows by itself');
+  // Open over the page, then wide, then narrow again: closed once more.
+  env.os.set(np.NP_NARROW, true); np.setPanelOver(true); env.os.set(np.NP_NARROW, false); env.os.set(np.NP_NARROW, true);
+  assert.equal(np.npShown(), false);
+  env.os.set(np.NP_NARROW, false);
+  // Turned off by the listener in a wide window: it stays off.
+  store.settings.showNowPlaying = false; np.onPlayerChange();
+  env.os.set(np.NP_NARROW, true); env.os.set(np.NP_NARROW, false);
+  assert.deepEqual([np.npShown(), points()], [false, 'left']);
+ } finally { env.os.set(np.NP_NARROW, false); store.settings.showNowPlaying = was; np.onPlayerChange(); }
+ const main = read('ui/js/main.js');
+ assert.match(main, /case 'toggleNP': showPanel\(!npShown\(\)\); break;/);
+ assert.match(main, /npNarrow\(\) && npShown\(\)\) \{ e\.preventDefault\(\);[^\n]*showPanel\(false\);/, 'Esc puts it away');
 });
 
 test('the full-screen markup is a view of the bar: its controls carry the bar\'s own actions and its sliders the shared slider hooks', () => {
@@ -528,7 +558,6 @@ test('the views are wired into the page: elements, styles, preloads, actions, ke
  assert.match(np, /data-act="openMini"[^]*data-act="lyrics"/);
  assert.doesNotMatch(np, /data-act="openFS" aria-label="Open full screen/, 'Full screen is in the player bar only');
  assert.match(np, /renderBar\(\); renderFullscreen\(\); renderMini\(\);/, 'both redraw with every player change');
- assert.match(read('ui/styles/responsive.css'), /@media \(max-width:1180px\)\{#npBtn\{display:none\}\.app\.no-np \.topbar\{padding-right:var\(--pad\)\}\}/, 'the arrow leaves where the panel is hidden, and its room with it');
  // the song transition has the view as a place
  const st = read('ui/js/player/songTransition.js');
  assert.match(st, /fs: placeShown\('fs'\)/);

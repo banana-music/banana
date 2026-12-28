@@ -49,6 +49,7 @@ export function setPanelShown(on) {
  if (shown === on && !first) return;
  shown = on;
  if ('inert' in p) p.inert = !on;
+ // A narrow window gives the panel no column to grow: it opens over the page (responsive.css).
  const narrow = typeof matchMedia === 'function' && matchMedia(NP_NARROW).matches;
  const still = first || motionReduced() || narrow || !!document.hidden;
  if (still) {

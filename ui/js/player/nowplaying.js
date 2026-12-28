@@ -4,6 +4,7 @@ import {live} from '../host.js';
 import {keyOk, reasonShort, reasonText} from '../logic/availability.js';
 import {fmt, plural} from '../logic/util.js';
 import {motionReduced, whenMotionReduced} from '../motion.js';
+import {setPanelShown} from '../panelMotion.js';
 import {createGtaMode, isGtaTrack} from '../gtaMode.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
@@ -12,7 +13,7 @@ import {openMiniState, renderMini} from './mini.js';
 import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
-import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongTransitions, takeSongDirection} from './songTransition.js';
+import {captureSongTransitionPlaces, resumeSongTransitionPlaces, runSongTransitionPlaces, settleSongPlace, settleSongTransitions, takeSongDirection} from './songTransition.js';
 import {canBlend, captureBlend, holdBlend, startBlend, syncBlend} from './crossfadeBlend.js';
 import {S, albumTitle, artistName, curSong, save, scTrackLink, song, store} from '../state.js';
 import {artHtml, artKey, songCover} from '../ui/art.js';
@@ -138,15 +139,22 @@ export function restoreUpScroll(root, top) {
 }
 export const UP_NEXT = UP_NEXT_CAP, UP_NEXT_EXPANDED = UP_NEXT_CAP;
 
-/* Whether the Now playing panel is on screen: the setting is on and the window is wide enough (responsive.css hides the panel
-   at this width). A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
+/* Whether the Now playing panel is on screen. In a wide window the setting says so. At this width or less the panel has no
+   column of its own: it starts closed and the arrow opens it over the page (responsive.css). That choice is not saved, so a
+   window made wide again shows the panel by itself unless the listener turned it off.
+   A hidden panel still draws, but its cover asks for no high-resolution form; it asks once the panel shows. */
 export const NP_NARROW = '(max-width:1180px)';
 const mqNarrow = typeof matchMedia === 'function' ? matchMedia(NP_NARROW) : null;
-export const npShown = () => store.settings.showNowPlaying !== false && !(mqNarrow && mqNarrow.matches);
+export const npNarrow = () => !!(mqNarrow && mqNarrow.matches);
+let openOver = false;
+export const npShown = () => store.settings.showNowPlaying !== false && (!npNarrow() || openOver);
+/* Opens or closes the panel over the page in a narrow window. */
+export function setPanelOver(on) { openOver = !!on && npNarrow(); syncPanel(); }
+function syncPanel() { setPanelShown(npShown()); if (!npShown()) settleSongPlace('np'); syncNPShown(); }
 let lastShown = null;
 /* The panel was shown or hidden (the setting or the window width): it is drawn again, so its cover can ask now. */
 export function syncNPShown() { if (lastNPKey && npShown() !== lastShown) onPlayerChange(); }
-if (mqNarrow && typeof mqNarrow.addEventListener === 'function') mqNarrow.addEventListener('change', () => syncNPShown());
+if (mqNarrow && typeof mqNarrow.addEventListener === 'function') mqNarrow.addEventListener('change', () => { openOver = false; syncPanel(); });
 
 /* An unavailable Up next row keeps a short visible label and carries the full instruction in its tooltip and
    screen-reader text, so a narrow row never trims the explanation to a guess. */

@@ -12,6 +12,7 @@ import {heartBtn, likeableSong} from '../views/shared.js';
 import {appleCreditKey, artistLinkHtml, spotifyCreditKey} from '../ui/links.js';
 import {scLogoStatic} from '../soundcloud.js';
 import {barCoverHtml, coverArt, coverInSidebar} from './cover.js';
+import {npShown} from './nowplaying.js';
 
 // The bar is built once; host snapshots arrive every tick, so updates touch only what changed.
 // Replacing the buttons would drop clicks in flight, keyboard focus and slider drags.
@@ -60,7 +61,7 @@ export function renderBar() {
  setOnce('playing', S.playing || S.playPending, v => { const b = $('#playBtn'); $('#pmL').style.clipPath = v ? SHAPES.pauseL : SHAPES.playL; $('#pmR').style.clipPath = v ? SHAPES.pauseR : SHAPES.playR; b.setAttribute('aria-label', playLabel(v)); });
  setOnce('repeat', S.repeat, v => { const b = $('#repBtn'); b.dataset.mode = v; b.setAttribute('aria-pressed', v !== 'off'); b.setAttribute('aria-label', repeatLabel(v)); });
  setOnce('dur', dur + '|' + !s, () => { const r = $('#seek'); r.setAttribute('aria-valuemax', Math.max(1, Math.round(dur / 1000))); r.setAttribute('aria-disabled', String(!s)); r.tabIndex = s ? 0 : -1; $('#tDur').textContent = fmt(dur); });
- setOnce('np', store.settings.showNowPlaying, drawPanelArrow);
+ setOnce('np', npShown(), drawPanelArrow);
  renderVolume(); tickProgress();
 }
 /* While the seek bar is dragged the time it shows is the dragged time, not the playing clock (sliders.js sets it). */

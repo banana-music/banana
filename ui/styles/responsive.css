@@ -1,10 +1,10 @@
 /* Smaller windows: the panels keep their roles, the main area adapts to its own width */
 .main{container-type:inline-size;container-name:main}
 @media (max-width:1440px){:root{--np:300px}}
-@media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{display:none}.rz-handle.right{display:none}.bar{grid-template-columns:minmax(0,1fr) min(480px,calc(100% - 420px)) minmax(0,1fr)}}
-/* Below 1180px the Now playing panel is hidden, so its arrow has nothing to open: it leaves and the top bar takes its room.
-   Full screen in the player bar still shows Now playing. */
-@media (max-width:1180px){#npBtn{display:none}.app.no-np .topbar{padding-right:var(--pad)}}
+@media (max-width:1180px){.app,.app.no-np{grid-template-columns:var(--sidebar) minmax(0,1fr) 0}.app .np{position:absolute;top:0;right:0;bottom:0;width:var(--np);z-index:20;box-shadow:var(--shadow);animation:npOver .22s cubic-bezier(.2,.8,.2,1)}.rz-handle.right{display:none}.bar{grid-template-columns:minmax(0,1fr) min(480px,calc(100% - 420px)) minmax(0,1fr)}}
+/* Below 1180px the Now playing panel has no column. It starts closed (nowplaying.js), its arrow stays, and a press brings it in
+   over the page. It keeps its place in the grid, so its edges are those of the row above the player bar. */
+@keyframes npOver{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
 /* Narrow windows: the player bar keeps both times and its controls in view, and the song title gives
    way first. Below 640px the volume slider leaves; below 420px the bar art, Shuffle and Repeat leave so the title keeps some room. */
 @media (max-width:960px){
