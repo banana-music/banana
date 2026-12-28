@@ -162,7 +162,7 @@ export const fsLyricsOpen = () => lyricsOpen;
 const root = () => $('#fs');
 const part = name => { const r = root(); return r && typeof r.querySelector === 'function' ? r.querySelector('[data-fs="' + name + '"]') : null; };
 /* Everything behind the view stops taking focus and clicks while it is open. */
-const BEHIND = '#app > .side, #app > .main, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
+const BEHIND = '#app > .side, #app > .main, #npBtn, #app > .np, #app > .bar, #app > .rz-handle, #selbar';
 function setInert(on) {
  for (const el of $$(BEHIND)) { if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert'); }
  // The marks under the view stop, and go on once it is gone.

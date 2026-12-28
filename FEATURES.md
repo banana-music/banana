@@ -199,7 +199,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Enlarge the cover in Now playing.
 - Fill full screen with the line being sung by pressing the Lyrics button there. This needs synced lyrics. SoundCloud songs keep the list beside the cover. Press Esc to bring the player back.
 - Get more color themes from the theme gallery in Settings under Appearance: see a small picture of each, then install, update or remove it.
-- Hide or show the Now playing panel in Settings under Appearance.
+- Hide or show the Now playing panel with the arrow in the top right corner, or in Settings under Appearance.
 - Keep the mini player above other windows with Keep on top.
 - Open the mini player from Now playing or full screen. Press Esc to return.
 - Press F for full screen Now playing or press it again to return.

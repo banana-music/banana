@@ -44,7 +44,7 @@ import {enterMini, exitMini, miniActive, miniKeys, miniPinned, setMiniPinned} fr
 import {initListRows} from './listRows.js';
 import {rowElement, rowEntry, tableRows} from './logic/rowWindow.js';
 import {listFilterKey, listToolsAction, onListFilterEvent, rowTypeAheadKey} from './listActions.js';
-import {focusHideOnQueueClear, mountSonicBrand, npShown, onPlayerChange, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
+import {focusHideOnQueueClear, mountSonicBrand, npNarrow, npShown, onPlayerChange, setPanelOver, toggleCoverInSidebar, toggleNPLyrics, unmountGtaBrand, unmountSonicBrand} from './player/nowplaying.js';
 import {P, beginProviderAction, pauseSyncRetries, resumeSyncRetries} from './providers.js';
 import {initRadio} from './radio.js';
 import {back, focusView, fwd, go, route} from './router.js';
@@ -261,8 +261,7 @@ document.addEventListener('click', e => {
   case 'shuffle': A.shuffle(); break;
   case 'repeat': A.repeat(); break;
   case 'mute': toggleMute(); break;
-  case 'toggleNP': setSetting('showNowPlaying', !store.settings.showNowPlaying); break;
-  case 'hideNP': setSetting('showNowPlaying', false); $('[data-act="toggleNP"]').focus(); break;
+  case 'toggleNP': showPanel(!npShown()); break;
   // Full-screen Now playing and the mini player (player/fullscreen.js, player/mini.js).
   case 'openFS': openFullscreen({from: b}); break;
   case 'closeFS': closeFullscreen(); break;
@@ -410,6 +409,13 @@ function focusPlaylistFind() {
  q.focus(); if (typeof q.select === 'function') q.select();
 }
 function toggleMute() { A.volume(S.muted && !S.volume ? 70 : S.volume, !S.muted); }
+/* The arrow, Alt+Shift+R and the way to Up next. A wide window saves the choice. A narrow one opens the panel over the page
+   for now; opening it there also turns the panel on, and closing it leaves the saved choice alone. */
+function showPanel(on) {
+ if (!npNarrow()) { setSetting('showNowPlaying', on); return; }
+ if (on && store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+ setPanelOver(on);
+}
 function runShortcut(action, target) {
  switch (action) {
   case 'search': focusSearchBox(); return true;
@@ -427,20 +433,14 @@ function runShortcut(action, target) {
   case 'fullscreen': toggleFullscreen({from: target}); return true;
   case 'back': back(); return true;
   case 'fwd': fwd(); return true;
-  case 'togglePanel': {
-   const next = !store.settings.showNowPlaying, a = document.activeElement;
-   setSetting('showNowPlaying', next);
-   if (!next && a && typeof a.closest === 'function' && a.closest('#np')) { const b = $('[data-act="toggleNP"]'); if (b && typeof b.focus === 'function') b.focus(); }
-   return true;
-  }
+  case 'togglePanel': showPanel(!npShown()); return true;
   case 'focusQueue': {
-   if (store.settings.showNowPlaying === false) setSetting('showNowPlaying', true);
+   if (!npShown()) showPanel(true);
    toggleNPLyrics(false);
    const first = $('#np .uprow .upbtn');
    // The panel may still be sliding in from past the window's edge: focus without scrolling the page sideways to it.
    if (npShown() && first) { first.focus({preventScroll: true}); return true; }
-   if (npShown()) { const list = $('#np .uplist'); if (list) { list.focus({preventScroll: true}); return true; } }
-   toast('Up next is hidden at this window width.');
+   $('#np .uplist')?.focus({preventScroll: true});
    return true;
   }
  }
@@ -476,6 +476,8 @@ document.addEventListener('keydown', e => {
    return;
   }
   if (!document.querySelector('dialog[open]') && homeEditKeys(e)) return;
+  // The panel lies over the page only in a narrow window, and Esc puts it away.
+  if (!document.querySelector('dialog[open]') && npNarrow() && npShown()) { e.preventDefault(); showPanel(false); return; }
  }
  if (!$('#menu').hidden && ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key)) {
   const items = $$('#menu [data-mi]'); const i = items.indexOf(document.activeElement);

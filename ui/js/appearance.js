@@ -4,7 +4,7 @@ import {applyMotion} from './motion.js';
 import {setPanelShown} from './panelMotion.js';
 import {renderBar} from './player/bar.js';
 import {settleSongPlace} from './player/songTransition.js';
-import {syncNPShown} from './player/nowplaying.js';
+import {npShown, syncNPShown} from './player/nowplaying.js';
 import {zoomedViewport} from './shellZoom.js';
 import {curSong, store} from './state.js';
 import {activeTheme, paintTheme, themeColor} from './themes.js';
@@ -32,8 +32,8 @@ export function applySettings() {
  }
  applyMotion();
  applyZoom();
- setPanelShown(!!st.showNowPlaying);
- if (!st.showNowPlaying) settleSongPlace('np');
+ setPanelShown(npShown());
+ if (!npShown()) settleSongPlace('np');
  // Now playing shown again: its cover is drawn again and asks for its large form only now.
  syncNPShown();
  applyAccent();
