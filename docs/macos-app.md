@@ -75,6 +75,10 @@ To avoid that block, the app needs a Developer ID certificate and [Apple's check
 
 The script can't tell which crates are in a program that comes with `--binary`. It warns and makes the app without this file. Don't share that app.
 
+## Release notices
+
+Banana can tell you when a newer release has a disk image for Mac. **Open release page** opens that release in your browser. **Not now** dismisses that version. To stop automatic checks, turn off **Check for updates automatically** in Settings under System. You can still press **Check now** there.
+
 ## Removing the app
 
 1. Quit Banana. Closing the window isn't enough: Banana stays in the Dock and the music plays on.

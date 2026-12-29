@@ -246,6 +246,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 
 ### Different on a Mac
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Get a notice when a newer release is available for Mac and open its release page. You can turn off automatic checks or press **Check now** in Settings under System.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
 
@@ -261,7 +262,6 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Mash.
 - Media keys and Control Center.
 - Mini player.
-- Notices of a newer version.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
 - Starting Banana when you log in.

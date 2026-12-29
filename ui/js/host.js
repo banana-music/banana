@@ -352,8 +352,8 @@ const NOT_ON_MAC = new Set([
  'artistLook', 'artistLookMotion',
  // Soloist
  'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
- // The mini player's window, the update check and the theme gallery
- 'windowMode', 'checkForUpdate', 'dismissUpdate', 'openReleasePage', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
+ // The mini player's window and the theme gallery
+ 'windowMode', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
 ]);
 export const hasOp = op => live && typeof window.banana[op] === 'function' && !(NOT_ON_MAC.has(op) && isMacPlatform());
 // Host messages reach the page through here only.

@@ -2,7 +2,7 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+//! media keys, Listen together, opening at sign-in and the theme gallery.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -26,6 +26,7 @@ use banana_desktop::{
     shell::StartupError,
     start_watch::{StartLog, StartWatch},
     themes::{self, InstalledThemes},
+    update_check,
 };
 use banana_host::HostMode;
 use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
@@ -101,6 +102,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
+        CoreEvent::OpenReleasePage(version) => {
+            update_check::release_page(&version).map(UserEvent::OpenLink)
+        }
         // Closing always keeps the music on here, so `keep_in_tray` changes nothing.
         CoreEvent::Settings { .. }
         | CoreEvent::SoundCloud(_)
@@ -110,7 +114,6 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::SoundCloudSignIn(_)
         | CoreEvent::SignInWindow(_)
         | CoreEvent::OpenSignIn(_)
-        | CoreEvent::OpenReleasePage(_)
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
@@ -321,6 +324,9 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     })?;
     // No theme gallery.
     let themes = InstalledThemes::new(&themes::read(data_dir), false);
+    if let Some(releases) = update_check::source(&diag) {
+        let _ = core.enable_update_check(releases);
+    }
     let files = PageFiles::new(saved, themes, art);
 
     let screen = Screen {
@@ -618,13 +624,30 @@ mod tests {
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
             CoreEvent::OpenSignIn("https://example.com/".into()),
-            CoreEvent::OpenReleasePage("0.2.0".into()),
+            CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
             CoreEvent::PickSoloist,
             CoreEvent::OpenSoloistPage(SoloistPage::Key),
         ] {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_release_from_the_core_opens_in_the_browser() {
+        let life = include_str!("mac_window.rs");
+        assert!(life.contains("Event::UserEvent(event) => exit = self.hear(event)"));
+        assert!(life.contains("if let Err(error) = self.window.open_link(&link)"));
+
+        assert!(matches!(
+            from_core(CoreEvent::OpenReleasePage("0.2.0".into())),
+            Some(UserEvent::OpenLink(page))
+                if page == "https://github.com/banana-music/banana/releases/tag/v0.2.0"
+        ));
+        assert!(matches!(
+            destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
+            Destination::Nowhere
+        ));
     }
 
     #[test]
@@ -958,6 +981,14 @@ mod tests {
             (
                 "which the page starts with",
                 "PageFiles::new(saved, themes, art)",
+            ),
+            (
+                "the Mac core gets the release checker",
+                "if let Some(releases) = update_check::source(&diag) { let _ = core.enable_update_check(releases); }",
+            ),
+            (
+                "the event loop hands each release link to the window",
+                "*control_flow = life.turn(event).control_flow(clock);",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (
