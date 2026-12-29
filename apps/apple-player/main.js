@@ -16,6 +16,7 @@ const { LineSplitter } = require('./lib/ndjson');
 const { RateLimiter } = require('./lib/ratelimit');
 const { waitForCdm } = require('./lib/cdm');
 const { TokenKeeper } = require('./lib/webtoken');
+const { openProfile } = require('./lib/profile');
 
 const WEB_DIR = path.join(__dirname, 'web');
 const POPUP_MAX_MS = 10 * 60 * 1000;
@@ -37,7 +38,10 @@ if (!dataDir) {
   process.stderr.write('apple-player: data dir must be an absolute path\n');
   process.exit(4);
 }
-fs.mkdirSync(dataDir, { recursive: true });
+if (!openProfile(dataDir)) {
+  process.stderr.write('apple-player: the data dir cannot be closed to other users\n');
+  process.exit(4);
+}
 app.setPath('userData', dataDir);
 
 const MUTED = process.env.BANANA_APPLE_MUTE === '1'; // tests and live checks only

@@ -17,7 +17,7 @@ npm test           # plain node, no Electron needed
 npm start -- --data-dir=C:\path\to\data
 ```
 
-`BANANA_APPLE_DATA_DIR` or `--data-dir` sets the data folder (default `%LOCALAPPDATA%\Banana\apple-player`). `BANANA_APPLE_MUTE=1` mutes every window, for tests.
+`BANANA_APPLE_DATA_DIR` or `--data-dir` sets the data folder (default `%LOCALAPPDATA%\Banana\apple-player`). On a Mac the helper closes it to other users each time it starts, and ends with exit code 4 when it can't (`lib/profile.js`). `BANANA_APPLE_MUTE=1` mutes every window, for tests.
 
 ## Pinned build
 

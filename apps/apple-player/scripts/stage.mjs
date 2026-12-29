@@ -19,7 +19,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** What the helper needs to run, and nothing else: no tests, scripts, node_modules or developer notes. */
 export const APP_FILES = [
   'main.js', 'preload.js', 'popup-preload.js', 'package.json',
-  'lib/allowlist.js', 'lib/cdm.js', 'lib/guard.js', 'lib/ndjson.js', 'lib/protocol.js', 'lib/ratelimit.js', 'lib/switches.js', 'lib/webtoken.js',
+  'lib/allowlist.js', 'lib/cdm.js', 'lib/guard.js', 'lib/ndjson.js', 'lib/profile.js', 'lib/protocol.js', 'lib/ratelimit.js', 'lib/switches.js', 'lib/webtoken.js',
   'web/controller.js', 'web/equalizer.js', 'web/index.html', 'web/output.js', 'web/player.js',
 ];
 /** The packaged program. `PROGRAM` in crates/banana-apple/src/integrity.rs is the same name. */
