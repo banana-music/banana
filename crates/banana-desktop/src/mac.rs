@@ -453,9 +453,6 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         now_ms: Box::new(move || elapsed_ms(clock)),
     });
     let status = event_loop.run_return(|event, target, control_flow| {
-        if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
-            life.window_mut().mini.ensure(target);
-        }
         // Before the window, which waits for the last save then: nobody can pick anything in a menu of a Banana that ends.
         if matches!(event, Event::LoopDestroyed) {
             drop(tray.take());
@@ -482,6 +479,9 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         }
         if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) {
             follow_in_dock_menu(menu, event);
+        }
+        if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
+            life.window_mut().mini.ensure(target);
         }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]

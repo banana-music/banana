@@ -2069,6 +2069,8 @@ mod tests {
                 let exit = run.life.window_event(&closed, &WindowEvent::CloseRequested);
                 assert_eq!((exit, run.stands()), (None, (Which::Bananas, true)));
             }
+            let exit = (run.life).window_event(&Which::Another, &WindowEvent::CloseRequested);
+            assert_eq!((exit, run.stands()), (None, (Which::Bananas, true)));
             let exit = (run.life).window_event(&Which::Bananas, &WindowEvent::CloseRequested);
             assert_eq!(exit, Some(0));
         }
