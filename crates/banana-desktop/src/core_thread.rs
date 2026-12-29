@@ -67,15 +67,10 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
     SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
 }
 
-/// Discord is reached through a Windows pipe, so on another system its switch stays locked even in a build that has an
-/// application ID.
+/// Banana knows where Discord listens on Windows and on a Mac. The switch stays locked on another system, and in a build
+/// without an application ID.
 const fn discord_available(application_id: bool) -> bool {
-    discord_available_on(cfg!(windows), application_id)
-}
-
-/// [`discord_available`] for a named system: `windows` is true on Windows.
-const fn discord_available_on(windows: bool, application_id: bool) -> bool {
-    windows && application_id
+    cfg!(any(windows, target_os = "macos")) && application_id
 }
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
@@ -2688,13 +2683,26 @@ mod discord_tests {
     };
 
     #[test]
-    fn discord_needs_windows_and_an_application_id() {
-        assert!(discord_available_on(true, true));
-        assert!(!discord_available_on(true, false));
-        assert!(!discord_available_on(false, true));
-        assert!(!discord_available_on(false, false));
-        // The system asked about is the one this build is for.
-        assert_eq!(discord_available(true), cfg!(windows));
+    fn discord_needs_windows_or_a_mac_and_an_application_id() {
+        assert_eq!(
+            discord_available(true),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert!(!discord_available(false));
+    }
+
+    /// A test build has no application ID, so nothing here can watch the start. Its lines are read instead.
+    #[test]
+    fn a_build_with_an_application_id_starts_the_card() {
+        let source = include_str!("core_thread.rs")
+            .split("mod discord_tests")
+            .next()
+            .unwrap();
+        let words: Vec<_> = source.split_whitespace().collect();
+        assert!(words.join(" ").contains(
+            "if discord_available(crate::discord_rpc::configured_client_id().is_some()) { \
+             router.enable_discord(); Some(DiscordPresence::start()) }"
+        ));
     }
 
     #[test]

@@ -256,7 +256,6 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Apple Music.
 - Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
-- Discord.
 - Exclusive mode.
 - Mash.
 - Media keys and Control Center.
