@@ -174,6 +174,9 @@ impl Releases for GitHub {
 pub enum Failure {
     /// The repository has no release yet. A normal state.
     NotPublished,
+    /// The newest release has no file list for a Mac: the add-on does not exist for one yet. A normal state, and never the
+    /// answer on Windows.
+    NotForMac,
     /// Nothing came back from GitHub: no connection, or one that was refused on the way.
     Unreachable,
     /// GitHub answered that there were too many requests.
@@ -198,6 +201,7 @@ impl Failure {
     pub fn code(self) -> &'static str {
         match self {
             Self::NotPublished => "notPublished",
+            Self::NotForMac => "notForMac",
             Self::Unreachable => "unreachable",
             Self::RateLimited => "rateLimited",
             Self::Refused => "refused",
@@ -354,7 +358,9 @@ impl Installer {
             return Ok(None);
         }
         let url = newest.release.address(listed, &file.asset)?;
-        let bytes = self.small(&url, file.size, deadline, Failure::Package)?;
+        let bytes = self
+            .small(&url, file.size, deadline, Failure::Package)?
+            .ok_or(Failure::Package)?;
         if bytes.len() as u64 != file.size || hex_sha256(&bytes) != file.sha256 {
             return Err(Failure::Package);
         }
@@ -372,18 +378,22 @@ impl Installer {
         let release = self.latest(listed)?;
         let index_url = release.address(listed, INDEX_ASSET)?;
         let signature_url = release.address(listed, SIGNATURE_ASSET)?;
-        let bytes = self.small(
-            &index_url,
-            MAX_INDEX_BYTES as u64,
-            deadline,
-            Failure::Package,
-        )?;
-        let signature = self.small(
-            &signature_url,
-            SIGNATURE_BYTES as u64,
-            deadline,
-            Failure::Signature,
-        )?;
+        let bytes = self
+            .small(
+                &index_url,
+                MAX_INDEX_BYTES as u64,
+                deadline,
+                Failure::Package,
+            )?
+            .ok_or(no_list(cfg!(target_os = "macos")))?;
+        let signature = self
+            .small(
+                &signature_url,
+                SIGNATURE_BYTES as u64,
+                deadline,
+                Failure::Signature,
+            )?
+            .ok_or(Failure::Package)?;
         let index =
             open_index(self.signed, listed.id, &bytes, &signature).map_err(
                 |error| match error {
@@ -395,8 +405,11 @@ impl Installer {
     }
 
     /// Gets the newest release of `listed` ready to move into `addons_dir`. Nothing outside a new staging folder is
-    /// written, and that folder is removed again on any failure.
+    /// written, and that folder is removed again on any failure. The program of an installed folder that is already the
+    /// release may be opened again, in case a copy lost that ([`allow_opening`]). On a Mac a link in the place of
+    /// `addons_dir` is an error, here and in what follows: what it leads to is not Banana's to change.
     pub fn prepare(&self, listed: &Official, addons_dir: &Path) -> Result<Prepared, Failure> {
+        real_folders(&[addons_dir]).map_err(|_| Failure::Download)?;
         let deadline = Instant::now() + INSTALL_TIMEOUT;
         let newest = self.newest(listed, deadline)?;
         let index = &newest.index;
@@ -438,7 +451,7 @@ impl Installer {
                 release,
             }),
             Err(failure) => {
-                let _ = fs::remove_dir_all(&staging);
+                remove_staged(addons_dir, &staging);
                 Err(failure)
             }
         }
@@ -450,8 +463,9 @@ impl Installer {
         Ok(Release { tag_name })
     }
 
-    /// The body of a release file, after at most [`MAX_REDIRECTS`] redirects, each to a GitHub download host.
-    fn open(&self, url: &str, deadline: Instant) -> Result<Box<dyn Read + Send>, Failure> {
+    /// The body of a release file, after at most [`MAX_REDIRECTS`] redirects, each to a GitHub download host. None when the
+    /// release is there and this file of it is not.
+    fn open(&self, url: &str, deadline: Instant) -> Result<Option<Box<dyn Read + Send>>, Failure> {
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             if !is_download_url(&url) || Instant::now() >= deadline {
@@ -462,26 +476,26 @@ impl Installer {
                 .get(&url, "application/octet-stream")
                 .map_err(|_| Failure::Unreachable)?;
             match reply.status {
-                200 => return Ok(reply.body),
+                200 => return Ok(Some(reply.body)),
                 301 | 302 | 303 | 307 | 308 => url = reply.location.ok_or(Failure::Download)?,
-                // The release is there and this file of it is not.
-                404 => return Err(Failure::Package),
+                404 => return Ok(None),
                 status => return Err(Failure::of_status(status)),
             }
         }
         Err(Failure::Download)
     }
 
-    /// A small release file, whole. Over `max` bytes is `too_big`.
+    /// A small release file, whole, or None when the release does not have it. Over `max` bytes is `too_big`.
     fn small(
         &self,
         url: &str,
         max: u64,
         deadline: Instant,
         too_big: Failure,
-    ) -> Result<Vec<u8>, Failure> {
-        let body = self.open(url, deadline)?;
-        self.collect(body, max, deadline, too_big)
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        self.open(url, deadline)?
+            .map(|body| self.collect(body, max, deadline, too_big))
+            .transpose()
     }
 
     fn collect(
@@ -520,7 +534,7 @@ impl Installer {
             .create_new(true)
             .open(&path)
             .map_err(|_| Failure::Download)?;
-        let body = self.open(url, deadline)?;
+        let body = self.open(url, deadline)?.ok_or(Failure::Package)?;
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         self.read(body, deadline, |chunk| {
@@ -583,6 +597,16 @@ impl Installer {
     }
 }
 
+/// What a release without this system's file list is. Every release has the one for Windows; the one for a Mac may still
+/// be missing, and that is no damaged release.
+pub(super) fn no_list(mac: bool) -> Failure {
+    if mac {
+        Failure::NotForMac
+    } else {
+        Failure::Package
+    }
+}
+
 /// Whether the installed version is later than `offered`, the release's.
 fn is_later_installed(folder: &Path, id: &str, offered: &str) -> bool {
     read_manifest(folder)
@@ -629,8 +653,8 @@ fn read_manifest(folder: &Path) -> Option<Vec<u8>> {
 
 /// The checks every add-on gets, plus: the manifest is the listed add-on, at the release's version, serving its source.
 /// The manifest's bytes match the signed list by now, so one this Banana cannot read was written for a newer Banana
-/// (`Failure::Newer`), not damaged on the way. The folder must hold the listed files and nothing else. Returns the record
-/// of the release.
+/// (`Failure::Newer`), not damaged on the way. The folder must hold the listed files and nothing else. Its program may
+/// then be opened ([`allow_opening`]). Returns the record of the release.
 fn check_staged(
     staging: &Path,
     listed: &Official,
@@ -662,10 +686,28 @@ fn check_staged(
     if folder_digest(staging).as_ref() != Some(&package) {
         return Err(Failure::Package);
     }
+    // Last, once nothing about the folder is in doubt.
+    allow_opening(&path).map_err(|_| Failure::Download)?;
     Ok(Record {
         executable,
         package,
     })
+}
+
+/// Lets the user open `program`: a Mac runs no file without that permission. A download never brings it and the signed list
+/// says nothing of it, so Banana gives it, to this one file of the add-on.
+#[cfg(unix)]
+fn allow_opening(program: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(program)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o100);
+    fs::set_permissions(program, permissions)
+}
+
+/// Windows runs any program the user can read.
+#[cfg(not(unix))]
+fn allow_opening(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// A folder name in the add-ons folder that nothing else is using.
@@ -692,9 +734,41 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Only a Mac looks for links in the place of Banana's folders.
+#[cfg(not(target_os = "macos"))]
+fn real_folders(_folders: &[&Path]) -> io::Result<()> {
+    Ok(())
+}
+
+/// Whether each of `folders` is a folder or not there yet, a folder before those in it. Anything else in the place of one,
+/// such as a link, is an error: what a link leads to is not Banana's to close, to write in or to delete.
+#[cfg(target_os = "macos")]
+fn real_folders(folders: &[&Path]) -> io::Result<()> {
+    for folder in folders {
+        let there = match fs::symlink_metadata(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            found => found?,
+        };
+        if !there.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+    }
+    Ok(())
+}
+
+/// Deletes a staged folder that is not moved in. With a link in the place of `addons_dir` it stays: then `staged` leads
+/// through that.
+pub fn remove_staged(addons_dir: &Path, staged: &Path) {
+    if real_folders(&[addons_dir]).is_ok() {
+        let _ = fs::remove_dir_all(staged);
+    }
+}
+
 /// Moves a staged folder to `addons_dir\<id>`, replacing what is there. On failure the old folder is put back and the
-/// staged one removed. The add-on's process must have ended.
+/// staged one removed. The add-on's process must have ended: Windows would refuse to move a folder with a running program
+/// in it, but a Mac moves it all the same.
 pub fn swap_in(addons_dir: &Path, id: &str, staged: &Path) -> io::Result<()> {
+    real_folders(&[addons_dir])?;
     let target = addons_dir.join(id);
     let old = match fs::symlink_metadata(&target) {
         Ok(_) => {
@@ -737,6 +811,7 @@ fn discard(folder: &Path) {
 /// Deletes `addons_dir\<id>`: moved aside first, so a half deleted folder is never read as an add-on. What updates left
 /// of it goes too, or the next start would put it back.
 pub fn remove_folder(addons_dir: &Path, id: &str) -> io::Result<()> {
+    real_folders(&[addons_dir])?;
     let removed = addons_dir.join(unique(REMOVED_PREFIX, id));
     rename(&addons_dir.join(id), &removed)?;
     let _ = fs::remove_dir_all(removed);
@@ -776,6 +851,9 @@ pub fn is_set_aside(addons_dir: &Path, id: &str) -> bool {
 /// Puts back an add-on whose update was cut off between moving the old folder away and the new one in, and removes the
 /// staging and replaced folders an earlier run left behind.
 pub fn remove_leftovers(addons_dir: &Path) {
+    if real_folders(&[addons_dir]).is_err() {
+        return;
+    }
     for (name, id) in set_aside(addons_dir) {
         let target = addons_dir.join(id);
         if matches!(fs::symlink_metadata(&target), Err(e) if e.kind() == io::ErrorKind::NotFound) {

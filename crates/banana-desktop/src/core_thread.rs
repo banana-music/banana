@@ -1104,7 +1104,7 @@ fn soloist_requests(
 
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
 /// both are quiet. Spotify songs go through `route`, which picks the add-on or Soloist. False when the sink is gone.
-fn pump_addons(
+pub(crate) fn pump_addons(
     router: &mut Router,
     supervisor: &mut Addons,
     mut route: Option<&mut SpotifyRoute>,
@@ -1126,6 +1126,9 @@ fn pump_addons(
         if let Some(route) = route.as_deref_mut() {
             reports = route.from_addons(reports, supervisor.take_spotify_news(), now);
             reports.extend(route.take_reports());
+        } else {
+            // Only the route reads them. Without it, as on a Mac, there would be one more with every song.
+            supervisor.take_spotify_news();
         }
         if commands.is_empty() && reports.is_empty() {
             break;

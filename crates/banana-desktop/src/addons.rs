@@ -319,6 +319,8 @@ pub struct Addons {
     next_check: Option<Instant>,
     /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
     auto_checks: bool,
+    /// Banana never checks by itself here, whatever that choice says ([`Addons::without_auto_checks`]).
+    only_the_button: bool,
     /// A check of this run of checks got no answer, so it is tried again sooner.
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
@@ -1094,6 +1096,14 @@ impl Addons {
         self.spotify_route.take()
     }
 
+    /// Banana asks for newer releases only when the button is pressed. For the Mac app, which does not look for a newer Banana
+    /// yet: the switch for both is off and locked there, and the saved choice behind it says on.
+    pub fn without_auto_checks(mut self) -> Self {
+        self.only_the_button = true;
+        self.auto_checks = false;
+        self
+    }
+
     /// Where the covers of search results come from.
     pub fn with_covers(mut self, covers: Covers) -> Self {
         self.covers = Some(covers);
@@ -1135,6 +1145,7 @@ impl Addons {
             checked_at: None,
             next_check: None,
             auto_checks: true,
+            only_the_button: false,
             check_failed: false,
             check_problems: BTreeMap::new(),
             trust_test_copies: false,
@@ -1183,7 +1194,7 @@ impl Addons {
 
     /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
     pub fn allow_auto_checks(&mut self, allowed: bool) {
-        self.auto_checks = allowed;
+        self.auto_checks = allowed && !self.only_the_button;
     }
 
     /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
@@ -2468,7 +2479,7 @@ impl Addons {
             // `refresh` just tried again to remove it. Installed over it, the new copy would get the old one's data, and
             // with its folder back the sandbox would no longer count as one to remove.
             Ok(Prepared::Staged { folder: staged, .. }) if self.has_old_sandbox(id) => {
-                let _ = fs::remove_dir_all(&staged);
+                install::remove_staged(&self.dir, &staged);
                 self.install_problems
                     .insert(id.to_owned(), OLD_DATA_NOT_REMOVED);
             }
@@ -2487,7 +2498,7 @@ impl Addons {
                 }
                 let swapped = saved && install::swap_in(&self.dir, id, &staged).is_ok();
                 if !swapped {
-                    let _ = fs::remove_dir_all(&staged);
+                    install::remove_staged(&self.dir, &staged);
                     self.install_problems
                         .insert(id.to_owned(), Failure::Download.code());
                     if self.enabled != before {
@@ -2675,7 +2686,10 @@ impl Addons {
         // Soloist goes with the last Spotify add-on.
         let left = self.found.iter().any(|one| self.is_spotify(&one.id));
         if spotify && !left {
-            if let Some(data_dir) = self.dir.parent() {
+            // A Mac has no Soloist, so nothing there would ever take the request back.
+            if !cfg!(target_os = "macos")
+                && let Some(data_dir) = self.dir.parent()
+            {
                 ask_removal(data_dir);
             }
             self.spotify_news.push(SpotifyNews::Uninstalled);

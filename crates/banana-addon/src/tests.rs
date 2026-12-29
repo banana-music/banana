@@ -3,6 +3,10 @@ use banana_core::ids::TrackIdentity;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+const MAC: bool = cfg!(target_os = "macos");
+/// The program of the tests' add-on, named as this system wants it.
+const PROGRAM: &str = if MAC { "addon" } else { "addon.exe" };
+
 fn manifest_json() -> serde_json::Value {
     json!({
         "schema": 1,
@@ -15,7 +19,7 @@ fn manifest_json() -> serde_json::Value {
         "homepage": "https://github.com/banana-music/banana-soundcloud-addon",
         "provider": {
             "source": "soundcloud",
-            "executable": "bin/addon.exe",
+            "executable": format!("bin/{PROGRAM}"),
             "capabilities": ["search", "resolve", "search"]
         }
     })
@@ -44,7 +48,7 @@ impl Scratch {
         )
         .unwrap();
         if let Some(exe) = exe {
-            std::fs::write(folder.join("bin").join("addon.exe"), exe).unwrap();
+            std::fs::write(folder.join("bin").join(PROGRAM), exe).unwrap();
         }
         folder
     }
@@ -129,7 +133,7 @@ fn a_good_manifest_is_read_with_its_text_cleaned_and_capabilities_sorted() {
     assert_eq!(manifest.id, "soundcloud-web");
     assert_eq!(manifest.kind, Kind::Provider);
     assert_eq!(manifest.provider.source, "soundcloud");
-    assert_eq!(manifest.provider.executable, Path::new("bin/addon.exe"));
+    assert_eq!(manifest.provider.executable, Path::new("bin").join(PROGRAM));
     assert_eq!(
         manifest.provider.capabilities,
         [Capability::Search, Capability::Resolve]
@@ -179,11 +183,25 @@ fn every_manifest_field_is_checked() {
         ("/provider/source", json!("s")),
         ("/provider/capabilities", json!([])),
         ("/provider/capabilities", json!(["search", "download"])),
-        ("/provider/executable", json!("../outside.exe")),
-        ("/provider/executable", json!("C:/Windows/notepad.exe")),
-        ("/provider/executable", json!("/abs/addon.exe")),
-        ("/provider/executable", json!("bin/addon.exe:stream")),
-        ("/provider/executable", json!("bin/addon.dll")),
+        ("/provider/executable", json!(format!("../{PROGRAM}"))),
+        (
+            "/provider/executable",
+            json!(format!("C:/Windows/{PROGRAM}")),
+        ),
+        ("/provider/executable", json!(format!("/abs/{PROGRAM}"))),
+        (
+            "/provider/executable",
+            json!(format!("bin/{PROGRAM}:stream")),
+        ),
+        // Not a program of this system.
+        (
+            "/provider/executable",
+            json!(if MAC {
+                "bin/addon.exe"
+            } else {
+                "bin/addon.dll"
+            }),
+        ),
         ("/provider/executable", json!("")),
         ("/schema", json!(0)),
     ];
@@ -214,6 +232,37 @@ fn every_manifest_field_is_checked() {
     assert_eq!(parse(&newer), Err(ManifestError::NewerSchema));
     let huge = vec![b' '; MAX_MANIFEST_BYTES + 1];
     assert_eq!(parse_manifest(&huge, "x"), Err(ManifestError::Invalid));
+}
+
+/// Each system's rule, tested on both.
+#[test]
+fn a_program_ends_in_exe_on_windows_and_never_on_a_mac() {
+    let long = format!("bin/{}", "a".repeat(200));
+    let long_exe = format!("{long}.exe");
+    for (value, windows, mac) in [
+        ("bin/addon.exe", true, false),
+        ("bin/Addon.EXE", true, false),
+        ("bin/addon", false, true),
+        ("addon-1.2", false, true),
+        ("bin/addon.exe/run", false, true),
+        // What neither takes.
+        ("", false, false),
+        (".", false, false),
+        ("./addon", false, false),
+        ("./addon.exe", false, false),
+        ("../addon", false, false),
+        ("../addon.exe", false, false),
+        ("bin/../../addon", false, false),
+        ("/bin/sh", false, false),
+        ("/bin/sh.exe", false, false),
+        ("bin/addon:stream", false, false),
+        ("bin/addon.exe:stream", false, false),
+        (&long, false, false),
+        (&long_exe, false, false),
+    ] {
+        let takes = |mac| crate::manifest::executable(mac, value).is_some();
+        assert_eq!((takes(false), takes(true)), (windows, mac), "{value}");
+    }
 }
 
 #[test]
@@ -279,7 +328,7 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
     );
 
     // A changed file is not started until it is turned on again.
-    std::fs::write(folder.join("bin").join("addon.exe"), b"MZ version two").unwrap();
+    std::fs::write(folder.join("bin").join(PROGRAM), b"MZ version two").unwrap();
     assert_eq!(enabled.check(&found), Check::Changed);
     assert!(enabled.turn_off("soundcloud-web"));
     assert_eq!(enabled.check(&found), Check::Off);
@@ -317,7 +366,7 @@ fn an_add_on_starts_only_when_turned_on_with_the_executable_it_was_turned_on_wit
 /// What an install records for the add-on in `folder`.
 fn release_of(folder: &Path) -> Release {
     Release {
-        executable: hash_file(&folder.join("bin").join("addon.exe")).unwrap(),
+        executable: hash_file(&folder.join("bin").join(PROGRAM)).unwrap(),
         package: folder_digest(folder).unwrap(),
     }
 }
@@ -403,7 +452,7 @@ fn a_start_check_answers_like_the_two_checks_it_joins() {
     const ID: &str = "soundcloud-web";
     let scratch = Scratch::new("start-check");
     let folder = scratch.addon(ID, &manifest_json(), Some(b"the program"));
-    let exe = folder.join("bin").join("addon.exe");
+    let exe = folder.join("bin").join(PROGRAM);
     let release = release_of(&folder);
     let found = || discover(&scratch.0).remove(0);
     let mut enabled = Enabled::default();
@@ -455,10 +504,11 @@ fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
     let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));
     let digest = folder_digest(&folder).unwrap();
     // The same digest as the list of those files, whatever its order or the case of its paths.
-    let exe = hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+    let exe = hash_file(&folder.join("bin").join(PROGRAM)).unwrap();
     let manifest = hash_file(&folder.join(MANIFEST_FILE)).unwrap();
+    let other_case = Path::new("Bin").join(PROGRAM.replace("addon", "Addon"));
     let listed = [
-        (Path::new("Bin/Addon.exe"), exe.as_str()),
+        (other_case.as_path(), exe.as_str()),
         (Path::new(MANIFEST_FILE), manifest.as_str()),
     ];
     assert_eq!(package_digest(listed), Some(digest.clone()));
@@ -483,6 +533,64 @@ fn a_folder_digest_changes_with_any_file_and_matches_the_signed_list() {
         std::fs::write(folder.join(format!("extra-{number}")), b"x").unwrap();
     }
     assert_eq!(folder_digest(&folder), None);
+}
+
+/// Each system's rule, tested on both.
+#[test]
+fn on_a_mac_the_finders_own_file_is_no_part_of_a_folder() {
+    let scratch = Scratch::new("digest-finder");
+    let folder = scratch.addon("soundcloud-web", &manifest_json(), Some(b"the program"));
+    let digest = folder_digest(&folder).unwrap();
+    let same =
+        |mac| crate::discover::folder_digest_on(mac, &folder).is_some_and(|found| found == digest);
+    let finder = [".DS_Store", "bin/.DS_Store"].map(|name| folder.join(name));
+    for file in &finder {
+        std::fs::write(file, b"Bud1").unwrap();
+        assert!(same(true), "{file:?}");
+        assert!(!same(false), "{file:?}");
+    }
+    assert_eq!(folder_digest(&folder).is_some_and(|d| d == digest), MAC);
+    // Only that name, and only a plain file.
+    for name in [
+        ".DS_Store2",
+        "bin/DS_Store",
+        "bin/.DS_Store.dylib",
+        "._.DS_Store",
+    ] {
+        let other = folder.join(name);
+        std::fs::write(&other, b"Bud1").unwrap();
+        assert!(!same(true), "{name}");
+        std::fs::remove_file(&other).unwrap();
+    }
+    assert!(same(true));
+    let [_, inside] = &finder;
+    std::fs::remove_file(inside).unwrap();
+    std::fs::create_dir(inside).unwrap();
+    std::fs::write(inside.join("planted"), b"x").unwrap();
+    assert!(!same(true));
+    std::fs::remove_dir_all(inside).unwrap();
+    assert!(same(true));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(folder.join("bin").join(PROGRAM), inside).unwrap();
+        assert!(!same(true));
+    }
+}
+
+/// A start reads the files once and leaves the same one out. An add-on whose folder was looked at stays the release.
+#[test]
+fn on_a_mac_a_start_passes_over_the_finders_own_file_too() {
+    const ID: &str = "soundcloud-web";
+    let scratch = Scratch::new("start-finder");
+    let folder = scratch.addon(ID, &manifest_json(), Some(b"the program"));
+    let release = release_of(&folder);
+    let mut enabled = Enabled::default();
+    enabled.turn_on(ID, release.executable.clone());
+    enabled.mark_verified(ID, release);
+    let start = || enabled.check_start(&discover(&scratch.0).remove(0));
+    assert!(matches!(start(), (Check::Ready(_), true)));
+    std::fs::write(folder.join("bin").join(".DS_Store"), b"Bud1").unwrap();
+    assert!(matches!(start(), (Check::Ready(_), verified) if verified == MAC));
 }
 
 #[test]
