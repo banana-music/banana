@@ -128,9 +128,10 @@ The released version of Banana is for Windows. If you build Banana from source o
 - **The theme gallery** contacts GitHub when you open it or try again ([details](#theme-gallery)). Themes are stored under `themes` in Banana's data folder. If Finder's `.DS_Store` is the only file left after a gallery theme is removed, Banana removes it with the folder.
 - **A proxy.** For online lyrics and the theme gallery, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one.
 - **Certificate checks** work as described [below](#certificate-checks), except that macOS does them instead of Windows.
+- **Open Banana when you log in** is off by default. When you turn it on, the file `~/Library/LaunchAgents/io.github.banana-music.banana.plist` stores the full path to the app's executable. The path can include your account name and folder names. Banana doesn't send the file anywhere, but backups such as Time Machine include it. Turning the switch off deletes it. Deleting Banana does not delete the file. If you moved the app, the switch shows off while the file is still there: turn it on and then off, or delete the file.
 - **Copy and Share** put the text on your Mac's clipboard. Deleting Banana's folder does not clear it.
 
-To delete all of this, quit Banana, then delete the two folders, the file and any crash report. The [macOS guide](docs/macos-app.md#removing-the-app) has the steps, also for the folders you allowed, the cache and a copy started with `cargo run`.
+To delete all of this, turn off **Open Banana when you log in**, quit Banana, then delete the two folders, the file in Preferences and any crash report. The [macOS guide](docs/macos-app.md#removing-the-app) has the steps, also for the folders you allowed, the cache and a copy started with `cargo run`.
 
 ## Who Banana contacts
 

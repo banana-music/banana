@@ -202,7 +202,7 @@ test('what the Mac app cannot do yet stays locked with one sentence, with no but
     const system = sectionHtml('system'), integrations = sectionHtml('integrations');
     const [login, updates, discord, lastfm] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status'), rowNamed(integrations, 'Last.fm')].map(([row]) => row);
     // Banana for a Mac can show the card, so a build without Discord's number says that it is the build.
-    assert.deepEqual([login.marks, updates.marks, discord.marks], [[NOTE], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', 'Not available in this build.']]);
+    assert.deepEqual([login.marks, updates.marks, discord.marks], [['Move Banana to your Applications folder first.'], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', 'Not available in this build.']]);
     assert.deepEqual(lastfm.marks, [SENDS, NOTE]);
     assert.match(lastfm.html, /data-act="lastfmSwitch" aria-checked="false"[^>]* disabled>/);
     for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
@@ -286,6 +286,21 @@ test('a Mac has no switch for artist art before it has a page to show it on', ()
     assert.match(row?.html || '', /class="ktile applemusic"[^]*data-set="appleArtistLook"/, answer + ' on Windows');
     assert.doesNotMatch(onMac(() => sectionHtml('integrations')), /appleArtistLook|applemusic|artist art/, answer + ' on a Mac');
   }
+});
+
+test('the open at login switch uses the Mac host choice', () => {
+  onMac(() => {
+    for (const on of [false, true]) {
+      settings({ ...MAC_APP, openAtStartup: on, locked: MAC_APP.locked.filter(key => key !== 'openAtStartup') });
+      env.take();
+      const [row] = rowNamed(sectionHtml('system'), 'Open Banana when you log in');
+      assert.deepEqual(row.marks, []);
+      assert.match(row.html, new RegExp('role="switch" data-set="openAtStartup" aria-checked="' + on + '"'));
+      assert.doesNotMatch(row.html, /data-locked/);
+      settingControl({ dataset: { set: 'openAtStartup' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+      assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: !on }]]);
+    }
+  });
 });
 
 test('the sentences about the computer fit the one Banana runs on', () => {
