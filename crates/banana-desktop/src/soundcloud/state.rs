@@ -84,7 +84,13 @@ impl BridgeState {
         if *event == (WidgetEvent::BridgeReady {}) {
             return !std::mem::replace(&mut self.ready, true);
         }
-        if matches!(event, WidgetEvent::Output { .. }) {
+        // The page has looked at the frame that these come from. The song that fades out may send a key too.
+        if matches!(
+            event,
+            WidgetEvent::Output { .. }
+                | WidgetEvent::MediaKey { .. }
+                | WidgetEvent::MediaSeek { .. }
+        ) {
             return self.ready;
         }
         if let Some(id) = event.list_id() {
@@ -96,7 +102,7 @@ impl BridgeState {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::WidgetKey, *};
     use banana_api::soundcloud::Permalink;
 
     #[test]
@@ -139,6 +145,26 @@ mod tests {
         state.sent(&WidgetCommand::Clear);
         assert!(!state.admits_command(&WidgetCommand::Pause));
         assert!(!state.admits_event(&WidgetEvent::Finish { load_id: 2 }));
+    }
+
+    #[test]
+    fn a_media_key_counts_once_the_page_is_there_also_from_a_song_that_fades_out() {
+        let mut state = BridgeState::default();
+        let key = WidgetEvent::MediaKey {
+            key: WidgetKey::Pause,
+        };
+        let place = WidgetEvent::MediaSeek { position_ms: 1 };
+        assert!(!state.admits_event(&key) && !state.admits_event(&place));
+        state.admits_event(&WidgetEvent::BridgeReady {});
+        state.sent(&WidgetCommand::Load {
+            load_id: 1,
+            permalink: Permalink::parse("https://soundcloud.com/artist/track").unwrap(),
+            volume: 0,
+        });
+        assert!(state.admits_event(&key) && state.admits_event(&place));
+        state.sent(&WidgetCommand::Tail);
+        assert!(!state.admits_event(&WidgetEvent::Play { load_id: 1 }));
+        assert!(state.admits_event(&key) && state.admits_event(&place));
     }
 
     #[test]

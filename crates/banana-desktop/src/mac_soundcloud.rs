@@ -65,6 +65,11 @@ impl<V: Player> SoundCloudPlayer<V> {
         }
     }
 
+    /// Whether macOS shows a song of the page in Control Center by itself now.
+    pub fn is_in_control_center(&self) -> bool {
+        self.transport.has_heard_song()
+    }
+
     /// When the loop has to wake up for the player.
     pub fn next_ms(&self) -> Option<u64> {
         self.next_ms
@@ -410,6 +415,19 @@ mod tests {
                 CoreMsg::SoundCloudReport(PlayerReport::Ended { .. }),
             ]
         ));
+    }
+
+    #[test]
+    fn the_song_is_in_control_center_by_itself_once_it_is_heard() {
+        let mut run = Run::playing();
+        assert!(!run.player.is_in_control_center());
+        run.says(WidgetEvent::Progress {
+            load_id: 1,
+            position_ms: 300,
+        });
+        assert!(run.player.is_in_control_center());
+        run.hear(SoundCloudEvent::Commands(vec![PlayerCommand::ResetSession]));
+        assert!(!run.player.is_in_control_center());
     }
 
     #[test]

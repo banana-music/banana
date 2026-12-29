@@ -89,7 +89,7 @@ pub use controls::*;
 #[cfg(any(windows, target_os = "macos"))]
 mod controls {
     use crate::media::{KeyGate, MediaSync};
-    use banana_core::ids::EntryId;
+    use banana_core::ids::{EntryId, TrackIdentity};
     use banana_core::session::QueueSnapshot;
     use banana_ipc::{LibMode, Outbound, TrayActionWire};
     use banana_os::{
@@ -156,6 +156,8 @@ mod controls {
         /// The "Media keys" setting. Off drops every key before routing. The
         /// controls stay attached and keep showing metadata.
         keys_enabled: bool,
+        /// The system shows the SoundCloud song by itself, from the page that plays it.
+        page_shows_song: bool,
     }
 
     impl<C: MediaControls> MediaPipeline<C> {
@@ -176,6 +178,7 @@ mod controls {
                 demo_mode,
                 reported: [false; 4],
                 keys_enabled: true,
+                page_shows_song: false,
             })
         }
 
@@ -183,6 +186,20 @@ mod controls {
         /// system panel cannot be detached twice safely.
         pub fn set_keys_enabled(&mut self, enabled: bool) {
             self.keys_enabled = enabled;
+        }
+
+        /// Tells whether the system shows the SoundCloud song by itself, from the page that plays it, as macOS does. Banana
+        /// then shows none, or the panel would have that song twice. The keys work on. Errors are as in
+        /// [`on_snapshot`](Self::on_snapshot).
+        pub fn set_page_shows_song(&mut self, shows: bool, now_ms: u64) -> Option<OsError> {
+            if self.page_shows_song == shows {
+                return None;
+            }
+            self.page_shows_song = shows;
+            let last = self.last.take()?;
+            let error = self.push(&last, now_ms);
+            self.last = Some(last);
+            error
         }
 
         /// Follows the host's mode: Demo shows the placeholder album, Local shows
@@ -253,9 +270,20 @@ mod controls {
                 }
             );
             self.playing = matches!(playback, MediaPlayback::Playing { .. }) || pending;
+            let from_soundcloud = matches!(
+                snapshot,
+                QueueSnapshot::Open { current: Some(view), .. }
+                    if matches!(view.entry.track.identity, TrackIdentity::SoundCloud(_))
+            );
+            let no_song = QueueSnapshot::Locked { rev: 0 };
+            let shown = if self.page_shows_song && from_soundcloud {
+                &no_song
+            } else {
+                snapshot
+            };
             let error = self
                 .sync
-                .apply(&mut self.controls, snapshot, self.demo_mode, now_ms)
+                .apply(&mut self.controls, shown, self.demo_mode, now_ms)
                 .err()?;
             let seen = &mut self.reported[error_slot(error)];
             if *seen {
@@ -296,6 +324,7 @@ pub(crate) mod tests {
     use banana_core::player::Availability;
     use banana_core::queue::{Entry, Origin, RepeatMode};
     use banana_core::session::{EntryView, QueueSnapshot};
+    use banana_core::soundcloud::Permalink;
     use banana_core::track::{PlainText, TrackMeta};
     use banana_host::{HostMode, Router};
     use banana_ipc::{LibMode, Outbound, SettingsSnapshot, TrayActionWire};
@@ -375,6 +404,20 @@ pub(crate) mod tests {
             has_history: false,
             ever_advanced: false,
         }
+    }
+
+    /// The same with a song from SoundCloud.
+    fn open_soundcloud(playing: bool, position_ms: u32) -> QueueSnapshot {
+        let mut snapshot = open(playing, position_ms);
+        if let QueueSnapshot::Open {
+            current: Some(view),
+            ..
+        } = &mut snapshot
+        {
+            let link = Permalink::parse("https://soundcloud.com/artist/track").unwrap();
+            view.entry.track.identity = TrackIdentity::SoundCloud(link);
+        }
+        snapshot
     }
 
     fn pending_play(position_ms: u32) -> QueueSnapshot {
@@ -595,6 +638,54 @@ pub(crate) mod tests {
             playback.lock().unwrap().last(),
             Some(&MediaPlayback::Paused { position_ms: 2000 })
         );
+    }
+
+    #[test]
+    fn t_pipeline_leaves_the_panel_while_a_page_shows_the_song_there() {
+        let recorder = Recorder::default();
+        let (metadata, playback) = (recorder.metadata.clone(), recorder.playback.clone());
+        let mut pipeline = pipeline(recorder);
+        let shown = || {
+            let song = metadata.lock().unwrap().last().cloned().flatten();
+            let playback = playback.lock().unwrap().last().copied();
+            (song.map(|song| song.title.as_str().to_owned()), playback)
+        };
+        let banana = |playback| (Some("Harbor".to_owned()), Some(playback));
+        let nothing = (None, Some(MediaPlayback::Stopped));
+
+        assert_eq!(pipeline.set_page_shows_song(false, 0), None);
+        pipeline.on_snapshot(&open_soundcloud(true, 0), 0);
+        assert_eq!(shown(), banana(MediaPlayback::Playing { position_ms: 0 }));
+        assert_eq!(pipeline.set_page_shows_song(true, 1_000), None);
+        assert_eq!(shown(), nothing, "at once, without another snapshot");
+        let pushes = playback.lock().unwrap().len();
+        for (snapshot, now_ms) in [
+            (open_soundcloud(true, 1_200), 1_200),
+            (open_soundcloud(true, 90_000), 1_400),
+            (open_soundcloud(false, 90_000), 1_600),
+            (open_soundcloud(true, 90_000), 1_800),
+        ] {
+            pipeline.on_snapshot(&snapshot, now_ms);
+            pipeline.set_page_shows_song(true, now_ms);
+        }
+        assert_eq!(playback.lock().unwrap().len(), pushes, "it stays away");
+        // The keys still know whether the song plays.
+        let pause = Some(TrayAction::PlayPause);
+        assert_eq!(pipeline.on_key(MediaKey::Play, 5_000), None);
+        assert_eq!(pipeline.on_key(MediaKey::Pause, 6_000), pause);
+        assert_eq!(pipeline.on_seek(5_000), Some(5_000));
+
+        // The page lets go of the song.
+        pipeline.on_snapshot(&open_soundcloud(false, 5_000), 7_000);
+        pipeline.set_page_shows_song(false, 8_000);
+        let paused = MediaPlayback::Paused { position_ms: 5_000 };
+        assert_eq!(shown(), banana(paused));
+
+        // A song that fades out in the page does not hide the one from the library that comes after it.
+        pipeline.set_page_shows_song(true, 9_000);
+        assert_eq!(shown(), nothing);
+        pipeline.on_snapshot(&open(true, 0), 10_000);
+        assert_eq!(shown(), banana(MediaPlayback::Playing { position_ms: 0 }));
     }
 
     #[test]

@@ -13,9 +13,25 @@
     if (output && player) player.frame.contentWindow?.postMessage({ banana: "output", target: output }, widgetOrigin);
   }
 
+  // Only a Mac has keys.js, which passes on the media keys that macOS gives to the frame of a song.
+  const onMac = location.href === "banana-soundcloud://localhost/";
+  const mediaKeys = ["play", "pause", "nexttrack", "previoustrack"];
+
+  function press({ key, positionMs }) {
+    if (mediaKeys.includes(key)) emit("mediaKey", { key });
+    else if (key === "seekto") withTime(positionMs, place => emit("mediaSeek", { positionMs: place }));
+  }
+
   window.addEventListener?.("message", event => {
-    if (!current || event.origin !== widgetOrigin || event.source !== current.frame.contentWindow) return;
+    if (event.origin !== widgetOrigin) return;
+    const from = player => !!player && event.source === player.frame.contentWindow;
     const data = event.data;
+    if (onMac && data?.banana === "mediaKey") {
+      // The song that fades out still plays, and macOS may give the keys to that one.
+      if (from(current) || from(tail)) press(data);
+      return;
+    }
+    if (!from(current)) return;
     if (data?.banana === "outputHello") sendOutput();
     else if (data?.banana === "outputStatus" && data.seq === output?.seq) {
       emit("output", { seq: output.seq, ok: data.ok === true });

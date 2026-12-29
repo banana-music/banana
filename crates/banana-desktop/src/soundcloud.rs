@@ -20,6 +20,8 @@ const OUTPUT_KIT: &str = include_str!("../../../apps/apple-player/web/output.js"
 const OUTPUT_SCRIPT: &str = include_str!("../assets/soundcloud/output.js");
 #[cfg(target_os = "macos")]
 const SEEK_SCRIPT: &str = include_str!("../assets/soundcloud/seek.js");
+#[cfg(target_os = "macos")]
+const KEYS_SCRIPT: &str = include_str!("../assets/soundcloud/keys.js");
 #[cfg(any(windows, target_os = "macos", test))]
 const PLAYER_ORIGIN: &str = "banana-soundcloud://localhost";
 /// Where the player page is. On Windows wry gives a scheme of our own an https address; on a Mac it stays as it is.
@@ -149,6 +151,14 @@ pub enum WidgetEvent {
         seq: u32,
         ok: bool,
     },
+    /// A media key that macOS gave to the page of the song, and not to Banana. Only a Mac has it.
+    MediaKey {
+        key: WidgetKey,
+    },
+    /// The same for the bar in Control Center, which the listener moved to this place in the song.
+    MediaSeek {
+        position_ms: u32,
+    },
     /// The sound playing now inside a playlist, for its credit. Text is
     /// literal and sanitized again into `PlainText` before it leaves the shell.
     Sound {
@@ -192,6 +202,16 @@ pub enum WidgetAccess {
     Blocked,
 }
 
+/// The media keys a page gets, by their names on the web.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetKey {
+    Play,
+    Pause,
+    NextTrack,
+    PreviousTrack,
+}
+
 /// What a widget view tells the shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WidgetSignal {
@@ -224,7 +244,9 @@ impl WidgetEvent {
             Self::BridgeReady {}
             | Self::Members { .. }
             | Self::ListFailed { .. }
-            | Self::Output { .. } => None,
+            | Self::Output { .. }
+            | Self::MediaKey { .. }
+            | Self::MediaSeek { .. } => None,
             Self::Ready { load_id }
             | Self::Play { load_id }
             | Self::Pause { load_id }
@@ -289,7 +311,9 @@ impl WidgetEvent {
             Self::ListFailed { list_id } if *list_id == 0 => return None,
             _ if body.len() > MAX_EVENT_BYTES => return None,
             Self::Duration { duration_ms, .. } if *duration_ms > MAX_TIME_MS => return None,
-            Self::Progress { position_ms, .. } | Self::Seeked { position_ms, .. }
+            Self::Progress { position_ms, .. }
+            | Self::Seeked { position_ms, .. }
+            | Self::MediaSeek { position_ms }
                 if *position_ms > MAX_TIME_MS =>
             {
                 return None;
@@ -545,15 +569,23 @@ pub mod windows {
 #[cfg(target_os = "macos")]
 pub mod mac {
     use super::state::{BridgeState, EventLimit};
-    use std::{cell::RefCell, rc::Rc, time::Instant};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        time::{Instant, SystemTime, UNIX_EPOCH},
+    };
     use tao::{
         event_loop::EventLoopWindowTarget,
         window::{Window, WindowBuilder},
     };
-    use wry::{BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _};
+    use wry::{
+        BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _,
+        WebViewExtDarwin as _,
+    };
 
     use super::{
-        PLAYER_SCRIPT, PLAYER_URL, SEEK_SCRIPT, WidgetCommand, WidgetEvent, WidgetSignal, answer,
+        KEYS_SCRIPT, PLAYER_SCRIPT, PLAYER_URL, SEEK_SCRIPT, WidgetCommand, WidgetEvent,
+        WidgetSignal, answer,
     };
 
     /// Whether the page, or a frame in it, may go to `url`. WebKit asks for every one of them, and wry does not say which.
@@ -562,6 +594,31 @@ pub mod mac {
         url == PLAYER_URL
             || url.starts_with("https://w.soundcloud.com/player/")
             || url == "about:srcdoc"
+    }
+
+    /// The number under which WebKit keeps a folder for a page of the player.
+    type Folder = [u8; 16];
+
+    /// The first half of that number, so Banana knows its own folders again.
+    const FOLDER: [u8; 8] = *b"SoundCld";
+
+    /// The number of a folder that does not exist yet: the other half is the time in nanoseconds.
+    fn fresh_folder() -> Folder {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |now| now.as_nanos());
+        let mut folder = (now & u128::from(u64::MAX)).to_be_bytes();
+        folder[..8].copy_from_slice(&FOLDER);
+        folder
+    }
+
+    /// Removes the folders that earlier pages left behind. WebKit does it while the loop runs, and one that is still in use
+    /// stays until the next time. There must have been a page: before its first one WebKit crashes on this.
+    pub fn clear_folders() {
+        let _ = WebView::fetch_data_store_identifiers(|folders| {
+            for folder in folders.iter().filter(|folder| folder.starts_with(&FOLDER)) {
+                WebView::remove_data_store(folder, |_| {});
+            }
+        });
     }
 
     pub struct WidgetView {
@@ -591,8 +648,11 @@ pub mod mac {
             let state = Rc::new(RefCell::new(BridgeState::default()));
             let receive_state = Rc::clone(&state);
             let limit = EventLimit::new(Instant::now());
+            // Of a page without a folder WebKit shows a song without a name in Control Center. This one gets a new and empty
+            // folder, so nothing of SoundCloud's is carried over.
+            clear_folders();
             let webview = WebViewBuilder::new()
-                .with_incognito(true)
+                .with_data_store_identifier(fresh_folder())
                 .with_autoplay(true)
                 .with_devtools(false)
                 // Otherwise wry brings Banana in front of the app that the listener is in.
@@ -618,8 +678,9 @@ pub mod mac {
                     lost(WidgetSignal::Lost("render_exited".to_owned()));
                 })
                 .with_initialization_script(PLAYER_SCRIPT)
-                // In every frame. It does nothing outside the one of the player.
+                // In every frame. They do nothing outside the one of the player.
                 .with_initialization_script_for_main_only(SEEK_SCRIPT, false)
+                .with_initialization_script_for_main_only(KEYS_SCRIPT, false)
                 .with_url(PLAYER_URL)
                 .build(&window)
                 .map_err(|_| WidgetViewError::WebView)?;
@@ -685,6 +746,20 @@ pub mod mac {
             }
         }
 
+        /// A folder that was there before would tell SoundCloud that it is the same listener as last time.
+        #[test]
+        fn every_page_gets_a_folder_that_no_other_had_and_banana_knows_it_again() {
+            let folders = [(); 3].map(|()| {
+                // Two pages never open in the same moment.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                fresh_folder()
+            });
+            for (index, folder) in folders.iter().enumerate() {
+                assert!(folder.starts_with(&FOLDER));
+                assert!(!folders[..index].contains(folder), "{folders:?}");
+            }
+        }
+
         /// No window can open in a unit test, so this reads the code for what nobody would miss at once.
         #[test]
         fn the_page_is_hidden_and_private_and_never_stopped_and_what_it_says_is_checked() {
@@ -693,7 +768,10 @@ pub mod mac {
             let code = code.split("#[cfg(test)]").next().unwrap();
             for words in [
                 ".with_visible(false)",
-                ".with_incognito(true)",
+                "clear_folders();\n",
+                ".filter(|folder| folder.starts_with(&FOLDER))",
+                "WebView::remove_data_store(folder, |_| {});",
+                ".with_data_store_identifier(fresh_folder())",
                 ".with_autoplay(true)",
                 ".with_devtools(false)",
                 ".with_focused(false)",
@@ -705,6 +783,7 @@ pub mod mac {
                 "&& receive_state.borrow_mut().admits_event(&event)",
                 "lost(WidgetSignal::Lost(\"render_exited\".to_owned()));",
                 ".with_initialization_script_for_main_only(SEEK_SCRIPT, false)",
+                ".with_initialization_script_for_main_only(KEYS_SCRIPT, false)",
             ] {
                 assert_eq!(code.matches(words).count(), 1, "{words}");
             }
@@ -821,6 +900,48 @@ mod tests {
             WidgetEvent::decode(PLAYER_URL, &format!("{ready}{}", " ".repeat(257))),
             None
         );
+    }
+
+    #[test]
+    fn a_media_key_is_one_of_four_words_or_a_place_in_the_song() {
+        for (word, key) in [
+            ("play", WidgetKey::Play),
+            ("pause", WidgetKey::Pause),
+            ("nexttrack", WidgetKey::NextTrack),
+            ("previoustrack", WidgetKey::PreviousTrack),
+        ] {
+            let body = format!(r#"{{"type":"mediaKey","key":"{word}"}}"#);
+            let event = WidgetEvent::decode(PLAYER_URL, &body);
+            assert_eq!(event, Some(WidgetEvent::MediaKey { key }), "{word}");
+            let frame = "https://w.soundcloud.com/player/";
+            assert_eq!(WidgetEvent::decode(frame, &body), None, "{word}");
+        }
+        let place = |to: u64| {
+            let body = format!(r#"{{"type":"mediaSeek","positionMs":{to}}}"#);
+            WidgetEvent::decode(PLAYER_URL, &body)
+        };
+        for position_ms in [0, 90_000, MAX_TIME_MS] {
+            assert_eq!(
+                place(position_ms.into()),
+                Some(WidgetEvent::MediaSeek { position_ms })
+            );
+        }
+        assert_eq!(place(u64::from(MAX_TIME_MS) + 1), None);
+        for body in [
+            r#"{"type":"mediaKey","key":"stop"}"#,
+            r#"{"type":"mediaKey","key":"seekto"}"#,
+            r#"{"type":"mediaKey","key":"Play"}"#,
+            r#"{"type":"mediaKey","key":["play"]}"#,
+            r#"{"type":"mediaKey"}"#,
+            r#"{"type":"mediaKey","key":"play","positionMs":1}"#,
+            r#"{"type":"mediaKey","key":"play","loadId":1}"#,
+            r#"{"type":"mediaSeek"}"#,
+            r#"{"type":"mediaSeek","positionMs":-1}"#,
+            r#"{"type":"mediaSeek","positionMs":1.5}"#,
+            r#"{"type":"mediaSeek","positionMs":1,"loadId":1}"#,
+        ] {
+            assert_eq!(WidgetEvent::decode(PLAYER_URL, body), None, "{body}");
+        }
     }
 
     #[test]
