@@ -990,37 +990,24 @@ test('media keys stay off on a Mac, and are the saved choice on Windows', () => 
   }
 });
 
-test('on a Mac closing always keeps the music on, and it is the saved choice on Windows', () => {
-  const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  const rows = [
-    ['keepInTray', 'system', 'Keep playing in the tray when closed', { label: 'Keep playing when closed', value: true, note: 'Banana stays in the Dock.' }]
-  ];
+test('closing uses the saved Keep playing switch on a Mac as on Windows', () => {
+  const key = 'keepInTray';
   for (const saved of [true, false]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: saved, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
     env.take();
-    for (const [key, section, label, mac] of rows) {
-      onMac(() => {
-        assert.deepEqual(lockOf(key), { value: mac.value, note: mac.note }, key);
-        const html = sectionHtml(section), row = settingRow(html, key);
-        assert.equal(row.name, mac.label);
-        assert.deepEqual([row.marks, row.said], [[mac.note], mac.note], key);
-        // It can never change there, so it has the lock of such a row and no switch.
-        assert.match(row.html, /class="klock" role="img" tabindex="0" aria-label="Always on" data-tip>/, key);
-        assert.deepEqual(controls(html, key), [], key);
-        assert.equal(valueOf(key), mac.value);
-        press(key);
-        assert.deepEqual(env.take(), [], 'a locked row sends nothing');
-      });
-      // Windows has the same row as before, with no note.
-      const row = settingRow(sectionHtml(section), key);
-      assert.deepEqual([row.name, row.marks, row.said], [label, [], ''], key);
-      assert.doesNotMatch(row.html, /klock/, key);
-      const [found] = controls(sectionHtml(section), key);
-      assert.ok(found.includes('aria-checked="' + saved + '"'), key);
-      assert.doesNotMatch(found, / disabled|data-locked/, key);
-      press(key);
+    const check = label => {
+      const html = sectionHtml('system'), row = settingRow(html, key), [found] = controls(html, key);
+      assert.deepEqual([row.name, row.marks, row.said], [label, [], '']);
+      assert.equal(lockOf(key), null);
+      assert.equal(valueOf(key), saved);
+      assert.match(found, /role="switch"/);
+      assert.ok(found.includes('aria-checked="' + saved + '"'));
+      assert.doesNotMatch(found, / disabled|data-locked/);
+      settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
       assert.deepEqual(env.take(), [['setSetting', { key, value: !saved }]]);
-    }
+    };
+    onMac(() => check('Keep playing when closed'));
+    check('Keep playing in the tray when closed');
   }
 });
 

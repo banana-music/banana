@@ -35,8 +35,6 @@ export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
 // What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
 const MAC_OFF = ['watchFolders', 'exclusive', 'mediaKeys', 'discord'];
-// Closing the window on a Mac always leaves Banana in the Dock with the music on, so that switch shows on and has no choice.
-const MAC_CLOSE_NOTE = 'Banana stays in the Dock.';
 // A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
 const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -95,7 +93,6 @@ function qualityLock(k, q) {
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
  if (MAC_OFF.includes(k) && isMacPlatform()) return unavailable();
- if (k === 'keepInTray' && isMacPlatform()) return {value: true, note: MAC_CLOSE_NOTE};
  if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);

@@ -214,7 +214,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Check the installed version in Settings under System.
 - Get a notice when a newer version of Banana is out. Update downloads and installs it and opens Banana again. If that fails, a button opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
-- Close the window to keep playing in the tray, or turn this off in Settings under System.
+- Close the window to keep playing in the tray on Windows or in the Dock on Mac. Turn this off in Settings under System to quit when you close the window.
 - Control playback with keyboard media keys even when another app has focus.
 - Go back and forward with Alt+Left and Alt+Right.
 - Keep a newer Banana when you open an older installer by mistake. Setup asks before it installs the older version.
@@ -245,7 +245,7 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
 
 ### Different on a Mac
-- Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
 

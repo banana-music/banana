@@ -101,9 +101,10 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
-        // Closing always keeps the music on here, so `keep_in_tray` changes nothing.
-        CoreEvent::Settings { .. }
-        | CoreEvent::SoundCloud(_)
+        CoreEvent::Settings { keep_in_tray, .. } => {
+            Some(UserEvent::KeepPlayingWhenClosed(keep_in_tray))
+        }
+        CoreEvent::SoundCloud(_)
         | CoreEvent::SoundCloudFade(_)
         | CoreEvent::SoundCloudOutput(_)
         | CoreEvent::SoundCloudList(_)
@@ -241,6 +242,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
 
     start.step("settings");
     let (prefs_store, prefs, settings_reset) = saved_settings(data_dir);
+    let keep_playing_when_closed = prefs.close_to_tray;
     let (library, folders_reset) = saved_library(data_dir, &prefs);
     // One table of the library's files: the scan fills it, and the covers are read through it.
     let indexes = Arc::clone(&library.indexes);
@@ -336,6 +338,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let mut life = Lifecycle::new(Start {
         window: screen,
         frame: start_frame,
+        keep_playing_when_closed,
         takes_focus: TAKES_FOCUS,
         settings_reset,
         folders_reset,
@@ -604,10 +607,6 @@ mod tests {
         )
         .unwrap();
         for event in [
-            CoreEvent::Settings {
-                keep_in_tray: true,
-                media_keys: true,
-            },
             CoreEvent::SoundCloud(Vec::new()),
             CoreEvent::SoundCloudFade(Vec::new()),
             CoreEvent::SoundCloudOutput(WebOutput {
@@ -624,6 +623,16 @@ mod tests {
         ] {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_core_passes_both_close_choices_to_the_window() {
+        for keep_in_tray in [false, true] {
+            assert!(matches!(
+                from_core(CoreEvent::Settings { keep_in_tray, media_keys: true }),
+                Some(UserEvent::KeepPlayingWhenClosed(keep)) if keep == keep_in_tray
+            ));
         }
     }
 
@@ -824,6 +833,18 @@ mod tests {
     }
 
     #[test]
+    fn the_close_choice_is_on_by_default_and_can_be_read_when_off() {
+        let scratch = Scratch::new("close-setting");
+        assert!(saved_settings(&scratch.0).1.close_to_tray);
+        fs::write(
+            scratch.0.join("prefs.json"),
+            r#"{"schema":1,"closeToTray":false}"#,
+        )
+        .unwrap();
+        assert!(!saved_settings(&scratch.0).1.close_to_tray);
+    }
+
+    #[test]
     fn settings_that_cannot_be_read_are_reported_and_leave_a_copy() {
         let scratch = Scratch::new("settings");
         let file = scratch.0.join("prefs.json");
@@ -968,6 +989,14 @@ mod tests {
             (
                 "the page of a listener whose settings or music folders are gone hears of it",
                 "takes_focus: TAKES_FOCUS, settings_reset, folders_reset,",
+            ),
+            (
+                "closing the window does what the listener last chose",
+                "let keep_playing_when_closed = prefs.close_to_tray;",
+            ),
+            (
+                "and the window has that choice from the start",
+                "frame: start_frame, keep_playing_when_closed,",
             ),
             (
                 "what happens later comes back to the loop, on one clock",
