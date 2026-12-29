@@ -2,7 +2,7 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+//! media keys, Listen together, opening at sign-in and the update check.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -25,6 +25,7 @@ use banana_desktop::{
     responses::PageFiles,
     shell::StartupError,
     start_watch::{StartLog, StartWatch},
+    theme_gallery,
     themes::{self, InstalledThemes},
 };
 use banana_host::HostMode;
@@ -319,8 +320,10 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         failed("art reader", &error);
         StartupError::Setup("art reader")
     })?;
-    // No theme gallery.
-    let themes = InstalledThemes::new(&themes::read(data_dir), false);
+    // The gallery asks for nothing until the listener opens it.
+    let gallery = theme_gallery::source(&diag)
+        .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok());
+    let themes = InstalledThemes::new(&themes::read(data_dir), gallery);
     let files = PageFiles::new(saved, themes, art);
 
     let screen = Screen {
@@ -958,6 +961,12 @@ mod tests {
             (
                 "which the page starts with",
                 "PageFiles::new(saved, themes, art)",
+            ),
+            (
+                "the page offers the gallery only when the core has it",
+                "let gallery = theme_gallery::source(&diag) \
+                 .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok()); \
+                 let themes = InstalledThemes::new(&themes::read(data_dir), gallery);",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (

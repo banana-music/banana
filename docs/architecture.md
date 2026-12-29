@@ -55,7 +55,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 
 | Crate | Role |
 |---|---|
-| `banana-desktop` | The `banana` binary: window, event loop, the core thread, tray, taskbar, media controls, the local library runtime and the Apple side |
+| `banana-desktop` | The `banana` binary: window, event loop, the core thread, tray, taskbar, media controls, the local library runtime, the theme gallery on Windows and macOS, and the Apple side |
 | `banana-host` | The `Router`. It decodes page messages, owns the session and returns outbound messages. It does no I/O, so tests drive it directly |
 | `banana-ipc` | The message types shared by the page and the app, their size limits and the script injected into the page |
 | `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
