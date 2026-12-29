@@ -1,6 +1,8 @@
-use super::{
-    WidgetAccess, WidgetCommand, WidgetError, WidgetEvent, WidgetMember, windows::WidgetView,
-};
+#[cfg(target_os = "macos")]
+use super::mac::WidgetView;
+#[cfg(windows)]
+use super::windows::WidgetView;
+use super::{WidgetAccess, WidgetCommand, WidgetError, WidgetEvent, WidgetMember};
 use banana_api::soundcloud::public_thumbnail;
 use banana_core::sound::listener_level;
 use banana_core::{
@@ -165,6 +167,23 @@ impl<V: Player> WidgetTransport<V> {
             output: WebOutput::default(),
             output_status: None,
         }
+    }
+
+    /// There is a page: somebody listens to SoundCloud.
+    pub fn is_open(&self) -> bool {
+        self.view.is_some()
+    }
+
+    /// Whether [`Self::tick`] has something to look after now. On a Mac the loop sleeps on when it has not.
+    pub fn needs_ticks(&self) -> bool {
+        self.listing.is_some() || self.bridge_deadline.is_some() || self.should_sound()
+    }
+
+    /// The player has a song that should be heard now.
+    fn should_sound(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|load| load.sent && load.playing && !load.ended)
     }
 
     /// `open` makes the hidden view with the number it is given.
@@ -604,11 +623,7 @@ impl<V: Player> WidgetTransport<V> {
         } else if now.saturating_duration_since(*self.idle_since.get_or_insert(now)) >= REST_TIME {
             self.drop_view();
         }
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|load| load.sent && load.playing && !load.ended)
-        {
+        if self.should_sound() {
             self.quiet_ticks = self.quiet_ticks.saturating_add(1);
             self.silent_ticks = self.silent_ticks.saturating_add(1);
             // A playing song spoke since the last tick, so only from the second one is there something to ask.

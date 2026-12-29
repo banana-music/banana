@@ -1,6 +1,7 @@
 (() => {
   "use strict";
-  if (location.href !== "https://banana-soundcloud.localhost/") return;
+  // The page's address on Windows and on a Mac.
+  if (!["https://banana-soundcloud.localhost/", "banana-soundcloud://localhost/"].includes(location.href)) return;
 
   const maxTime = 7 * 24 * 60 * 60 * 1000;
   let current;

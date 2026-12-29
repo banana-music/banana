@@ -219,16 +219,16 @@ fn t_external_links_are_only_the_service_pages_banana_links_to() {
 }
 
 /// The gate and the attribution UI ship together: the flag is on, links route
-/// only on Windows with the library and the art store, and the page carries
+/// only on Windows and on a Mac, with the library and the art store, and the page carries
 /// the uploader credit, the linked logo and the permalink link. Turning the
 /// flag off, or removing the credit from the page, fails this test.
 #[test]
 fn t_soundcloud_gate_ships_with_the_attribution_ui() {
     use crate::core_thread::{SOUNDCLOUD_ATTRIBUTION_READY, soundcloud_route};
-    // The route follows the gate: on Windows with the library and the art store only.
+    // The route follows the gate: where the player has a page, with the library and the art store only.
     assert_eq!(
         soundcloud_route(true, true),
-        SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows)
+        SOUNDCLOUD_ATTRIBUTION_READY && cfg!(any(windows, target_os = "macos"))
     );
     assert!(!soundcloud_route(false, true));
     assert!(!soundcloud_route(true, false));

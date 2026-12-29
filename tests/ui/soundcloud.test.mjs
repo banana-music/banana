@@ -278,8 +278,20 @@ test("SoundCloud drops a player loaded ahead when it fails, is not next any more
   assert.ok(last.frame.removed && host.widgets[4].frame.removed);
 });
 
+test("SoundCloud's page works at the address it has on Windows and at the one on a Mac", () => {
+  for (const location of ["https://banana-soundcloud.localhost/", "banana-soundcloud://localhost/"]) {
+    const host = page({ location });
+    host.ready();
+    host.send({ type: "load", loadId: 1, permalink, volume: 0 });
+    assert.deepEqual(host.messages, [{ type: "bridgeReady" }], location);
+    assert.equal(host.widgets.length, 1, location);
+  }
+});
+
 test("SoundCloud fails closed outside the local page or without the official script", () => {
-  assert.equal(page({ location: "https://w.soundcloud.com/player/" }).send, undefined);
+  for (const location of ["https://w.soundcloud.com/player/", "banana://localhost/", "banana-soundcloud://localhost/?a", "banana-soundcloud://localhost/player.css"]) {
+    assert.equal(page({ location }).send, undefined, location);
+  }
   const host = page({ widgetAvailable: false });
   host.ready();
   host.send({ type: "load", loadId: 1, permalink, volume: 0 });
@@ -679,4 +691,66 @@ test("SoundCloud moves both songs of a blend to a newly chosen output, and the c
   assert.equal(host.messages.filter(m => m.type === "output").length, 0);
   host.fromFrame(second.frame, { banana: "outputStatus", seq: 5, ok: true });
   assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 5, ok: true }]);
+});
+
+const seekFix = readFileSync(new URL("../../crates/banana-desktop/assets/soundcloud/seek.js", import.meta.url), "utf8");
+
+/** A page that gets the script for jumps, with WebKit's media element as far as the script needs it. */
+function songPage({ origin = "https://w.soundcloud.com", framed = true } = {}) {
+  let now = 0;
+  class HTMLMediaElement {
+    seeking = false;
+    jumps = [];
+    get currentTime() { return this.jumps.at(-1) ?? 0; }
+    set currentTime(seconds) { this.jumps.push(seconds); this.seeking = true; }
+  }
+  const window = {};
+  window.parent = framed ? {} : window;
+  runInNewContext(seekFix, { window, location: { origin }, HTMLMediaElement, performance: { now: () => now } });
+  return { Song: HTMLMediaElement, wait: ms => { now += ms; } };
+}
+
+test("SoundCloud's player on a Mac jumps once when it asks for the same jump again and again", () => {
+  const { Song, wait } = songPage();
+  const [song, next] = [new Song(), new Song()];
+  const ask = (media, seconds) => { for (let n = 0; n < 5; n++) { wait(100); media.currentTime = seconds + n / 1e6; } };
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90]);
+  assert.equal(song.currentTime, 90, "the player still reads where the song is");
+  // The listener does not wait for the first jump, goes on, and comes back.
+  ask(song, 91);
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90, 91, 90]);
+  // The song that comes next jumps too, and neither one's repeats count for the other.
+  ask(next, 30);
+  ask(song, 90.00001);
+  assert.deepEqual([song.jumps.length, next.jumps], [3, [30]]);
+  // The song is there. The same jump once more is a new one.
+  song.seeking = false;
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90, 91, 90, 90]);
+});
+
+test("SoundCloud's player on a Mac may ask again for a jump that takes too long", () => {
+  const { Song, wait } = songPage();
+  const song = new Song();
+  song.currentTime = 90;
+  wait(2_999);
+  song.currentTime = 90.000001;
+  assert.deepEqual(song.jumps, [90]);
+  wait(1);
+  song.currentTime = 90.000002;
+  assert.deepEqual(song.jumps, [90, 90.000002]);
+  wait(2_999);
+  song.currentTime = 90.000003;
+  assert.equal(song.jumps.length, 2, "the wait starts over");
+});
+
+test("the script for SoundCloud's jumps leaves every page but the player's own frame alone", () => {
+  for (const place of [{ origin: "banana-soundcloud://localhost" }, { origin: "null" }, { origin: "https://w.soundcloud.com.example.com" }, { framed: false }]) {
+    const song = new (songPage(place).Song)();
+    song.currentTime = 90;
+    song.currentTime = 90;
+    assert.deepEqual(song.jumps, [90, 90], JSON.stringify(place));
+  }
 });

@@ -1,9 +1,10 @@
 //! Banana's window on macOS: its own event loop, the window, the page in it and the core behind them. The page gets its
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
-//! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
-//! The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here starts it:
-//! Apple Music, SoundCloud, the sign-in window of its add-on and Soloist.
+//! SoundCloud plays from a link, in a page of its own that nobody sees. The tray of Windows is an icon in the menu bar here,
+//! and the buttons in its taskbar are lines in the menu of the Dock. The add-ons run as on Windows, each in a sandbox. What a
+//! Mac does not have yet stays off because nothing here starts it: Apple Music, the sign-in window of SoundCloud's add-on and
+//! Soloist.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -27,10 +28,12 @@ use banana_desktop::{
     mac_login::LoginItem,
     mac_menu,
     mac_mini::MiniWindow,
+    mac_soundcloud::{SoundCloudEvent, SoundCloudPlayer},
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
     media::SystemMediaControls,
     responses::PageFiles,
     shell::{MediaPipeline, StartupError, TrayRoute, route_tray},
+    soundcloud::{WidgetTransport, mac::WidgetView},
     start_watch::{StartLog, StartWatch},
     theme_gallery,
     themes::{self, InstalledThemes},
@@ -59,7 +62,7 @@ use tao::event_loop::ControlFlow;
 use tao::{
     dpi::LogicalSize,
     event::{Event, StartCause},
-    event_loop::{EventLoopBuilder, EventLoopProxy},
+    event_loop::{EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     platform::{
         macos::{EventLoopExtMacOS, WindowBuilderExtMacOS},
         run_return::EventLoopExtRunReturn,
@@ -109,6 +112,7 @@ fn may_go(uri: &str, arrived: &Cell<bool>, open_link: impl FnOnce(String)) -> bo
 /// What the window does for the core, or `None` for what a Mac does not have yet. Every event has its name here: a new
 /// one stops the build until somebody decides what it does on a Mac.
 fn from_core(event: CoreEvent) -> Option<UserEvent> {
+    let soundcloud = |event| Some(UserEvent::SoundCloud(event));
     match event {
         CoreEvent::Deliver(messages) => Some(UserEvent::Deliver(messages)),
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
@@ -126,11 +130,11 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
             keep_playing_when_closed: keep_in_tray,
             media_keys,
         }),
-        CoreEvent::SoundCloud(_)
-        | CoreEvent::SoundCloudFade(_)
-        | CoreEvent::SoundCloudOutput(_)
-        | CoreEvent::SoundCloudList(_)
-        | CoreEvent::SoundCloudSignIn(_)
+        CoreEvent::SoundCloud(commands) => soundcloud(SoundCloudEvent::Commands(commands)),
+        CoreEvent::SoundCloudFade(steps) => soundcloud(SoundCloudEvent::Fade(steps)),
+        CoreEvent::SoundCloudOutput(output) => soundcloud(SoundCloudEvent::Output(output)),
+        CoreEvent::SoundCloudList(request) => soundcloud(SoundCloudEvent::List(request)),
+        CoreEvent::SoundCloudSignIn(_)
         // The page has the address and Open link, and Windows shows this one only for Spotify.
         | CoreEvent::SignInWindow(_)
         | CoreEvent::PickSoloist
@@ -383,6 +387,21 @@ fn follow_media<C: MediaControls>(
     }
 }
 
+/// Opens the page number `id` of the SoundCloud player, in a window that is never shown. What it says comes as events.
+fn open_soundcloud(
+    id: u32,
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<WidgetView> {
+    let proxy = proxy.clone();
+    let page = WidgetView::new(target, move |signal| {
+        let signal = SoundCloudEvent::Signal(id, signal);
+        let _ = proxy.send_event(UserEvent::SoundCloud(signal));
+    });
+    page.map_err(|error| log(&format!("soundcloud player failed: {error:?}")))
+        .ok()
+}
+
 /// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
 #[cfg(any(test, feature = "cdp-test"))]
 fn earlier(watch: ControlFlow, script: ControlFlow) -> ControlFlow {
@@ -539,6 +558,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     }
 
     start.step("core");
+    let transport = WidgetTransport::new(prefs.volume, prefs.muted);
     let memory_art = Arc::new(MemoryArt::default());
     let core_proxy = proxy.clone();
     let (core, worker) = CoreHandle::spawn_desktop_with_apple(
@@ -592,6 +612,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     }
     let files = PageFiles::new(saved, themes, art);
 
+    let (soundcloud_core, soundcloud_proxy) = (core.clone(), proxy.clone());
+    let mut soundcloud = SoundCloudPlayer::new(
+        transport,
+        move |message| {
+            let _ = soundcloud_core.send(message);
+        },
+        diag.clone(),
+    );
     let ipc = Rc::new(IpcBridge::default());
     let screen = Screen {
         window,
@@ -664,10 +692,15 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) {
             follow_in_dock_menu(menu, event);
         }
+        // Before the window: at the end of Banana that one waits for the last save, and SoundCloud is silent by then.
+        soundcloud.turn(&event, elapsed_ms(clock), |id| {
+            open_soundcloud(id, target, &soundcloud_proxy)
+        });
         if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
             life.window_mut().mini.ensure(target);
         }
-        *control_flow = life.turn(event).control_flow(clock);
+        let next = life.turn(event).no_later_than(soundcloud.next_ms());
+        *control_flow = next.control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
             if loaded {
@@ -896,9 +929,9 @@ fn elapsed_ms(clock: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banana_core::session::QueueSnapshot;
+    use banana_core::{player::PlayerCommand, session::QueueSnapshot};
     use banana_desktop::{addons::SignInWindowCommand, core_thread::SignInWindowInfo};
-    use banana_host::ListRequest;
+    use banana_host::{ListRequest, SoundCloudFade};
     use banana_ipc::SoloistPage;
     use banana_os::{MediaKey, MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
@@ -985,18 +1018,38 @@ mod tests {
             Some(UserEvent::Account(status)) if status == "{}"
         ));
 
-        let permalink = banana_api::soundcloud::Permalink::parse(
-            "https://soundcloud.com/some-artist/some-song",
-        )
-        .unwrap();
+        let link = "https://soundcloud.com/some-artist/some-song";
+        let link = banana_api::soundcloud::Permalink::parse(link).unwrap();
+        let soundcloud = |event| match from_core(event) {
+            Some(UserEvent::SoundCloud(event)) => event,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(
+            soundcloud(CoreEvent::SoundCloud(vec![PlayerCommand::Play])),
+            SoundCloudEvent::Commands(commands) if commands == [PlayerCommand::Play]
+        ));
+        assert!(matches!(
+            soundcloud(CoreEvent::SoundCloudFade(vec![SoundCloudFade::Tail])),
+            SoundCloudEvent::Fade(steps) if steps == [SoundCloudFade::Tail]
+        ));
+        let output = WebOutput {
+            seq: 5,
+            device: None,
+        };
+        assert!(matches!(
+            soundcloud(CoreEvent::SoundCloudOutput(output.clone())),
+            SoundCloudEvent::Output(chosen) if chosen == output
+        ));
+        let request = ListRequest {
+            id: 7,
+            permalink: link.clone(),
+        };
+        assert!(matches!(
+            soundcloud(CoreEvent::SoundCloudList(request)),
+            SoundCloudEvent::List(ListRequest { id: 7, permalink }) if permalink == link
+        ));
+
         for event in [
-            CoreEvent::SoundCloud(Vec::new()),
-            CoreEvent::SoundCloudFade(Vec::new()),
-            CoreEvent::SoundCloudOutput(WebOutput {
-                seq: 1,
-                device: None,
-            }),
-            CoreEvent::SoundCloudList(ListRequest { id: 1, permalink }),
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
             // The waiting address and code. Nothing opens for them by itself.
@@ -1955,7 +2008,7 @@ mod tests {
             ),
             (
                 "the event loop hands each release link to the window",
-                "*control_flow = life.turn(event).control_flow(clock);",
+                "let next = life.turn(event)",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (
@@ -2005,11 +2058,29 @@ mod tests {
             (
                 "there is a mini window before the page is moved into it",
                 "if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event \
-                 { life.window_mut().mini.ensure(target); } *control_flow = life.turn(event)",
+                 { life.window_mut().mini.ensure(target); } let next = life.turn(event)",
             ),
             (
-                "the window hears of everything and says how the loop goes on",
-                ".turn(event).control_flow(clock);",
+                "SoundCloud starts at the saved volume",
+                "WidgetTransport::new(prefs.volume, prefs.muted)",
+            ),
+            (
+                "its page opens in the loop, and what it says comes back there",
+                "open_soundcloud(id, target, &soundcloud_proxy)",
+            ),
+            (
+                "with the number of the page",
+                "let signal = SoundCloudEvent::Signal(id, signal); \
+                 let _ = proxy.send_event(UserEvent::SoundCloud(signal));",
+            ),
+            (
+                "and the core hears of it",
+                "let _ = soundcloud_core.send(message);",
+            ),
+            (
+                "the window hears of everything and says how the loop goes on, and SoundCloud can ask for less sleep",
+                "let next = life.turn(event).no_later_than(soundcloud.next_ms()); \
+                 *control_flow = next.control_flow(clock);",
             ),
             (
                 "and the song to macOS, whatever the page and the window do",
@@ -2072,9 +2143,20 @@ mod tests {
         }
         // What the media controls, the add-ons, the icon in the menu bar and the menu of the Dock miss is in the log.
         assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 5);
-        // The late start, the bar, the media keys, the menu bar, the core, the window itself, and four from the page: a link, its
-        // messages, that it has loaded and that it is gone.
-        assert!(source.matches(".send_event(").count() >= 10);
+        // The late start, the bar, the media keys, the menu bar, the core, SoundCloud, the window itself, and four from
+        // the page: a link, its messages, that it has loaded and that it is gone.
+        assert!(source.matches(".send_event(").count() >= 11);
+    }
+
+    /// The window's turn ends with the last save, which can take seconds. A song from SoundCloud would play on that long.
+    #[test]
+    fn soundcloud_hears_of_the_end_before_the_last_save() {
+        let source = source();
+        let (soundcloud, window) = (
+            source.find("soundcloud.turn(&event, elapsed_ms(clock), |id| {"),
+            source.find("life.turn(event)"),
+        );
+        assert!(soundcloud.is_some() && soundcloud < window);
     }
 
     /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the

@@ -3,24 +3,31 @@
 use banana_api::soundcloud::Permalink;
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod state;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod transport;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use transport::{Player, WidgetTransport};
 
 pub const PLAYER_CSP: &str = "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const PLAYER_SCRIPT: &str = include_str!("../assets/soundcloud/player.js");
 #[cfg(windows)]
 const OUTPUT_KIT: &str = include_str!("../../../apps/apple-player/web/output.js");
 #[cfg(windows)]
 const OUTPUT_SCRIPT: &str = include_str!("../assets/soundcloud/output.js");
-#[cfg(any(windows, test))]
+#[cfg(target_os = "macos")]
+const SEEK_SCRIPT: &str = include_str!("../assets/soundcloud/seek.js");
+#[cfg(any(windows, target_os = "macos", test))]
 const PLAYER_ORIGIN: &str = "banana-soundcloud://localhost";
-const PLAYER_URL: &str = "https://banana-soundcloud.localhost/";
+/// Where the player page is. On Windows wry gives a scheme of our own an https address; on a Mac it stays as it is.
+const PLAYER_URL: &str = if cfg!(target_os = "macos") {
+    "banana-soundcloud://localhost/"
+} else {
+    "https://banana-soundcloud.localhost/"
+};
 pub const MAX_TIME_MS: u32 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -74,7 +81,7 @@ pub enum WidgetCommand {
 }
 
 impl WidgetCommand {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     fn script(&self) -> Result<String, serde_json::Error> {
         // Only a fixed local function call is executable. All parameters are
         // serialized from typed values, and Permalink only admits ASCII slugs.
@@ -293,7 +300,7 @@ impl WidgetEvent {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn asset(method: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
     if method != "GET" {
         return None;
@@ -327,17 +334,34 @@ fn player_browser_arguments(device: bool) -> String {
     )
 }
 
+/// The answer to whatever the player page asks of its own address.
+#[cfg(any(windows, target_os = "macos"))]
+fn answer(
+    request: &wry::http::Request<Vec<u8>>,
+) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let route = asset(request.method().as_str(), &request.uri().to_string());
+    let (status, mime, bytes) = route.map_or((404, "text/plain", &[][..]), |(mime, bytes)| {
+        (200, mime, bytes)
+    });
+    wry::http::Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .header("Content-Security-Policy", PLAYER_CSP)
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), display-capture=()",
+        )
+        .body(std::borrow::Cow::Borrowed(bytes))
+        .expect("static widget response")
+}
+
 #[cfg(windows)]
 pub mod windows {
-    use super::state::BridgeState;
+    use super::state::{BridgeState, EventLimit};
     use banana_win32::webview_failure::{WebViewFailure, on_process_failed};
-    use std::{
-        borrow::Cow,
-        cell::{Cell, RefCell},
-        path::Path,
-        rc::Rc,
-        time::{Duration, Instant},
-    };
+    use std::{cell::RefCell, path::Path, rc::Rc, time::Instant};
     use tao::{
         event_loop::EventLoopWindowTarget,
         window::{Window, WindowBuilder},
@@ -348,8 +372,8 @@ pub mod windows {
     };
 
     use super::{
-        OUTPUT_KIT, OUTPUT_SCRIPT, PLAYER_CSP, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand,
-        WidgetEvent, WidgetSignal, asset,
+        OUTPUT_KIT, OUTPUT_SCRIPT, PLAYER_SCRIPT, PLAYER_URL, WidgetCommand, WidgetEvent,
+        WidgetSignal, answer,
     };
 
     const DEVICE_PROFILE: &str = "soundcloud-output";
@@ -434,7 +458,7 @@ pub mod windows {
             let mut context = WebContext::new(Some(profile));
             let state = Rc::new(RefCell::new(BridgeState::default()));
             let receive_state = Rc::clone(&state);
-            let rate = Cell::new((Instant::now(), 0u8));
+            let limit = EventLimit::new(Instant::now());
             let webview = WebViewBuilder::new_with_web_context(&mut context)
                 .with_incognito(!device)
                 .with_autoplay(true)
@@ -444,25 +468,7 @@ pub mod windows {
                 .with_download_started_handler(|_, _| false)
                 .with_additional_browser_args(super::player_browser_arguments(device))
                 .with_https_scheme(true)
-                .with_custom_protocol("banana-soundcloud".into(), |_, request| {
-                    let route = asset(request.method().as_str(), &request.uri().to_string());
-                    let (status, mime, bytes) = route
-                        .map_or((404, "text/plain", &[][..]), |(mime, bytes)| {
-                            (200, mime, bytes)
-                        });
-                    wry::http::Response::builder()
-                        .status(status)
-                        .header("Content-Type", mime)
-                        .header("Content-Security-Policy", PLAYER_CSP)
-                        .header("Cache-Control", "no-store")
-                        .header("X-Content-Type-Options", "nosniff")
-                        .header(
-                            "Permissions-Policy",
-                            "camera=(), microphone=(), geolocation=(), display-capture=()",
-                        )
-                        .body(Cow::Borrowed(bytes))
-                        .expect("static widget response")
-                })
+                .with_custom_protocol("banana-soundcloud".into(), |_, request| answer(&request))
                 // Only top-level navigation is accepted here. The frame policy
                 // in PLAYER_CSP controls the third-party embed.
                 .with_navigation_handler(|url| url == PLAYER_URL)
@@ -470,22 +476,10 @@ pub mod windows {
                 .with_ipc_handler(move |request| {
                     if let Some(event) =
                         WidgetEvent::decode(&request.uri().to_string(), request.body())
+                        && limit.admits(Instant::now())
+                        && receive_state.borrow_mut().admits_event(&event)
                     {
-                        let (start, count) = rate.get();
-                        let now = Instant::now();
-                        let (start, count) = if now.duration_since(start) >= Duration::from_secs(1)
-                        {
-                            (now, 0)
-                        } else {
-                            (start, count)
-                        };
-                        if count >= 40 {
-                            return;
-                        }
-                        rate.set((start, count + 1));
-                        if receive_state.borrow_mut().admits_event(&event) {
-                            deliver(WidgetSignal::Event(event));
-                        }
+                        deliver(WidgetSignal::Event(event));
                     }
                 })
                 // WebView2 also injects initialization scripts into subframes.
@@ -548,6 +542,177 @@ pub mod windows {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub mod mac {
+    use super::state::{BridgeState, EventLimit};
+    use std::{cell::RefCell, rc::Rc, time::Instant};
+    use tao::{
+        event_loop::EventLoopWindowTarget,
+        window::{Window, WindowBuilder},
+    };
+    use wry::{BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _};
+
+    use super::{
+        PLAYER_SCRIPT, PLAYER_URL, SEEK_SCRIPT, WidgetCommand, WidgetEvent, WidgetSignal, answer,
+    };
+
+    /// Whether the page, or a frame in it, may go to `url`. WebKit asks for every one of them, and wry does not say which.
+    /// The frame is SoundCloud's player, which has a frame of its own without an address.
+    fn may_go(url: &str) -> bool {
+        url == PLAYER_URL
+            || url.starts_with("https://w.soundcloud.com/player/")
+            || url == "about:srcdoc"
+    }
+
+    pub struct WidgetView {
+        webview: WebView,
+        _window: Window,
+        state: Rc<RefCell<BridgeState>>,
+    }
+
+    impl std::fmt::Debug for WidgetView {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WidgetView").finish_non_exhaustive()
+        }
+    }
+
+    impl WidgetView {
+        pub fn new<T>(
+            target: &EventLoopWindowTarget<T>,
+            deliver: impl Fn(WidgetSignal) + 'static,
+        ) -> Result<Self, WidgetViewError> {
+            let deliver = Rc::new(deliver);
+            let lost = Rc::clone(&deliver);
+            let window = WindowBuilder::new()
+                .with_title("Banana SoundCloud player")
+                .with_visible(false)
+                .build(target)
+                .map_err(|_| WidgetViewError::Window)?;
+            let state = Rc::new(RefCell::new(BridgeState::default()));
+            let receive_state = Rc::clone(&state);
+            let limit = EventLimit::new(Instant::now());
+            let webview = WebViewBuilder::new()
+                .with_incognito(true)
+                .with_autoplay(true)
+                .with_devtools(false)
+                // Otherwise wry brings Banana in front of the app that the listener is in.
+                .with_focused(false)
+                // Nobody sees the page, and macOS would stop it after a while, and the song with it.
+                .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
+                .with_download_started_handler(|_, _| false)
+                .with_custom_protocol("banana-soundcloud".into(), |_, request| answer(&request))
+                .with_navigation_handler(|url| may_go(&url))
+                // No handler for new windows: without one wry opens none. With one it first asks which screen this window is
+                // on. One that is never shown can be on none, and Banana would end there.
+                .with_ipc_handler(move |request| {
+                    if let Some(event) =
+                        WidgetEvent::decode(&request.uri().to_string(), request.body())
+                        && limit.admits(Instant::now())
+                        && receive_state.borrow_mut().admits_event(&event)
+                    {
+                        deliver(WidgetSignal::Event(event));
+                    }
+                })
+                // macOS does not say how the process ended. This is the name that Windows has for it.
+                .with_on_web_content_process_terminate_handler(move || {
+                    lost(WidgetSignal::Lost("render_exited".to_owned()));
+                })
+                .with_initialization_script(PLAYER_SCRIPT)
+                // In every frame. It does nothing outside the one of the player.
+                .with_initialization_script_for_main_only(SEEK_SCRIPT, false)
+                .with_url(PLAYER_URL)
+                .build(&window)
+                .map_err(|_| WidgetViewError::WebView)?;
+            Ok(Self {
+                webview,
+                _window: window,
+                state,
+            })
+        }
+
+        /// Send after BridgeReady arrives on the shell event loop.
+        pub fn send(&self, command: &WidgetCommand) -> Result<(), WidgetViewError> {
+            if !self.webview.url().is_ok_and(|url| url == PLAYER_URL) {
+                return Err(WidgetViewError::Delivery);
+            }
+            if !self.state.borrow().admits_command(command) {
+                return Err(WidgetViewError::Delivery);
+            }
+            let script = command.script().map_err(|_| WidgetViewError::Delivery)?;
+            self.webview
+                .evaluate_script(&script)
+                .map_err(|_| WidgetViewError::Delivery)?;
+            self.state.borrow_mut().sent(command);
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum WidgetViewError {
+        Window,
+        WebView,
+        Delivery,
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_page_stays_where_it_is_and_its_frame_shows_only_the_player() {
+            for url in [
+                "banana-soundcloud://localhost/",
+                "https://w.soundcloud.com/player/?url=https%3A%2F%2Fsoundcloud.com%2Fa%2Fb",
+                "about:srcdoc",
+            ] {
+                assert!(may_go(url), "{url}");
+            }
+            for url in [
+                "",
+                "about:blank",
+                "banana://localhost/",
+                "banana-soundcloud://localhost/?a",
+                "banana-soundcloud://localhost/player.css",
+                "https://soundcloud.com/a/b",
+                "https://w.soundcloud.com/",
+                "http://w.soundcloud.com/player/",
+                "https://w.soundcloud.com.example.com/player/",
+                "https://example.com/https://w.soundcloud.com/player/",
+                "file:///System/Applications/Calculator.app",
+                "javascript:void(0)",
+            ] {
+                assert!(!may_go(url), "{url}");
+            }
+        }
+
+        /// No window can open in a unit test, so this reads the code for what nobody would miss at once.
+        #[test]
+        fn the_page_is_hidden_and_private_and_never_stopped_and_what_it_says_is_checked() {
+            let code = include_str!("soundcloud.rs");
+            let code = code.split("pub mod mac {").nth(1).unwrap();
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            for words in [
+                ".with_visible(false)",
+                ".with_incognito(true)",
+                ".with_autoplay(true)",
+                ".with_devtools(false)",
+                ".with_focused(false)",
+                ".with_background_throttling(BackgroundThrottlingPolicy::Disabled)",
+                ".with_download_started_handler(|_, _| false)",
+                ".with_navigation_handler(|url| may_go(&url))",
+                "WidgetEvent::decode(&request.uri().to_string(), request.body())",
+                "&& limit.admits(Instant::now())",
+                "&& receive_state.borrow_mut().admits_event(&event)",
+                "lost(WidgetSignal::Lost(\"render_exited\".to_owned()));",
+                ".with_initialization_script_for_main_only(SEEK_SCRIPT, false)",
+            ] {
+                assert_eq!(code.matches(words).count(), 1, "{words}");
+            }
+            assert!(!code.contains("with_new_window_req_handler("));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +754,42 @@ mod tests {
             "default-src 'none'; script-src https://w.soundcloud.com/player/api.js; frame-src https://w.soundcloud.com/player/; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         );
         assert!(PLAYER_SCRIPT.contains(PLAYER_URL));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn what_the_page_gets_comes_with_its_rules_and_there_is_nothing_else() {
+        let ask = |method: &str, path: &str| {
+            let request = wry::http::Request::builder()
+                .method(method)
+                .uri(format!("{PLAYER_ORIGIN}{path}"));
+            answer(&request.body(Vec::new()).unwrap())
+        };
+        for (path, mime) in [
+            ("/", "text/html; charset=utf-8"),
+            ("/player.css", "text/css; charset=utf-8"),
+        ] {
+            let found = ask("GET", path);
+            assert_eq!(found.status(), 200, "{path}");
+            assert!(!found.body().is_empty(), "{path}");
+            for (name, value) in [
+                ("Content-Type", mime),
+                ("Content-Security-Policy", PLAYER_CSP),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+                (
+                    "Permissions-Policy",
+                    "camera=(), microphone=(), geolocation=(), display-capture=()",
+                ),
+            ] {
+                assert_eq!(found.headers()[name], value, "{path} {name}");
+            }
+        }
+        for (method, path) in [("GET", "/player.js"), ("POST", "/")] {
+            let nothing = ask(method, path);
+            assert_eq!(nothing.status(), 404, "{method} {path}");
+            assert!(nothing.body().is_empty(), "{method} {path}");
+        }
     }
 
     #[test]
