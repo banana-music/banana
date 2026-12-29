@@ -245,9 +245,10 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
 
 ### Different on a Mac
-- Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Click Banana in the Dock to bring back a window you closed. The music always plays on. Cmd+Q quits Banana.
+- Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
-- The Christmas logo shows in the window only. The icon in the Dock stays the same.
+- The Christmas logo shows in the window and the menu bar. The icon in the Dock stays the same.
 
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:

@@ -993,7 +993,7 @@ test('media keys stay off on a Mac, and are the saved choice on Windows', () => 
 test('on a Mac closing always keeps the music on, and it is the saved choice on Windows', () => {
   const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   const rows = [
-    ['keepInTray', 'system', 'Keep playing in the tray when closed', { label: 'Keep playing when closed', value: true, note: 'Banana stays in the Dock.' }]
+    ['keepInTray', 'system', 'Keep playing in the tray when closed', { label: 'Keep playing when closed', value: true, note: 'Banana stays in the Dock and the menu bar.' }]
   ];
   for (const saved of [true, false]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: saved, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });

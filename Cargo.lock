@@ -244,6 +244,7 @@ dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "flate2",
+ "png",
  "rfd",
  "rustls",
  "rustls-platform-verifier",

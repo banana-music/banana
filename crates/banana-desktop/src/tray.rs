@@ -1,13 +1,13 @@
-//! System tray icon and menu (tray-icon 0.28.0, muda 0.22.2).
+//! System tray icon and menu (tray-icon 0.28.0, muda 0.22.2). On a Mac this is the icon in the menu bar, near the clock.
 //!
 //! The menu comes from `banana_os::TRAY_MENU_ITEMS`, so ids, labels and order
 //! have one source. Events map back through `banana_os::tray_menu_id_to_action`.
 //!
-//! Integration surface for `main.rs`:
+//! Integration surface for `main.rs` and `mac.rs`:
 //!
 //! 1. Call [`Tray::new`] once on the main thread, after the window exists and
 //!    while the tao event loop runs or is about to. The tray window needs this
-//!    thread's message loop.
+//!    thread's message loop. On a Mac the loop must run already.
 //! 2. Keep the returned [`Tray`] alive for the whole run. Dropping it removes
 //!    the icon.
 //! 3. `dispatch` runs on the main thread, inside the window procedure of the
@@ -26,19 +26,30 @@
 //! `TrayIconEvent::set_event_handler` slot is a `OnceLock`: only the first
 //! call in a process takes effect, so a second `Tray::new` keeps the first
 //! tray handler and its dispatch closure.
+//!
+//! One thing differs on a Mac: a left click opens the menu too, as Apple asks
+//! of an icon in the menu bar (Human Interface Guidelines, "The menu bar").
+//! VoiceOver opens the menu only when a left click does. Show is its first item.
 
 use banana_core::session::QueueSnapshot;
 use banana_os::{TRAY_MENU_ITEMS, TrayAction, tray_menu_id_to_action};
 use std::sync::Arc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::shell::{APP_ICON_ORDINAL, CHRISTMAS_ICON_ORDINAL, TRAY_ICON_ORDINAL};
+#[cfg(target_os = "macos")]
+use crate::mac_tray_icon as icons;
+#[cfg(windows)]
+use windows_icons as icons;
 
-const ICON_SIZE: u32 = 32;
-/// The tray cut of the brand icon is drawn for 16 px.
-const TRAY_ICON_PX: u32 = 16;
-const TOOLTIP: &str = "Banana";
+/// What the icon says under the pointer. On a Mac a test run says that it is one: it can stand beside the listener's own.
+const TOOLTIP: &str = if cfg!(all(target_os = "macos", feature = "cdp-test")) {
+    "Banana (test run)"
+} else {
+    "Banana"
+};
+/// Whether a left click on the icon shows the window. Where it does not, it opens the menu.
+const SHOWS_WINDOW_ON_CLICK: bool = cfg!(windows);
 /// Menu id of the Now Playing line. No action maps to it, and the item is disabled, so a click does nothing.
 const NOW_PLAYING_ID: &str = "now_playing";
 /// The longest Now Playing line, in characters, before it is cut with "...".
@@ -64,8 +75,8 @@ impl std::fmt::Debug for Tray {
 
 impl Tray {
     /// Registers the event handlers, then builds the icon with its menu.
-    /// Left clicks on the icon map to [`TrayAction::ShowWindow`]. The menu opens
-    /// on right click. An `Err` is non-fatal for the app: log it and run without
+    /// Left clicks on the icon map to [`TrayAction::ShowWindow`], and the menu opens
+    /// on right click. On a Mac both open the menu. An `Err` is non-fatal for the app: log it and run without
     /// a tray icon (see the module docs).
     pub fn new(
         dispatch: impl Fn(TrayAction) + Send + Sync + 'static,
@@ -91,14 +102,12 @@ impl Tray {
             menu.append(&MenuItem::with_id(id, label, true, None))
                 .map_err(|_| "Banana could not build its tray menu.".to_owned())?;
         }
-        let icon = tray_icon_image(false, christmas)?;
         // The menu handle is shared (muda keeps it behind an Rc), so this clone edits the menu the tray shows.
         let shown_menu = menu.clone();
-        let tray = TrayIconBuilder::new()
-            .with_icon(icon)
+        let tray = icons::first(TrayIconBuilder::new(), christmas)?
             .with_tooltip(TOOLTIP)
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
+            .with_menu_on_left_click(!SHOWS_WINDOW_ON_CLICK)
             .build()
             .map_err(|_| "Banana could not create its tray icon.".to_owned())?;
         Ok(Self {
@@ -118,10 +127,7 @@ impl Tray {
     pub fn on_snapshot(&mut self, snapshot: &QueueSnapshot) -> Result<(), &'static str> {
         let christmas = self.christmas;
         let icon = self.playback.apply(snapshot, |playing| {
-            let image = tray_icon_image(playing, christmas).map_err(|_| "tray icon image")?;
-            self.icon
-                .set_icon(Some(image))
-                .map_err(|_| "TrayIcon::set_icon")
+            icons::show(&self.icon, playing, christmas)
         });
         let (menu, item, rule) = (&self.menu, &self.now_playing, &self.now_playing_rule);
         let line =
@@ -148,10 +154,7 @@ impl Tray {
         if self.christmas == on {
             return Ok(());
         }
-        let image = tray_icon_image(self.playback.0, on).map_err(|_| "tray icon image")?;
-        self.icon
-            .set_icon(Some(image))
-            .map_err(|_| "TrayIcon::set_icon")?;
+        icons::show(&self.icon, self.playback.0, on)?;
         self.christmas = on;
         Ok(())
     }
@@ -210,7 +213,7 @@ impl NowPlayingLine {
 /// "Now Playing: Artist - Title" while a song is confirmed playing, the same moment the tray icon turns yellow;
 /// None while paused, stopped, starting, locked or empty. Line breaks, tabs and other control characters become
 /// spaces, so the menu shows one line, and `&` is doubled because Windows menus treat a single one as a shortcut
-/// marker.
+/// marker. muda takes the second one out again on a Mac.
 fn now_playing_label(snapshot: &QueueSnapshot) -> Option<String> {
     let QueueSnapshot::Open {
         current: Some(current),
@@ -274,73 +277,102 @@ impl TrayPlayback {
     }
 }
 
-fn icon_ordinal(playing: bool, christmas: bool) -> u16 {
-    if christmas {
-        CHRISTMAS_ICON_ORDINAL
-    } else if playing {
-        APP_ICON_ORDINAL
-    } else {
-        TRAY_ICON_ORDINAL
-    }
-}
-
-fn tray_icon_image(playing: bool, christmas: bool) -> Result<Icon, String> {
-    Icon::from_resource(
-        icon_ordinal(playing, christmas),
-        Some((TRAY_ICON_PX, TRAY_ICON_PX)),
-    )
-    .or_else(|_| {
-        let mut pixels = icon_rgba();
-        if !playing {
-            for pixel in pixels.chunks_exact_mut(4).filter(|pixel| pixel[3] != 0) {
-                let shade = if pixel[0] == 250 { 45 } else { 16 };
-                pixel[..3].fill(shade);
-            }
-        }
-        Icon::from_rgba(pixels, ICON_SIZE, ICON_SIZE)
-            .map_err(|_| "Banana could not build its tray icon.".to_owned())
-    })
-}
-
 /// Menu entries as (id, label), in display order.
 pub fn menu_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
     TRAY_MENU_ITEMS.iter().map(|(id, label, _)| (*id, *label))
 }
 
-/// A left button release on the icon shows the window. Everything else is ignored.
+/// A left button release on the icon shows the window on Windows. Everything else is ignored, and has to come here all
+/// the same: tray-icon keeps every event that nobody takes, and each move of the pointer is one.
 pub fn tray_event_to_action(event: &TrayIconEvent) -> Option<TrayAction> {
     match event {
         TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
             ..
-        } => Some(TrayAction::ShowWindow),
+        } if SHOWS_WINDOW_ON_CLICK => Some(TrayAction::ShowWindow),
         _ => None,
     }
 }
 
-/// 32x32 RGBA pixels: a yellow disc with a dark center, transparent outside.
-pub fn icon_rgba() -> Vec<u8> {
-    const YELLOW: [u8; 4] = [250, 204, 21, 255];
-    const BROWN: [u8; 4] = [120, 80, 10, 255];
-    const CLEAR: [u8; 4] = [0, 0, 0, 0];
-    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    let size = ICON_SIZE as i32;
-    for y in 0..size {
-        for x in 0..size {
-            // Pixel centers against the middle of the grid, in half pixels squared.
-            let dx = 2 * x + 1 - size;
-            let dy = 2 * y + 1 - size;
-            let distance = dx * dx + dy * dy;
-            let pixel = if distance <= 30 * 30 {
-                if distance <= 12 * 12 { BROWN } else { YELLOW }
-            } else {
-                CLEAR
-            };
-            rgba.extend_from_slice(&pixel);
+/// The icons of the Windows tray, from the resources of the program.
+#[cfg(windows)]
+mod windows_icons {
+    use crate::shell::{APP_ICON_ORDINAL, CHRISTMAS_ICON_ORDINAL, TRAY_ICON_ORDINAL};
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+    const ICON_SIZE: u32 = 32;
+    /// The tray cut of the brand icon is drawn for 16 px.
+    const TRAY_ICON_PX: u32 = 16;
+
+    /// Gives a new icon its first look, before any music plays.
+    pub(super) fn first(
+        builder: TrayIconBuilder,
+        christmas: bool,
+    ) -> Result<TrayIconBuilder, String> {
+        Ok(builder.with_icon(tray_icon_image(false, christmas)?))
+    }
+
+    pub(super) fn show(
+        tray: &TrayIcon,
+        playing: bool,
+        christmas: bool,
+    ) -> Result<(), &'static str> {
+        let image = tray_icon_image(playing, christmas).map_err(|_| "tray icon image")?;
+        tray.set_icon(Some(image)).map_err(|_| "TrayIcon::set_icon")
+    }
+
+    pub(super) fn icon_ordinal(playing: bool, christmas: bool) -> u16 {
+        if christmas {
+            CHRISTMAS_ICON_ORDINAL
+        } else if playing {
+            APP_ICON_ORDINAL
+        } else {
+            TRAY_ICON_ORDINAL
         }
     }
-    rgba
+
+    fn tray_icon_image(playing: bool, christmas: bool) -> Result<Icon, String> {
+        Icon::from_resource(
+            icon_ordinal(playing, christmas),
+            Some((TRAY_ICON_PX, TRAY_ICON_PX)),
+        )
+        .or_else(|_| {
+            let mut pixels = icon_rgba();
+            if !playing {
+                for pixel in pixels.chunks_exact_mut(4).filter(|pixel| pixel[3] != 0) {
+                    let shade = if pixel[0] == 250 { 45 } else { 16 };
+                    pixel[..3].fill(shade);
+                }
+            }
+            Icon::from_rgba(pixels, ICON_SIZE, ICON_SIZE)
+                .map_err(|_| "Banana could not build its tray icon.".to_owned())
+        })
+    }
+
+    /// 32x32 RGBA pixels: a yellow disc with a dark center, transparent outside.
+    pub(super) fn icon_rgba() -> Vec<u8> {
+        const YELLOW: [u8; 4] = [250, 204, 21, 255];
+        const BROWN: [u8; 4] = [120, 80, 10, 255];
+        const CLEAR: [u8; 4] = [0, 0, 0, 0];
+        let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+        let size = ICON_SIZE as i32;
+        for y in 0..size {
+            for x in 0..size {
+                // Pixel centers against the middle of the grid, in half pixels squared.
+                let dx = 2 * x + 1 - size;
+                let dy = 2 * y + 1 - size;
+                let distance = dx * dx + dy * dy;
+                let pixel = if distance <= 30 * 30 {
+                    if distance <= 12 * 12 { BROWN } else { YELLOW }
+                } else {
+                    CLEAR
+                };
+                rgba.extend_from_slice(&pixel);
+            }
+        }
+        rgba
+    }
 }
 
 #[cfg(test)]
@@ -469,14 +501,18 @@ mod tests {
     fn tray_keeps_the_dark_icon_until_playback_is_confirmed_and_dedupes_updates() {
         use crate::shell::tests::open;
 
-        assert_eq!(
-            (icon_ordinal(false, false), icon_ordinal(true, false)),
-            (2, 1)
-        );
-        assert_eq!(
-            (icon_ordinal(false, true), icon_ordinal(true, true)),
-            (3, 3)
-        );
+        #[cfg(windows)]
+        {
+            use windows_icons::icon_ordinal;
+            assert_eq!(
+                (icon_ordinal(false, false), icon_ordinal(true, false)),
+                (2, 1)
+            );
+            assert_eq!(
+                (icon_ordinal(false, true), icon_ordinal(true, true)),
+                (3, 3)
+            );
+        }
         let mut playback = TrayPlayback::default();
         let mut transition = |snapshot: &QueueSnapshot| {
             let mut update = None;
@@ -580,7 +616,8 @@ mod tests {
     fn t_left_button_release_shows_the_window_and_other_clicks_do_nothing() {
         assert_eq!(
             tray_event_to_action(&click(MouseButton::Left, MouseButtonState::Up)),
-            Some(TrayAction::ShowWindow)
+            // On a Mac that click opens the menu, and one press never does both.
+            cfg!(windows).then_some(TrayAction::ShowWindow)
         );
         for (button, state) in [
             (MouseButton::Left, MouseButtonState::Down),
@@ -597,9 +634,10 @@ mod tests {
         assert_eq!(tray_event_to_action(&hover), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn t_icon_buffer_is_a_valid_two_tone_32x32_rgba_image() {
-        let rgba = icon_rgba();
+        let rgba = windows_icons::icon_rgba();
         assert_eq!(rgba.len(), 32 * 32 * 4);
         let pixel = |x: usize, y: usize| &rgba[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
         assert_eq!(pixel(0, 0)[3], 0, "corner is transparent");
@@ -610,6 +648,6 @@ mod tests {
             "center and rim differ in color"
         );
         assert_eq!(pixel(16, 3)[3], 255, "rim is opaque");
-        Icon::from_rgba(rgba, 32, 32).expect("tray-icon accepts the buffer");
+        tray_icon::Icon::from_rgba(rgba, 32, 32).expect("tray-icon accepts the buffer");
     }
 }

@@ -44,6 +44,8 @@ pub mod mac_menu;
 #[cfg(any(test, all(target_os = "macos", feature = "cdp-test")))]
 pub mod mac_script;
 #[cfg(target_os = "macos")]
+mod mac_tray_icon;
+#[cfg(target_os = "macos")]
 pub mod mac_window;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod media;
@@ -69,7 +71,7 @@ pub mod startup;
 pub mod taskbar;
 pub mod theme_gallery;
 pub mod themes;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod tray;
 pub mod update_check;
 #[cfg(windows)]
