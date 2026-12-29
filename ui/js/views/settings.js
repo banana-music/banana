@@ -320,6 +320,8 @@ export function outputNote() {
  if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
  const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
  if (!names.length) return '';
+ // The one web player there is on a Mac, and WebKit gives it no other output.
+ if (isMacPlatform()) return 'SoundCloud plays only on the system default on a Mac.';
  return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
 }
 export function outputDevices() {

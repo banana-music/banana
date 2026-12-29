@@ -342,8 +342,6 @@ const NOT_ON_MAC = new Set([
  // Apple Music
  'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
  'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss',
- // SoundCloud links
- 'addSoundCloudLink', 'soundCloudCover',
  // What the add-ons for Spotify and SoundCloud bring (addons.js says which add-ons a Mac is offered)
  'providerSearch', 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated',
  'providerLibrary', 'providerHome', 'providerLookup',
