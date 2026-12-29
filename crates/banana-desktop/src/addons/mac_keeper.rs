@@ -4,7 +4,7 @@
 //! The keeper gets three pipes. The add-on takes over the first two, its standard input and output. The third one, in the
 //! place of standard error, is the lifeline. Banana writes on it what to open, and holds its end after that. However Banana
 //! ends, macOS closes that end, and then the keeper ends the add-on. A keeper that is killed along with Banana, as by
-//! `killall -9 banana`, can't do that. Then only an add-on that ends when its standard input closes does not go on.
+//! `killall -9 Banana`, can't do that. Then only an add-on that ends when its standard input closes does not go on.
 
 use super::mac_data;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -36,7 +36,7 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// Closes every file but the first three, and then becomes the program that its arguments name. The system's libraries leave
 /// some open in Banana, and Rust would hand them to the add-on, whose sandbox does not look at what is open already.
-/// It also ignores the polite signals: a `killall banana` reaches the keeper too, which then still has an add-on to end.
+/// It also ignores the polite signals: a `killall Banana` reaches the keeper too, which then still has an add-on to end.
 const CLOSE_FILES: &str = r#"trap '' HUP INT TERM
 for file in /dev/fd/*; do
   case ${file#/dev/fd/} in
