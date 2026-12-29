@@ -83,7 +83,7 @@ The script can't tell which crates are in a program that comes with `--binary`. 
 
 What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
 
-- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes and the log. The music files are not in it.
+- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data and the log. The music files are not in it.
 - `~/Library/WebKit/io.github.banana-music.banana`. macOS makes this folder for the page and keeps a list of Apple's web privacy rules in it.
 - `~/Library/Preferences/io.github.banana-music.banana.plist`. macOS makes this file too. It has the version of that list, the size of the folder dialog and the last folder the dialog showed.
 - The folders with `io.github.banana-music.banana` in their name, in the folder that `getconf DARWIN_USER_CACHE_DIR` prints. macOS keeps compiled graphics code for the page there.

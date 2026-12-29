@@ -17,7 +17,8 @@ import {RECENT_SONGS} from './logic/recentSongs.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, forgetRecentSongs, store} from './state.js';
-import {isMacPlatform} from './shortcuts.js';
+import {MAC_UNAVAILABLE_NOTE} from './logic/settingsModel.js';
+import {isMacPlatform, pcOrMac} from './shortcuts.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
 import {artArrived, artHtml, fadeCover, songCover} from './ui/art.js';
@@ -31,7 +32,7 @@ const STATES = new Set(['available', 'installing', 'off', 'starting', 'on', 'fai
 const OFFICIAL_SOURCES = new Set(['apple', 'local']);
 const PROBLEMS = new Set([
  'manifest', 'executable', 'tooMany', 'newerSchema', 'tooOld', 'didNotStart', 'stopped', 'sourceTaken',
- 'notPublished', 'unreachable', 'rateLimited', 'refused', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
+ 'notPublished', 'notForMac', 'unreachable', 'rateLimited', 'refused', 'downloadFailed', 'badSignature', 'badPackage', 'sessionNotRemoved', 'notRemoved', 'oldDataNotRemoved'
 ]);
 const NOTICES = new Set(['upToDate']);
 const CAPABILITIES = new Set(['search', 'resolve', 'browse', 'browseTracks', 'play', 'account', 'catalogSearch', 'library', 'related', 'home']);
@@ -75,6 +76,7 @@ const PROBLEM_TEXT = {
  stopped: 'This add-on stopped unexpectedly.',
  sourceTaken: 'Another add-on already serves this source.',
  notPublished: 'Not published yet.',
+ notForMac: 'Not available for Mac yet.',
  unreachable: 'Couldn\'t reach GitHub. Check your connection and try again.',
  rateLimited: 'GitHub is limiting requests. Try again later.',
  refused: 'GitHub or your network refused the request. Try again later.',
@@ -428,7 +430,7 @@ export function stoppedSearchAddon(source) {
    of these is it. */
 export function searchAddonNeed(source) {
  if (searchSignedOut(source)) return 'signedOut';
- if (!canInstallAddons() || !listed || canProviderSearch(source)) return '';
+ if (!canInstallAddons() || !listed || !isOffered(source) || canProviderSearch(source)) return '';
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
  return !own.length ? 'missing' : ['off', 'starting'].find(state => own.some(a => a.state === state)) || '';
 }
@@ -499,6 +501,12 @@ const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.sour
 /* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
 export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
 export const canInstallAddons = () => hasOp('installAddon');
+/* The services whose add-on Banana for Mac does not offer yet: it could not play their songs. This is the one place to change
+   when it can. */
+const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
+const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
+/* Whether Banana offers an add-on that brings music. The one for Last.fm brings none. */
+export const offersMusicAddons = () => canInstallAddons() && ROW_SOURCES.some(isOffered);
 /* The host has not named its add-ons yet, so nobody can say whether one is set up. */
 export const addonsPending = () => canInstallAddons() && !listed;
 
@@ -521,7 +529,7 @@ export function toggleAddon(id, enabled) {
 export function addonSignIn(id, trusted) {
  if (trusted !== true || !hasOp('addonAccount')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (addon?.account?.state !== 'signedOut') return false;
+ if (addon?.account?.state !== 'signedOut' || !isOffered(addon.source)) return false;
  send('addonAccount', {id: addon.id, action: 'signIn'});
  return true;
 }
@@ -643,6 +651,7 @@ const RISK_FALLBACK = {
 const RISK_MORE = {spotify: ' Connecting also shows your Spotify library in Banana.'};
 const ROW_PROBLEM = {
  notPublished: 'Not available yet.',
+ notForMac: 'Not available for Mac yet.',
  unreachable: 'Couldn\'t reach GitHub. Check your connection and try again.',
  rateLimited: 'GitHub is limiting requests. Try again later.',
  refused: 'GitHub or your network refused the request. Try again later.',
@@ -653,7 +662,7 @@ const ROW_PROBLEM = {
  tooOld: 'This release is too old to install. Nothing was installed.',
  sessionNotRemoved: 'Couldn\'t remove your saved login. Try again.',
  notRemoved: 'Couldn\'t remove it. Try again.',
- oldDataNotRemoved: 'Data from the last install is still in use. Try again, or restart your PC first.'
+ get oldDataNotRemoved() { return 'Data from the last install is still in use. Try again, or restart your ' + pcOrMac() + ' first.'; }
 };
 const FAILED_TEXT = {
  didNotStart: 'Didn\'t start.',
@@ -682,11 +691,10 @@ export function serviceAddon(source) {
 
 // Whether songs of `source` can play right now: an add-on that serves it is on, and signed in where it has an account.
 // Any provider counts, official or copied in by hand, because the host starts both and only one serves a source at a
-// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did. On a Mac
-// that is no older host: the services are not there yet.
+// time. A host without add-ons does not decide this here, so the page keeps listing every service it always did.
 export function servicePlayable(source) {
- if (!hasOp('installAddon')) return !isMacPlatform();
- return ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
+ if (!hasOp('installAddon')) return true;
+ return isOffered(source) && ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
   && (!addon.capabilities.includes('account') || addon.account?.state === 'signedIn'));
 }
 
@@ -737,8 +745,12 @@ function rowModel(addon, label) {
  const state = addon ? addon.state : 'available';
  const canInstall = hasOp('installAddon') && !!addon && addon.official === true;
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
- const model = {status: '', lines: [], main: [], menu: [], connected: addon?.account?.state === 'signedIn'};
+ // Copied in by hand, the add-on of a service that a Mac is not offered is just installed there, whatever it says of an account.
+ const offered = isOffered(addon ? addon.source : label.toLowerCase());
+ // `plain`: the tile says nothing of a connection where there is none to make.
+ const model = {status: '', lines: [], main: [], menu: [], connected: offered && addon?.account?.state === 'signedIn', plain: !offered};
  if (!addon || state === 'available') {
+  if (!offered) return {...model, status: MAC_UNAVAILABLE_NOTE};
   model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
   model.main = [{...rowBtn('installAddon', 'Install', id, {disabled: !canInstall}), name: 'Install ' + label}];
   return model;
@@ -793,7 +805,7 @@ function rowModel(addon, label) {
   return model;
  }
  // On.
- const account = addon.account;
+ const account = offered ? addon.account : null;
  if (account?.state === 'signingIn') {
   const part = signingInPart(addon, label);
   model.status = part.status;
@@ -806,8 +818,9 @@ function rowModel(addon, label) {
  let accountItem = null, libraryItem = null;
  const canAct = hasOp('addonAccount');
  if (!account) {
-  model.status = addon.capabilities.includes('account') ? 'Checking your account...' : 'Installed';
-  if (addon.capabilities.includes('account')) accountMain = [waitBtn('Checking your account...', id)];
+  const asks = offered && addon.capabilities.includes('account');
+  model.status = asks ? 'Checking your account...' : 'Installed';
+  if (asks) accountMain = [waitBtn('Checking your account...', id)];
  } else if (account.state === 'checking') {
   model.status = 'Checking your account...';
   accountMain = [waitBtn('Checking your account...', id)];
@@ -851,9 +864,11 @@ function rowHtml(addon, label, manual = false) {
  const id = addon ? addon.id : OFFICIAL_ID[label.toLowerCase()];
  // An official service shows Banana's own short line, not the longer text an installed release carries in its manifest. A
  // hand-copied add-on has only its own.
- const risk = manual ? (addon && addon.disclaimer) || '' : RISK_FALLBACK[label.toLowerCase()] || '';
- const noticeText = addon ? addonNoticeText(addon) : '';
  const source = manual ? '' : label.toLowerCase();
+ // Where a Mac has no add-on to install, there is nothing to warn about.
+ const quiet = !isOffered(source) && (!addon || addon.state === 'available');
+ const risk = manual ? (addon && addon.disclaimer) || '' : quiet ? '' : RISK_FALLBACK[source] || '';
+ const noticeText = addon ? addonNoticeText(addon) : '';
  // Soloist only helps Spotify, so it is a button in this row, and what it has to say is on this row's second line.
  const solo = source === 'spotify' ? soloistPart(!addon || addon.state === 'available') : null;
  const own = !solo?.asks;
@@ -866,7 +881,7 @@ function rowHtml(addon, label, manual = false) {
  const more = model.menu.length ? moreHtml('addonMore', 'More for ' + label, {addon: id}) : '';
  return row({
   k: 'addon-' + id, tile: true, attrs: ' data-addon-row="' + esc(id) + '" tabindex="-1"',
-  leadHtml: tileHtml(label, manual ? ic('puzzle') : logo(source === 'apple' ? 'appleMusic' : source), {on: model.connected}),
+  leadHtml: tileHtml(label, manual ? ic('puzzle') : logo(source === 'apple' ? 'appleMusic' : source), {on: model.connected, plain: model.plain}),
   nameHtml: esc(label) + (notFromBanana(addon) ? ' <span class="addonver">Not from Banana</span>' : ''),
   marks: [risk && {kind: 'risk', text: risk + (manual ? '' : RISK_MORE[source] || '')}],
   lineHtml: lines,

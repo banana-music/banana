@@ -2,8 +2,6 @@ import {lastfmSends, lastfmView} from '../addons.js';
 import {appleOn} from '../apple.js';
 import {hasOp} from '../host.js';
 import {artPath} from '../logic/clean.js';
-import {MAC_UNAVAILABLE_NOTE} from '../logic/settingsModel.js';
-import {isMacPlatform} from '../shortcuts.js';
 import {artHtml} from '../ui/art.js';
 import {closeMenu, openMenu} from '../ui/menu.js';
 import {$, esc} from '../ui/dom.js';
@@ -68,9 +66,7 @@ function lastfmHtml() {
  const control = v.confirm
   ? btnHtml('cancelUninstallAddon', 'Keep', 'x', {data}) + btnHtml('confirmUninstallAddon', 'Remove', 'trash-2', {data})
   : '<button type="button" class="ksw" role="switch" data-act="lastfmSwitch" aria-checked="' + v.on + '" aria-label="Send what I play to Last.fm" aria-describedby="dsc-lastfm"' + (v.disabled || v.busy ? ' disabled' : '') + (v.busy ? ' aria-busy="true"' : '') + '><i></i></button>';
- // On a Mac there are no add-ons yet, so nothing here can send it.
- const why = isMacPlatform() && !hasOp('installAddon') ? [{kind: 'info', text: MAC_UNAVAILABLE_NOTE}] : [];
- return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}, ...why], lineHtml: status + credit, tile: true,
+ return row({k: 'lastfm', leadHtml: tileHtml('Last.fm', LASTFM_LOGO, {on: v.connected, cls: 'lastfm'}), nameHtml: 'Last.fm' + account + tag, marks: [{kind: 'send', text: lastfmSends()}], lineHtml: status + credit, tile: true,
   attrs: ' data-addon-row="' + id + '" tabindex="-1"', control: (v.ask || '') + link + working + (v.menu.length ? moreHtml('addonMore', 'More for Last.fm', data) : '') + control});
 }
 

@@ -245,6 +245,7 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
 
 ### Different on a Mac
+- Banana doesn't look for add-on updates by itself. Press Check for add-on updates in Settings under Accounts.
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
@@ -252,18 +253,20 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:
 
-- Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
 - Apple Music.
 - Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Discord.
 - Exclusive mode.
+- Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and neither plays on a Mac yet.
 - Mash.
 - Media keys and Control Center.
 - Mini player.
 - Notices of a newer version.
+- Searching SoundCloud and signing in to it.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
+- Spotify.
 - Starting Banana when you log in.
 - Theme gallery. Your own themes work.
 - Watching folders for changes. Press Rescan now in Settings under Library instead.
