@@ -1,7 +1,7 @@
-// Joins the page's code files into one for the installer. The web view keeps memory for every file it loads: with about 180 of them
-// Home takes about 10 MB more. Only package.ps1 runs this. The files in ui/ stay as they are, and development builds and tests
-// read those. See docs/windows-installer.md.
-//   node tools/windows/join-ui.mjs <esbuild.exe> <folder for the joined page> [js/router.js ...]
+// Joins the page's code files into one for the installer and the Mac app. The web view keeps memory for every file it loads: with
+// about 180 of them Home takes about 10 MB more on Windows. Only package.ps1 and tools/macos/package.sh run this. The files in ui/
+// stay as they are, and development builds and tests read those. See docs/windows-installer.md.
+//   node tools/windows/join-ui.mjs <esbuild> <folder for the joined page> [js/router.js ...]
 // Page files named at the end keep an address too. Only a test copy needs that, for a check that asks the page about itself.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -16,10 +16,13 @@ const ADDED = ['crates/banana-desktop/assets/account/account.js', 'crates/banana
 export const WRITTEN = ['js/saved.js', 'js/installedThemes.js'];
 export const START = 'js/main.js';
 
-/** The page's files that `scripts` load by address: `import("/js/state.js")`. */
+/** How a script asks for a file by its whole address, which a Mac needs. Each file is then named in `page("/js/state.js")`. */
+const WHOLE = 'const page = (path) => import(origin + path);';
+
+/** The page's files that `scripts` load by address: `import("/js/state.js")`, or `page("/js/state.js")` in a script with `WHOLE`. */
 export function namedFiles(scripts) {
-  const calls = scripts.flatMap((text) => text.match(/\bimport\([^)]*\)/g) ?? []);
-  const named = calls.map((call) => /^import\("\/(js\/[\w./-]+\.js)"\)$/.exec(call)?.[1]);
+  const calls = scripts.flatMap((text) => text.replace(WHOLE, '').match(text.includes(WHOLE) ? /\b(?:import|page)\s*\([^)]*\)/g : /\bimport\s*\([^)]*\)/g) ?? []);
+  const named = calls.map((call) => /^(?:import|page)\s*\("\/(js\/[\w./-]+\.js)"\)$/.exec(call)?.[1]);
   if (named.includes(undefined)) throw new Error(`Not the address of a page file: ${calls[named.indexOf(undefined)]}`);
   return [...new Set(named)].sort();
 }
