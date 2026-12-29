@@ -264,7 +264,6 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Exclusive mode.
 - Mash.
 - Media keys and Control Center.
-- Mini player.
 - Notices of a newer version.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.

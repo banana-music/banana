@@ -8,7 +8,7 @@
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
     art::{self, ArtReader, ArtSources, MemoryArt},
-    bridge::{IpcBridge, LocalFrame, is_delivery_url},
+    bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
     core_thread::{CoreEvent, CoreHandle, CoreMsg},
     diag_log::DiagLog,
@@ -21,6 +21,7 @@ use banana_desktop::{
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
     mac_menu,
+    mac_mini::MiniWindow,
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
     responses::PageFiles,
     shell::StartupError,
@@ -46,12 +47,13 @@ use std::{
 use tao::event_loop::ControlFlow;
 use tao::{
     dpi::LogicalSize,
+    event::Event,
     event_loop::{EventLoopBuilder, EventLoopProxy},
     platform::{
         macos::{EventLoopExtMacOS, WindowBuilderExtMacOS},
         run_return::EventLoopExtRunReturn,
     },
-    window::{Window, WindowBuilder},
+    window::{Window, WindowBuilder, WindowId},
 };
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder,
@@ -129,7 +131,7 @@ fn to_window(event: CoreEvent, send: impl FnOnce(UserEvent) -> bool) -> bool {
 fn from_page(frame: LocalFrame) -> Option<UserEvent> {
     match frame {
         LocalFrame::Theme(frame) => Some(UserEvent::WindowTheme(frame)),
-        LocalFrame::Window(mode) => mode.mini.then_some(UserEvent::CloseMini),
+        LocalFrame::Window(mode) => Some(UserEvent::WindowMode(mode)),
     }
 }
 
@@ -330,6 +332,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
 
     let screen = Screen {
         window,
+        mini: MiniWindow::new(data_dir),
         links: LinkOpener::default(),
         data_dir: data_dir.to_owned(),
         files: Arc::new(files),
@@ -354,7 +357,10 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         }),
         now_ms: Box::new(move || elapsed_ms(clock)),
     });
-    let status = event_loop.run_return(|event, _, control_flow| {
+    let status = event_loop.run_return(|event, target, control_flow| {
+        if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
+            life.window_mut().mini.ensure(target);
+        }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
@@ -409,6 +415,8 @@ fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
 /// The window on the screen, and what a page in it is made from.
 struct Screen {
     window: Window,
+    /// The other window, which has the page while its mini player is open.
+    mini: MiniWindow,
     links: LinkOpener,
     /// Banana's own folder, where the themes folder is.
     data_dir: PathBuf,
@@ -418,8 +426,38 @@ struct Screen {
     proxy: EventLoopProxy<UserEvent>,
 }
 
+impl Screen {
+    /// The window that has the page.
+    fn active(&self) -> &Window {
+        self.mini.active_window(&self.window)
+    }
+}
+
 impl mac_window::Window for Screen {
     type Page = WebView;
+    type Id = WindowId;
+
+    fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    fn mini_id(&self) -> Option<WindowId> {
+        self.mini.window().map(Window::id)
+    }
+
+    fn is_mini(&self) -> bool {
+        self.mini.is_active()
+    }
+
+    fn apply(&mut self, page: &WebView, mode: WindowMode, shown: bool) -> Result<(), &'static str> {
+        self.mini.apply(&self.window, page, mode, shown)
+    }
+
+    fn remember_place(&mut self) {
+        if self.mini.is_active() {
+            self.mini.remember();
+        }
+    }
 
     fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<WebView> {
         let (files, ipc, core) = (
@@ -430,7 +468,7 @@ impl mac_window::Window for Screen {
         let (load_proxy, end_proxy) = (self.proxy.clone(), self.proxy.clone());
         let (link_proxy, proxy) = (self.proxy.clone(), self.proxy.clone());
         let (arrived, listens) = (Cell::new(false), Cell::new(false));
-        // The page is the window's whole content. As a view beside others in it, it would miss the Command keys.
+        // The page is the main window's whole content. As a view beside others in it, it would miss the Command keys.
         WebViewBuilder::new()
             .with_background_color(frame.background())
             .with_focused(focused)
@@ -473,27 +511,28 @@ impl mac_window::Window for Screen {
     }
 
     fn show(&self, shown: bool) {
-        self.window.set_visible(shown);
+        self.active().set_visible(shown);
     }
 
     fn restore(&self) {
-        self.window.set_minimized(false);
+        self.active().set_minimized(false);
     }
 
     fn focus(&self) {
-        self.window.set_focus();
+        self.active().set_focus();
     }
 
     fn paint(&self, frame: Frame) {
         self.window.set_background_color(Some(frame.background()));
+        self.mini.paint(frame);
     }
 
     fn is_minimized(&self) -> bool {
-        self.window.is_minimized()
+        self.active().is_minimized()
     }
 
     fn is_focused(&self) -> bool {
-        self.window.is_focused()
+        self.active().is_focused()
     }
 
     fn is_full_screen(&self) -> bool {
@@ -517,7 +556,7 @@ impl mac_window::Window for Screen {
         roots: Vec<String>,
         closed: impl Fn() + Send + Sync + 'static,
     ) -> FolderPicker {
-        FolderPicker::open(&self.window, roots, closed)
+        FolderPicker::open(self.active(), roots, closed)
     }
 
     fn open_link(&mut self, link: &str) -> io::Result<()> {
@@ -536,7 +575,7 @@ fn elapsed_ms(clock: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banana_desktop::{addons::SignInWindowCommand, bridge::WindowMode};
+    use banana_desktop::addons::SignInWindowCommand;
     use banana_host::ListRequest;
     use banana_ipc::{Outbound, SoloistPage};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
@@ -648,12 +687,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_sent_back_from_a_mini_player_that_has_no_window() {
-        let asked = |mini, on_top| from_page(LocalFrame::Window(WindowMode { mini, on_top }));
-        assert!(matches!(asked(true, true), Some(UserEvent::CloseMini)));
-        assert!(matches!(asked(true, false), Some(UserEvent::CloseMini)));
-        // It is back already.
-        assert!(asked(false, false).is_none());
+    fn what_the_page_asks_of_the_window_goes_there_as_it_is() {
+        for (mini, on_top) in [(true, true), (true, false), (false, false)] {
+            let mode = WindowMode { mini, on_top };
+            let asked = from_page(LocalFrame::Window(mode));
+            assert!(matches!(asked, Some(UserEvent::WindowMode(asked)) if asked == mode));
+        }
         assert!(matches!(
             from_page(LocalFrame::Theme(Frame::Light)),
             Some(UserEvent::WindowTheme(Frame::Light))
@@ -1007,6 +1046,11 @@ mod tests {
                  now_ms: Box::new(move || elapsed_ms(clock)),",
             ),
             (
+                "there is a mini window before the page is moved into it",
+                "if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event \
+                 { life.window_mut().mini.ensure(target); } *control_flow = life.turn(event)",
+            ),
+            (
                 "the window hears of everything and says how the loop goes on",
                 ".turn(event).control_flow(clock);",
             ),
@@ -1034,6 +1078,7 @@ mod tests {
             "SavedCache::load(",
             "ListenerData::open(",
             "themes::read(",
+            "MiniWindow::new(",
         ] {
             assert!(lock < source.find(later), "{later}");
         }
@@ -1066,17 +1111,22 @@ mod tests {
     fn the_window_on_the_screen_does_what_it_is_asked_for() {
         let source = source();
         for call in [
-            "self.window.set_visible(shown)",
-            "self.window.set_minimized(false)",
-            "self.window.set_focus()",
-            "self.window.set_background_color(Some(frame.background()))",
-            "self.window.is_minimized()",
-            "self.window.is_focused()",
+            "self.window.id()",
+            "self.mini.active_window(&self.window)",
+            "self.mini.window().map(Window::id)",
+            "self.mini.apply(&self.window, page, mode, shown)",
+            "if self.mini.is_active() { self.mini.remember(); }",
+            "self.active().set_visible(shown)",
+            "self.active().set_minimized(false)",
+            "self.active().set_focus()",
+            "self.window.set_background_color(Some(frame.background())); self.mini.paint(frame);",
+            "self.active().is_minimized()",
+            "self.active().is_focused()",
             "self.window.fullscreen().is_some()",
             "self.window.set_fullscreen(None)",
             "self.window.is_resizable()",
             "self.window.set_resizable(resizable)",
-            "FolderPicker::open(&self.window, roots, closed)",
+            "FolderPicker::open(self.active(), roots, closed)",
             "self.links.open(link)",
             "self.links.open_themes_folder(&self.data_dir)",
         ] {

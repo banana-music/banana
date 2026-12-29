@@ -2,7 +2,7 @@
 
 ## Overview
 
-Banana is one process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; on Windows a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
@@ -90,7 +90,7 @@ The window thread also checks every two seconds that the page still answers (`Pr
 
 While the window is minimized or in the tray, nobody sees the page and it draws nothing. Banana then asks WebView2 to use less memory and holds back every `position` (`UnseenPage` in `crates/banana-desktop/src/bridge.rs`). The page gets the last one, with its age, as soon as the window is back. All other messages go out as always.
 
-On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. With **Keep playing when closed** on, closing the window hides it, skips page checks while it is hidden, and lets the music play on. A click on Banana in the Dock brings the window back. With the setting off, closing the window takes the same shutdown path as Cmd+Q. The log is in `~/Library/Application Support/Banana/logs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
+On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. With **Keep playing when closed** on, closing the window hides it, skips page checks while it is hidden, and lets the music play on. A click on Banana in the Dock brings the window back. With the setting off, closing the window takes the same shutdown path as Cmd+Q. The log is in `~/Library/Application Support/Banana/logs`. The mini player's window is in `mac_mini.rs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
 
 The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
 

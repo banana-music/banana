@@ -112,6 +112,14 @@ pub struct WindowMode {
     pub on_top: bool,
 }
 
+impl WindowMode {
+    /// The full window, as Banana always starts.
+    pub const FULL: Self = Self {
+        mini: false,
+        on_top: false,
+    };
+}
+
 /// Returns the requested mode when `body` is a well-formed `windowMode` frame from the UI; `None` for every other message
 /// or a malformed one, which keeps its ordinary IPC handling (and is refused there).
 pub fn window_mode(body: &str) -> Option<WindowMode> {

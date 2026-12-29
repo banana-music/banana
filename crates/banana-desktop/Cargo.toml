@@ -82,6 +82,9 @@ rfd.workspace = true
 # Tells when files change in a music folder (FSEvents), without `unsafe` here. Exact, so an update is looked at first. It
 # declares rust-version 1.91, below this crate's 1.92.
 notify = { version = "=9.0.1", default-features = false, features = ["macos_fsevent"] }
+# The mini player's window (mac_mini.rs), without `unsafe`. The releases already in the lock file.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSResponder", "NSScreen", "NSView", "NSWindow"] }
 
 [target.'cfg(windows)'.build-dependencies]
 # embed-resource 3.0.12 declares rust-version 1.76, below this crate's 1.92.
