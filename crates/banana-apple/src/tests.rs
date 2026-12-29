@@ -291,6 +291,10 @@ fn every_command_encodes_with_its_exact_wire_shape() {
             r#"{"v":1,"id":7,"op":"equalizer","payload":{"bands":[6.0,2.5,0.0,0.0,0.0,0.0,0.0,0.0,-0.5,-12.0]}}"#,
         ),
         (
+            Command::Quality { kbps: 256 },
+            r#"{"v":1,"id":7,"op":"quality","payload":{"kbps":256}}"#,
+        ),
+        (
             Command::GetState,
             r#"{"v":1,"id":7,"op":"getState","payload":{}}"#,
         ),
@@ -892,6 +896,28 @@ fn the_first_configure_sends_the_desired_volume_and_counts_a_page() {
     assert_eq!(sent(&a), ["volume 0.25"]);
     assert!(has(&a, |x| matches!(x, Action::Status(Status::Ready))));
     assert_eq!(m.config_generation(), 1);
+}
+
+#[test]
+fn every_page_is_told_the_quality_before_a_song_is_loaded() {
+    let quality = |actions: &[Action]| {
+        actions
+            .iter()
+            .position(|action| matches!(action, Action::Send(Command::Quality { kbps: 256 })))
+    };
+    let mut m = ready_machine(secs(86_400));
+    m.set_quality(64);
+    m.set_quality(256);
+    set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+    m.step(secs(10), Input::Event(track("b")));
+    m.step(secs(11), Input::Event(playback(Playback::Playing)));
+    m.step(secs(13), Input::Event(crashed()));
+    let a = reconfigure(&mut m, secs(15));
+    let queue = a
+        .iter()
+        .position(|action| matches!(action, Action::Send(Command::SetQueue { .. })));
+    assert!(quality(&a).is_some() && quality(&a) < queue);
+    assert!(Command::Quality { kbps: 128 }.encode(1).is_err());
 }
 
 #[test]

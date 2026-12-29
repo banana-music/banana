@@ -44,6 +44,9 @@ export function resetSoloist() {
  stopCountdown();
 }
 
+const TIERS = ['low', 'normal', 'high', 'veryHigh', 'lossless'];
+/* How good the song Soloist plays now is, as Soloist says it, or null. */
+const cleanTier = q => q && typeof q === 'object' && TIERS.includes(q.tier) ? {tier: q.tier, bits: Number.isInteger(q.bits) && q.bits >= 8 && q.bits <= 32 ? q.bits : null} : null;
 export function cleanSoloist(p) {
  if (!p || typeof p !== 'object' || Array.isArray(p) || !STATES.includes(p.state)) return null;
  return {
@@ -55,6 +58,7 @@ export function cleanSoloist(p) {
   paired: p.paired === true,
   refused: p.refused === true,
   needsSetup: p.needsSetup === true,
+  quality: cleanTier(p.quality),
   daysLeft: Number.isInteger(p.daysLeft) ? p.daysLeft : null
  };
 }
@@ -86,7 +90,7 @@ export function onSoloist(payload) {
  }
  if (view.needsSetup && !guide().open) openByItself();
  else if (guide().open) renderGuide();
- if ($('#settings').open && settingsTab === 'accounts') refreshSettings();
+ if ($('#settings').open && (settingsTab === 'accounts' || settingsTab === 'audio')) refreshSettings();
 }
 
 /* The add-on list says whether the Spotify add-on is installed. Without it nothing of Soloist is shown; what is saved
@@ -96,6 +100,10 @@ export function setSpotifyInstalled(installed) {
  SOLOIST.installed = installed;
  return true;
 }
+// Whether the next Spotify song goes to Soloist: set up, left on, and running or able to start. The host decides the same way
+// (`may_start` in soloist/runner.rs): after an old build, a start that failed or a lost connection, the add-on plays.
+const canPlay = v => v.state === 'ready' || v.state === 'starting' || (v.state === 'stopped' && !v.problem);
+export const soloistPlays = () => { const v = SOLOIST.view; return SOLOIST.installed && !!v && v.useSoloist && v.program && v.keySaved && v.paired && canPlay(v); };
 // Whether there is a Soloist setup that an uninstall of the add-on would take with it.
 export const soloistSaved = () => !!SOLOIST.view && (SOLOIST.view.program || SOLOIST.view.keySaved);
 

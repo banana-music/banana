@@ -291,6 +291,8 @@ pub struct Machine {
     volume: Option<f64>,
     /// The output device the page should use, kept for every new page.
     output: Option<banana_playback::WebOutput>,
+    /// The most kbps the page should ask Apple for, kept for every new page.
+    quality: Option<u16>,
     /// Increments once per successful configure, so the supervisor scopes volume confirmation to the current page.
     config_generation: u64,
     restore: Option<Restore>,
@@ -352,6 +354,7 @@ impl Machine {
             idle_since: None,
             volume: None,
             output: None,
+            quality: None,
             config_generation: 0,
             restore: None,
             current_track: None,
@@ -403,6 +406,10 @@ impl Machine {
 
     pub fn set_output(&mut self, output: banana_playback::WebOutput) {
         self.output = Some(output);
+    }
+
+    pub fn set_quality(&mut self, kbps: u16) {
+        self.quality = Some(kbps);
     }
 
     pub fn volume(&self) -> Option<f64> {
@@ -1123,6 +1130,9 @@ impl Machine {
         // The same for the output device: it is set before anything can play.
         if let Some(output) = self.output.clone() {
             self.out.push(Action::Send(Command::Output(output)));
+        }
+        if let Some(kbps) = self.quality {
+            self.out.push(Action::Send(Command::Quality { kbps }));
         }
         // A seek sent to the previous page is no guide to this one's reports.
         self.seek_settle = None;

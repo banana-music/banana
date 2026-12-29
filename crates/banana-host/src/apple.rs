@@ -97,6 +97,8 @@ pub enum AppleRequest {
     Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
     Equalizer(Steps),
+    /// The most kbps Apple's player asks for: 64 or 256.
+    Quality(u16),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
     SignIn,
     SignOut,
@@ -445,6 +447,8 @@ pub(super) struct Apple {
     pub(super) lyrics_asked: bool,
     /// The equalizer curve the Apple engine has.
     equalizer: Steps,
+    /// The most kbps Apple's player was told to ask for.
+    quality: Option<u16>,
     /// The queue's covers: what the worker and the page were told.
     pub(super) queue_art: QueueArt,
     /// Tracks this route trusts, from search, lookup or a browse page. `scope` is `Some` only for rows that entered
@@ -597,6 +601,7 @@ impl Router {
         self.apple.enabled = self.mode == super::HostMode::Local;
         self.apple.status_only = !self.apple.enabled;
         self.sync_apple_equalizer();
+        self.sync_apple_quality();
         self.apple.enabled
     }
 
@@ -617,6 +622,15 @@ impl Router {
         if self.apple.enabled && self.apple.equalizer != steps {
             self.apple.equalizer = steps;
             self.apple.requests.push(AppleRequest::Equalizer(steps));
+        }
+    }
+
+    /// Queues the quality for Apple's player, when it is not the one it was given.
+    pub(super) fn sync_apple_quality(&mut self) {
+        let kbps = self.prefs.stream_quality.apple_kbps();
+        if self.apple.enabled && self.apple.quality != Some(kbps) {
+            self.apple.quality = Some(kbps);
+            self.apple.requests.push(AppleRequest::Quality(kbps));
         }
     }
 

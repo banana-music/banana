@@ -1461,7 +1461,8 @@ fn startup_seeds_the_apple_worker_with_the_saved_volume_and_mute() {
     let (core, worker, _events, requests) = start_core_with_apple_prefs(&scratch, true, prefs);
     let sent = requests.recv_timeout(WAIT).unwrap();
     assert_eq!(
-        sent.first(),
+        sent.iter()
+            .find(|request| matches!(request, banana_host::AppleRequest::Player(_))),
         Some(&banana_host::AppleRequest::Player(
             PlayerCommand::SetVolume {
                 percent: 25,
@@ -1555,17 +1556,18 @@ fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_
     );
     // The local log line never reaches the page.
     assert!(!format!("{messages:?}").contains("a local line"));
-    // The Apple route starts by seeding the saved volume and mute, before any playback request reaches the worker.
+    // The Apple route starts by seeding the quality and the saved volume and mute, before any playback request reaches the worker.
     let saved = Preferences::default();
     let seeded = requests.recv_timeout(WAIT).unwrap();
     assert_eq!(
         seeded,
-        [banana_host::AppleRequest::Player(
-            banana_core::player::PlayerCommand::SetVolume {
+        [
+            banana_host::AppleRequest::Quality(256),
+            banana_host::AppleRequest::Player(banana_core::player::PlayerCommand::SetVolume {
                 percent: saved.volume,
                 muted: saved.muted
-            }
-        )]
+            })
+        ]
     );
     core.send(ui_frame("appleRetry", json!({}))).unwrap();
     let sent = requests.recv_timeout(WAIT).unwrap();

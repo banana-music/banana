@@ -2998,6 +2998,7 @@ fn request_settings_answers_the_authoritative_snapshot_in_every_mode() {
                 "folders": [],
                 "scan": {"state": "idle", "songs": 0,
                          "skipped": {"unsupported": 0, "unreadable": 0, "overCap": 0}},
+                "streamQuality": {"highest": true, "spotify": "320", "apple": "256"},
                 "sound": {
                     "available": false, "fades": false, "lock": null, "eqOn": false, "preset": "flat",
                     "steps": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],

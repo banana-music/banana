@@ -192,3 +192,16 @@ test('the equalizer command takes exactly ten gains within 12 dB', () => {
   for (const bad of [BASS.slice(1), [...BASS, 0], BASS.map(String), [12.5, ...FLAT.slice(1)], [null, ...FLAT.slice(1)], 'flat']) assert.equal(parse(bad).ok, false, JSON.stringify(bad));
   assert.equal(parse(BASS, { extra: 1 }).ok, false);
 });
+
+test('the quality is set on MusicKit once there is one, and only to one of its two bitrates', async () => {
+  const t = setup({});
+  await t.ctl.handleCommand({ id: 1, op: 'quality', payload: { kbps: 256 } });
+  assert.equal(t.music.bitrate, undefined, 'not configured yet');
+  await configure(t.ctl);
+  assert.equal(t.music.bitrate, 256);
+  await t.ctl.handleCommand({ id: 2, op: 'quality', payload: { kbps: 64 } });
+  assert.equal(t.music.bitrate, 64);
+  const parse = (kbps) => P.parseCommand(JSON.stringify({ v: 1, id: 1, op: 'quality', payload: { kbps } }));
+  for (const bad of [128, 320, '256', null, 256.5]) assert.equal(parse(bad).ok, false, String(bad));
+  assert.equal(parse(256).ok, true);
+});

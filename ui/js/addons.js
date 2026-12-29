@@ -167,8 +167,10 @@ function cleanAddon(raw) {
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
  const update = raw.update === true;
  const unverified = raw.unverified === true;
+ // Known only while it runs: whether it takes the choice of quality.
+ const quality = state === 'on' && typeof raw.quality === 'boolean' ? raw.quality : null;
  const account = state === 'on' ? cleanAccount(raw.account) : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, unverified, account};
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, unverified, quality, account};
 }
 
 export function resetAddons() {

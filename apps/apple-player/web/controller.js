@@ -634,6 +634,13 @@
       }
     }
 
+    // The most kbps to ask Apple for. By itself MusicKit looks at the connection once, when it is configured, and stays at
+    // 64 for the whole run when it seemed slow then. A song it has loaded already keeps what it was loaded with.
+    var bitrate = null;
+    function applyBitrate() {
+      if (music && bitrate !== null) music.bitrate = bitrate;
+    }
+
     function needMusic(id) {
       if (music) return true;
       send('error', { code: 'not-configured', message: 'configure first' }, id);
@@ -892,6 +899,7 @@
               return;
             }
             music = instance || MK.getInstance();
+            applyBitrate();
             editorialReads = p.editorial !== false;
             attach();
             forceRestrictionsOff();
@@ -984,6 +992,11 @@
           case 'equalizer':
             // It needs no song and no sign in: the curve waits for the first song that plays.
             equalize(p.bands, id);
+            return;
+          case 'quality':
+            // Also before `configure`, which then applies it.
+            bitrate = p.kbps;
+            applyBitrate();
             return;
           case 'getState':
             if (!music) {

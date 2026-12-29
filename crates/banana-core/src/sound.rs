@@ -265,6 +265,69 @@ pub struct OutputQuality {
     pub resampler: ResamplerQuality,
 }
 
+/// The most the Spotify add-on asks Spotify for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpotifyQuality {
+    #[serde(rename = "96")]
+    Kbps96,
+    #[serde(rename = "160")]
+    Kbps160,
+    #[default]
+    #[serde(rename = "320")]
+    Kbps320,
+}
+
+/// The two qualities Apple's web player has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppleQuality {
+    #[serde(rename = "64")]
+    Kbps64,
+    #[default]
+    #[serde(rename = "256")]
+    Kbps256,
+}
+
+/// How good the songs are that stream, where Banana can say. SoundCloud's player has no such choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StreamQuality {
+    /// Ask each service for its highest quality. The choices below are kept, and count while this is off.
+    pub highest: bool,
+    pub spotify: SpotifyQuality,
+    pub apple: AppleQuality,
+}
+
+impl Default for StreamQuality {
+    fn default() -> Self {
+        Self {
+            highest: true,
+            spotify: SpotifyQuality::default(),
+            apple: AppleQuality::default(),
+        }
+    }
+}
+
+impl StreamQuality {
+    /// What the Spotify add-on is told, in kbps.
+    pub fn spotify_kbps(self) -> u16 {
+        match self.spotify {
+            _ if self.highest => 320,
+            SpotifyQuality::Kbps96 => 96,
+            SpotifyQuality::Kbps160 => 160,
+            SpotifyQuality::Kbps320 => 320,
+        }
+    }
+
+    /// What Apple's player is told, in kbps.
+    pub fn apple_kbps(self) -> u16 {
+        match self.apple {
+            _ if self.highest => 256,
+            AppleQuality::Kbps64 => 64,
+            AppleQuality::Kbps256 => 256,
+        }
+    }
+}
+
 /// Where the loudness of the song playing now comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -305,6 +368,21 @@ pub struct Loudness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_quality_asks_for_the_highest_and_keeps_the_choices() {
+        let highest = StreamQuality::default();
+        assert_eq!((highest.spotify_kbps(), highest.apple_kbps()), (320, 256));
+        let chosen: StreamQuality =
+            serde_json::from_str(r#"{"highest":false,"spotify":"96","apple":"64"}"#).unwrap();
+        assert_eq!((chosen.spotify_kbps(), chosen.apple_kbps()), (96, 64));
+        let again = StreamQuality {
+            highest: true,
+            ..chosen
+        };
+        assert_eq!((again.spotify_kbps(), again.apple_kbps()), (320, 256));
+        assert_eq!(again.spotify, SpotifyQuality::Kbps96);
+    }
 
     #[test]
     fn the_listeners_volume_is_cubed_and_muted_is_silent() {

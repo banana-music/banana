@@ -85,6 +85,10 @@ When `prefs.json` is there but can't be read or parsed, the host starts with the
 
 `library.json`, the list of music folders, works the same way: the host starts with no folders, copies the file to `library.json.damaged` if it can, and sends `foldersReset` (no payload) once, when the page has loaded.
 
+## Streaming quality
+
+`setSetting` with `key: "streamQuality"` and an object that names only what changes (`highest`, `spotify`: `"96"`, `"160"` or `"320"`, `apple`: `"64"` or `"256"`) chooses how good streamed songs are. `settings.streamQuality` always holds all three. While `highest` is true, each service is asked for its highest quality and the other two are kept and not used. An add-on in `addons` has `quality` while it runs: whether it takes the choice. The `soloist` view has `quality` (`tier` and, for lossless, `bits`) while Soloist plays a song and says how good it is; Banana can't choose that.
+
 ## Output device
 
 `setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the system default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.

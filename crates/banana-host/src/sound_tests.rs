@@ -593,3 +593,43 @@ fn apple_music_gets_the_equalizer_only_after_the_listener_said_yes_and_the_answe
     assert!(next.enable_apple());
     assert_eq!(curves(&mut next), [bass]);
 }
+
+#[test]
+fn the_quality_of_streamed_songs_is_saved_once_and_apple_hears_only_what_changes_for_it() {
+    use banana_core::sound::{AppleQuality, SpotifyQuality};
+    use banana_ipc::settings::StreamQualityChange;
+    let told = |router: &mut Router| -> Vec<u16> {
+        let requests = router.take_apple_requests();
+        let kbps = |request| match request {
+            AppleRequest::Quality(kbps) => Some(kbps),
+            _ => None,
+        };
+        requests.into_iter().filter_map(kbps).collect()
+    };
+    let (mut router, _) = router();
+    assert!(router.enable_apple());
+    assert_eq!(told(&mut router), [256], "the highest, from the start");
+
+    // Chosen while High quality streaming is on: kept, and nothing changes yet.
+    let choices = StreamQualityChange {
+        spotify: Some(SpotifyQuality::Kbps96),
+        apple: Some(AppleQuality::Kbps64),
+        ..StreamQualityChange::default()
+    };
+    router.relay(Inbound::SetStreamQuality(choices));
+    assert_eq!(told(&mut router), [0_u16; 0]);
+    let saved = router.take_prefs_to_save().expect("saved");
+    assert_eq!(saved.stream_quality.spotify_kbps(), 320);
+
+    let manual = StreamQualityChange {
+        highest: Some(false),
+        ..StreamQualityChange::default()
+    };
+    router.relay(Inbound::SetStreamQuality(manual));
+    assert_eq!(told(&mut router), [64]);
+    let saved = router.take_prefs_to_save().expect("saved");
+    assert_eq!(saved.stream_quality.spotify_kbps(), 96);
+    router.relay(Inbound::SetStreamQuality(manual));
+    assert_eq!(told(&mut router), [0_u16; 0]);
+    assert!(router.take_prefs_to_save().is_none(), "the same again");
+}

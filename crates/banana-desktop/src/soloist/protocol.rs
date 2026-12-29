@@ -4,6 +4,7 @@
 //! Events are read into the few fields Banana uses. Names of songs, the device name and error texts are dropped while
 //! reading, so they can't end up in a log by accident.
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 /// A command for Soloist. All need a paired session except [`Command::GetAuthState`].
@@ -157,6 +158,47 @@ impl Position {
     }
 }
 
+/// How good the song playing now is, as Soloist says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tier {
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+    Lossless,
+}
+
+/// Soloist's `audio_quality`. It only reports this; it has no command that changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioQuality {
+    pub tier: Tier,
+    /// The bit depth of a lossless song, when Soloist knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bits: Option<u8>,
+}
+
+impl AudioQuality {
+    fn parse(value: Option<&Value>) -> Option<Self> {
+        let value = value?;
+        let tier = match value.get("tier")?.as_str()? {
+            "low" => Tier::Low,
+            "normal" => Tier::Normal,
+            "high" => Tier::High,
+            "very_high" => Tier::VeryHigh,
+            "lossless" => Tier::Lossless,
+            _ => return None,
+        };
+        let bits = value
+            .get("source_bit_depth")
+            .and_then(Value::as_u64)
+            .and_then(|bits| u8::try_from(bits).ok())
+            .filter(|bits| tier == Tier::Lossless && (8..=32).contains(bits));
+        Some(Self { tier, bits })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Auth {
@@ -169,6 +211,7 @@ pub enum Event {
         position: Option<Position>,
         is_active: Option<bool>,
         repeat: Option<Repeat>,
+        quality: Option<AudioQuality>,
     },
     OptionsChanged(Option<Repeat>),
     TrackChanged(Option<Item>),
@@ -199,6 +242,7 @@ pub fn parse(text: &str) -> Option<Event> {
             position: Position::parse(value.get("position")),
             is_active: flag("is_active"),
             repeat: Repeat::parse(value.get("options")),
+            quality: AudioQuality::parse(value.get("audio_quality")),
         },
         "options_changed" => Event::OptionsChanged(Repeat::parse(value.get("options"))),
         "track_changed" => Event::TrackChanged(Item::parse(value.get("item"))),
@@ -272,6 +316,10 @@ mod tests {
                 }),
                 is_active: Some(true),
                 repeat: Some(Repeat::Context),
+                quality: Some(AudioQuality {
+                    tier: Tier::Lossless,
+                    bits: Some(24)
+                }),
             }
         );
         for (options, repeat) in [

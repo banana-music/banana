@@ -40,7 +40,8 @@ pub const FEATURES_ENV: &str = "BANANA_ADDON_FEATURES";
 /// - `isrc`: `isrc` on a track.
 /// - `uploaderVerified`: `uploaderVerified` on a track.
 /// - `coverOnly`: `coverOnly` on the add-on's `hello`. Banana then marks its cover reads: see [`HostMessage::Collection`].
-pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc uploaderVerified coverOnly";
+/// - `quality`: `quality` on the add-on's `hello`. Banana then sends it [`HostMessage::Quality`].
+pub const FEATURES: &str = "artists releaseDate trackDates appearsOn playbackReason artistBanner outputReason isrc uploaderVerified coverOnly quality";
 /// The largest frame an add-on may send.
 pub const MAX_FROM_ADDON: usize = 1024 * 1024;
 /// The largest frame Banana sends.
@@ -253,6 +254,11 @@ pub enum HostMessage {
         id: u32,
         percent: u8,
     },
+    /// The most kbps to ask the service for: 96, 160 or 320. It counts from the next `play`. Only to an add-on whose
+    /// `hello` said `quality`, right after that and again when the listener changes it. It has no answer.
+    Quality {
+        kbps: u16,
+    },
     /// Only to an add-on with `listen`: a song is heard from `positionMs`. `id` names this play, and the four messages
     /// below carry it. `startedAt` is in seconds since 1970. `nowPlaying` asks the add-on to show it as what plays now
     /// too; Banana always sends true. None of these has an answer.
@@ -363,6 +369,9 @@ pub enum AddonMessage {
         /// The add-on reads `coverOnly` on a `collection` request.
         #[serde(default)]
         cover_only: bool,
+        /// The add-on reads `quality`.
+        #[serde(default)]
+        quality: bool,
     },
     Results {
         id: u32,

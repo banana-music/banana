@@ -174,6 +174,51 @@ fn pages_and_covers(message: &Value) -> Vec<Value> {
     answers
 }
 
+/// The same add-on, but one that takes the quality.
+fn pages_and_quality(message: &Value) -> Vec<Value> {
+    let mut answers = pages(message);
+    if message["type"] == "hello" {
+        answers[0]["quality"] = true.into();
+    }
+    answers
+}
+
+#[test]
+fn the_quality_goes_to_a_spotify_add_on_that_takes_it_and_the_page_hears_which_one_does() {
+    let takes = |out: &[Outbound]| {
+        out.iter().rev().find_map(|message| match message {
+            Outbound::Addons { addons, .. } => {
+                Some(addons.iter().find(|one| one.id == "sp")?.quality)
+            }
+            _ => None,
+        })
+    };
+    for (tag, behavior, told) in [
+        ("sp-quality", pages_and_quality as Behavior, Some(true)),
+        ("sp-quality-older", pages as Behavior, Some(false)),
+    ] {
+        let mut harness = Harness::new(tag, &[("sp", "spotify", behavior)]);
+        harness.addons.set_spotify_quality(160);
+        harness.addons.start(harness.now);
+        harness.switch("sp", true);
+        let out = harness.until(has_state("sp", AddonState::On));
+        assert_eq!(takes(&out), Some(told), "{tag}");
+        // The same again is not sent again.
+        harness.addons.set_spotify_quality(160);
+        harness.addons.set_spotify_quality(320);
+        // Answered after what went before it.
+        harness.request(artist(1, ARTIST));
+        harness.until(|out| out.iter().any(is_page));
+        let heard = harness.spy.qualities.lock().unwrap().clone();
+        let expected = if told == Some(true) {
+            vec![json!(160), json!(320)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(heard, expected, "{tag}");
+    }
+}
+
 /// Reads the cover of a page nobody opened, then opens the page, and gives what the add-on was asked.
 fn cover_then_page(tag: &str, behavior: Behavior) -> Vec<Value> {
     let mut harness = started(tag, behavior);

@@ -1,15 +1,16 @@
-import {clearAddonNotices, clearUninstallConfirm} from '../addons.js';
+import {clearAddonNotices, clearUninstallConfirm, serviceAddon} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
 import {appleLocks, appleOn} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
-import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, MAC_UNAVAILABLE_NOTE, RESAMPLERS, SAMPLE_RATES, scanLines} from '../logic/settingsModel.js';
+import {ALWAYS_ON_NOTE, BIT_DEPTHS, GAPLESS_NOTE, DISCORD_CHOICES, ENGINE_LOCKS, LATER_NOTE, MAC_UNAVAILABLE_NOTE, RESAMPLERS, SAMPLE_RATES, STREAM_CHOICES, scanLines} from '../logic/settingsModel.js';
 import {APPLE_EQ_RISK, CROSSFADE_ADDON_NOTE, CROSSFADE_MAX, CROSSFADE_MIN, CROSSFADE_NOTES, DEFAULT_BAND_HZ, EQ_MAX, EQ_PRESETS, NEXT_SONG_KEYS, NEXT_SONG_NOTE, NORMALIZATION, SOUND_KEYS, bandLabel, bandSteps, bandWords, crossfadeText, gainText, gainWords, loudnessLine, soundLock, soundMessage, soundValue} from '../logic/sound.js';
 import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, pcOrMac} from '../shortcuts.js';
+import {SOLOIST, soloistPlays} from '../soloist.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -93,12 +94,34 @@ function qualityLock(k, q) {
 /* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
+/* How good streamed songs are is the host's too. While High quality streaming is on, the choices show the
+   highest and wait. An add-on from before the choice always plays 160, whatever is chosen. */
+export const STREAM_HIGHEST_NOTE = 'High quality streaming asks for the highest. Turn it off to choose.';
+export const STREAM_OLD_ADDON_NOTE = 'Update the Spotify add-on to choose. This one plays 160 kbps.';
+const oldSpotifyAddon = () => serviceAddon('spotify')?.quality === false;
+/* What High quality streaming does, and that it uses more data wherever it asks for the highest. Apple Music may have the next
+   song ready before the change, so no note promises the very next one. While Soloist plays, nobody asks Spotify for anything:
+   the note says that, and what waits behind it. */
+const streamHighestText = (solo, old, apple) => solo ? (apple ? 'Asks Apple Music for its highest quality, from the next song or the one after, and uses more data. Soloist chooses by itself.'
+  : 'Soloist chooses the quality by itself. ' + (old ? 'The Spotify add-on needs an update before this counts for it.' : 'When the Spotify add-on plays, this asks for its highest quality and uses more data.'))
+ : !old ? 'Asks each service for its highest quality, which uses more data. A change starts with the next song or the one after.'
+ : apple ? 'Asks Apple Music for its highest quality, from the next song or the one after, and uses more data. The Spotify add-on needs an update first.'
+ : 'The Spotify add-on needs an update before Banana can ask it for its highest quality.';
+const streamOf = () => (H.settings?.streamQuality && hasOp('setSetting')) ? H.settings.streamQuality : null;
+function streamLock(k) {
+ const q = streamOf();
+ if (!q) return {value: null, note: LATER_NOTE};
+ if (k === 'streamHighest') return null;
+ if (k === 'streamSpotify' && oldSpotifyAddon()) return {value: '160', note: STREAM_OLD_ADDON_NOTE};
+ return q.highest ? {value: STREAM_CHOICES[k][1].at(-1), note: STREAM_HIGHEST_NOTE} : null;
+}
 export const lockOf = k => {
  if (MAC_OFF.includes(k) && isMacPlatform()) return unavailable();
  if (k === 'keepInTray' && isMacPlatform()) return {value: true, note: MAC_CLOSE_NOTE};
  if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
+ if (own(STREAM_CHOICES, k)) return streamLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
  if (QUALITY_KEYS.includes(k) && qualityOf()) return qualityLock(k, qualityOf());
  // The output device applies to every source, so it is never locked while the host offers it.
@@ -127,7 +150,7 @@ export const lockOf = k => {
 export const isLocked = k => lockOf(k) !== null;
 export const hostOwned = k => !!H.settings && HOST_KEYS.includes(k);
 // What a control shows: the fixed truth when locked, the host's value for host-owned keys, else the saved one.
-export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : own(DISCORD_CHOICES, k) ? H.settings.discordCard[DISCORD_CHOICES[k][0]] : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
+export const valueOf = k => { const lock = lockOf(k); return lock ? lock.value : own(DISCORD_CHOICES, k) ? H.settings.discordCard[DISCORD_CHOICES[k][0]] : own(STREAM_CHOICES, k) ? streamOf()[STREAM_CHOICES[k][0]] : k === 'outputDevice' ? H.settings.audioOutput.selected : QUALITY_KEYS.includes(k) && qualityOf() ? qualityOf()[k] : SOUND_KEYS.includes(k) ? soundValue(soundOf(), k) : hostOwned(k) ? H.settings[k] : store.settings[k]; };
 const describe = (k, desc) => [desc, lockOf(k)?.note, nextSongNote(k)].filter(Boolean).join(' ');
 const lockAttrs = (k, d, disabled) => (d ? ' aria-describedby="dsc-' + k + '"' : '') + (disabled || isLocked(k) ? ' disabled' : '') + (isLocked(k) ? ' data-locked="true"' : '');
 export const sw = (k, label, desc, disabled) => {
@@ -233,6 +256,37 @@ export function formatLine() {
  return parts.join(' ');
 }
 export const FORMAT_LIST = 'fmt';
+/* Which services have a row under Advanced quality: an add-on's only while it is installed. */
+const installedAddon = source => { const addon = serviceAddon(source); return !!addon && addon.state !== 'available' && addon.state !== 'installing'; };
+const TIER_NAMES = {low: 'Low', normal: 'Normal', high: 'High', veryHigh: 'Very high', lossless: 'Lossless'};
+export const tierText = q => q ? TIER_NAMES[q.tier] + (q.bits ? ', ' + q.bits + '-bit' : '') : '';
+export const STREAM_LIST = 'stream';
+const serviceLead = id => '<span class="klead">' + logo(id) + '</span>';
+/* The quality of songs that stream: one switch for the highest of each service, and a list with each one's own choices and limits.
+   Soloist and SoundCloud choose for themselves, so their rows say that instead of offering a choice. */
+function streamHtml() {
+ const q = streamOf(), spotify = installedAddon('spotify'), soundcloud = installedAddon('soundcloud'), apple = appleOn();
+ if (!q || !(spotify || apple)) return '';
+ const solo = spotify && soloistPlays(), old = spotify && oldSpotifyAddon();
+ const kbps = name => ({nameHtml: name + ' <span class="kunit">kbps</span>'});
+ const chosen = [spotify && !solo ? 'Spotify ' + valueOf('streamSpotify') : '', apple ? 'Apple Music ' + valueOf('streamApple') : ''].filter(Boolean).join(', ');
+ const rows = [
+  !spotify ? '' : solo
+   ? kitRow({k: 'streamSoloist', leadHtml: serviceLead('spotify'), name: 'Spotify', marks: [{kind: 'info', text: 'Your Spotify songs play through Soloist, which has no quality choice for Banana. Spotify says it can play up to lossless.'}], status: true, control: '<span class="kval">' + esc(tierText(SOLOIST.view?.quality) || 'Soloist decides') + '</span>'})
+   : segLead('streamSpotify', 'spotify', [infoMark('streamSpotify', old ? '' : '320 kbps is the most this add-on can play. Lossless needs Soloist.')], STREAM_CHOICES.streamSpotify[1], kbps('Spotify')),
+  apple ? segLead('streamApple', 'appleMusic', [infoMark('streamApple', '256 kbps is the most Apple\'s web player gives. It has no lossless.')], STREAM_CHOICES.streamApple[1], kbps('Apple Music')) : '',
+  soundcloud ? kitRow({k: 'streamSoundcloud', leadHtml: serviceLead('soundcloud'), name: 'SoundCloud', marks: [{kind: 'info', text: 'SoundCloud\'s player has no quality choice. It depends on the upload and on your plan.'}], control: '<span class="kval">SoundCloud decides</span>'}) : ''
+ ];
+ return card('Streaming', [
+  switchRow('streamHighest', 'cloud', 'High quality streaming', [infoMark('streamHighest', streamHighestText(solo, old, apple))]),
+  kitRow({k: 'streamAdvanced', lead: 'list-checks', name: 'Advanced quality', control: '<span class="kval">' + esc(!chosen ? 'Soloist decides' : q.highest && (solo || !old) ? 'Best available' : chosen) + '</span>' + chevronHtml(STREAM_LIST, 'Show each service')}),
+  listOpen(STREAM_LIST) ? '<div class="ksub">' + rows.join('') + '</div>' : ''
+ ]);
+}
+function segLead(k, service, marks, values, o) {
+ const shown = marks.filter(Boolean);
+ return kitRow({k, leadHtml: serviceLead(service), nameHtml: o.nameHtml, marks: shown, control: segHtml(k, values.map(v => ({v, text: v, name: v + ' kbps'})), {value: valueOf(k), desc: hasDesc(shown), locked: isLocked(k)})});
+}
 function eqBandsHtml() {
  const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
  const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
@@ -263,7 +317,7 @@ function audioHtml() {
   switchRow('exclusive', 'headphones', 'Exclusive mode', [apple ? NOT_APPLE : null, infoMark('exclusive', q ? EXCLUSIVE_NOTE : '')]),
   kitRow({k: 'outputPath', lead: 'file-music', name: 'Local playback format', marks: formatMarks, control: '<span class="kval">' + esc(formatSummary(rate, depth)) + '</span>' + chevronHtml(FORMAT_LIST, 'Show format choices')}),
   subs
- ]) + card('Sound', [
+ ]) + streamHtml() + card('Sound', [
   switchRow('eq', 'sliders-vertical', 'Equalizer', [NOT_SOUNDCLOUD, lockOf('eq')?.note ? {kind: 'info', text: lockOf('eq').note} : null], preset),
   eqOn ? eqBandsHtml() : '',
   appleEqShown() ? kitRow({k: 'appleEq', leadHtml: '<span class="klead">' + logo('appleMusic') + '</span>', name: 'Equalizer for Apple Music', marks: [{kind: 'risk', text: APPLE_EQ_RISK}], control: switchHtml('appleEq', {on: !!valueOf('appleEq'), desc: true, locked: isLocked('appleEq')})}) : ''
@@ -377,7 +431,7 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; setListOpen(FORMAT_LIST, false); if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); focusQuiet($('#tab-' + settingsTab)); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; setListOpen(FORMAT_LIST, false); setListOpen(STREAM_LIST, false); if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); focusQuiet($('#tab-' + settingsTab)); }
 export function closeSettings() { setAsking(null); clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 // A reply can arrive even before the first input event. Keep the native range
@@ -421,6 +475,11 @@ export function setSetting(k, v) {
  if (own(DISCORD_CHOICES, k)) {
   const [name, values] = DISCORD_CHOICES[k];
   if (values.includes(v) && !isLocked(k)) send('setSetting', {key: 'discordCard', value: {[name]: v}});
+  return store.settings;
+ }
+ if (own(STREAM_CHOICES, k)) {
+  const [name, values] = STREAM_CHOICES[k];
+  if (values.includes(v) && !isLocked(k)) send('setSetting', {key: 'streamQuality', value: {[name]: v}});
   return store.settings;
  }
  // The output choices go to the host, which answers with its settings; the page keeps no copy of them.
@@ -525,7 +584,7 @@ export function settingControl(b) {
  const k = b.dataset.set;
  if (b.disabled || isLocked(k)) return;
  if (SOUND_KEYS.includes(k)) { soundControl(b); return; }
- if (own(DISCORD_CHOICES, k) || QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
+ if (own(DISCORD_CHOICES, k) || own(STREAM_CHOICES, k) || QUALITY_KEYS.includes(k) && qualityOf()) { setSetting(k, b.getAttribute('role') === 'switch' ? !valueOf(k) : b.dataset.val); return; }
  if (hostOwned(k)) { setHostSetting(k); return; }
  if (b.getAttribute('role') === 'switch') { const v = !store.settings[k]; b.setAttribute('aria-checked', v); setSetting(k, v); }
  else if (b.getAttribute('role') === 'radio') { const g = b.closest('[role=radiogroup]'); $$('[role=radio]', g).forEach(r => { const on = r === b; r.setAttribute('aria-checked', on); r.tabIndex = on ? 0 : -1; }); setSetting(k, b.dataset.val); }

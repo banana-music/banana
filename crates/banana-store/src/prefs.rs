@@ -2,7 +2,7 @@
 
 use banana_core::{
     discord::DiscordCard,
-    sound::{OutputQuality, SoundSettings},
+    sound::{OutputQuality, SoundSettings, StreamQuality},
 };
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,10 @@ pub struct Preferences {
     /// A value this build does not know (from a newer Banana) resets these choices only, not the whole file.
     #[serde(deserialize_with = "or_default")]
     pub output_quality: OutputQuality,
+    /// How good streamed songs are. Files written before this field existed load with each service's highest, and so does a
+    /// value this build does not know, without touching the rest of the file.
+    #[serde(deserialize_with = "or_default")]
+    pub stream_quality: StreamQuality,
     /// Local artwork: the cover inside a file before cover.jpg in its folder. Files written before this field existed
     /// load as `true`.
     pub prefer_embedded_art: bool,
@@ -116,6 +120,7 @@ impl Default for Preferences {
             sound: SoundSettings::default(),
             output_device: None,
             output_quality: OutputQuality::default(),
+            stream_quality: StreamQuality::default(),
             prefer_embedded_art: true,
             watch_folders: false,
             discord: false,

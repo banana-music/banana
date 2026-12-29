@@ -1945,3 +1945,34 @@ fn codes_saved_without_a_salt_are_dropped_and_each_file_has_its_own() {
     route.from_addons(Vec::new(), vec![refusal(1)], Instant::now());
     assert_ne!(read(), first, "another salt, so another code");
 }
+
+#[test]
+fn the_quality_soloist_reports_is_the_playing_song_s_own() {
+    use super::protocol::{AudioQuality, Tier};
+    let state = |uri: &str, quality: &str| {
+        format!(
+            r#"{{"type":"playback_state","status":"playing","item":{{"uri":"{uri}"}},"is_active":true,"audio_quality":{quality}}}"#
+        )
+    };
+    let lossless = r#"{"tier":"lossless","source_bit_depth":16}"#;
+    let mut player = SoloistPlayer::new(70);
+    let mut sent = Sent::default();
+    let now = Instant::now();
+    player.heard(events(&[&state(B, lossless)]), &mut sent, now, NOW_MS);
+    assert_eq!(player.quality(), None, "no song of ours");
+    player.player(&load(window(1, 1, A, true)), &mut sent, now, NOW_MS);
+    assert_eq!(player.quality(), None, "that was the song before");
+    player.heard(events(&[&state(A, lossless)]), &mut sent, now, NOW_MS);
+    let heard = |tier, bits| Some(AudioQuality { tier, bits });
+    assert_eq!(player.quality(), heard(Tier::Lossless, Some(16)));
+    let vorbis = r#"{"tier":"very_high","source_bit_depth":null}"#;
+    player.heard(events(&[&state(A, vorbis)]), &mut sent, now, NOW_MS);
+    assert_eq!(player.quality(), heard(Tier::VeryHigh, None));
+    player.heard(
+        events(&[&state(A, r#"{"tier":"unknown"}"#)]),
+        &mut sent,
+        now,
+        NOW_MS,
+    );
+    assert_eq!(player.quality(), None);
+}

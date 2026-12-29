@@ -23,6 +23,7 @@
 //! again, the song counts as starting and its time stands still.
 
 use super::player::SoloistPlayer;
+use super::protocol::AudioQuality;
 use super::runner::{Launcher, Soloist, State, View};
 use crate::addons::{Addons, SpotifyNews};
 use crate::core_thread::log_line;
@@ -117,6 +118,9 @@ pub struct RouteView {
     pub refused: bool,
     /// Refused, "Use Soloist" on and Soloist not set up: show the guide, unless it was closed since Banana started.
     pub needs_setup: bool,
+    /// How good the song Soloist plays now is. Left out while it plays none or doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<AudioQuality>,
 }
 
 /// The current song, while it waits for Soloist to get ready.
@@ -258,6 +262,7 @@ impl SpotifyRoute {
                 && self.soloist.wanted()
                 && !self.soloist.is_set_up()
                 && !self.guide_closed,
+            quality: self.player.quality().filter(|_| self.on_soloist),
         }
     }
 

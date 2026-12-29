@@ -1835,6 +1835,7 @@ fn set_sound_refuses_unknown_fields_wrong_types_and_curves_out_of_range() {
 #[test]
 fn settings_serialize_to_the_agreed_json() {
     let snapshot = SettingsSnapshot {
+        stream_quality: banana_core::sound::StreamQuality::default(),
         audio_output: None,
         mode: LibMode::Demo,
         keep_in_tray: true,
@@ -1879,7 +1880,7 @@ fn settings_serialize_to_the_agreed_json() {
     let body = std::str::from_utf8(&frame[4..]).unwrap();
     assert_eq!(
         body,
-        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"fades":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]}}}"#
+        r#"{"op":"settings","payload":{"mode":"demo","keepInTray":true,"mediaKeys":true,"resume":true,"openAtStartup":false,"preferEmbedded":true,"watchFolders":false,"discord":false,"discordCard":{"smallImage":"logo","time":"bar","order":"songArtistAlbum","memberName":"song","whenPaused":"show","cover":true,"bananaButton":true,"songButton":true,"openSongIn":"match","liveLyrics":false},"onlineLyrics":false,"autoUpdate":false,"spotifyLibrary":false,"soundcloudHome":false,"soundcloudHomeHidden":false,"volume":70,"muted":false,"locked":["openAtStartup","discord","autoUpdate"],"folders":[],"scan":{"state":"idle","songs":0,"skipped":{"unsupported":0,"unreadable":0,"overCap":0}},"libraryRev":0,"sound":{"available":false,"fades":false,"lock":null,"eqOn":false,"preset":"flat","steps":[0,0,0,0,0,0,0,0,0,0],"custom":[0,0,0,0,0,0,0,0,0,0],"appleEq":"ask","normalization":"off","crossfade":false,"crossfadeSecs":6,"loudness":{"source":"idle","albumFallback":false},"bands":[31,62,125,250,500,1000,2000,4000,8000,16000]},"streamQuality":{"highest":true,"spotify":"320","apple":"256"}}}"#
     );
 
     let local = SettingsSnapshot {
@@ -4793,4 +4794,35 @@ fn soloist_operations_accept_only_exact_ui_payloads_and_never_print_the_key() {
         .unwrap_err(),
         IpcError::Schema
     );
+}
+
+#[test]
+fn a_stream_quality_change_names_only_known_choices() {
+    use banana_core::sound::{SpotifyQuality, StreamQuality};
+    let decoded = |value: serde_json::Value| {
+        let payload = json!({"key": "streamQuality", "value": value});
+        decode(&input(&envelope("ui", "setSetting", payload)), Sender::Ui)
+            .map(|(_, inbound)| inbound)
+    };
+    let Ok(Inbound::SetStreamQuality(change)) = decoded(json!({"spotify": "96"})) else {
+        panic!("a quality change");
+    };
+    assert_eq!(
+        change.applied_to(StreamQuality::default()),
+        StreamQuality {
+            spotify: SpotifyQuality::Kbps96,
+            ..StreamQuality::default()
+        }
+    );
+    for refused in [
+        json!({"spotify": "lossless"}),
+        json!({"spotify": 320}),
+        json!({"apple": "128"}),
+        json!({"highest": "yes"}),
+        json!({"automatic": false}),
+        json!({"soundcloud": "256"}),
+        json!(true),
+    ] {
+        assert!(decoded(refused.clone()).is_err(), "{refused}");
+    }
 }
