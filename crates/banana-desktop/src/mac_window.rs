@@ -201,6 +201,8 @@ pub struct Lifecycle<W: Window> {
     page: Option<W::Page>,
     window: W,
     place: Place,
+    /// The window was asked to leave full screen, and is not out yet.
+    leaving: bool,
     /// Set while nobody can see the page: its window is closed or minimized.
     unseen: Option<UnseenPage>,
     watch: Watch,
@@ -243,6 +245,7 @@ impl<W: Window> Lifecycle<W> {
             page: None,
             window: start.window,
             place: Place::default(),
+            leaving: false,
             unseen: None,
             watch: Watch::default(),
             frame: start.frame,
@@ -348,6 +351,7 @@ impl<W: Window> Lifecycle<W> {
 
     /// Asks the page whether it still runs, or makes a new one, when that is due.
     fn beat(&mut self) -> Option<u8> {
+        self.follow_full_screen();
         let now_ms = (self.now_ms)();
         if !self.watch.is_due(now_ms) {
             return None;
@@ -476,24 +480,17 @@ impl<W: Window> Lifecycle<W> {
         match event {
             WindowEvent::CloseRequested => {
                 let _ = self.core.window_closed();
-                match self.place.close(self.window.is_full_screen()) {
+                match self
+                    .place
+                    .close(self.leaving || self.window.is_full_screen())
+                {
                     Closing::GoesAway => self.put_away(),
-                    Closing::LeavesFullScreen => {
-                        // tao has no event for the end of that. It holds this change back until then, so a window that can no
-                        // longer be resized is out of full screen.
-                        self.window.set_resizable(false);
-                        self.window.leave_full_screen();
-                    }
+                    Closing::LeavesFullScreen => self.leave_full_screen(),
                     Closing::Nothing => {}
                 }
             }
             WindowEvent::Resized(_) => {
-                if !self.window.is_resizable() {
-                    self.window.set_resizable(true);
-                    if self.place.left_full_screen() {
-                        self.put_away();
-                    }
-                }
+                self.follow_full_screen();
                 // tao puts the keyboard in its own view whenever it changes the style of the window, as at the end of full
                 // screen, and only the size after that says so. No key would reach the page until a click in it.
                 if let Some(page) = &self.page {
@@ -501,8 +498,39 @@ impl<W: Window> Lifecycle<W> {
                 }
             }
             // It mostly comes with one that is minimized or back from there, and sooner than the next beat.
-            WindowEvent::Focused(_) => self.follow_window(),
+            WindowEvent::Focused(_) => {
+                self.follow_full_screen();
+                self.follow_window();
+            }
+            WindowEvent::Moved(_) => self.follow_full_screen(),
             _ => {}
+        }
+    }
+
+    /// tao has no event for the end of this. It holds the change to the style back until then, so a window that can no longer be
+    /// resized is out of full screen. It is asked only once: from the first time on tao says that the window is out, and
+    /// would no longer hold the change back.
+    fn leave_full_screen(&mut self) {
+        if !std::mem::replace(&mut self.leaving, true) {
+            self.window.set_resizable(false);
+            self.window.leave_full_screen();
+        }
+    }
+
+    /// Does what waited for the window to be out of full screen, once it is. The new size mostly says so, but none comes when
+    /// macOS gave up on the way in, so everything else that happens looks too.
+    fn follow_full_screen(&mut self) {
+        if !self.leaving || self.window.is_resizable() {
+            return;
+        }
+        self.window.set_resizable(true);
+        self.leaving = false;
+        if self.place.left_full_screen() {
+            self.put_away();
+        }
+        // The change to the style took the keyboard.
+        if let Some(page) = &self.page {
+            page.focus_here();
         }
     }
 
@@ -1023,5 +1051,368 @@ mod tests {
         assert_eq!(flow(Next::WakeAt(2_000)), ControlFlow::WaitUntil(beat));
         assert_eq!(flow(Next::Exit(0)), ControlFlow::Exit);
         assert_eq!(flow(Next::Exit(7)), ControlFlow::ExitWithCode(7));
+    }
+
+    /// All of [`Lifecycle`], with a window and pages that only a test sees.
+    mod with_a_window_of_its_own {
+        use super::*;
+        use crate::config::INITIAL_URL;
+        use banana_host::HostMode;
+        use std::{
+            cell::{Cell, RefCell},
+            fs,
+            path::PathBuf,
+            rc::Rc,
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                mpsc,
+            },
+            thread::JoinHandle,
+        };
+        use tao::dpi::{PhysicalPosition, PhysicalSize};
+
+        /// What a test sees of a page.
+        #[derive(Default)]
+        struct Sheet {
+            generation: u64,
+            shown: Cell<bool>,
+            keyboard: Cell<bool>,
+        }
+
+        struct FakePage(Rc<Sheet>);
+
+        impl Page for FakePage {
+            fn run(&self, _: &str) {}
+
+            fn ask(&self, _: &str, answer: impl Fn(String) + Send + 'static) {
+                answer("\"visible\"".into());
+            }
+
+            fn address(&self) -> Option<String> {
+                Some(INITIAL_URL.to_owned())
+            }
+
+            fn show(&self, shown: bool) {
+                self.0.shown.set(shown);
+                // What is hidden loses the keyboard, and does not get it back by itself.
+                self.0.keyboard.set(self.0.keyboard.get() && shown);
+            }
+
+            fn focus_here(&self) {
+                if self.0.shown.get() {
+                    self.0.keyboard.set(true);
+                }
+            }
+
+            fn paint(&self, _: Frame) -> wry::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// What a test sees of the window, which keeps the habits of tao's.
+        #[derive(Default)]
+        struct Screen {
+            shown: Cell<bool>,
+            minimized: Cell<bool>,
+            /// What tao says of full screen. It takes the request for the deed.
+            full_screen: Cell<bool>,
+            fixed_size: Cell<bool>,
+            /// The change to that which tao holds back while the window is in full screen.
+            fixed_later: Cell<Option<bool>>,
+            /// It is still on its way into full screen. Until it is there, tao only notes that it is asked to leave.
+            entering: Cell<bool>,
+            /// How often it was asked to leave full screen.
+            asked_out: Cell<u32>,
+            pages: RefCell<Vec<Rc<Sheet>>>,
+        }
+
+        impl Screen {
+            /// The page that was made last.
+            fn page(&self) -> Rc<Sheet> {
+                Rc::clone(self.pages.borrow().last().unwrap())
+            }
+        }
+
+        impl Window for Rc<Screen> {
+            type Page = FakePage;
+
+            fn make_page(&self, generation: u64, _: bool, _: Frame) -> wry::Result<FakePage> {
+                let page = Rc::new(Sheet {
+                    generation,
+                    shown: Cell::new(true),
+                    ..Sheet::default()
+                });
+                self.pages.borrow_mut().push(Rc::clone(&page));
+                Ok(FakePage(page))
+            }
+
+            fn show(&self, shown: bool) {
+                self.shown.set(shown);
+            }
+
+            fn restore(&self) {
+                self.minimized.set(false);
+            }
+
+            fn focus(&self) {}
+
+            fn paint(&self, _: Frame) {}
+
+            fn is_minimized(&self) -> bool {
+                self.minimized.get()
+            }
+
+            fn is_focused(&self) -> bool {
+                false
+            }
+
+            fn is_full_screen(&self) -> bool {
+                self.full_screen.get()
+            }
+
+            fn leave_full_screen(&self) {
+                self.asked_out.set(self.asked_out.get() + 1);
+                self.full_screen.set(self.entering.get());
+            }
+
+            fn is_resizable(&self) -> bool {
+                !self.fixed_size.get()
+            }
+
+            /// tao takes the keyboard with every change of the style.
+            fn set_resizable(&self, resizable: bool) {
+                if self.full_screen.get() {
+                    self.fixed_later.set(Some(!resizable));
+                } else {
+                    self.fixed_size.set(!resizable);
+                    self.page().keyboard.set(false);
+                }
+            }
+
+            fn pick_folder(
+                &self,
+                _: Vec<String>,
+                _: impl Fn() + Send + Sync + 'static,
+            ) -> FolderPicker {
+                unreachable!("no test here opens a dialog")
+            }
+
+            fn open_link(&mut self, _: &str) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn open_themes_folder(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Banana's loop as `mac.rs` runs it, with a clock that a test moves. The core is real, and nobody hears it.
+        struct Run {
+            life: Lifecycle<Rc<Screen>>,
+            next: Next,
+            screen: Rc<Screen>,
+            clock: Rc<Cell<u64>>,
+            events: mpsc::Receiver<UserEvent>,
+            core: Option<(CoreHandle, JoinHandle<()>)>,
+            dir: PathBuf,
+        }
+
+        impl Drop for Run {
+            fn drop(&mut self) {
+                if let Some((core, worker)) = self.core.take() {
+                    let _ = core.shutdown();
+                    let _ = worker.join();
+                }
+                let _ = fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        impl Run {
+            /// Banana with its page in the window, on the screen.
+            fn new() -> Self {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                let (process, number) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+                let dir = std::env::temp_dir().join(format!("banana-life-{process}-{number}"));
+                fs::create_dir_all(&dir).unwrap();
+                let (core, worker) = CoreHandle::spawn(HostMode::Demo, |_| true, |_| {}).unwrap();
+                let (sender, events) = mpsc::channel();
+                let (screen, clock) = (Rc::<Screen>::default(), Rc::<Cell<u64>>::default());
+                let (diag, now) = (DiagLog::new(&dir), Rc::clone(&clock));
+                let life = Lifecycle::new(Start {
+                    window: Rc::clone(&screen),
+                    frame: Frame::Dark,
+                    takes_focus: true,
+                    settings_reset: false,
+                    folders_reset: false,
+                    core: core.clone(),
+                    start_log: StartLog::new(diag.clone()),
+                    diag,
+                    late: None,
+                    send: Arc::new(move |event| {
+                        let _ = sender.send(event);
+                    }),
+                    now_ms: Box::new(move || now.get()),
+                });
+                let mut run = Self {
+                    life,
+                    next: Next::Wait,
+                    screen,
+                    clock,
+                    events,
+                    core: Some((core, worker)),
+                    dir,
+                };
+                run.turn(Event::NewEvents(StartCause::Init));
+                run.page_comes();
+                run
+            }
+
+            fn turn(&mut self, event: Event<'_, UserEvent>) {
+                self.next = self.life.turn(event);
+            }
+
+            fn hear(&mut self, event: UserEvent) {
+                self.turn(Event::UserEvent(event));
+            }
+
+            /// The page that was made last loads and listens.
+            fn page_comes(&mut self) {
+                let generation = self.screen.page().generation;
+                let load = |finished| UserEvent::PageLoad {
+                    generation,
+                    finished,
+                };
+                self.hear(load(false));
+                self.hear(UserEvent::PageListens { generation });
+                self.hear(load(true));
+            }
+
+            /// An event of the window, which only tao can put in a whole one, and the end of that round of the loop.
+            fn window(&mut self, event: &WindowEvent<'_>) {
+                self.life.window_event(event);
+                self.turn(Event::MainEventsCleared);
+            }
+
+            fn close(&mut self) {
+                self.window(&WindowEvent::CloseRequested);
+            }
+
+            fn resized(&mut self) {
+                self.window(&WindowEvent::Resized(PhysicalSize::new(1_366, 860)));
+            }
+
+            fn moved(&mut self) {
+                self.window(&WindowEvent::Moved(PhysicalPosition::new(0, 0)));
+            }
+
+            fn focused(&mut self) {
+                self.window(&WindowEvent::Focused(true));
+            }
+
+            fn click_in_the_dock(&mut self) {
+                self.life.dock_clicked();
+                self.hear_all();
+            }
+
+            fn hear_all(&mut self) {
+                while let Ok(event) = self.events.try_recv() {
+                    self.hear(event);
+                }
+            }
+
+            /// tao gives the window the style that it held back.
+            fn style_comes(&self) {
+                let screen = &self.screen;
+                screen.entering.set(false);
+                screen.full_screen.set(false);
+                screen.set_resizable(!screen.fixed_later.take().unwrap_or(false));
+            }
+
+            /// macOS gives up on the way into full screen. tao puts everything back and tells nobody.
+            fn full_screen_fails(&mut self) {
+                self.style_comes();
+            }
+
+            /// The window is out of full screen.
+            fn full_screen_ends(&mut self) {
+                self.style_comes();
+                self.resized();
+            }
+
+            /// Lets time go by. Like tao it runs the loop only when it was asked to, and for what comes in meanwhile.
+            fn wait(&mut self, ms: u64) {
+                let end = self.clock.get() + ms;
+                while let Next::WakeAt(at) = self.next
+                    && at <= end
+                {
+                    self.clock.set(self.clock.get().max(at));
+                    self.turn(Event::NewEvents(StartCause::Poll));
+                    assert_ne!(self.next, Next::WakeAt(at), "it never sleeps");
+                    self.hear_all();
+                }
+                self.clock.set(end);
+            }
+        }
+
+        /// No new size comes then, and the window would wait for one for good.
+        #[test]
+        fn a_window_that_never_got_into_full_screen_still_does_what_it_was_asked_for() {
+            let beat = |run: &mut Run| run.wait(BEAT_MS);
+            let signs: [fn(&mut Run); 3] = [beat, Run::moved, Run::focused];
+            for sign in signs {
+                let mut run = Run::new();
+                assert!(run.screen.shown.get());
+                run.screen.entering.set(true);
+                run.screen.full_screen.set(true);
+                run.close();
+                sign(&mut run);
+                assert!(run.screen.shown.get());
+                run.full_screen_fails();
+                sign(&mut run);
+                assert!(!run.screen.shown.get() && run.screen.is_resizable());
+                run.click_in_the_dock();
+                assert!(run.screen.shown.get() && run.screen.page().keyboard.get());
+                // The next time it is asked anew.
+                run.screen.full_screen.set(true);
+                run.close();
+                assert_eq!(run.screen.asked_out.get(), 2);
+                run.full_screen_ends();
+                assert!(!run.screen.shown.get());
+            }
+        }
+
+        /// Asked a second time, tao would no longer put the style off, and the window would go away while it is still in there.
+        #[test]
+        fn nothing_that_happens_on_the_way_out_of_full_screen_ends_the_wait_early() {
+            for reopened in [false, true] {
+                let mut run = Run::new();
+                run.screen.full_screen.set(true);
+                run.close();
+                if reopened {
+                    run.click_in_the_dock();
+                    run.close();
+                }
+                run.wait(3 * BEAT_MS);
+                run.moved();
+                run.focused();
+                run.resized();
+                assert!(run.screen.shown.get());
+                assert_eq!(run.screen.fixed_later.get(), Some(true));
+                assert_eq!(run.screen.asked_out.get(), 1);
+                run.full_screen_ends();
+                assert!(!run.screen.shown.get() && run.screen.is_resizable());
+            }
+        }
+
+        /// The green button, the menu and its keys all end full screen in macOS itself, and Banana only hears of the new size.
+        #[test]
+        fn the_keyboard_is_in_the_page_again_after_full_screen() {
+            let mut run = Run::new();
+            run.screen.full_screen.set(true);
+            run.resized();
+            assert!(run.screen.page().keyboard.get());
+            run.full_screen_ends();
+            assert!(run.screen.page().keyboard.get());
+        }
     }
 }
