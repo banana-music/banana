@@ -425,19 +425,26 @@ fn an_add_on_reaches_nothing_on_this_mac() {
         Command::new("/bin/sleep").arg("60").spawn().unwrap()
     };
     let mut addon = world.open(ID);
-    let answers = [
-        addon.try_to(&format!("call 4\t{}", port(&four))),
-        addon.try_to(&format!("call 6\t{}", port(&six))),
-        addon.on("call file", &file),
-        addon.try_to(&format!("end process\t{}", other.id())),
+    // Every answer comes first, so one failure tells of all that is open on that version of macOS.
+    let mut answers = vec![
+        (
+            "127.0.0.1",
+            addon.try_to(&format!("call 4\t{}", port(&four))),
+        ),
+        ("::1", addon.try_to(&format!("call 6\t{}", port(&six)))),
+        ("a file", addon.on("call file", &file)),
+        (
+            "another process",
+            addon.try_to(&format!("end process\t{}", other.id())),
+        ),
     ];
     let _ = other.kill();
     let _ = other.wait();
-    let keeper = addon.number("parent");
-    let answer = addon.try_to(&format!("end process\t{keeper}"));
-    assert_eq!(answers, [REFUSED; 4]);
-    refused(&answer, "its keeper");
 
+    let mut call = |what, address: &str, listener| {
+        let call = format!("call address\t{address}\t{}", port(listener));
+        answers.push((what, addon.try_to(&call)));
+    };
     // Each of these is this Mac too. The sandbox knows an IPv4 address written as an IPv6 one for no `localhost`.
     for (address, listener) in [
         ("0.0.0.0", &four),
@@ -445,25 +452,31 @@ fn an_add_on_reaches_nothing_on_this_mac() {
         ("::ffff:127.0.0.1", &four),
         ("::", &six),
     ] {
-        let call = format!("call address\t{address}\t{}", port(listener));
-        refused(&addon.try_to(&call), address);
+        call(address, address, listener);
     }
     // The address in the network stays out of what a failure prints. No program has to listen there: without the sandbox macOS
     // would say that.
     if let Some(address) = address_in_the_network() {
-        for (address, what) in [
-            (address.to_string(), "the address of this Mac"),
-            (format!("::ffff:{address}"), "that one written as IPv6"),
-        ] {
-            let call = format!("call address\t{address}\t{}", port(&four));
-            refused(&addon.try_to(&call), what);
-        }
+        call("the address of this Mac", &address.to_string(), &four);
+        call(
+            "that one written as IPv6",
+            &format!("::ffff:{address}"),
+            &four,
+        );
     }
-    for listener in [&four, &six] {
+    // Last, because the add-on ends with it.
+    let keeper = addon.number("parent");
+    let end = format!("end process\t{keeper}");
+    answers.push(("its keeper", addon.try_to(&end)));
+    for (what, listener) in [("a call over IPv4", &four), ("a call over IPv6", &six)] {
         listener.set_nonblocking(true).unwrap();
-        let came = listener.accept().map(|_| ()).map_err(|error| error.kind());
-        assert_eq!(came, Err(io::ErrorKind::WouldBlock), "somebody called");
+        let nobody =
+            matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock);
+        let answer = if nobody { REFUSED } else { "came in" };
+        answers.push((what, answer.to_owned()));
     }
+    answers.retain(|(_, answer)| answer != REFUSED);
+    assert!(answers.is_empty(), "the sandbox let through: {answers:?}");
 }
 
 /// The IPv4 address that this Mac has in its network, when it is in one. Nothing is sent to find it.
