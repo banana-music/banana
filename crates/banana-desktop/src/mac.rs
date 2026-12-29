@@ -18,6 +18,7 @@ use banana_desktop::{
     },
     listener::{self, ListenerData},
     mac_alert,
+    mac_app_icon::DockIcon,
     mac_folder::FolderPicker,
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
@@ -170,6 +171,13 @@ fn from_tray(action: TrayAction, core: &CoreHandle) -> Option<UserEvent> {
             let _ = core.tray_action(action);
             None
         }
+    }
+}
+
+/// Shows the theme of the page in the Dock.
+fn follow_in_dock(icon: &mut DockIcon, frame: Frame) {
+    if let Err(error) = icon.follow(frame) {
+        log(&format!("dock icon error {error}"));
     }
 }
 
@@ -398,6 +406,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     )
     .then(|| (core.clone(), proxy.clone(), diag.clone()));
     let mut tray = None;
+    let mut dock_icon = DockIcon::default();
     let clock = Instant::now();
     let mut life = Lifecycle::new(Start {
         window: screen,
@@ -425,9 +434,16 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         {
             tray = menu_bar_icon(start_frame, core, proxy, |line| log_both(&diag, line));
         }
+        // Apart from the icon above, which a test run may not have.
+        if matches!(event, Event::NewEvents(StartCause::Init)) {
+            follow_in_dock(&mut dock_icon, start_frame);
+        }
         // Whatever the page and the window do: the music goes on while the page loads and while the window is closed.
         if let (Some(tray), Event::UserEvent(event)) = (&mut tray, &event) {
             follow_in_menu_bar(tray, event);
+        }
+        if let Event::UserEvent(UserEvent::WindowTheme(frame)) = &event {
+            follow_in_dock(&mut dock_icon, *frame);
         }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
@@ -1185,7 +1201,17 @@ mod tests {
                 "UserEvent::WindowTheme(frame) => tray .set_christmas(*frame == Frame::Christmas)",
             ),
             (
-                "and it shows what plays",
+                "the icon in the Dock has it from the start on too",
+                "if matches!(event, Event::NewEvents(StartCause::Init)) { \
+                 follow_in_dock(&mut dock_icon, start_frame); }",
+            ),
+            (
+                "also when it changes",
+                "if let Event::UserEvent(UserEvent::WindowTheme(frame)) = &event { \
+                 follow_in_dock(&mut dock_icon, *frame); }",
+            ),
+            (
+                "the icon in the menu bar shows what plays",
                 "if let (Some(tray), Event::UserEvent(event)) = (&mut tray, &event) { \
                  follow_in_menu_bar(tray, event); }",
             ),

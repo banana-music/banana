@@ -79,7 +79,11 @@ souvlaki.workspace = true
 rfd.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# Opens the art for the icon in the menu bar (mac_tray_icon.rs). The release that tray-icon already brings.
+# The icon in the Dock (mac_app_icon.rs), without `unsafe`. The releases already in the lock file.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSControl", "NSDockTile", "NSImage", "NSImageView", "NSResponder", "NSView"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+# Opens the art for the icons in the menu bar and the Dock (mac_tray_icon.rs, mac_app_icon.rs). The release that tray-icon already brings.
 png = "0.18.1"
 
 [target.'cfg(windows)'.build-dependencies]
