@@ -35,8 +35,8 @@ const NOTE = 'Not available on Mac yet.';
 const TRACK = 'https://soundcloud.com/artist/track';
 const PLAYLIST = 'https://soundcloud.com/curator/sets/mix';
 const settings = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
-// The choices the Mac app sends. It cannot start with the system or look for a new version, and a build without Discord's number
-// shows no card there. It sends the question about Apple Music artist art as Windows does.
+// The choices of a Mac app that can't offer opening at login, the update check or Discord, as when it runs from its disk image and
+// was built without Discord's number. It sends the question about Apple Music artist art as Windows does.
 const MAC_APP = { openAtStartup: false, discord: false, autoUpdate: false, locked: ['openAtStartup', 'discord', 'autoUpdate'], appleArtistLook: null };
 const addon = (id, name, source, disclaimer) => ({ id, name, source, disclaimer, version: '0.1.0', kind: 'provider', official: true, capabilities: ['search', 'play'], state: 'available' });
 const ADDONS = [addon('spotify-librespot', 'Spotify (unofficial)', 'spotify', 'Unofficial. Needs Premium.'), addon('soundcloud-web', 'SoundCloud (unofficial)', 'soundcloud', 'Unofficial. Use at your own risk.')];
