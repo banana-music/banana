@@ -248,6 +248,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Click Banana in the Dock to bring back a window you closed. The music always plays on. Cmd+Q quits Banana.
 - Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
+- Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
 - The Christmas logo shows in the window, the Dock and the menu bar while Banana is open. When Banana is closed, the Dock shows the usual icon.
 
 ### Not on a Mac yet

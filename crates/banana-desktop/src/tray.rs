@@ -86,7 +86,7 @@ impl Tray {
 
         let menu_dispatch = Arc::clone(&dispatch);
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            if let Some(action) = tray_menu_id_to_action(event.id.as_ref()) {
+            if let Some(action) = menu_action(event.id.as_ref()) {
                 menu_dispatch(action);
             }
         })));
@@ -280,6 +280,21 @@ impl TrayPlayback {
 /// Menu entries as (id, label), in display order.
 pub fn menu_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
     TRAY_MENU_ITEMS.iter().map(|(id, label, _)| (*id, *label))
+}
+
+/// What a click on the line `id` of a menu asks for. Every menu of Banana comes to the one handler, so on a Mac the lines that
+/// only the Dock has are looked up too.
+pub fn menu_action(id: &str) -> Option<TrayAction> {
+    tray_menu_id_to_action(id).or_else(|| dock_action(id))
+}
+
+#[cfg(target_os = "macos")]
+use crate::mac_dock_menu::action as dock_action;
+
+/// The buttons in the taskbar are no menu, and `taskbar.rs` hears them.
+#[cfg(windows)]
+fn dock_action(_id: &str) -> Option<TrayAction> {
+    None
 }
 
 /// A left button release on the icon shows the window on Windows. Everything else is ignored, and has to come here all

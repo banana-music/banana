@@ -68,7 +68,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-auth` | Keeps developer and user tokens apart, credential storage |
 | `banana-store` | Preferences, resume state and the in-memory search index |
 | `banana-os` | Contracts for media controls, single instance and the tray, the window themes and redacted diagnostics |
-| `banana-win32` | Windows calls that need `unsafe`, each with a safety comment |
+| `banana-win32` | Windows calls that need `unsafe`, each with a safety comment. On a Mac, the calls for the menu of the Dock |
 
 `crates/banana-core/src/ids.rs`, `track.rs`, `account.rs` and `secret.rs` are marked `FROZEN SHARED CONTRACT`. Every crate builds on them, so they change only in a pull request of their own.
 
@@ -90,7 +90,7 @@ The window thread also checks every two seconds that the page still answers (`Pr
 
 While the window is minimized or in the tray, nobody sees the page and it draws nothing. Banana then asks WebView2 to use less memory and holds back every `position` (`UnseenPage` in `crates/banana-desktop/src/bridge.rs`). The page gets the last one, with its age, as soon as the window is back. All other messages go out as always.
 
-On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. Closing the window only hides it: the music plays on, the page isn't asked while the window is closed, and a click on Banana in the Dock brings the window back. `tray.rs` puts the menu of the Windows tray behind an icon in the menu bar. The log is in `~/Library/Application Support/Banana/logs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
+On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. Closing the window only hides it: the music plays on, the page isn't asked while the window is closed, and a click on Banana in the Dock brings the window back. `tray.rs` puts the menu of the Windows tray behind an icon in the menu bar, and `mac_dock_menu.rs` puts the buttons of the Windows taskbar in the menu of the Dock. The log is in `~/Library/Application Support/Banana/logs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
 
 The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
 

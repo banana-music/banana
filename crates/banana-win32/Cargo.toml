@@ -8,6 +8,12 @@ publish = false
 banana-os.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The menu of the icon in the Dock (dock_menu.rs). The releases already in the lock file, and tray-icon is where the menu comes from.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSResponder"] }
+tray-icon.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
 webview2-com.workspace = true

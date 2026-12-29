@@ -36,6 +36,8 @@ pub mod mac_alert;
 #[cfg(target_os = "macos")]
 pub mod mac_app_icon;
 #[cfg(target_os = "macos")]
+pub mod mac_dock_menu;
+#[cfg(target_os = "macos")]
 pub mod mac_folder;
 #[cfg(target_os = "macos")]
 pub mod mac_links;

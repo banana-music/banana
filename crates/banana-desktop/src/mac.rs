@@ -1,9 +1,9 @@
 //! Banana's window on macOS: its own event loop, the window, the page in it and the core behind them. The page gets its
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
-//! The tray of Windows is an icon in the menu bar here. What a Mac does not have yet stays off because nothing here starts
-//! it: Apple Music, SoundCloud, add-ons, Soloist, the media keys, Listen together, opening at sign-in, the update check and
-//! the theme gallery.
+//! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
+//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
+//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -19,6 +19,7 @@ use banana_desktop::{
     listener::{self, ListenerData},
     mac_alert,
     mac_app_icon::DockIcon,
+    mac_dock_menu::DockMenu,
     mac_folder::FolderPicker,
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
@@ -161,7 +162,26 @@ fn menu_bar_icon(
         .ok()
 }
 
-/// Hands the core what was picked in the menu of that icon. What the window has to do for it comes back.
+/// Banana's lines in the menu of the Dock. It goes on without them when that menu cannot be had.
+fn dock_menu(log: impl FnOnce(&str)) -> Option<DockMenu> {
+    DockMenu::new()
+        .map_err(|error| log(&format!("dock menu unavailable: {error}")))
+        .ok()
+}
+
+/// Shuffle and Repeat in the Dock show what is on.
+fn follow_in_dock_menu(menu: &DockMenu, event: &UserEvent) {
+    let UserEvent::Deliver(messages) = event else {
+        return;
+    };
+    for message in messages {
+        if let Outbound::Snapshot(snapshot) = message {
+            menu.on_snapshot(snapshot);
+        }
+    }
+}
+
+/// Hands the core what was picked in the menu of that icon or of the Dock. What the window has to do for it comes back.
 fn from_tray(action: TrayAction, core: &CoreHandle) -> Option<UserEvent> {
     match route_tray(action) {
         TrayRoute::ShowWindow => Some(UserEvent::Show),
@@ -399,7 +419,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         core: core.clone(),
         proxy: proxy.clone(),
     };
-    // What the icon in the menu bar needs, once the loop runs.
+    // What the icon in the menu bar and the menu of the Dock need, once the loop runs.
     let mut for_tray = takes_menu_bar_icon(
         cfg!(feature = "cdp-test"),
         std::env::var_os("BANANA_TEST_MENU_BAR_ICON").is_some(),
@@ -407,6 +427,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     .then(|| (core.clone(), proxy.clone(), diag.clone()));
     let mut tray = None;
     let mut dock_icon = DockIcon::default();
+    let mut in_dock = None;
     let clock = Instant::now();
     let mut life = Lifecycle::new(Start {
         window: screen,
@@ -427,12 +448,15 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         // Before the window, which waits for the last save then: nobody can pick anything in a menu of a Banana that ends.
         if matches!(event, Event::LoopDestroyed) {
             drop(tray.take());
+            drop(in_dock.take());
         }
         // Not before the loop's first turn: tray-icon says that an icon made earlier has trouble beside full-screen apps.
         if matches!(event, Event::NewEvents(StartCause::Init))
             && let Some((core, proxy, diag)) = for_tray.take()
         {
             tray = menu_bar_icon(start_frame, core, proxy, |line| log_both(&diag, line));
+            // After the icon, which sets the handler for every menu.
+            in_dock = dock_menu(|line| log_both(&diag, line));
         }
         // Apart from the icon above, which a test run may not have.
         if matches!(event, Event::NewEvents(StartCause::Init)) {
@@ -444,6 +468,9 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         }
         if let Event::UserEvent(UserEvent::WindowTheme(frame)) = &event {
             follow_in_dock(&mut dock_icon, *frame);
+        }
+        if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) {
+            follow_in_dock_menu(menu, event);
         }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
@@ -874,7 +901,7 @@ mod tests {
     /// What is picked in a menu of Banana's outside its window.
     mod in_the_menus {
         use super::*;
-        use banana_core::session::QueueSnapshot;
+        use banana_core::{queue::RepeatMode, session::QueueSnapshot};
         use serde_json::json;
         use std::thread::JoinHandle;
 
@@ -968,6 +995,26 @@ mod tests {
             ) {}
             songs.worker.join().unwrap();
             assert!(matches!(quit(&songs.core), Some(UserEvent::Quit)));
+        }
+
+        #[test]
+        fn shuffle_and_repeat_in_the_dock_reach_the_core_and_come_back() {
+            let songs = Songs::new();
+            for (action, shuffled, repeated) in [
+                (TrayAction::ToggleShuffle, true, RepeatMode::Off),
+                (TrayAction::CycleRepeat, true, RepeatMode::All),
+                (TrayAction::CycleRepeat, true, RepeatMode::One),
+                (TrayAction::ToggleShuffle, false, RepeatMode::One),
+                (TrayAction::CycleRepeat, false, RepeatMode::Off),
+            ] {
+                assert!(from_tray(action, &songs.core).is_none(), "{action:?}");
+                songs.wait_for(|queue| {
+                    matches!(queue, QueueSnapshot::Open { shuffle, repeat, .. }
+                        if (*shuffle, *repeat) == (shuffled, repeated))
+                });
+            }
+            assert!(songs.core.save_and_stop(PATIENCE));
+            songs.worker.join().unwrap();
         }
     }
 
@@ -1220,6 +1267,19 @@ mod tests {
                 "if let Outbound::Snapshot(snapshot) = message { \
                  tray.on_snapshot(snapshot).unwrap_or_else(failed); }",
             ),
+            (
+                "the menu of the Dock comes after that icon, whose handler it needs",
+                "|line| log_both(&diag, line)); in_dock = dock_menu(",
+            ),
+            (
+                "its Shuffle and Repeat follow the core",
+                "if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) { \
+                 follow_in_dock_menu(menu, event); }",
+            ),
+            (
+                "and show what it says last",
+                "if let Outbound::Snapshot(snapshot) = message { menu.on_snapshot(snapshot); }",
+            ),
         ] {
             assert!(source.contains(code), "{what}: {code}");
         }
@@ -1228,16 +1288,19 @@ mod tests {
         assert!(source.matches(".send_event(").count() >= 8);
     }
 
-    /// The window waits for the last save at the end. The icon is gone by then, and not made before the loop runs.
+    /// The window waits for the last save at the end. The icon and the menu of the Dock are gone by then, and not made before
+    /// the loop runs.
     #[test]
-    fn the_icon_in_the_menu_bar_goes_before_the_window_ends() {
+    fn the_menus_outside_the_window_go_before_it_ends() {
         let source = source();
         let mut from = 0;
         for step in [
             "event_loop.run_return(",
-            "if matches!(event, Event::LoopDestroyed) { drop(tray.take()); }",
+            "if matches!(event, Event::LoopDestroyed) { drop(tray.take()); drop(in_dock.take()); }",
             "tray = menu_bar_icon(",
+            "in_dock = dock_menu(",
             "follow_in_menu_bar(tray, event);",
+            "follow_in_dock_menu(menu, event);",
             "life.turn(event)",
         ] {
             let found = source[from..].find(step);
