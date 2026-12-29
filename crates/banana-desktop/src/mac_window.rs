@@ -1077,7 +1077,10 @@ mod tests {
         life.turn(Event::UserEvent(UserEvent::Show));
         assert!(life.window.shown.get());
         life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(false)));
-        assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), Some(0));
+        assert_eq!(
+            life.window_event(&Main, &WindowEvent::CloseRequested),
+            Some(0)
+        );
 
         life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(true)));
         assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), None);
@@ -1094,7 +1097,10 @@ mod tests {
         };
         let (mut life, worker, _) = close_test(prefs, false);
         assert_eq!(life.place, Place::Waiting);
-        assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), Some(0));
+        assert_eq!(
+            life.window_event(&Main, &WindowEvent::CloseRequested),
+            Some(0)
+        );
         life.turn(Event::LoopDestroyed);
         worker.join().unwrap();
     }
@@ -1111,7 +1117,10 @@ mod tests {
         let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
         frame.extend_from_slice(body);
         life.core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
-        assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), Some(0));
+        assert_eq!(
+            life.window_event(&Main, &WindowEvent::CloseRequested),
+            Some(0)
+        );
         assert_eq!(life.place, Place::Shown);
         life.turn(Event::LoopDestroyed);
         worker.join().unwrap();
