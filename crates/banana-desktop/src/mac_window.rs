@@ -71,6 +71,8 @@ pub enum UserEvent {
     OpenLink(String),
     /// Banana was opened again, by a click in the Dock for example.
     Show,
+    /// The listener changed what closing the window does.
+    KeepPlayingWhenClosed(bool),
     Quit,
 }
 
@@ -171,6 +173,7 @@ pub struct Start<W> {
     pub window: W,
     /// The theme until the page says its own.
     pub frame: Frame,
+    pub keep_playing_when_closed: bool,
     /// Whether Banana comes to the front when it starts and when it is opened again.
     pub takes_focus: bool,
     /// The settings could not be read. The page is told once it listens: what comes before that is lost.
@@ -219,6 +222,7 @@ pub struct Lifecycle<W: Window> {
     /// The open folder dialog.
     dialog: Option<FolderPicker>,
     takes_focus: bool,
+    keep_playing_when_closed: bool,
     core: CoreHandle,
     diag: DiagLog,
     start_log: StartLog,
@@ -254,6 +258,7 @@ impl<W: Window> Lifecycle<W> {
             folders_reset: start.folders_reset,
             dialog: None,
             takes_focus: start.takes_focus,
+            keep_playing_when_closed: start.keep_playing_when_closed,
             core: start.core,
             diag: start.diag,
             start_log: start.start_log,
@@ -273,7 +278,7 @@ impl<W: Window> Lifecycle<W> {
             Event::NewEvents(StartCause::Init) => exit = self.make_first_page(),
             Event::NewEvents(_) => exit = self.beat(),
             Event::UserEvent(event) => exit = self.hear(event),
-            Event::WindowEvent { event, .. } => self.window_event(&event),
+            Event::WindowEvent { event, .. } => exit = self.window_event(&event),
             Event::Reopen { .. } => self.dock_clicked(),
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
@@ -465,6 +470,7 @@ impl<W: Window> Lifecycle<W> {
                     self.bring_back();
                 }
             }
+            UserEvent::KeepPlayingWhenClosed(keep) => self.keep_playing_when_closed = keep,
             UserEvent::Quit => return Some(0),
             // From a page that is gone or does not listen yet.
             _ => {}
@@ -472,10 +478,14 @@ impl<W: Window> Lifecycle<W> {
         None
     }
 
-    fn window_event(&mut self, event: &WindowEvent<'_>) {
+    fn window_event(&mut self, event: &WindowEvent<'_>) -> Option<u8> {
         match event {
             WindowEvent::CloseRequested => {
                 let _ = self.core.window_closed();
+                if !self.keep_playing_when_closed {
+                    // Take the normal quit path without waiting to leave full screen.
+                    return self.hear(UserEvent::Quit);
+                }
                 match self.place.close(self.window.is_full_screen()) {
                     Closing::GoesAway => self.put_away(),
                     Closing::LeavesFullScreen => {
@@ -504,6 +514,7 @@ impl<W: Window> Lifecycle<W> {
             WindowEvent::Focused(_) => self.follow_window(),
             _ => {}
         }
+        None
     }
 
     /// Notes when nobody can see the page any more, because its window is closed or minimized, and when it is back in sight.
@@ -677,8 +688,8 @@ impl<W: Window> Lifecycle<W> {
     }
 }
 
-/// Where the window is. Closing it only takes it off the screen, so the music plays on, and only the Dock brings it back:
-/// a page that loads again must not.
+/// Where the window is. While Banana keeps playing when closed, closing only takes the window off the screen, and only the
+/// Dock brings it back: a page that loads again must not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Place {
     /// Not shown yet. It waits for the page, so nobody sees it empty.
@@ -690,7 +701,7 @@ enum Place {
     Hidden,
 }
 
-/// What a window does when it is closed.
+/// What a window does when it is closed and Banana keeps playing.
 #[derive(Debug, PartialEq, Eq)]
 enum Closing {
     GoesAway,
@@ -817,6 +828,170 @@ pub fn log_both(diag: &DiagLog, line: &str) {
 mod tests {
     use super::*;
     use crate::bridge::RebuildReason;
+
+    use banana_host::HostMode;
+    use banana_ipc::Sender;
+    use banana_store::{Preferences, PrefsBackend, load_prefs};
+    use std::{cell::Cell, sync::Mutex, thread::JoinHandle};
+
+    struct TestWindow {
+        shown: Cell<bool>,
+        full_screen: bool,
+    }
+
+    impl Window for TestWindow {
+        type Page = WebView;
+
+        fn make_page(&self, _: u64, _: bool, _: Frame) -> wry::Result<Self::Page> {
+            unreachable!("this test runs without a page")
+        }
+        fn show(&self, shown: bool) {
+            self.shown.set(shown);
+        }
+        fn restore(&self) {}
+        fn focus(&self) {}
+        fn paint(&self, _: Frame) {}
+        fn is_minimized(&self) -> bool {
+            false
+        }
+        fn is_focused(&self) -> bool {
+            false
+        }
+        fn is_full_screen(&self) -> bool {
+            self.full_screen
+        }
+        fn leave_full_screen(&self) {
+            panic!("quit should not wait to leave full screen");
+        }
+        fn is_resizable(&self) -> bool {
+            true
+        }
+        fn set_resizable(&self, _: bool) {}
+        fn pick_folder(
+            &self,
+            _: Vec<String>,
+            _: impl Fn() + Send + Sync + 'static,
+        ) -> FolderPicker {
+            unreachable!("this test opens no dialog")
+        }
+        fn open_link(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("this test opens no link")
+        }
+        fn open_themes_folder(&mut self) -> io::Result<()> {
+            unreachable!("this test opens no folder")
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct TestPrefs(Arc<Mutex<Option<Vec<u8>>>>);
+
+    impl PrefsBackend for TestPrefs {
+        fn read(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        fn write_atomic(&mut self, bytes: &[u8]) -> io::Result<()> {
+            *self.0.lock().unwrap() = Some(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    fn close_test(
+        prefs: Preferences,
+        full_screen: bool,
+    ) -> (Lifecycle<TestWindow>, JoinHandle<()>, TestPrefs) {
+        let keep_playing_when_closed = prefs.close_to_tray;
+        let saved = TestPrefs::default();
+        let (core, worker) = CoreHandle::spawn_with_prefs(
+            HostMode::Demo,
+            prefs,
+            Box::new(saved.clone()),
+            |_| true,
+            |_| {},
+        )
+        .unwrap();
+        let diag = DiagLog::new(&std::env::temp_dir());
+        let life = Lifecycle::new(Start {
+            window: TestWindow {
+                shown: Cell::new(false),
+                full_screen,
+            },
+            frame: Frame::Dark,
+            keep_playing_when_closed,
+            takes_focus: false,
+            settings_reset: false,
+            folders_reset: false,
+            core,
+            start_log: StartLog::new(diag.clone()),
+            diag,
+            late: None,
+            send: Arc::new(|_| {}),
+            now_ms: Box::new(|| 0),
+        });
+        (life, worker, saved)
+    }
+
+    #[test]
+    fn changing_keep_playing_applies_to_the_next_close() {
+        let (mut life, worker, _) = close_test(Preferences::default(), false);
+        life.place = Place::Shown;
+        life.window.shown.set(true);
+        assert_eq!(life.window_event(&WindowEvent::CloseRequested), None);
+        assert_eq!(life.place, Place::Hidden);
+        assert!(!life.window.shown.get());
+
+        life.turn(Event::UserEvent(UserEvent::Show));
+        assert!(life.window.shown.get());
+        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(false)));
+        assert_eq!(life.window_event(&WindowEvent::CloseRequested), Some(0));
+
+        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(true)));
+        assert_eq!(life.window_event(&WindowEvent::CloseRequested), None);
+        assert_eq!(life.place, Place::Hidden);
+        life.turn(Event::LoopDestroyed);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn the_saved_close_choice_applies_before_the_page_loads() {
+        let prefs = Preferences {
+            close_to_tray: false,
+            ..Preferences::default()
+        };
+        let (mut life, worker, _) = close_test(prefs, false);
+        assert_eq!(life.place, Place::Waiting);
+        assert_eq!(life.window_event(&WindowEvent::CloseRequested), Some(0));
+        life.turn(Event::LoopDestroyed);
+        worker.join().unwrap();
+
+        // Only tao can make the event that holds this one, so the code is read for the way out through the loop.
+        let code = include_str!("mac_window.rs")
+            .split("\nmod tests {")
+            .next()
+            .unwrap();
+        assert!(
+            code.contains("Event::WindowEvent { event, .. } => exit = self.window_event(&event),")
+        );
+    }
+
+    #[test]
+    fn closing_without_keep_playing_saves_even_in_full_screen() {
+        let prefs = Preferences {
+            close_to_tray: false,
+            ..Preferences::default()
+        };
+        let (mut life, worker, saved) = close_test(prefs, true);
+        life.place = Place::Shown;
+        let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        life.core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+        assert_eq!(life.window_event(&WindowEvent::CloseRequested), Some(0));
+        assert_eq!(life.place, Place::Shown);
+        life.turn(Event::LoopDestroyed);
+        worker.join().unwrap();
+        assert_eq!(load_prefs(&saved).0.volume, 31);
+    }
 
     #[test]
     fn a_window_that_was_closed_comes_back_only_from_the_dock() {
