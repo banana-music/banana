@@ -270,4 +270,3 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
 - Starting Banana when you log in.
-- Theme gallery. Your own themes work.

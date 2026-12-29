@@ -125,7 +125,8 @@ The released version of Banana is for Windows. If you build Banana from source o
 
 - **Banana's files** are in `~/Library/Application Support/Banana`, with the names in the [table above](#what-stays-on-your-pc). Not all of them are there: a Mac has no `WebView2` folder, for example. One more, `banana.lock`, is always empty. It keeps a second copy of Banana out of the folder.
 - **macOS keeps a few things of its own** for Banana. The folder `~/Library/WebKit/io.github.banana-music.banana` has a list of Apple's web privacy rules. The file `~/Library/Preferences/io.github.banana-music.banana.plist` has the version of that list, the size of the folder dialog and the last folder the dialog showed. macOS also remembers which folders you let Banana read, and its cache has compiled graphics code for the page. If Banana crashes, macOS can save a report in `~/Library/Logs/DiagnosticReports`. The page runs in a private session, so its web storage is gone after you quit.
-- **A proxy.** For online lyrics, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one.
+- **The theme gallery** contacts GitHub when you open it or try again ([details](#theme-gallery)). Themes are stored under `themes` in Banana's data folder. If Finder's `.DS_Store` is the only file left after a gallery theme is removed, Banana removes it with the folder.
+- **A proxy.** For online lyrics and the theme gallery, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one.
 - **Certificate checks** work as described [below](#certificate-checks), except that macOS does them instead of Windows.
 - **Copy and Share** put the text on your Mac's clipboard. Deleting Banana's folder does not clear it.
 

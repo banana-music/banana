@@ -167,7 +167,7 @@ The page asks for the themes when its window gets the focus, at most once a seco
 - `themes` holds `{id, name, author, state, preview?}`. `state` is `available`, `installed`, `update`, `own` (the themes folder has one of the listener's own with this id), `broken` or `newer`. `preview` holds the colors of the small picture: `bg`, `side`, `bar`, `card`, `text`, `text2` and `accent`.
 - `answered` comes with the answer to an install or remove: `{id, problem?}`, where `problem` is `full` or `notWritten`. A `themes` message is sent before it.
 
-The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
+The page shows the gallery on Windows and macOS only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
 
 ## Listen together
 

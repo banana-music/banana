@@ -20,7 +20,7 @@ const { searchAction, searchSource, viewSearch } = await import('../../ui/js/vie
 const { SECTIONS, lockOf, sectionHtml, settingControl } = await import('../../ui/js/views/settings.js');
 const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { SC, addLink, resetLink } = await import('../../ui/js/soundcloud.js');
-const { galleryButton, galleryHtml, openGallery } = await import('../../ui/js/themeGallery.js');
+const { galleryButton, galleryHtml, openGallery, installTheme, removeTheme, onThemeGallery } = await import('../../ui/js/themeGallery.js');
 const { openThemesFolder } = await import('../../ui/js/themes.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { creditsHtml, headHtml, slotsHtml, toolsHtml } = await import('../../ui/js/player/fullscreen.js');
@@ -53,7 +53,7 @@ const pickSource = id => {
   env.el('#menu')._onPick(id);
 };
 /** The controls that only work with something a Mac does not have yet. */
-const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|themeGallery|installTheme|removeTheme|checkForUpdate|installUpdate|openReleasePage)["|]/;
+const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|checkForUpdate|installUpdate|openReleasePage)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
 const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -88,7 +88,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^(checkForUpdate|dismissUpdate|openReleasePage|installUpdate|requestThemeGallery|installTheme|removeTheme)$/;
+  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^(checkForUpdate|dismissUpdate|openReleasePage|installUpdate)$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   for (const op of ops) {
@@ -239,14 +239,26 @@ test('an older app on Windows lacks the same operations, and the page keeps the 
   env.take();
 });
 
-test('a Mac shows no theme gallery, even when the app has one', () => {
+test('a Mac has the theme gallery, asks for nothing before it is opened, and blames macOS for a folder it cannot change', () => {
+  const answer = (state, problem) => onThemeGallery({ status: 'ready', themes: [{ id: 'sea', name: 'Sea', author: 'Someone', state, preview: null }], answered: problem === undefined ? null : { id: 'sea', problem } });
   onMac(() => {
-    assert.deepEqual([galleryButton(true), galleryHtml(true)], ['', '']);
-    assert.equal(openGallery(), false);
-    assert.doesNotMatch(sectionHtml('appearance'), /themeGallery/);
+    assert.match(galleryButton(true), /data-act="themeGallery" aria-label="Browse more color themes"/);
+    assert.deepEqual([galleryButton(false), galleryHtml(false), galleryHtml(true)], ['', '', ''], 'a run without the gallery, and one with it closed');
+    assert.deepEqual(env.take(), []);
+    assert.equal(openGallery(), true);
+    answer('available');
+    assert.equal(installTheme('sea'), true);
+    answer('available', 'notWritten');
+    assert.match(galleryHtml(true), /macOS would not change the themes folder\./);
+    assert.doesNotMatch(galleryHtml(true), ABOUT_WINDOWS);
+    assert.equal(installTheme('sea'), true);
+    answer('installed', null);
+    assert.equal(removeTheme('sea'), true);
+    answer('available', null);
   });
-  assert.deepEqual(env.take(), []);
-  assert.match(galleryButton(true), /data-act="themeGallery"/);
+  assert.deepEqual(env.take().map(([op]) => op), ['requestThemeGallery', 'installTheme', 'installTheme', 'removeTheme']);
+  answer('available', 'notWritten');
+  assert.match(galleryHtml(true), /Windows would not change the themes folder\./);
 });
 
 test('a Mac has no switch for artist art before it has a page to show it on', () => {
