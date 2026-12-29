@@ -1323,11 +1323,13 @@ mod songs_that_used_to_go_missing {
             // Good files, so one that is opened after all is found out.
             assert!(read_lyrics(&song).is_some() && !lyrics_in_cloud(&song));
             assert!(crate::lyrics::open(&song).is_some());
+            assert_eq!(read_tag_names_file(&song), Some(false), "no title tag");
             IN_CLOUD.set(vec!["song.lrc"]);
             assert!(read_lyrics(&song).is_none() && lyrics_in_cloud(&song));
             IN_CLOUD.set(vec!["song.wav"]);
             assert!(read_lyrics(&song).is_some(), "the one beside it is here");
             assert!(crate::lyrics::open(&song).is_none());
+            assert_eq!(read_tag_names_file(&song), None);
             assert!(lyrics_in_cloud(&song));
             IN_CLOUD.set(Vec::new());
         }
