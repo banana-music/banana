@@ -27,7 +27,7 @@ pub enum SettingKey {
     PreferEmbedded,
     /// Scan the library again when files change in a saved music folder.
     WatchFolders,
-    /// Show the current song in Discord via the local RPC named pipe.
+    /// Show the current song in Discord via its local RPC pipe, or its socket on a Mac.
     Discord,
     /// Look up lyrics on LRCLIB for a song that has none of its own, and at Apple Music for its songs LRCLIB does not have.
     OnlineLyrics,
@@ -169,7 +169,7 @@ pub struct SettingsSnapshot {
     pub prefer_embedded: bool,
     /// Scan the library again when files change in a saved music folder.
     pub watch_folders: bool,
-    /// Show the current song in Discord via the local RPC named pipe.
+    /// Show the current song in Discord via its local RPC pipe, or its socket on a Mac.
     pub discord: bool,
     /// What the Discord card shows, whether or not it is on.
     pub discord_card: DiscordCard,

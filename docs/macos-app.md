@@ -18,6 +18,7 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 - `--out <folder>` puts `Banana.app` there instead of in `target/macos`.
 - `--dmg` also makes the [disk image](#the-disk-image), next to `Banana.app`.
 - `BANANA_SIGN_IDENTITY`, an environment variable, names the certificate to sign with. Without it the app gets a [temporary signature](#the-temporary-signature).
+- `BANANA_DISCORD_CLIENT_ID`, also an environment variable, is for a build that should offer Discord status. Without it the script gives a warning and goes on.
 
 ## What goes into the app
 

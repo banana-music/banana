@@ -1,4 +1,5 @@
-//! Local Discord Rich Presence over Discord's named pipe (`\\?\pipe\discord-ipc-0`..`9`).
+//! Local Discord Rich Presence over Discord's named pipe (`\\?\pipe\discord-ipc-0`..`9`), which on a Mac is a socket in the
+//! user's folder for temporary files (`$TMPDIR/discord-ipc-0`..`9`).
 //!
 //! Runs on its own thread with a single coalescing state slot, so the core thread and playback never block on pipe I/O.
 //! Banana itself makes no network calls here and uses no tokens, bot accounts or secrets. When Discord is not running or
@@ -24,6 +25,17 @@ use std::{
     sync::{Arc, Condvar, Mutex, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+#[cfg(unix)]
+use std::{
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{FileTypeExt, MetadataExt},
+            net::{UnixDatagram, UnixStream},
+        },
+    },
+    path::Path,
 };
 
 /// Standard Discord local IPC opcodes.
@@ -75,7 +87,6 @@ const MAX_BUTTON_URL_BYTES: usize = 512;
 /// Slow lazy retry interval while Discord is not running and the switch is on.
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
 /// Pipe indices Discord probes (`discord-ipc-0` through `discord-ipc-9`).
-#[cfg(windows)]
 const PIPE_SLOTS: u8 = 10;
 
 /// Public Discord application ID, if supplied at build time (`BANANA_DISCORD_CLIENT_ID`).
@@ -762,9 +773,33 @@ fn open_discord_pipe() -> Option<std::fs::File> {
     None
 }
 
-#[cfg(not(windows))]
-fn open_discord_pipe() -> Option<std::fs::File> {
-    None
+/// Connects to the first Discord that listens in the user's folder for temporary files.
+#[cfg(unix)]
+fn open_discord_pipe() -> Option<UnixStream> {
+    open_discord_in(&std::env::temp_dir())
+}
+
+#[cfg(unix)]
+fn open_discord_in(folder: &Path) -> Option<UnixStream> {
+    let user = user_id().ok()?;
+    (0..PIPE_SLOTS)
+        .map(|slot| folder.join(format!("discord-ipc-{slot}")))
+        .filter(|path| is_socket_of(user, path))
+        .find_map(|path| UnixStream::connect(path).ok())
+}
+
+/// A link is not followed: the card goes to a socket that the user's own Discord made there, and nowhere else.
+#[cfg(unix)]
+fn is_socket_of(user: u32, path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|entry| entry.file_type().is_socket() && entry.uid() == user)
+}
+
+/// The user this process runs as, who owns every socket it makes. `std` has no other way to ask.
+#[cfg(unix)]
+fn user_id() -> io::Result<u32> {
+    let own = std::fs::File::from(OwnedFd::from(UnixDatagram::unbound()?));
+    Ok(own.metadata()?.uid())
 }
 
 fn read_reply(pipe: &mut (impl Read + Write), request: Option<&str>) -> io::Result<Value> {
@@ -2510,6 +2545,44 @@ pub(crate) mod tests {
         drop(presence);
     }
 
+    /// The core hands in the song four times a second, each time a little further on.
+    #[test]
+    fn discord_is_looked_for_only_while_the_switch_is_on_and_then_four_times_a_minute() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        assert_eq!(60 / RECONNECT_INTERVAL.as_secs(), 4);
+        let looked = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&looked);
+        let every = Duration::from_millis(100);
+        let presence = DiscordPresence::start_with(
+            Some("1234567890".into()),
+            Box::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                None::<std::net::TcpStream>
+            }),
+            every,
+        );
+        let play = |on: bool| {
+            let since = Instant::now();
+            for step in 0..100 {
+                let elapsed_ms = Some(1_000 + step * 250);
+                presence.update(
+                    on,
+                    Some(PresenceTrack {
+                        elapsed_ms,
+                        ..song()
+                    }),
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            since.elapsed()
+        };
+        play(false);
+        assert_eq!(looked.load(Ordering::SeqCst), 0, "the switch is off");
+        let took = play(true).as_millis() / every.as_millis();
+        let times = u128::from(looked.load(Ordering::SeqCst));
+        assert!((2..=took + 2).contains(&times), "{times} times in {took}");
+    }
+
     #[test]
     fn a_fifth_update_fills_the_window_and_the_next_waits_for_the_oldest_to_leave() {
         let start = Instant::now();
@@ -3154,6 +3227,219 @@ pub(crate) mod tests {
                 &Some(later),
                 1_001_000
             ));
+        }
+    }
+
+    /// Discord as it is on a Mac, always in a folder of the test: the real one belongs to who uses the computer.
+    #[cfg(unix)]
+    mod socket {
+        use super::*;
+        use std::{
+            fs,
+            net::Shutdown,
+            os::unix::net::UnixListener,
+            path::PathBuf,
+            sync::mpsc::{self, Receiver},
+        };
+
+        const WAIT: Duration = Duration::from_secs(10);
+
+        /// In `/tmp`, because the path of a socket has at most 103 bytes.
+        struct Folder(PathBuf);
+
+        impl Folder {
+            fn new(tag: &str) -> Self {
+                let folder =
+                    PathBuf::from(format!("/tmp/banana-discord-{}-{tag}", std::process::id()));
+                let _ = fs::remove_dir_all(&folder);
+                fs::create_dir(&folder).unwrap();
+                Self(folder)
+            }
+
+            fn slot(&self, slot: u8) -> PathBuf {
+                self.0.join(format!("discord-ipc-{slot}"))
+            }
+
+            fn presence(&self) -> DiscordPresence {
+                let folder = self.0.clone();
+                DiscordPresence::start_paced(
+                    Some("1234567890".into()),
+                    Box::new(move || open_discord_in(&folder)),
+                    Duration::from_millis(50),
+                    Duration::from_millis(50),
+                )
+            }
+        }
+
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// A Discord that takes one connection and every card, and passes on what it hears.
+        struct Discord {
+            heard: Receiver<Value>,
+            connection: Receiver<UnixStream>,
+        }
+
+        impl Discord {
+            fn at(path: &Path) -> Self {
+                let listener = UnixListener::bind(path).unwrap();
+                let (say, heard) = mpsc::channel();
+                let (hand, connection) = mpsc::channel();
+                thread::spawn(move || {
+                    let (mut pipe, _) = listener.accept().unwrap();
+                    drop(listener);
+                    hand.send(pipe.try_clone().unwrap()).unwrap();
+                    while let Ok((op, message)) = read_frame(&mut pipe) {
+                        let (op, answer, news) = match op {
+                            OP_HANDSHAKE => (OP_FRAME, json!({"evt": "READY"}), Some(message)),
+                            OP_PING => (OP_PONG, message, None),
+                            _ => (
+                                OP_FRAME,
+                                json!({"evt": null, "nonce": message["nonce"]}),
+                                Some(message["args"]["activity"].clone()),
+                            ),
+                        };
+                        if pipe.write_all(&encode_frame(op, &answer).unwrap()).is_err() {
+                            break;
+                        }
+                        if let Some(news) = news {
+                            let _ = say.send(news);
+                        }
+                    }
+                });
+                Self { heard, connection }
+            }
+
+            fn next(&self) -> Value {
+                self.heard.recv_timeout(WAIT).unwrap()
+            }
+
+            /// Its socket stays in the folder, as after a crash.
+            fn quits(self) {
+                let connection = self.connection.recv_timeout(WAIT).unwrap();
+                connection.shutdown(Shutdown::Both).unwrap();
+            }
+        }
+
+        #[test]
+        fn a_song_a_pause_and_the_end_get_there_and_a_restarted_discord_gets_the_card_again() {
+            let folder = Folder::new("card");
+            let discord = Discord::at(&folder.slot(0));
+            let presence = folder.presence();
+            presence.update(true, Some(song()));
+            assert_eq!(discord.next(), json!({"v": 1, "client_id": "1234567890"}));
+            let playing = discord.next();
+            assert_eq!(playing["details"], "Midnight City");
+            assert!(playing["timestamps"]["start"].is_number());
+
+            let paused = PresenceTrack {
+                playing: false,
+                elapsed_ms: None,
+                ..song()
+            };
+            presence.update(true, Some(paused.clone()));
+            let card = discord.next();
+            assert!(card["state"].as_str().unwrap().ends_with("Paused"));
+            assert!(card["timestamps"].is_null());
+
+            presence.update(true, None);
+            assert!(discord.next().is_null(), "the last song is over");
+
+            presence.update(true, Some(paused));
+            assert_eq!(discord.next(), card);
+            let restarted = Discord::at(&folder.slot(1));
+            discord.quits();
+            assert_eq!(restarted.next()["v"], 1);
+            assert_eq!(restarted.next(), card, "nothing new was handed in");
+
+            presence.update(false, None);
+            assert!(restarted.next().is_null(), "the switch is off");
+        }
+
+        #[test]
+        fn nothing_goes_out_with_the_switch_off_and_a_discord_opened_later_gets_the_card() {
+            let folder = Folder::new("later");
+            let early = UnixListener::bind(folder.slot(0)).unwrap();
+            early.set_nonblocking(true).unwrap();
+            let presence = folder.presence();
+            presence.update(false, Some(song()));
+            thread::sleep(Duration::from_millis(200));
+            let nobody = early.accept().unwrap_err();
+            assert_eq!(nobody.kind(), io::ErrorKind::WouldBlock);
+            drop(early);
+
+            // Discord is closed now, and the switch goes on.
+            presence.update(true, Some(song()));
+            thread::sleep(Duration::from_millis(200));
+            let discord = Discord::at(&folder.slot(1));
+            assert_eq!(discord.next()["v"], 1);
+            assert_eq!(discord.next()["details"], "Midnight City");
+        }
+
+        #[test]
+        fn only_a_socket_that_the_user_has_there_is_taken_for_discord() {
+            let folder = Folder::new("right");
+            assert!(open_discord_in(&folder.0).is_none());
+
+            fs::write(folder.slot(0), "").unwrap();
+            let elsewhere = folder.0.join("elsewhere");
+            let other = UnixListener::bind(&elsewhere).unwrap();
+            other.set_nonblocking(true).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, folder.slot(1)).unwrap();
+            // Left behind by a Discord that crashed.
+            drop(UnixListener::bind(folder.slot(2)).unwrap());
+            fs::create_dir(folder.slot(3)).unwrap();
+            assert!(open_discord_in(&folder.0).is_none());
+
+            let _discord = UnixListener::bind(folder.slot(9)).unwrap();
+            let pipe = open_discord_in(&folder.0).unwrap();
+            assert_eq!(
+                pipe.peer_addr().unwrap().as_pathname(),
+                Some(&*folder.slot(9))
+            );
+            let refused = other.accept().unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+
+            let user = user_id().unwrap();
+            assert_eq!(user, fs::metadata(&folder.0).unwrap().uid());
+            assert!(is_socket_of(user, &folder.slot(9)));
+            assert!(!is_socket_of(user + 1, &folder.slot(9)), "of someone else");
+        }
+
+        /// Discord takes the connection itself, or it hangs so badly that only macOS does.
+        #[test]
+        fn a_discord_that_never_answers_holds_up_neither_a_song_nor_quitting() {
+            for accepts in [true, false] {
+                let folder = Folder::new(if accepts { "silent" } else { "stuck" });
+                let listener = UnixListener::bind(folder.slot(0)).unwrap();
+                let (connected, connects) = mpsc::channel();
+                let place = folder.0.clone();
+                let presence = DiscordPresence::start_with(
+                    Some("1234567890".into()),
+                    Box::new(move || {
+                        let pipe = open_discord_in(&place);
+                        let _ = connected.send(pipe.is_some());
+                        pipe
+                    }),
+                    Duration::from_millis(50),
+                );
+                presence.update(true, Some(song()));
+                assert_eq!(connects.recv_timeout(WAIT), Ok(true));
+                let held = accepts.then(|| listener.accept().unwrap());
+
+                let started = Instant::now();
+                for number in 0..100 {
+                    presence.update(true, Some(numbered(number)));
+                }
+                assert!(started.elapsed() < Duration::from_millis(500));
+                drop(presence);
+                assert!(started.elapsed() < Duration::from_millis(1_500));
+                assert!(connects.try_recv().is_err(), "one connection is enough");
+                drop(held);
+            }
         }
     }
 }

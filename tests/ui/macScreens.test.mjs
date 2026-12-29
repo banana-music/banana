@@ -34,8 +34,8 @@ const NOTE = 'Not available on Mac yet.';
 const TRACK = 'https://soundcloud.com/artist/track';
 const PLAYLIST = 'https://soundcloud.com/curator/sets/mix';
 const settings = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
-// The choices the Mac app sends. It cannot start with the system, show a Discord card or look for a new version. It sends the
-// question about Apple Music artist art as Windows does.
+// The choices the Mac app sends. It cannot start with the system or look for a new version, and a build without Discord's number
+// shows no card there. It sends the question about Apple Music artist art as Windows does.
 const MAC_APP = { openAtStartup: false, discord: false, autoUpdate: false, locked: ['openAtStartup', 'discord', 'autoUpdate'], appleArtistLook: null };
 const addon = (id, name, source, disclaimer) => ({ id, name, source, disclaimer, version: '0.1.0', kind: 'provider', official: true, capabilities: ['search', 'play'], state: 'available' });
 const ADDONS = [addon('spotify-librespot', 'Spotify (unofficial)', 'spotify', 'Unofficial. Needs Premium.'), addon('soundcloud-web', 'SoundCloud (unofficial)', 'soundcloud', 'Unofficial. Use at your own risk.')];
@@ -196,27 +196,45 @@ test('a search source a Mac does not have yet says so when it is picked, and the
 test('what the Mac app cannot do yet stays locked with one sentence, with no button beside it', () => {
   const SENDS = 'Sends your Spotify songs, and the one playing now.';
   const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  // Whatever the app sends for Discord: it never says that only this build is without it.
-  for (const extra of [MAC_APP, { ...MAC_APP, locked: ['openAtStartup', 'autoUpdate'], discord: true }]) {
-    settings(extra);
-    env.take();
-    onMac(() => {
-      const system = sectionHtml('system'), integrations = sectionHtml('integrations');
-      const [login, updates, discord, lastfm] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status'), rowNamed(integrations, 'Last.fm')].map(([row]) => row);
-      assert.deepEqual([login.marks, updates.marks, discord.marks], [[NOTE], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', NOTE]]);
-      assert.deepEqual(lastfm.marks, [SENDS, NOTE]);
-      assert.match(lastfm.html, /data-act="lastfmSwitch" aria-checked="false"[^>]* disabled>/);
-      for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
-      assert.doesNotMatch(system, /Check now|checkForUpdate/);
-      assert.doesNotMatch(integrations, /igoptions/, 'no choices for a card that cannot show');
-      for (const key of ['openAtStartup', 'autoUpdate', 'discord']) press(key);
-    });
-    assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
-  }
+  settings(MAC_APP);
+  env.take();
+  onMac(() => {
+    const system = sectionHtml('system'), integrations = sectionHtml('integrations');
+    const [login, updates, discord, lastfm] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status'), rowNamed(integrations, 'Last.fm')].map(([row]) => row);
+    // Banana for a Mac can show the card, so a build without Discord's number says that it is the build.
+    assert.deepEqual([login.marks, updates.marks, discord.marks], [[NOTE], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', 'Not available in this build.']]);
+    assert.deepEqual(lastfm.marks, [SENDS, NOTE]);
+    assert.match(lastfm.html, /data-act="lastfmSwitch" aria-checked="false"[^>]* disabled>/);
+    for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
+    assert.doesNotMatch(system, /Check now|checkForUpdate/);
+    assert.doesNotMatch(integrations, /igoptions/, 'no choices for a card that cannot show');
+    for (const key of ['openAtStartup', 'autoUpdate', 'discord']) press(key);
+  });
+  assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
   settings({ ...MAC_APP, locked: ['discord'] });
-  assert.equal(lockOf('discord').note, 'Not available in this build.', 'Windows keeps its sentence');
+  assert.equal(lockOf('discord').note, 'Not available in this build.', 'Windows has the same sentence');
   assert.deepEqual(rowNamed(sectionHtml('integrations'), 'Last.fm')[0].marks, [SENDS]);
   assert.match(sectionHtml('system'), /data-act="checkForUpdate" aria-label="Check now"/);
+  env.take();
+});
+
+test('a build with the number of Discord has its switch on a Mac, off at first, and the choices about the card', () => {
+  const build = { ...MAC_APP, locked: ['openAtStartup', 'autoUpdate'], discordCard: { cover: true, smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false } };
+  const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  const drawn = key => new RegExp('<button type="button" class="ksw" role="switch" data-set="' + key + '"[^>]*>').exec(sectionHtml('integrations'))[0];
+  settings(build);
+  env.take();
+  onMac(() => {
+    assert.match(drawn('discord'), /aria-checked="false"/);
+    assert.doesNotMatch(drawn('discord'), /disabled|data-locked/);
+    press('discord');
+    assert.deepEqual(env.take(), [['setSetting', { key: 'discord', value: true }]]);
+    settings({ ...build, discord: true });
+    assert.match(drawn('discord'), /aria-checked="true"/);
+    assert.match(drawn('discordCover'), /aria-checked="true"/);
+    assert.doesNotMatch(drawn('discordCover'), /disabled/);
+    assert.doesNotMatch(sectionHtml('integrations'), ABOUT_WINDOWS);
+  });
   env.take();
 });
 
