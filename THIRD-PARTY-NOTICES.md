@@ -6,6 +6,7 @@
 - The word in the logo shown for GTA VI songs (`ui/img/gta-logo.svg`) is artwork made with Pricedown by [Typodermic Fonts](https://typodermicfonts.com). Banana ships no font file for it.
 - [chardetng](https://github.com/hsivonen/chardetng) and [encoding_rs](https://github.com/hsivonen/encoding_rs) read `.lrc` files saved in older encodings. Both are available under the MIT license or the Apache License 2.0; encoding_rs also includes data under the BSD 3-Clause license. Banana uses the published, unmodified crates.
 - [walkdir](https://github.com/BurntSushi/walkdir) is available under the Unlicense or MIT license. The source distribution includes both license texts.
+- [notify](https://github.com/notify-rs/notify) tells the Mac version when files change in a music folder. It is available under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), and its `notify-types` crate under the MIT license or the Apache License 2.0. Banana uses the published, unmodified crates.
 - [symphonia-adapter-libopus](https://github.com/aschey/symphonia-adapters) is available under the MIT license or the Apache License 2.0. Banana uses the published, unmodified crate.
 - [libopus](https://opus-codec.org/) 1.6.1 decodes Opus files. It is built into Banana from the sources in the [opusic-sys](https://github.com/DoumanAsh/opusic-sys) crate, which has the same license:
 

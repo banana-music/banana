@@ -951,20 +951,17 @@ test('folder watching needs a host that sends the saved choice', () => {
   assert.equal(isLocked('watchFolders'), true);
 });
 
-test('folder watching stays off on a Mac, whatever the host saved', () => {
+test('folder watching is the saved choice on a Mac as on Windows', () => {
   const press = () => settingControl({ dataset: { set: 'watchFolders' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  for (const watchFolders of [undefined, false, true]) {
+  for (const watchFolders of [false, true]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, watchFolders } });
     env.take();
     onMac(() => {
-      assert.deepEqual(lockOf('watchFolders'), { value: false, note: 'Not available on Mac yet.' });
-      assert.match(sectionHtml('library'), /data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-      assert.deepEqual(settingRow(sectionHtml('library'), 'watchFolders').marks, ['Not available on Mac yet.']);
+      assert.equal(lockOf('watchFolders'), null);
+      assert.match(sectionHtml('library'), new RegExp('data-set="watchFolders" aria-checked="' + watchFolders + '"(?![^>]*disabled)[^>]*>'));
       press();
-      assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+      assert.deepEqual(env.take(), [['setSetting', { key: 'watchFolders', value: !watchFolders }]]);
     });
-    // The same host message on Windows: a saved choice can still be changed.
-    assert.equal(isLocked('watchFolders'), watchFolders === undefined);
   }
 });
 

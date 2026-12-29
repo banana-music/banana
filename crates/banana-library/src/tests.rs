@@ -6,6 +6,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// Files, named by the end of their path, that a scan on this thread takes for ones whose content is only in the cloud.
+    pub(crate) static IN_CLOUD: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Closed folders, named in the same way, that count as refused by macOS.
+    pub(crate) static DENIED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
@@ -1161,6 +1169,293 @@ mod songs_that_used_to_go_missing {
         }
         let out = run(&music, &ScanCache::default(), &art);
         assert_eq!(out.library.songs.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    mod on_a_mac {
+        use super::*;
+
+        fn put(folder: &Path, songs: &[&str]) {
+            for song in songs {
+                let path = folder.join(song);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, wav()).unwrap();
+            }
+        }
+
+        fn hide(path: &Path) {
+            let marked = std::process::Command::new("/usr/bin/chflags")
+                .arg("hidden")
+                .arg(path)
+                .status()
+                .unwrap();
+            assert!(marked.success());
+        }
+
+        fn titles(out: &ScanOutput) -> Vec<&str> {
+            let mut titles: Vec<_> = (out.library.songs.iter())
+                .map(|song| song.title.as_str())
+                .collect();
+            titles.sort_unstable();
+            titles
+        }
+
+        #[test]
+        fn what_the_finder_hides_is_left_out_but_not_the_chosen_folder() {
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(
+                &home,
+                &[
+                    "song.wav",
+                    "marked.wav",
+                    ".dot/dot.wav",
+                    "Library/Sounds/another app.wav",
+                    "$RECYCLE.BIN/S-1-5/deleted.wav",
+                ],
+            );
+            for marked in ["", "marked.wav", "Library"] {
+                hide(&home.join(marked));
+            }
+            let out = run(&home, &ScanCache::default(), &art);
+            assert_eq!(titles(&out), ["song"]);
+            assert_eq!(out.skipped, Skipped::default());
+            let system = Path::new("/System");
+            assert!(hidden(system, &fs::symlink_metadata(system).unwrap()));
+            // Chosen itself, it is read.
+            let out = run(&home.join("Library"), &ScanCache::default(), &art);
+            assert_eq!(titles(&out), ["another app"]);
+        }
+
+        #[test]
+        fn a_folder_the_finder_shows_as_one_file_is_not_entered_unless_it_was_chosen() {
+            use std::os::unix::fs::PermissionsExt;
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(
+                &home,
+                &[
+                    "The.Band/album.wav",
+                    "Game.app/Contents/Resources/beep.wav",
+                    "Idea.band/Media/take 1.wav",
+                    "Theme.logicx/Media/take 2.wav",
+                    "Photos.photoslibrary/originals/clip.wav",
+                    "Trip.imovielibrary/clip.wav",
+                    "Short.fcpbundle/clip.wav",
+                ],
+            );
+            // Not even opened: opening the Photos library makes macOS ask the listener.
+            let photos = home.join("Photos.photoslibrary");
+            fs::set_permissions(&photos, fs::Permissions::from_mode(0o000)).unwrap();
+            let out = run(&home, &ScanCache::default(), &art);
+            fs::set_permissions(&photos, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(titles(&out), ["album"]);
+            assert_eq!(out.skipped, Skipped::default());
+            let out = run(&home.join("Idea.band"), &ScanCache::default(), &art);
+            assert_eq!(titles(&out), ["take 1"]);
+        }
+
+        #[test]
+        fn songs_stay_when_their_folder_is_closed_later() {
+            use std::os::unix::fs::PermissionsExt;
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["song.wav", "albums/closed later.wav"]);
+            let first = run(&home, &ScanCache::default(), &art);
+            let albums = home.join("albums");
+            fs::set_permissions(&albums, fs::Permissions::from_mode(0o000)).unwrap();
+            let out = run(&home, &first.cache, &art);
+            fs::set_permissions(&albums, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(titles(&out), ["closed later", "song"]);
+            assert_eq!((out.skipped.unreadable, out.skipped.denied), (1, 0));
+        }
+
+        #[test]
+        fn a_folder_macos_did_not_allow_is_counted_apart_from_other_failures() {
+            let mut skipped = Skipped::default();
+            let (refused, closed) = (1, 13);
+            assert_eq!(
+                std::io::Error::from_raw_os_error(closed).kind(),
+                std::io::Error::from_raw_os_error(refused).kind()
+            );
+            count_unreachable(Some(refused), &mut skipped);
+            count_unreachable(Some(closed), &mut skipped);
+            count_unreachable(None, &mut skipped);
+            assert_eq!((skipped.denied, skipped.unreadable), (1, 2));
+        }
+
+        #[test]
+        fn a_scan_counts_a_folder_macos_did_not_allow_and_keeps_its_songs() {
+            use std::os::unix::fs::PermissionsExt;
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["song.wav", "refused/one.wav", "closed/two.wav"]);
+            let first = run(&home, &ScanCache::default(), &art);
+            let set = |mode| {
+                for folder in ["refused", "closed"] {
+                    let mode = fs::Permissions::from_mode(mode);
+                    fs::set_permissions(home.join(folder), mode).unwrap();
+                }
+            };
+            set(0o000);
+            DENIED.set(vec!["refused"]);
+            let out = run(&home, &first.cache, &art);
+            set(0o755);
+            assert_eq!(titles(&out), ["one", "song", "two"]);
+            assert_eq!((out.skipped.denied, out.skipped.unreadable), (1, 1));
+        }
+
+        /// Marks files as being only in the cloud, and closes them, so that a scan that opens one is found out.
+        fn send_to_cloud(home: &Path, files: &[&'static str]) {
+            use std::os::unix::fs::PermissionsExt;
+            for file in files {
+                fs::set_permissions(home.join(file), fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            IN_CLOUD.set(files.to_vec());
+        }
+
+        #[test]
+        fn lyrics_and_names_are_not_read_from_the_cloud() {
+            let temp = TempDir::new();
+            let (song, beside) = (temp.path().join("song.wav"), temp.path().join("song.lrc"));
+            fs::write(&song, wav()).unwrap();
+            fs::write(&beside, "Under the sea").unwrap();
+            // Good files, so one that is opened after all is found out.
+            assert!(read_lyrics(&song).is_some() && !lyrics_in_cloud(&song));
+            assert!(crate::lyrics::open(&song).is_some());
+            IN_CLOUD.set(vec!["song.lrc"]);
+            assert!(read_lyrics(&song).is_none() && lyrics_in_cloud(&song));
+            IN_CLOUD.set(vec!["song.wav"]);
+            assert!(read_lyrics(&song).is_some(), "the one beside it is here");
+            assert!(crate::lyrics::open(&song).is_none());
+            assert!(lyrics_in_cloud(&song));
+            IN_CLOUD.set(Vec::new());
+        }
+
+        #[test]
+        fn a_song_whose_content_is_in_the_cloud_is_not_opened_and_one_already_listed_stays() {
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["here.wav", "listed.wav"]);
+            let first = run(&home, &ScanCache::default(), &art);
+            let before = first.library.songs.clone();
+            // Listed before, then changed on another device and sent to the cloud.
+            fs::write(home.join("listed.wav"), b"other content").unwrap();
+            put(&home, &["new.wav"]);
+            send_to_cloud(&home, &["listed.wav", "new.wav"]);
+            let mut found = 0;
+            let out = scan(
+                std::slice::from_ref(&home),
+                &first.cache,
+                art.path(),
+                &AtomicBool::new(false),
+                |songs| found = songs,
+            );
+            assert_eq!(out.library.songs, before);
+            assert_eq!(found, 2);
+            assert_eq!(out.skipped.in_cloud, 1, "only the one never read");
+            assert_eq!(out.skipped.unreadable, 0);
+            // Again, as every scan does.
+            let again = run(&home, &out.cache, &art);
+            assert_eq!(again.library.songs, before);
+        }
+
+        #[test]
+        fn a_song_back_from_the_cloud_is_read_again_when_it_changed() {
+            use std::os::unix::fs::PermissionsExt;
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["song.wav"]);
+            let first = run(&home, &ScanCache::default(), &art);
+            let song = home.join("song.wav");
+            fs::write(&song, synth::tone_wav_bytes(8000, 2.0, 440.0).unwrap()).unwrap();
+            send_to_cloud(&home, &["song.wav"]);
+            let away = run(&home, &first.cache, &art);
+            assert_eq!(away.library.songs[0].duration_ms, 1000);
+            IN_CLOUD.set(Vec::new());
+            fs::set_permissions(&song, fs::Permissions::from_mode(0o644)).unwrap();
+            let back = run(&home, &away.cache, &art);
+            assert_eq!(back.library.songs[0].duration_ms, 2000);
+        }
+
+        #[test]
+        fn a_song_back_from_the_cloud_as_it_was_is_not_read_again() {
+            use std::os::unix::fs::PermissionsExt;
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["song.wav"]);
+            let song = home.join("song.wav");
+            let before = fs::metadata(&song).unwrap();
+            let first = run(&home, &ScanCache::default(), &art);
+            // Another length in as many bytes, so that a scan that reads the song is found out.
+            fs::write(&song, synth::tone_wav_bytes(4000, 2.0, 440.0).unwrap()).unwrap();
+            let date = |time| {
+                let file = fs::File::options().write(true).open(&song).unwrap();
+                file.set_modified(time).unwrap();
+            };
+            date(before.modified().unwrap());
+            assert_eq!(fs::metadata(&song).unwrap().len(), before.len());
+            send_to_cloud(&home, &["song.wav"]);
+            let away = run(&home, &first.cache, &art);
+            IN_CLOUD.set(Vec::new());
+            fs::set_permissions(&song, fs::Permissions::from_mode(0o644)).unwrap();
+            let back = run(&home, &away.cache, &art);
+            assert_eq!(back.library.songs, first.library.songs);
+            // With another date it is read.
+            date(before.modified().unwrap() + std::time::Duration::from_secs(1));
+            let changed = run(&home, &back.cache, &art);
+            assert_eq!(changed.library.songs[0].duration_ms, 2000);
+        }
+
+        #[test]
+        fn a_folder_picture_in_the_cloud_is_not_opened_and_its_copy_stays() {
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(&home, &["song.wav"]);
+            let mut png = [0; 33];
+            png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+            png[16..20].copy_from_slice(&64u32.to_be_bytes());
+            png[20..24].copy_from_slice(&64u32.to_be_bytes());
+            fs::write(home.join("cover.jpg"), png).unwrap();
+            let first = run(&home, &ScanCache::default(), &art);
+            let cover = |out: &ScanOutput| out.library.albums[0].art.clone();
+            assert!(cover(&first).is_some());
+            IN_CLOUD.set(vec!["cover.jpg"]);
+            let out = run(&home, &first.cache, &art);
+            assert_eq!(cover(&out), cover(&first));
+            // Never seen before, it is not read either.
+            let fresh = run(&home, &ScanCache::default(), &art);
+            assert_eq!(cover(&fresh), None);
+            // Deleted, it is gone.
+            fs::remove_file(home.join("cover.jpg")).unwrap();
+            let out = run(&home, &out.cache, &art);
+            assert_eq!(cover(&out), None);
+        }
+
+        #[test]
+        fn a_folder_chosen_inside_one_that_is_left_out_is_read_beside_its_parent() {
+            let (temp, art) = (TempDir::new(), TempDir::new());
+            let home = temp.path().join("home");
+            put(
+                &home,
+                &[
+                    "song.wav",
+                    "albums/nested.wav",
+                    "Library/Sounds/another app.wav",
+                    "Library/cloud/music/cloud.wav",
+                ],
+            );
+            hide(&home.join("Library"));
+            let roots = [
+                home.clone(),
+                home.join("albums"),
+                home.join("Library/cloud/music"),
+            ];
+            let cancel = AtomicBool::new(false);
+            let out = scan(&roots, &ScanCache::default(), art.path(), &cancel, |_| {});
+            assert_eq!(titles(&out), ["cloud", "nested", "song"]);
+            assert_eq!(out.cache.roots.len(), 2, "{:?}", out.cache.roots);
+        }
     }
 }
 

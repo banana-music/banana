@@ -247,6 +247,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 ### Different on a Mac
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
+- Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
 
 ### Not on a Mac yet
@@ -266,4 +267,3 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - SoundCloud links.
 - Starting Banana when you log in.
 - Theme gallery. Your own themes work.
-- Watching folders for changes. Press Rescan now in Settings under Library instead.
