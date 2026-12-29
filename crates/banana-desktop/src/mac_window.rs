@@ -4,7 +4,8 @@
 
 use crate::{
     bridge::{
-        Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage, guard_delivery_script, is_delivery_url,
+        Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage, WindowMode, guard_delivery_script,
+        is_delivery_url,
     },
     core_thread::{CoreHandle, CoreMsg},
     diag_log::DiagLog,
@@ -23,6 +24,7 @@ use std::{
 use tao::{
     event::{Event, StartCause, WindowEvent},
     event_loop::ControlFlow,
+    window::WindowId,
 };
 use wry::WebView;
 
@@ -59,8 +61,8 @@ pub enum UserEvent {
     PageLate,
     /// The page switched its theme; paint the window to match.
     WindowTheme(Frame),
-    /// The page went into its mini player, which has no window here yet.
-    CloseMini,
+    /// The page went into its mini player or left it, or changed whether that stays above other windows.
+    WindowMode(WindowMode),
     /// The page asked for a folder. Carries the saved folders to check the pick against.
     PickFolder(Vec<String>),
     /// The folder dialog closed; the picker has the answer.
@@ -114,10 +116,28 @@ impl Page for WebView {
     }
 }
 
-/// The window, as far as [`Lifecycle`] needs it.
+/// The window, as far as [`Lifecycle`] needs it, and the one of the mini player. What is shown, restored, focused and asked
+/// how it stands is the one that has the page. Only the main window can be in full screen.
 pub trait Window {
     type Page: Page;
+    /// What tells one window from another. A test has its own, because only tao can make a [`WindowId`].
+    type Id: PartialEq + From<WindowId>;
 
+    fn id(&self) -> Self::Id;
+    /// The mini player's window, once there is one.
+    fn mini_id(&self) -> Option<Self::Id>;
+    /// Whether that one has the page.
+    fn is_mini(&self) -> bool;
+    /// Moves the page to the window that `mode` asks for, and shows that one instead of the other when `shown`. When that
+    /// fails, the page stays where it is.
+    fn apply(
+        &mut self,
+        page: &Self::Page,
+        mode: WindowMode,
+        shown: bool,
+    ) -> Result<(), &'static str>;
+    /// Banana ends. An open mini player keeps its place for the next start.
+    fn remember_place(&mut self);
     /// Makes the page of `generation`. `focused` says whether Banana may come to the front with it.
     fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<Self::Page>;
     fn show(&self, shown: bool);
@@ -203,6 +223,8 @@ pub struct Lifecycle<W: Window> {
     place: Place,
     /// The window was asked to leave full screen, and is not out yet.
     leaving: bool,
+    /// What the page asked for last. The page moves once the main window is out of full screen.
+    mode: WindowMode,
     /// Set while nobody can see the page: its window is closed or minimized.
     unseen: Option<UnseenPage>,
     watch: Watch,
@@ -246,6 +268,7 @@ impl<W: Window> Lifecycle<W> {
             window: start.window,
             place: Place::default(),
             leaving: false,
+            mode: WindowMode::FULL,
             unseen: None,
             watch: Watch::default(),
             frame: start.frame,
@@ -276,11 +299,14 @@ impl<W: Window> Lifecycle<W> {
             Event::NewEvents(StartCause::Init) => exit = self.make_first_page(),
             Event::NewEvents(_) => exit = self.beat(),
             Event::UserEvent(event) => exit = self.hear(event),
-            Event::WindowEvent { event, .. } => self.window_event(&event),
+            Event::WindowEvent {
+                window_id, event, ..
+            } => self.window_event(&window_id.into(), &event),
             Event::Reopen { .. } => self.dock_clicked(),
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
             Event::LoopDestroyed => {
+                self.window.remember_place();
                 let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
                 if !saved {
                     log("the last save did not finish in time");
@@ -315,6 +341,11 @@ impl<W: Window> Lifecycle<W> {
     #[cfg(feature = "cdp-test")]
     pub fn page(&self) -> Option<(&W::Page, bool)> {
         self.page.as_ref().map(|page| (page, self.loaded))
+    }
+
+    /// The window, for what only the loop can do with it.
+    pub fn window_mut(&mut self) -> &mut W {
+        &mut self.window
     }
 
     fn make_first_page(&mut self) -> Option<u8> {
@@ -410,6 +441,9 @@ impl<W: Window> Lifecycle<W> {
                 self.loaded = finished;
                 if finished {
                     self.page_loaded(generation);
+                } else {
+                    // It starts in full, also when the one before it was in its mini player.
+                    self.follow_mode(WindowMode::FULL);
                 }
             }
             UserEvent::PageListens { generation }
@@ -443,10 +477,7 @@ impl<W: Window> Lifecycle<W> {
                 }
             }
             UserEvent::WindowTheme(frame) => self.paint(frame),
-            // Back to the full window at once, or the page would stay small in a big one.
-            UserEvent::CloseMini => {
-                self.run_in_page("document.dispatchEvent(new Event('banana:close-mini'))");
-            }
+            UserEvent::WindowMode(mode) => self.follow_mode(mode),
             // One dialog at a time. The core asks for the next one only after the answer to this one.
             UserEvent::PickFolder(roots) if self.dialog.is_none() => {
                 let send = Arc::clone(&self.send);
@@ -476,8 +507,23 @@ impl<W: Window> Lifecycle<W> {
         None
     }
 
-    fn window_event(&mut self, event: &WindowEvent<'_>) {
+    /// `window` is the one that `event` is about. tao tells of both.
+    fn window_event(&mut self, window: &W::Id, event: &WindowEvent<'_>) {
+        let mini = self.window.mini_id().is_some_and(|id| id == *window);
+        if !mini && *window != self.window.id() {
+            return;
+        }
         match event {
+            // As on Windows it ends the mini player and not more, also while the main window still leaves full screen for it.
+            WindowEvent::CloseRequested if self.mode.mini => {
+                self.follow_mode(WindowMode::FULL);
+                if !self.window.is_mini() {
+                    self.tell_mode(false);
+                }
+            }
+            // The rest is about the main window alone.
+            WindowEvent::CloseRequested | WindowEvent::Resized(_) | WindowEvent::Moved(_)
+                if mini => {}
             WindowEvent::CloseRequested => {
                 let _ = self.core.window_closed();
                 match self
@@ -528,10 +574,45 @@ impl<W: Window> Lifecycle<W> {
         if self.place.left_full_screen() {
             self.put_away();
         }
+        self.follow_mode(self.mode);
         // The change to the style took the keyboard.
         if let Some(page) = &self.page {
             page.focus_here();
         }
+    }
+
+    /// Moves the page to the window that it asks for. macOS keeps the empty space of a window that goes away in full screen, so
+    /// the main window leaves that first, and the page moves after it.
+    fn follow_mode(&mut self, mode: WindowMode) {
+        self.mode = mode;
+        if self.leaving {
+            return;
+        }
+        if mode.mini && !self.window.is_mini() && self.window.is_full_screen() {
+            self.leave_full_screen();
+            return;
+        }
+        let Some(page) = &self.page else {
+            return;
+        };
+        // The new window comes up in the page's theme.
+        self.window.paint(self.frame);
+        let shown = self.place == Place::Shown;
+        if let Err(error) = self.window.apply(page, mode, shown) {
+            self.note(&format!("mini player failed: {error}"));
+            // The page goes back to what its window is.
+            self.mode.mini = self.window.is_mini();
+            self.tell_mode(self.mode.mini);
+        }
+        // The other window may stand differently, such as a mini window that was minimized.
+        self.follow_window();
+    }
+
+    fn tell_mode(&self, mini: bool) {
+        let event = if mini { "open-mini" } else { "close-mini" };
+        self.run_in_page(&format!(
+            "document.dispatchEvent(new Event('banana:{event}'))"
+        ));
     }
 
     /// Notes when nobody can see the page any more, because its window is closed or minimized, and when it is back in sight.
@@ -1057,7 +1138,9 @@ mod tests {
     mod with_a_window_of_its_own {
         use super::*;
         use crate::config::INITIAL_URL;
+        use banana_core::ids::EntryId;
         use banana_host::HostMode;
+        use serde_json::Value;
         use std::{
             cell::{Cell, RefCell},
             fs,
@@ -1077,12 +1160,42 @@ mod tests {
             generation: u64,
             shown: Cell<bool>,
             keyboard: Cell<bool>,
+            /// What ran in it, without the check around it.
+            scripts: RefCell<Vec<String>>,
+        }
+
+        impl Sheet {
+            /// The places in the song that it got, in order.
+            fn places(&self) -> Vec<u64> {
+                let place = |script: &String| {
+                    let message = script.strip_prefix("window.__bananaReceive(")?;
+                    let message: Value = serde_json::from_str(message.strip_suffix(");")?).unwrap();
+                    (message["op"] == "position")
+                        .then(|| message["payload"]["position_ms"].as_u64().unwrap())
+                };
+                self.scripts.borrow().iter().filter_map(place).collect()
+            }
+
+            /// What the window told it of itself, in order.
+            fn told(&self) -> Vec<String> {
+                let name = |script: &String| {
+                    let event = script.strip_prefix("document.dispatchEvent(new Event('banana:")?;
+                    event.strip_suffix("'))").map(str::to_owned)
+                };
+                self.scripts.borrow().iter().filter_map(name).collect()
+            }
         }
 
         struct FakePage(Rc<Sheet>);
 
         impl Page for FakePage {
-            fn run(&self, _: &str) {}
+            fn run(&self, script: &str) {
+                let checked = format!("if (window.location.href === \"{INITIAL_URL}\") {{ ");
+                let script = script.strip_prefix(&checked);
+                let script = script.and_then(|script| script.strip_suffix(" }"));
+                let script = script.expect("the page checks its address first");
+                self.0.scripts.borrow_mut().push(script.to_owned());
+            }
 
             fn ask(&self, _: &str, answer: impl Fn(String) + Send + 'static) {
                 answer("\"visible\"".into());
@@ -1114,6 +1227,7 @@ mod tests {
         struct Screen {
             shown: Cell<bool>,
             minimized: Cell<bool>,
+            frame: Cell<Frame>,
             /// What tao says of full screen. It takes the request for the deed.
             full_screen: Cell<bool>,
             fixed_size: Cell<bool>,
@@ -1123,6 +1237,14 @@ mod tests {
             entering: Cell<bool>,
             /// How often it was asked to leave full screen.
             asked_out: Cell<u32>,
+            /// Whether there is a mini window, whether it has the page, and whether it stays above other windows.
+            mini_made: Cell<bool>,
+            mini: Cell<bool>,
+            on_top: Cell<bool>,
+            /// The page can't move to another window any more.
+            no_mini: Cell<bool>,
+            /// How often the open mini player was asked to keep its place for the next start.
+            remembered: Cell<u32>,
             pages: RefCell<Vec<Rc<Sheet>>>,
         }
 
@@ -1133,8 +1255,62 @@ mod tests {
             }
         }
 
+        /// Which window tao tells of.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Which {
+            Bananas,
+            Mini,
+            Another,
+        }
+
+        impl From<WindowId> for Which {
+            fn from(_: WindowId) -> Self {
+                Self::Another
+            }
+        }
+
         impl Window for Rc<Screen> {
             type Page = FakePage;
+            type Id = Which;
+
+            fn id(&self) -> Which {
+                Which::Bananas
+            }
+
+            fn mini_id(&self) -> Option<Which> {
+                self.mini_made.get().then_some(Which::Mini)
+            }
+
+            fn is_mini(&self) -> bool {
+                self.mini.get()
+            }
+
+            fn apply(
+                &mut self,
+                page: &FakePage,
+                mode: WindowMode,
+                shown: bool,
+            ) -> Result<(), &'static str> {
+                if mode.mini != self.mini.get() {
+                    if self.no_mini.get() {
+                        return Err("no mini window");
+                    }
+                    let out = !self.full_screen.get() && self.fixed_later.get().is_none();
+                    assert!(out, "macOS would keep the empty space");
+                    self.mini_made.set(true);
+                    self.mini.set(mode.mini);
+                    page.focus_here();
+                    self.shown.set(shown);
+                    self.minimized.set(self.minimized.get() && !shown);
+                }
+                self.on_top.set(mode.mini && mode.on_top);
+                Ok(())
+            }
+
+            fn remember_place(&mut self) {
+                let open = u32::from(self.mini.get());
+                self.remembered.set(self.remembered.get() + open);
+            }
 
             fn make_page(&self, generation: u64, _: bool, _: Frame) -> wry::Result<FakePage> {
                 let page = Rc::new(Sheet {
@@ -1156,7 +1332,9 @@ mod tests {
 
             fn focus(&self) {}
 
-            fn paint(&self, _: Frame) {}
+            fn paint(&self, frame: Frame) {
+                self.frame.set(frame);
+            }
 
             fn is_minimized(&self) -> bool {
                 self.minimized.get()
@@ -1287,26 +1465,65 @@ mod tests {
                 self.hear(load(true));
             }
 
-            /// An event of the window, which only tao can put in a whole one, and the end of that round of the loop.
-            fn window(&mut self, event: &WindowEvent<'_>) {
-                self.life.window_event(event);
+            /// The process of the page in the window ends, and the loop goes on at once.
+            fn page_dies(&mut self) {
+                let generation = self.screen.page().generation;
+                self.hear(UserEvent::PageProcessEnded { generation });
+                self.wait(0);
+            }
+
+            /// The core says how far the song is, in milliseconds.
+            fn song_is_at(&mut self, position_ms: u32) {
+                self.hear(UserEvent::Deliver(vec![Outbound::Position {
+                    entry: EntryId::from_raw(1),
+                    position_ms,
+                    age_ms: 0,
+                }]));
+            }
+
+            /// The page goes into its mini player or leaves it.
+            fn mode(&mut self, mini: bool, on_top: bool) {
+                self.hear(UserEvent::WindowMode(WindowMode { mini, on_top }));
+            }
+
+            /// Which window has the page, and whether it is on the screen.
+            fn stands(&self) -> (Which, bool) {
+                let which = if self.screen.mini.get() {
+                    Which::Mini
+                } else {
+                    Which::Bananas
+                };
+                (which, self.screen.shown.get())
+            }
+
+            /// The lines in the log file that start like this.
+            fn logged(&self, start: &str) -> usize {
+                let text = fs::read_to_string(DiagLog::new(&self.dir).path()).unwrap_or_default();
+                let lines = text.lines().filter_map(|line| line.split_once(' '));
+                lines.filter(|(_, line)| line.starts_with(start)).count()
+            }
+
+            /// An event of a window, which only tao can put in a whole one, and the end of that round of the loop.
+            fn window(&mut self, which: Which, event: &WindowEvent<'_>) {
+                self.life.window_event(&which, event);
                 self.turn(Event::MainEventsCleared);
             }
 
             fn close(&mut self) {
-                self.window(&WindowEvent::CloseRequested);
+                self.window(Which::Bananas, &WindowEvent::CloseRequested);
             }
 
-            fn resized(&mut self) {
-                self.window(&WindowEvent::Resized(PhysicalSize::new(1_366, 860)));
+            fn resized(&mut self, which: Which) {
+                let size = PhysicalSize::new(1_366, 860);
+                self.window(which, &WindowEvent::Resized(size));
             }
 
-            fn moved(&mut self) {
-                self.window(&WindowEvent::Moved(PhysicalPosition::new(0, 0)));
+            fn moved(&mut self, which: Which) {
+                self.window(which, &WindowEvent::Moved(PhysicalPosition::new(0, 0)));
             }
 
             fn focused(&mut self) {
-                self.window(&WindowEvent::Focused(true));
+                self.window(Which::Bananas, &WindowEvent::Focused(true));
             }
 
             fn click_in_the_dock(&mut self) {
@@ -1336,7 +1553,7 @@ mod tests {
             /// The window is out of full screen.
             fn full_screen_ends(&mut self) {
                 self.style_comes();
-                self.resized();
+                self.resized(Which::Bananas);
             }
 
             /// Lets time go by. Like tao it runs the loop only when it was asked to, and for what comes in meanwhile.
@@ -1358,7 +1575,8 @@ mod tests {
         #[test]
         fn a_window_that_never_got_into_full_screen_still_does_what_it_was_asked_for() {
             let beat = |run: &mut Run| run.wait(BEAT_MS);
-            let signs: [fn(&mut Run); 3] = [beat, Run::moved, Run::focused];
+            let moved = |run: &mut Run| run.moved(Which::Bananas);
+            let signs: [fn(&mut Run); 3] = [beat, moved, Run::focused];
             for sign in signs {
                 let mut run = Run::new();
                 assert!(run.screen.shown.get());
@@ -1393,9 +1611,9 @@ mod tests {
                     run.close();
                 }
                 run.wait(3 * BEAT_MS);
-                run.moved();
+                run.moved(Which::Bananas);
                 run.focused();
-                run.resized();
+                run.resized(Which::Bananas);
                 assert!(run.screen.shown.get());
                 assert_eq!(run.screen.fixed_later.get(), Some(true));
                 assert_eq!(run.screen.asked_out.get(), 1);
@@ -1409,10 +1627,245 @@ mod tests {
         fn the_keyboard_is_in_the_page_again_after_full_screen() {
             let mut run = Run::new();
             run.screen.full_screen.set(true);
-            run.resized();
+            run.resized(Which::Bananas);
             assert!(run.screen.page().keyboard.get());
             run.full_screen_ends();
             assert!(run.screen.page().keyboard.get());
+            // Without a new size as well, for a listener who has changed their mind on the way.
+            run.screen.full_screen.set(true);
+            run.close();
+            run.click_in_the_dock();
+            run.full_screen_fails();
+            run.moved(Which::Bananas);
+            assert!(run.screen.shown.get() && run.screen.page().keyboard.get());
+        }
+
+        #[test]
+        fn the_page_moves_into_the_mini_window_and_back_and_the_pin_counts_only_there() {
+            let mut run = Run::new();
+            run.hear(UserEvent::WindowTheme(Frame::Light));
+            run.screen.frame.set(Frame::Dark);
+            for on_top in [true, false] {
+                run.mode(true, on_top);
+                assert_eq!(run.stands(), (Which::Mini, true));
+                assert_eq!(run.screen.on_top.get(), on_top);
+                assert_eq!(run.screen.frame.get(), Frame::Light, "the new window too");
+                run.mode(true, !on_top);
+                assert_eq!(run.screen.on_top.get(), !on_top);
+                assert!(run.screen.page().keyboard.get());
+                run.mode(false, false);
+                assert_eq!(run.stands(), (Which::Bananas, true));
+                assert!(!run.screen.on_top.get() && run.screen.page().keyboard.get());
+            }
+            assert!(run.screen.page().told().is_empty(), "the page knows");
+            assert_eq!(run.screen.pages.borrow().len(), 1);
+        }
+
+        #[test]
+        fn a_page_without_a_mini_window_goes_back_to_the_full_one() {
+            let mut run = Run::new();
+            run.screen.no_mini.set(true);
+            run.mode(true, true);
+            assert_eq!(run.stands(), (Which::Bananas, true));
+            assert_eq!(run.screen.page().told(), ["close-mini"]);
+            assert_eq!(run.logged("mini player failed"), 1);
+            // The red button closes the window as always.
+            run.close();
+            assert_eq!(run.stands(), (Which::Bananas, false));
+        }
+
+        #[test]
+        fn a_mini_window_that_the_page_cannot_leave_keeps_its_mini_player() {
+            let mut run = Run::new();
+            run.mode(true, true);
+            run.screen.no_mini.set(true);
+            run.window(Which::Mini, &WindowEvent::CloseRequested);
+            assert_eq!(run.stands(), (Which::Mini, true));
+            assert_eq!(run.screen.page().told(), ["open-mini"]);
+        }
+
+        #[test]
+        fn from_full_screen_the_page_moves_once_the_window_is_out_of_there() {
+            for asks in 1..=2 {
+                let mut run = Run::new();
+                run.screen.full_screen.set(true);
+                // The fake window does not let the page move before the end.
+                for _ in 0..asks {
+                    run.mode(true, true);
+                    assert_eq!(run.stands(), (Which::Bananas, true));
+                }
+                run.wait(BEAT_MS);
+                assert_eq!(run.stands(), (Which::Bananas, true));
+                assert_eq!(run.screen.asked_out.get(), 1);
+                run.full_screen_ends();
+                assert_eq!(run.stands(), (Which::Mini, true));
+                assert!(run.screen.on_top.get() && run.screen.is_resizable());
+                assert!(run.screen.page().keyboard.get());
+                assert!(run.screen.page().told().is_empty());
+                run.mode(false, false);
+                assert_eq!(run.stands(), (Which::Bananas, true));
+            }
+        }
+
+        /// macOS can also give up on the way in, and says nothing of it.
+        #[test]
+        fn the_page_does_not_wait_for_good_when_the_window_never_got_into_full_screen() {
+            let mut run = Run::new();
+            run.screen.entering.set(true);
+            run.screen.full_screen.set(true);
+            run.mode(true, false);
+            run.full_screen_fails();
+            run.wait(BEAT_MS);
+            assert_eq!(run.stands(), (Which::Mini, true));
+            assert!(run.screen.is_resizable());
+        }
+
+        #[test]
+        fn a_mini_player_that_ends_on_the_way_out_of_full_screen_leaves_the_window_as_it_is() {
+            for by_the_window in [false, true] {
+                let mut run = Run::new();
+                run.screen.full_screen.set(true);
+                run.mode(true, true);
+                if by_the_window {
+                    run.close();
+                    assert_eq!(run.screen.page().told(), ["close-mini"]);
+                } else {
+                    run.mode(false, false);
+                }
+                run.full_screen_ends();
+                assert_eq!(run.stands(), (Which::Bananas, true));
+                assert!(run.screen.is_resizable());
+                // Both work as before.
+                run.screen.full_screen.set(true);
+                run.mode(true, false);
+                assert_eq!(run.screen.asked_out.get(), 2);
+                run.full_screen_ends();
+                assert_eq!(run.stands(), (Which::Mini, true));
+            }
+        }
+
+        #[test]
+        fn a_window_closed_in_full_screen_stays_closed_when_the_page_goes_mini_meanwhile() {
+            let mut run = Run::new();
+            run.screen.full_screen.set(true);
+            run.close();
+            run.mode(true, true);
+            run.full_screen_ends();
+            assert_eq!(run.stands(), (Which::Mini, false));
+            run.click_in_the_dock();
+            assert_eq!(run.stands(), (Which::Mini, true));
+        }
+
+        #[test]
+        fn the_red_button_ends_the_mini_player_and_the_music_plays_on() {
+            let mut run = Run::new();
+            run.mode(true, true);
+            for _ in 0..2 {
+                // A second press can still be on its way when the window is gone.
+                run.window(Which::Mini, &WindowEvent::CloseRequested);
+                assert_eq!(run.stands(), (Which::Bananas, true));
+            }
+            let page = run.screen.page();
+            assert_eq!(page.told(), ["close-mini"]);
+            run.song_is_at(61_000);
+            assert_eq!(page.places().last(), Some(&61_000));
+            run.close();
+            assert_eq!(run.stands(), (Which::Bananas, false));
+            assert_eq!(page.told(), ["close-mini", "tray-hidden"]);
+        }
+
+        /// tao tells of the size and the place of each window. Those of the small one say nothing of full screen.
+        #[test]
+        fn what_the_mini_window_does_is_not_taken_for_the_main_one() {
+            let mut run = Run::new();
+            run.mode(true, true);
+            run.mode(false, false);
+            run.screen.full_screen.set(true);
+            run.close();
+            let screen = &run.screen;
+            screen.fixed_size.set(screen.fixed_later.take().unwrap());
+            run.resized(Which::Mini);
+            run.moved(Which::Mini);
+            assert!(run.screen.shown.get() && !run.screen.is_resizable());
+            run.resized(Which::Bananas);
+            assert!(!run.screen.shown.get());
+        }
+
+        #[test]
+        fn a_minimized_mini_player_holds_the_place_in_the_song_back_and_returns_from_the_dock() {
+            let mut run = Run::new();
+            run.mode(true, true);
+            let page = run.screen.page();
+            run.screen.minimized.set(true);
+            run.window(Which::Mini, &WindowEvent::Focused(false));
+            run.song_is_at(61_000);
+            assert!(!page.places().contains(&61_000));
+            run.click_in_the_dock();
+            assert_eq!(run.stands(), (Which::Mini, true));
+            assert!(!run.screen.minimized.get() && run.screen.on_top.get());
+            assert_eq!(page.places().last(), Some(&61_000));
+            assert_eq!(page.told(), ["tray-shown"]);
+            // The full window is in sight at once, also when the mini one was not.
+            run.screen.minimized.set(true);
+            run.window(Which::Mini, &WindowEvent::Focused(false));
+            run.song_is_at(62_000);
+            run.mode(false, false);
+            assert_eq!(run.stands(), (Which::Bananas, true));
+            assert_eq!(page.places().last(), Some(&62_000));
+        }
+
+        #[test]
+        fn a_page_that_was_made_anew_gets_the_full_window() {
+            let mut run = Run::new();
+            run.mode(true, true);
+            run.page_dies();
+            assert_eq!(run.screen.pages.borrow().len(), 2);
+            let generation = run.screen.page().generation;
+            let load = |finished| UserEvent::PageLoad {
+                generation,
+                finished,
+            };
+            run.hear(load(false));
+            assert_eq!(run.stands(), (Which::Bananas, true));
+            // The listener is quicker than the rest of the page.
+            run.mode(true, false);
+            run.hear(UserEvent::PageListens { generation });
+            run.hear(load(true));
+            assert_eq!(run.stands(), (Which::Mini, true));
+        }
+
+        /// Closing it is no way out of Banana, whichever window has the page then.
+        #[test]
+        fn closing_the_mini_player_or_a_window_that_is_not_known_never_ends_banana() {
+            let mut run = Run::new();
+            run.window(Which::Another, &WindowEvent::CloseRequested);
+            assert_eq!(run.stands(), (Which::Bananas, true));
+            run.mode(true, false);
+            run.window(Which::Another, &WindowEvent::CloseRequested);
+            assert_eq!(run.stands(), (Which::Mini, true));
+            run.window(Which::Mini, &WindowEvent::CloseRequested);
+            assert_eq!(run.stands(), (Which::Bananas, true));
+            assert!(!matches!(run.next, Next::Exit(_)));
+        }
+
+        #[test]
+        fn a_mini_player_that_is_open_at_the_end_keeps_its_place_for_the_next_start() {
+            for (mini, remembered) in [(true, 1), (false, 0)] {
+                let mut run = Run::new();
+                run.mode(mini, false);
+                run.turn(Event::LoopDestroyed);
+                assert_eq!(run.screen.remembered.get(), remembered);
+            }
+        }
+
+        /// Only tao can make the event that holds one of a window, so this reads the code.
+        #[test]
+        fn the_loop_says_which_window_an_event_is_about() {
+            let code = include_str!("mac_window.rs").split("#[cfg(test)]").next();
+            let code: Vec<_> = code.unwrap().split_whitespace().collect();
+            assert!(code.join(" ").contains(
+                "Event::WindowEvent { window_id, event, .. } => self.window_event(&window_id.into(), &event),"
+            ));
         }
     }
 }
