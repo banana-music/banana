@@ -11,7 +11,10 @@ use crate::{
 use banana_core::player::{PlayerCommand, PlayerReport};
 use banana_host::{ListRequest, SoundCloudFade};
 use banana_playback::WebOutput;
-use std::{fmt, time::Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 use tao::event::Event;
 
 /// Something for the player, or from it.
@@ -31,8 +34,9 @@ pub enum SoundCloudEvent {
 /// The player, and the time at which the loop has to look at it.
 pub struct SoundCloudPlayer<V: Player> {
     transport: WidgetTransport<V>,
+    start: Instant,
     /// In milliseconds from the start. `None` while there is nothing to look after: a Mac without a song from SoundCloud, or
-    /// with a paused one, is not woken up for it.
+    /// with a paused one, is not woken up for it. A page with nothing to do wakes it twice: to begin its rest, and to close.
     next_ms: Option<u64>,
     /// The chosen output, until there is a page that it matters to.
     output: Option<WebOutput>,
@@ -58,6 +62,7 @@ impl<V: Player> SoundCloudPlayer<V> {
     ) -> Self {
         Self {
             transport,
+            start: Instant::now(),
             next_ms: None,
             output: None,
             tell: Box::new(tell),
@@ -86,14 +91,29 @@ impl<V: Player> SoundCloudPlayer<V> {
             Event::UserEvent(UserEvent::SoundCloud(event)) => self.hear(event, &open),
             Event::NewEvents(_) if self.next_ms.is_some_and(|next_ms| now_ms >= next_ms) => {
                 self.next_ms = None;
-                let report = self.transport.tick(Instant::now(), &open);
+                let report = self
+                    .transport
+                    .tick(self.start + Duration::from_millis(now_ms), &open);
                 self.answer(report);
             }
-            Event::LoopDestroyed => self.stop(),
+            Event::LoopDestroyed => {
+                self.stop();
+                self.next_ms = None;
+                return;
+            }
             _ => return,
         }
-        let next_ms = self.next_ms.unwrap_or(now_ms + BEAT_MS);
-        self.next_ms = self.transport.needs_ticks().then_some(next_ms);
+        let wait_ms = if self.transport.needs_ticks() {
+            Some(BEAT_MS)
+        } else {
+            let rest = self.transport.rest_wait();
+            rest.map(|rest| BEAT_MS.max(rest.as_millis().try_into().unwrap_or(u64::MAX)))
+        };
+        // What happens in between does not put it off, and a song that starts does not wait for the end of a rest.
+        self.next_ms = wait_ms.map(|wait_ms| {
+            let next_ms = now_ms.saturating_add(wait_ms);
+            self.next_ms.map_or(next_ms, |set_ms| set_ms.min(next_ms))
+        });
     }
 
     fn hear(&mut self, event: &SoundCloudEvent, open: &impl Fn(u32) -> Option<V>) {
@@ -421,11 +441,14 @@ mod tests {
     fn the_song_is_in_control_center_by_itself_once_it_is_heard() {
         let mut run = Run::playing();
         assert!(!run.player.is_in_control_center());
-        run.says(WidgetEvent::Progress {
-            load_id: 1,
-            position_ms: 300,
-        });
-        assert!(run.player.is_in_control_center());
+        // Its first place is no sound yet. The first one after that is.
+        for (position_ms, heard) in [(0, false), (300, true)] {
+            run.says(WidgetEvent::Progress {
+                load_id: 1,
+                position_ms,
+            });
+            assert_eq!(run.player.is_in_control_center(), heard);
+        }
         run.hear(SoundCloudEvent::Commands(vec![PlayerCommand::ResetSession]));
         assert!(!run.player.is_in_control_center());
     }
@@ -462,7 +485,8 @@ mod tests {
         nothing(&run.told());
     }
 
-    /// The loop wakes up for a page that is on its way and for a song that plays, and for nothing else.
+    /// The loop wakes up for a page that is on its way, for a song that plays and for a page that is to close, and for nothing
+    /// else.
     #[test]
     fn the_loop_wakes_up_only_while_the_player_has_something_to_do() {
         let mut run = Run::new();
@@ -487,7 +511,58 @@ mod tests {
         run.says(WidgetEvent::Finish { load_id: 1 });
         assert_eq!(next(&run), Next::Wait, "it is over");
         run.hear(SoundCloudEvent::Commands(vec![PlayerCommand::ResetSession]));
-        assert_eq!(next(&run), Next::Wait);
+        assert_eq!(next(&run), Next::WakeAt(run.now_ms + BEAT_MS));
+        assert_eq!(run.opened(), 1);
+    }
+
+    /// The page is a browser of its own. It goes after ten minutes without work, with two wake-ups for it.
+    #[test]
+    fn a_page_with_nothing_to_do_closes_after_ten_minutes_and_the_next_song_opens_one() {
+        const REST_MS: u64 = 600_000;
+        let reset = || SoundCloudEvent::Commands(vec![PlayerCommand::ResetSession]);
+        let mut run = Run::playing();
+        run.hear(SoundCloudEvent::Commands(vec![PlayerCommand::Pause]));
+        run.wait(3 * REST_MS);
+        assert!(run.player.transport.is_open(), "a paused song keeps it");
+        assert_eq!(run.player.next_ms(), None);
+
+        run.hear(reset());
+        run.wait(BEAT_MS);
+        assert_eq!(run.player.next_ms(), Some(run.now_ms + REST_MS));
+        // Another song just before the end is looked after from its first beat on, and the rest begins anew after it.
+        run.wait(REST_MS - 1);
+        run.hear(SoundCloudEvent::Commands(vec![song(2, SONG)]));
+        assert_eq!(
+            (run.opened(), run.player.next_ms()),
+            (1, Some(run.now_ms + 1))
+        );
+        run.hear(reset());
+        run.wait(1);
+        run.wait(REST_MS - 1);
+        assert!(run.player.transport.is_open());
+        run.wait(1);
+        assert!(!run.player.transport.is_open());
+        assert_eq!(run.player.next_ms(), None);
+
+        run.told();
+        run.hear(SoundCloudEvent::Commands(vec![song(3, SONG)]));
+        assert_eq!(run.opened(), 2);
+        assert_eq!(run.player.next_ms(), Some(run.now_ms + BEAT_MS));
+        run.says(WidgetEvent::BridgeReady {});
+        assert!(matches!(
+            run.asked()[..],
+            [WidgetCommand::Load { load_id: 3, .. }, WidgetCommand::Play]
+        ));
+        nothing(&run.told());
+    }
+
+    #[test]
+    fn a_song_in_the_middle_of_a_rest_is_looked_after_at_once() {
+        let mut run = Run::playing();
+        run.hear(SoundCloudEvent::Commands(vec![PlayerCommand::ResetSession]));
+        run.wait(300_000);
+        run.hear(SoundCloudEvent::Commands(vec![song(2, SONG)]));
+        assert_eq!(run.player.next_ms(), Some(run.now_ms + BEAT_MS));
         assert_eq!(run.opened(), 1);
     }
 
@@ -537,6 +612,92 @@ mod tests {
             })]
         ));
         assert_eq!((run.opened(), run.player.next_ms()), (2, None));
+    }
+
+    /// The network goes away in the middle of a song. WebKit then says nothing, and the song is not paused.
+    #[test]
+    fn a_song_that_stops_by_itself_stands_still_within_two_beats_and_goes_on() {
+        let mut run = Run::playing();
+        let place = |position_ms| WidgetEvent::Progress {
+            load_id: 1,
+            position_ms,
+        };
+        // While it plays the page names its place, and no beat finds it still.
+        for second in 1..=5 {
+            run.wait(1_000);
+            run.says(place(second * 1_000));
+        }
+        assert!(run.told().iter().all(|told| matches!(
+            told,
+            CoreMsg::SoundCloudReport(PlayerReport::Position { .. })
+        )));
+        run.asked();
+        run.wait(2 * BEAT_MS);
+        assert_eq!(run.asked(), [WidgetCommand::Check]);
+        nothing(&run.told());
+        run.says(WidgetEvent::Alive { load_id: 1 });
+        assert!(matches!(
+            run.told()[..],
+            [CoreMsg::SoundCloudReport(PlayerReport::Loading { .. })]
+        ));
+        // It is said once. The loop goes on asking, and the song stays the page's in Control Center.
+        for _ in 0..10 {
+            run.wait(BEAT_MS);
+            run.says(WidgetEvent::Alive { load_id: 1 });
+        }
+        nothing(&run.told());
+        assert!(run.player.is_in_control_center());
+        run.says(place(5_200));
+        run.says(place(5_400));
+        assert!(matches!(
+            run.told()[..],
+            [
+                CoreMsg::SoundCloudReport(PlayerReport::Started { .. }),
+                CoreMsg::SoundCloudReport(PlayerReport::Position {
+                    position_ms: 5_400,
+                    ..
+                }),
+            ]
+        ));
+        assert_eq!(run.opened(), 1);
+    }
+
+    /// WebKit starts no sound in a hidden page so long after the click. The player pauses by itself and says so twice.
+    #[test]
+    fn a_song_that_webkit_does_not_let_start_gets_play_again_and_fails_within_two_beats() {
+        let mut run = Run::playing();
+        let refuse = |run: &mut Run| {
+            run.asked();
+            run.says(WidgetEvent::Pause { load_id: 1 });
+            run.says(WidgetEvent::Pause { load_id: 1 });
+            run.asked()
+        };
+        let mut plays = 0;
+        while refuse(&mut run) == [WidgetCommand::Play] {
+            plays += 1;
+            assert!(plays < 10, "it never gives up");
+            nothing(&run.told());
+            run.says(WidgetEvent::Play { load_id: 1 });
+            run.told();
+        }
+        nothing(&run.told());
+        run.wait(BEAT_MS);
+        assert!(matches!(
+            run.told()[..],
+            [CoreMsg::SoundCloudReport(
+                PlayerReport::PausedElsewhere { .. }
+            )]
+        ));
+        run.wait(BEAT_MS);
+        assert!(matches!(
+            run.told()[..],
+            [CoreMsg::SoundCloudReport(PlayerReport::Failed {
+                reason: UnavailableReason::SoundCloudUnavailable,
+                ..
+            })]
+        ));
+        assert_eq!(run.opened(), 1);
+        assert!(!run.player.is_in_control_center());
     }
 
     #[test]
@@ -640,7 +801,6 @@ mod tests {
             panic!("{told:?}");
         };
         assert_eq!((*id, *total, members.len()), (7, 3, 1));
-        assert_eq!(run.player.next_ms(), None);
         // The page goes while it reads the next one.
         run.hear(list(8));
         run.hear(SoundCloudEvent::Signal(1, WidgetSignal::Lost("x".into())));

@@ -152,7 +152,8 @@ pub enum PlayerReport {
         position_ms: u32,
     },
     /// Something outside Banana paused the song: the listener in the Spotify app, or another device that took over. Unlike
-    /// [`PlayerReport::Paused`] it counts while the queue wants sound. Only Banana's player for Soloist produces it.
+    /// [`PlayerReport::Paused`] it counts while the queue wants sound. Banana's player for Soloist produces it, and
+    /// SoundCloud's on a Mac when WebKit does not let its song start.
     PausedElsewhere {
         entry: EntryId,
         position_ms: u32,

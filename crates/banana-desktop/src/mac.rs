@@ -1674,6 +1674,38 @@ mod tests {
         music.end();
     }
 
+    /// macOS can give one press to Banana and to the page too, in either order.
+    #[test]
+    fn a_media_key_that_both_players_get_counts_once() {
+        let mut music = Music::new(true);
+        let both = |music: &mut Music, system, page, page_first: bool| {
+            music.now_ms += 1_000;
+            let from_page =
+                from_soundcloud(1, WidgetSignal::Event(WidgetEvent::MediaKey { key: page }));
+            if page_first {
+                music.turn(&from_page);
+                music.press_again(system);
+            } else {
+                music.press_again(system);
+                music.settle();
+                music.turn(&from_page);
+            }
+            music.settle();
+        };
+        for page_first in [true, false] {
+            both(&mut music, MediaKey::Toggle, WidgetKey::Pause, page_first);
+            assert!(music.panel.is_paused(), "{page_first}");
+            both(&mut music, MediaKey::Toggle, WidgetKey::Play, page_first);
+            assert!(music.panel.is_playing(), "{page_first}");
+            both(&mut music, MediaKey::Next, WidgetKey::NextTrack, page_first);
+            assert_eq!(music.song().as_deref(), Some("Song 2"), "{page_first}");
+            let (key, page) = (MediaKey::Previous, WidgetKey::PreviousTrack);
+            both(&mut music, key, page, page_first);
+            assert_eq!(music.song().as_deref(), Some("Song 1"), "{page_first}");
+        }
+        music.end();
+    }
+
     #[test]
     fn everything_else_that_soundcloud_says_is_for_its_player() {
         for signal in [

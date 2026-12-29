@@ -342,22 +342,6 @@ fn asset(method: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
     }
 }
 
-// The hidden player can draw in software. Letting WebView2 lower its
-// priority can delay the first reply from the widget on a busy PC.
-#[cfg(any(windows, test))]
-fn player_browser_arguments(device: bool) -> String {
-    format!(
-        "--disable-gpu --disable-renderer-backgrounding \
-         --autoplay-policy=no-user-gesture-required --disable-features={}{}",
-        banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES,
-        if device {
-            " --enable-features=SpeakerSelection"
-        } else {
-            ""
-        }
-    )
-}
-
 /// The answer to whatever the player page asks of its own address.
 #[cfg(any(windows, target_os = "macos"))]
 fn answer(
@@ -379,6 +363,22 @@ fn answer(
         )
         .body(std::borrow::Cow::Borrowed(bytes))
         .expect("static widget response")
+}
+
+// The hidden player can draw in software. Letting WebView2 lower its
+// priority can delay the first reply from the widget on a busy PC.
+#[cfg(any(windows, test))]
+fn player_browser_arguments(device: bool) -> String {
+    format!(
+        "--disable-gpu --disable-renderer-backgrounding \
+         --autoplay-policy=no-user-gesture-required --disable-features={}{}",
+        banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES,
+        if device {
+            " --enable-features=SpeakerSelection"
+        } else {
+            ""
+        }
+    )
 }
 
 #[cfg(windows)]
@@ -579,8 +579,8 @@ pub mod mac {
         window::{Window, WindowBuilder},
     };
     use wry::{
-        BackgroundThrottlingPolicy, WebView, WebViewBuilder, WebViewBuilderExtDarwin as _,
-        WebViewExtDarwin as _,
+        BackgroundThrottlingPolicy, PermissionResponse, WebView, WebViewBuilder,
+        WebViewBuilderExtDarwin as _, WebViewExtDarwin as _,
     };
 
     use super::{
@@ -615,10 +615,18 @@ pub mod mac {
     /// stays until the next time. There must have been a page: before its first one WebKit crashes on this.
     pub fn clear_folders() {
         let _ = WebView::fetch_data_store_identifiers(|folders| {
-            for folder in folders.iter().filter(|folder| folder.starts_with(&FOLDER)) {
-                WebView::remove_data_store(folder, |_| {});
-            }
+            clear(&folders, |folder| {
+                WebView::remove_data_store(folder, |_| {})
+            });
         });
+    }
+
+    /// Asks for the end of every folder of the player that WebKit still has, and of no other. WebKit keeps one that it cannot
+    /// remove in its list, so that one is asked for again the next time.
+    fn clear(folders: &[Folder], mut remove: impl FnMut(&Folder)) {
+        for folder in folders.iter().filter(|folder| folder.starts_with(&FOLDER)) {
+            remove(folder);
+        }
     }
 
     pub struct WidgetView {
@@ -660,6 +668,8 @@ pub mod mac {
                 // Nobody sees the page, and macOS would stop it after a while, and the song with it.
                 .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
                 .with_download_started_handler(|_, _| false)
+                // The player needs no camera and no microphone. Without an answer of its own wry says yes for Banana.
+                .with_permission_handler(|_| PermissionResponse::Deny)
                 .with_custom_protocol("banana-soundcloud".into(), |_, request| answer(&request))
                 .with_navigation_handler(|url| may_go(&url))
                 // No handler for new windows: without one wry opens none. With one it first asks which screen this window is
@@ -760,6 +770,37 @@ pub mod mac {
             }
         }
 
+        #[test]
+        fn old_folders_go_and_one_that_cannot_go_yet_goes_the_next_time() {
+            let of_the_player = |last| {
+                let mut folder = [last; 16];
+                folder[..8].copy_from_slice(&FOLDER);
+                folder
+            };
+            let (first, in_use, last) = (of_the_player(1), of_the_player(2), of_the_player(3));
+            // Only its beginning says whose it is.
+            let mut another = [0; 16];
+            another[8..].copy_from_slice(&FOLDER);
+            let mut kept = vec![another, first, in_use, last];
+            let mut start = |busy: Option<Folder>| {
+                let (found, mut asked) = (kept.clone(), Vec::new());
+                clear(&found, |folder| {
+                    asked.push(*folder);
+                    if busy != Some(*folder) {
+                        kept.retain(|other| other != folder);
+                    }
+                });
+                (asked, kept.clone())
+            };
+            assert_eq!(
+                start(Some(in_use)),
+                (vec![first, in_use, last], vec![another, in_use]),
+                "one that stays does not keep the ones after it"
+            );
+            assert_eq!(start(None), (vec![in_use], vec![another]));
+            assert_eq!(start(None), (vec![], vec![another]));
+        }
+
         /// No window can open in a unit test, so this reads the code for what nobody would miss at once.
         #[test]
         fn the_page_is_hidden_and_private_and_never_stopped_and_what_it_says_is_checked() {
@@ -770,13 +811,15 @@ pub mod mac {
                 ".with_visible(false)",
                 "clear_folders();\n",
                 ".filter(|folder| folder.starts_with(&FOLDER))",
-                "WebView::remove_data_store(folder, |_| {});",
+                "clear(&folders, |folder| {",
+                "WebView::remove_data_store(folder, |_| {})",
                 ".with_data_store_identifier(fresh_folder())",
                 ".with_autoplay(true)",
                 ".with_devtools(false)",
                 ".with_focused(false)",
                 ".with_background_throttling(BackgroundThrottlingPolicy::Disabled)",
                 ".with_download_started_handler(|_, _| false)",
+                ".with_permission_handler(|_| PermissionResponse::Deny)",
                 ".with_navigation_handler(|url| may_go(&url))",
                 "WidgetEvent::decode(&request.uri().to_string(), request.body())",
                 "&& limit.admits(Instant::now())",

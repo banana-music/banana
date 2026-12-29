@@ -1669,6 +1669,106 @@ mod tests {
         assert!(t.tail.is_some());
     }
 
+    /// The first place after a jump may be the old one, or a little before the new one. Once the song goes on from there it
+    /// was heard, and a pause is no longer one of WebKit's.
+    fn heard_within(t: &mut Transport, views: &Views, load_id: u32, places: &[u32], most: usize) {
+        let view = views.count();
+        let needed = places.iter().position(|place| {
+            t.event(view, progress(load_id, *place));
+            t.current.as_ref().unwrap().heard
+        });
+        assert!(needed.is_some_and(|at| at < most), "{places:?}: {needed:?}");
+        assert!(t.has_heard_song());
+        let before = plays(views);
+        for _ in 0..2 {
+            t.event(view, WidgetEvent::Pause { load_id });
+        }
+        assert_eq!(plays(views), before, "{places:?}");
+        assert!(!t.current.as_ref().unwrap().refused);
+    }
+
+    #[test]
+    fn a_song_that_really_plays_counts_as_heard_at_its_first_or_second_place() {
+        let started = || {
+            let (mut t, views) = starting();
+            t.event(1, WidgetEvent::Play { load_id: 1 });
+            (t, views)
+        };
+        for (places, most) in [(&[180][..], 1), (&[0, 180], 2)] {
+            let (mut t, views) = started();
+            heard_within(&mut t, &views, 1, places, most);
+        }
+        // A jump right after the start, with the player's word for it or without.
+        for to in [0, 500, 90_000] {
+            for told in [false, true] {
+                let (mut t, views) = started();
+                t.current.as_mut().unwrap().position_ms = 60_000;
+                t.command(PlayerCommand::Seek { position_ms: to }, |id| views.open(id));
+                if told {
+                    let position_ms = to + 20;
+                    let seeked = WidgetEvent::Seeked {
+                        load_id: 1,
+                        position_ms,
+                    };
+                    t.event(1, seeked);
+                }
+                heard_within(&mut t, &views, 1, &[to + 20, to + 220, to + 420], 2);
+            }
+        }
+        // The place from before the jump still comes after it.
+        let (mut t, views) = started();
+        t.current.as_mut().unwrap().position_ms = 60_000;
+        t.command(PlayerCommand::Seek { position_ms: 500 }, |id| {
+            views.open(id)
+        });
+        t.event(1, progress(1, 400));
+        heard_within(&mut t, &views, 1, &[520, 720], 2);
+        // A new player in the middle of a song starts a little before the saved place.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.lost(1, |id| views.open(id));
+        t.event(2, WidgetEvent::BridgeReady {});
+        t.event(2, WidgetEvent::Ready { load_id: 1 });
+        t.event(2, WidgetEvent::Play { load_id: 1 });
+        heard_within(&mut t, &views, 1, &[59_100, 59_300], 2);
+        // The next song of a blend. The last words of the one before do not count for it.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.fade(SoundCloudFade::Tail, |id| views.open(id));
+        t.command(window(2, true), |id| views.open(id));
+        t.event(1, WidgetEvent::Ready { load_id: 2 });
+        t.event(1, WidgetEvent::Play { load_id: 2 });
+        t.event(1, progress(1, 190_000));
+        assert!(!t.current.as_ref().unwrap().heard);
+        heard_within(&mut t, &views, 2, &[150], 1);
+    }
+
+    #[test]
+    fn a_jump_does_not_take_back_that_a_song_was_heard() {
+        let (mut t, views) = starting();
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, progress(1, 5_000));
+        t.command(PlayerCommand::Seek { position_ms: 0 }, |id| views.open(id));
+        t.event(1, progress(1, 0));
+        let before = plays(&views);
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), before);
+    }
+
+    #[test]
+    fn only_a_place_further_on_takes_back_that_the_last_play_was_refused() {
+        for (place, stops) in [(59_000, true), (60_300, false)] {
+            let (mut t, views) = starting();
+            t.current.as_mut().unwrap().position_ms = 60_000;
+            for _ in 0..=PLAYS_AGAIN {
+                refuse(&mut t, 1);
+            }
+            t.event(1, progress(1, place));
+            let report = t.tick(Instant::now(), |id| views.open(id));
+            assert_eq!(report.is_some(), stops, "{place}");
+        }
+    }
+
     /// WebView2 starts a hidden song. A pause there is what it was before.
     #[test]
     fn windows_sends_no_second_play() {
