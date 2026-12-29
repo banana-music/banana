@@ -3,7 +3,7 @@
 
 use crate::library_worker::Indexes;
 use banana_ipc::LyricsMatch;
-use banana_library::{LyricStamp, LyricWords, PathIndex, fold_words, lyric_stamp};
+use banana_library::{LyricStamp, LyricWords, PathIndex, fold_words, lyric_stamp, lyrics_in_cloud};
 use std::{
     collections::HashMap,
     io,
@@ -48,12 +48,16 @@ struct Read {
     table: Option<Arc<PathIndex>>,
     /// Ids still to look at since the library last changed.
     pending: Vec<String>,
+    /// Ids whose lyrics are only in the cloud. Reading them would download the songs, so each search only looks whether
+    /// they are here by now.
+    away: Vec<String>,
 }
 
 impl Read {
     /// Takes up a new scan: songs that left are forgotten, and every song is looked at again.
     fn follow(&mut self, table: Arc<PathIndex>) {
         if self.table.as_ref().is_some_and(|t| Arc::ptr_eq(t, &table)) {
+            self.pending.append(&mut self.away);
             return;
         }
         let present: std::collections::HashSet<&str> = table.iter().map(|(id, _)| id).collect();
@@ -61,10 +65,11 @@ impl Read {
         self.pending = table.iter().map(|(id, _)| id.to_owned()).collect();
         // Taken from the end, so this reads in id order.
         self.pending.reverse();
+        self.away.clear();
         self.table = Some(table);
     }
 
-    fn read_next(&mut self) {
+    fn read_next(&mut self, in_cloud: impl Fn(&Path) -> bool) {
         let Some(id) = self.pending.pop() else {
             return;
         };
@@ -75,6 +80,11 @@ impl Read {
         let Some(path) = path else {
             return;
         };
+        if in_cloud(&path) {
+            // What an earlier read found stays.
+            self.away.push(id);
+            return;
+        }
         let stamp = lyric_stamp(&path);
         if self.songs.get(&id).is_some_and(|(old, _)| *old == stamp) {
             return;
@@ -137,7 +147,7 @@ fn run(
             asked = Some((id, phrase, sent, Instant::now()));
             continue;
         }
-        read.read_next();
+        read.read_next(lyrics_in_cloud);
         let Some((id, phrase, sent, at)) = &mut asked else {
             continue;
         };
@@ -152,5 +162,50 @@ fn run(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use banana_library::{ScanCache, scan};
+    use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn songs_only_in_the_cloud_are_passed_over_and_read_once_they_are_here() {
+        let folder =
+            std::env::temp_dir().join(format!("banana-lyrics-index-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let music = folder.join("music");
+        fs::create_dir_all(&music).unwrap();
+        for name in ["away", "here"] {
+            let mut wav = b"RIFF\x2c\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+            wav.extend_from_slice(b"\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\x01\0\0");
+            wav.resize(308, 0);
+            fs::write(music.join(name).with_extension("wav"), wav).unwrap();
+            fs::write(music.join(name).with_extension("lrc"), "Under the sea").unwrap();
+        }
+        let library = |cancel: &AtomicBool| {
+            let (roots, art) = ([music.clone()], folder.join("art"));
+            Arc::new(scan(&roots, &ScanCache::default(), &art, cancel, |_| {}).paths)
+        };
+        let table = library(&AtomicBool::new(false));
+        assert_eq!(table.len(), 2);
+        let mut read = Read::default();
+        // One search: how many songs it finds.
+        let mut search = |table: &Arc<PathIndex>, away: bool| {
+            read.follow(Arc::clone(table));
+            while !read.pending.is_empty() {
+                read.read_next(|path| away && path.ends_with("away.wav"));
+            }
+            read.matches("the sea").len()
+        };
+        assert_eq!(search(&table, true), 1);
+        assert_eq!(search(&table, true), 1);
+        // Downloaded in the Finder, with the same size and date and no new scan.
+        assert_eq!(search(&table, false), 2);
+        // Sent away again, what was read stays, also after a new scan.
+        assert_eq!(search(&library(&AtomicBool::new(false)), true), 2);
+        let _ = fs::remove_dir_all(&folder);
     }
 }

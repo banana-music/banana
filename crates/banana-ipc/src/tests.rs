@@ -56,6 +56,7 @@ fn wave5_types_round_trip_with_exact_json() {
     round_trip(SourceKind::Artist, r#""artist""#);
     for (reason, wire) in [
         (UnavailableReason::FileMissing, r#""fileMissing""#),
+        (UnavailableReason::OnlyInCloud, r#""onlyInCloud""#),
         (
             UnavailableReason::UnsupportedFormat,
             r#""unsupportedFormat""#,
@@ -1913,11 +1914,23 @@ fn settings_serialize_to_the_agreed_json() {
             unsupported: 1,
             unreadable: 2,
             over_cap: 3,
+            denied: 0,
+            in_cloud: 0,
         },
     };
     assert_eq!(
         serde_json::to_value(idle).unwrap(),
         json!({"state": "idle", "songs": 7, "skipped": {"unsupported": 1, "unreadable": 2, "overCap": 3}})
+    );
+    // Only a Mac counts these, so each count is there only when it is not zero.
+    let on_a_mac = Skipped {
+        denied: 4,
+        in_cloud: 5,
+        ..Skipped::default()
+    };
+    assert_eq!(
+        serde_json::to_value(on_a_mac).unwrap(),
+        json!({"unsupported": 0, "unreadable": 0, "overCap": 0, "denied": 4, "inCloud": 5})
     );
     assert_eq!(
         serde_json::to_value(Outbound::SettingsSaveFailed).unwrap(),

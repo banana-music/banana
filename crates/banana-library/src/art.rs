@@ -201,6 +201,7 @@ impl<'a> ArtStore<'a> {
             if !metadata.is_file()
                 || metadata.len() > MAX_ART_BYTES
                 || super::hidden(&path, &metadata)
+                || super::in_cloud(&path, &metadata)
             {
                 return None;
             }
@@ -213,6 +214,14 @@ impl<'a> ArtStore<'a> {
             self.persist(&data)
         })
     }
+}
+
+/// Whether one of the pictures of a folder has its content only in the cloud.
+pub(crate) fn sidecar_in_cloud(dir: &Path) -> bool {
+    FOLDER_COVERS.iter().any(|name| {
+        let path = dir.join(name);
+        fs::symlink_metadata(&path).is_ok_and(|metadata| super::in_cloud(&path, &metadata))
+    })
 }
 
 fn write_asset(path: &Path, bytes: &[u8]) -> io::Result<()> {

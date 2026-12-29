@@ -22,7 +22,7 @@ pub mod config;
 pub mod core_thread;
 pub mod diag_log;
 mod discord_rpc;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod folder_watch;
 pub mod library_host;
 pub mod library_worker;
@@ -35,6 +35,8 @@ mod lyrics_worker;
 pub mod mac_alert;
 #[cfg(target_os = "macos")]
 pub mod mac_folder;
+#[cfg(target_os = "macos")]
+mod mac_folder_watch;
 #[cfg(target_os = "macos")]
 pub mod mac_links;
 #[cfg(target_os = "macos")]

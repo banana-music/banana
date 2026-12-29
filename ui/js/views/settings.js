@@ -34,7 +34,7 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
 // What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
-const MAC_OFF = ['watchFolders', 'exclusive', 'mediaKeys', 'discord'];
+const MAC_OFF = ['exclusive', 'mediaKeys', 'discord'];
 // Closing the window on a Mac always leaves Banana in the Dock with the music on, so that switch shows on and has no choice.
 const MAC_CLOSE_NOTE = 'Banana stays in the Dock.';
 // A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
