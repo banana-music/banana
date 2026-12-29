@@ -189,3 +189,44 @@ test('nothing of Spotify is in the card until its add-on is installed, and then 
     assert.equal(streaming(), '');
   } finally { AP.status = null; }
 });
+
+test('Apple Music counts only while its player is installed, signed in or not', () => {
+  const apple = status => onBridge({ op: 'appleStatus', payload: status });
+  host(HIGHEST);
+  onBridge({ op: 'soloist', payload: { state: 'notSetUp' } });
+  try {
+    for (const missing of [{ state: 'notInstalled' }, { state: 'unavailable', reason: 'helperAltered' }]) {
+      apple(missing);
+      addons([addon('soundcloud')]);
+      assert.equal(streaming(), '', JSON.stringify(missing));
+      // With the Spotify add-on the card is there, without a word of Apple Music.
+      addons([addon('spotify', { quality: true })]);
+      assert.match(streaming(), /data-set="streamSpotify"/, JSON.stringify(missing));
+      assert.doesNotMatch(streaming(), /apple/i, JSON.stringify(missing));
+    }
+    addons([]);
+    for (const state of ['signedOut', 'connected']) {
+      apple({ state });
+      assert.equal(radios(streaming(), 'streamApple').length, 2, state);
+    }
+  } finally { AP.status = null; }
+});
+
+test('the mark of each service says why the choice is locked, or what the service can do, never both', () => {
+  const mark = key => new RegExp('id="lbl-' + key + '".*?aria-label="([^"]*)"', 's').exec(streaming())[1].replaceAll('&#39;', "'");
+  onBridge({ op: 'appleStatus', payload: { state: 'connected' } });
+  onBridge({ op: 'soloist', payload: { state: 'notSetUp' } });
+  addons([addon('spotify', { quality: true })]);
+  try {
+    host(HIGHEST);
+    for (const key of ['streamSpotify', 'streamApple']) assert.equal(mark(key), 'High quality streaming asks for the highest. Turn it off to choose.', key);
+    host({ ...HIGHEST, highest: false });
+    assert.equal(mark('streamSpotify'), '320 kbps is the most this add-on can play. Lossless needs Soloist.');
+    assert.equal(mark('streamApple'), "256 kbps is the most Apple's web player gives. It has no lossless.");
+    addons([addon('spotify', { quality: false })]);
+    for (const highest of [true, false]) {
+      host({ ...HIGHEST, highest });
+      assert.equal(mark('streamSpotify'), settings.STREAM_OLD_ADDON_NOTE);
+    }
+  } finally { AP.status = null; }
+});

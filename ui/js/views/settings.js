@@ -1,6 +1,6 @@
 import {clearAddonNotices, clearUninstallConfirm, serviceAddon} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
-import {appleLocks, appleOn} from '../apple.js';
+import {appleLocks, appleOn, appleSays} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
@@ -263,9 +263,10 @@ export const tierText = q => q ? TIER_NAMES[q.tier] + (q.bits ? ', ' + q.bits + 
 export const STREAM_LIST = 'stream';
 const serviceLead = id => '<span class="klead">' + logo(id) + '</span>';
 /* The quality of songs that stream: one switch for the highest of each service, and a list with each one's own choices and limits.
-   Soloist and SoundCloud choose for themselves, so their rows say that instead of offering a choice. */
+   Soloist and SoundCloud choose for themselves, so their rows say that instead of offering a choice. Apple Music counts only
+   while its player's files are there and unchanged. While the switch is on, a mark says only why the choice is locked. */
 function streamHtml() {
- const q = streamOf(), spotify = installedAddon('spotify'), soundcloud = installedAddon('soundcloud'), apple = appleOn();
+ const q = streamOf(), spotify = installedAddon('spotify'), soundcloud = installedAddon('soundcloud'), apple = appleOn() && !appleSays().reinstall;
  if (!q || !(spotify || apple)) return '';
  const solo = spotify && soloistPlays(), old = spotify && oldSpotifyAddon();
  const kbps = name => ({nameHtml: name + ' <span class="kunit">kbps</span>'});
@@ -273,8 +274,8 @@ function streamHtml() {
  const rows = [
   !spotify ? '' : solo
    ? kitRow({k: 'streamSoloist', leadHtml: serviceLead('spotify'), name: 'Spotify', marks: [{kind: 'info', text: 'Your Spotify songs play through Soloist, which has no quality choice for Banana. Spotify says it can play up to lossless.'}], status: true, control: '<span class="kval">' + esc(tierText(SOLOIST.view?.quality) || 'Soloist decides') + '</span>'})
-   : segLead('streamSpotify', 'spotify', [infoMark('streamSpotify', old ? '' : '320 kbps is the most this add-on can play. Lossless needs Soloist.')], STREAM_CHOICES.streamSpotify[1], kbps('Spotify')),
-  apple ? segLead('streamApple', 'appleMusic', [infoMark('streamApple', '256 kbps is the most Apple\'s web player gives. It has no lossless.')], STREAM_CHOICES.streamApple[1], kbps('Apple Music')) : '',
+   : segLead('streamSpotify', 'spotify', [infoMark('streamSpotify', old || q.highest ? '' : '320 kbps is the most this add-on can play. Lossless needs Soloist.')], STREAM_CHOICES.streamSpotify[1], kbps('Spotify')),
+  apple ? segLead('streamApple', 'appleMusic', [infoMark('streamApple', q.highest ? '' : '256 kbps is the most Apple\'s web player gives. It has no lossless.')], STREAM_CHOICES.streamApple[1], kbps('Apple Music')) : '',
   soundcloud ? kitRow({k: 'streamSoundcloud', leadHtml: serviceLead('soundcloud'), name: 'SoundCloud', marks: [{kind: 'info', text: 'SoundCloud\'s player has no quality choice. It depends on the upload and on your plan.'}], control: '<span class="kval">SoundCloud decides</span>'}) : ''
  ];
  return card('Streaming', [
