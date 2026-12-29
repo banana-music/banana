@@ -8,6 +8,14 @@ publish = false
 banana-os.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The artwork worker uses the macOS bindings already in the lock file.
+objc2 = { version = "0.6.5", features = ["exception"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["objc2-core-foundation", "NSBitmapImageRep", "NSColor", "NSColorSpace", "NSGraphics", "NSGraphicsContext", "NSImageRep"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSDictionary", "NSGeometry", "NSValue"] }
+# Validate the PNG and its opacity before giving it to AppKit.
+png = "0.18.1"
+
 [target.'cfg(windows)'.dependencies]
 tao.workspace = true
 webview2-com.workspace = true

@@ -52,7 +52,10 @@ pub mod sandbox;
 mod sandbox_tests;
 #[cfg(windows)]
 mod small_picture;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "small_picture_mac.rs"]
+mod small_picture;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "small_picture_stub.rs"]
 mod small_picture;
 #[cfg(windows)]

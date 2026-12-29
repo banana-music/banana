@@ -512,7 +512,7 @@ fn wait_for_copy(cover: &Path) {
     }
 }
 
-/// On a Mac. An empty file beside a cover would say that it was tried, and it never was.
+/// An empty file beside a cover would say that it was tried, and it never was.
 #[test]
 fn without_a_way_to_copy_covers_are_shown_whole_and_nothing_is_written_beside_them() {
     let scratch = Scratch::new("no-copies");

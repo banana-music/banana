@@ -346,6 +346,10 @@ name = "banana-win32"
 version = "0.0.0"
 dependencies = [
  "banana-os",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "png",
  "tao",
  "webview2-com",
  "windows 0.62.2",

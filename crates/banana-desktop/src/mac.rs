@@ -7,7 +7,7 @@
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
-    art::{ArtReader, ArtSources, MemoryArt},
+    art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, is_delivery_url},
     config,
     core_thread::{CoreEvent, CoreHandle, CoreMsg},
@@ -315,7 +315,10 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let _ = core.send(CoreMsg::Listener(Box::new(listener)));
 
     let sources = ArtSources::new(indexes, memory_art);
-    let art = ArtReader::spawn_without_copies(Arc::new(sources)).map_err(|error| {
+    let art = ArtReader::spawn(Arc::new(sources), |cover| {
+        banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)
+    })
+    .map_err(|error| {
         failed("art reader", &error);
         StartupError::Setup("art reader")
     })?;
@@ -1015,8 +1018,8 @@ mod tests {
         assert!(source.contains("let indexes = Arc::clone(&library.indexes);"));
         assert_eq!(source.matches("MemoryArt::default()").count(), 1);
         assert!(source.contains("ArtSources::new(indexes, memory_art)"));
-        // The other way writes an empty file beside every cover that gets no small copy, which here is every cover.
-        assert!(source.contains("ArtReader::spawn_without_copies("));
+        assert!(source.contains("ArtReader::spawn(Arc::new(sources),"));
+        assert!(source.contains("banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)"));
     }
 
     /// macOS sends the Command keys through the menus. They can only be made once the event loop is there, and they are
