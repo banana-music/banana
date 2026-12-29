@@ -2,7 +2,7 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+//! media keys, Listen together, the update check and the theme gallery.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -10,7 +10,7 @@ use banana_desktop::{
     art::{ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, is_delivery_url},
     config,
-    core_thread::{CoreEvent, CoreHandle, CoreMsg},
+    core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
     diag_log::DiagLog,
     library_worker::{
         ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine, saved_roots,
@@ -20,6 +20,7 @@ use banana_desktop::{
     mac_folder::FolderPicker,
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
+    mac_login::LoginItem,
     mac_menu,
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
     responses::PageFiles,
@@ -214,6 +215,16 @@ fn alone(
     }
 }
 
+/// The home folder where Banana may ask macOS to open it at login. A test run gets the one in `BANANA_TEST_HOME` or none, so it
+/// never changes what opens for the person at this Mac.
+fn login_home(
+    test_run: bool,
+    asked: Option<PathBuf>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if test_run { asked } else { home() }
+}
+
 /// Opens the log. Whether an earlier run left anything in the folder is looked up first, because the log is one of those
 /// things. The page has no profile on disk here.
 fn open_log(data_dir: &Path) -> DiagLog {
@@ -313,6 +324,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     // Sent before the page exists, so its first document finds the file ready.
     let saved = listener.page();
     let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+    // Without it the switch for opening Banana at login stays locked.
+    if let Some(item) = LoginItem::for_current_exe(login_home(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_HOME").map(PathBuf::from),
+        std::env::home_dir,
+    )) {
+        let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(item))));
+    }
 
     let sources = ArtSources::new(indexes, memory_art);
     let art = ArtReader::spawn_without_copies(Arc::new(sources)).map_err(|error| {
@@ -930,6 +949,21 @@ mod tests {
         assert_eq!(earlier(soon, ControlFlow::Exit), ControlFlow::Exit);
     }
 
+    /// A test run that pressed the switch would open a test Banana at the next login of the person at this Mac.
+    #[test]
+    fn a_test_run_never_uses_the_real_home_folder_for_the_login() {
+        let (theirs, ours) = (PathBuf::from("/Users/x"), PathBuf::from("/tmp/home"));
+        let home = || Some(theirs.clone());
+        assert_eq!(login_home(false, None, home), Some(theirs.clone()));
+        assert_eq!(
+            login_home(false, Some(ours.clone()), home),
+            Some(theirs.clone())
+        );
+        let never = || panic!("the real home folder");
+        assert_eq!(login_home(true, None, never), None);
+        assert_eq!(login_home(true, Some(ours.clone()), never), Some(ours));
+    }
+
     /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
     /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
     fn source() -> String {
@@ -954,6 +988,15 @@ mod tests {
             (
                 "and the likes and playlists",
                 "core.send(CoreMsg::Listener(Box::new(listener)))",
+            ),
+            (
+                "test builds register login launch only with a test home",
+                "LoginItem::for_current_exe(login_home( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_HOME\").map(PathBuf::from), std::env::home_dir, )) {",
+            ),
+            (
+                "the core gets the login setting before the page",
+                "core.send(CoreMsg::Startup(StartupControl(Box::new(item))))",
             ),
             (
                 "which the page starts with",

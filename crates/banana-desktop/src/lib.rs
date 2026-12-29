@@ -40,6 +40,8 @@ pub mod mac_links;
 #[cfg(target_os = "macos")]
 pub mod mac_lock;
 #[cfg(target_os = "macos")]
+pub mod mac_login;
+#[cfg(target_os = "macos")]
 pub mod mac_menu;
 #[cfg(any(test, all(target_os = "macos", feature = "cdp-test")))]
 pub mod mac_script;
