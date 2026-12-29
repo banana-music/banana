@@ -5,6 +5,11 @@ use std::io;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Before anything else, because a keeper of an add-on is not an app: it has no window, no data folder and no lock.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = banana_desktop::addons::mac_keeper::run_if_asked() {
+        return code;
+    }
     ExitCode::from(exit_code(run(), &mut io::stderr(), show))
 }
 

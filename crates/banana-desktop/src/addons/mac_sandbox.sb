@@ -1,0 +1,72 @@
+; The sandbox of an add-on on a Mac, in the language of `sandbox-exec`. Everything is forbidden except what is allowed here.
+;
+; PROGRAM is the add-on's program, FOLDER the folder it came in, which it can only read, and DATA its own folder, the one
+; place it can write to. All three are real paths. With a link in one of them macOS refuses everything. SOUND is `yes` for an
+; add-on that may play sound.
+(version 1)
+(deny default)
+
+; `deny default` leaves these kinds of action open in version 1 of the language, so each is closed by its name. A name that
+; this macOS does not know is skipped, because older and newer versions do not have the same ones.
+(define (each-known do names) (for-each (lambda (name) (if (defined? name) (do (eval name)))) names))
+(each-known (lambda (action) (deny action))
+  '(process-info* process-codesigning* file-map-executable file-link file-clone file-test-existence
+    iokit* iokit-get-properties iokit-open-service nvram* mach-cross-domain-lookup darwin-notification-post
+    dynamic-code-generation system-privilege system-memorystatus-control asr-parser-enter
+    socket-ioctl socket-option-get necp-client-open system-necp-client-action system-mac-syscall mach-bootstrap
+    process-codesigning process-info-codesignature))
+; No other rule covers these calls. The first three tell which Mac this is, by its number and the names of its disks. The last
+; three can take the add-on out of the group of its keeper, by which Banana ends it when somebody has ended the keeper by force.
+(each-known (lambda (number) (deny syscall-unix (syscall-number number)))
+  '(SYS_gethostuuid SYS_getfsstat SYS_getfsstat64 SYS_setsid SYS_setpgid SYS_posix_spawn))
+(define allow-read (if (defined? 'file-test-existence)
+  (lambda filters (apply allow file-read* file-test-existence filters))
+  (lambda filters (apply allow file-read* filters))))
+
+; What every program needs to start: itself and the libraries of macOS, only to read.
+(allow process-exec* (literal (param "PROGRAM")))
+(allow-read (literal "/") (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom")
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Cryptexes")
+  (subpath "/System/Volumes/Preboot/Cryptexes"))
+(allow file-map-executable (literal (param "PROGRAM"))
+  (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Cryptexes")
+  (subpath "/System/Volumes/Preboot/Cryptexes"))
+(allow file-write-data (literal "/dev/null"))
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name "kern.osversion" "kern.osproductversion" "kern.osrelease" "kern.ostype" "kern.osvariant_status"
+    "kern.version" "kern.argmax" "kern.maxfilesperproc" "kern.secure_kernel" "kern.bootargs" "kern.usrstack64"
+    "kern.ngroups" "security.mac.lockdown_mode_state"))
+(allow signal (target self))
+(allow process-info* (target self))
+
+; The folder it came in, and its own one.
+(allow-read (subpath (param "FOLDER")))
+(allow-read (subpath (param "DATA")))
+(allow file-write* (subpath (param "DATA")))
+; The folder itself stays. In its place an add-on could leave a link to the home folder, and Banana would open that to it at
+; the next start.
+(deny file-write* (literal (param "DATA")))
+; No file in there can be locked, so Uninstall can delete them all.
+(each-known (lambda (action) (deny action (subpath (param "DATA")))) '(file-write-flags file-write-acl))
+
+; Over IPv4 to any address but this Mac's own. IPv6 is closed as a whole: an IPv4 address of this Mac written as an IPv6 one,
+; such as `::ffff:0.0.0.0`, is not `localhost` to these rules, and they cannot name it. They can name no other address either,
+; so the home network is open too, and macOS itself asks the user about that.
+; mDNSResponder, which the link /var leads to, finds the addresses, and trustd checks the certificates.
+(allow network-outbound (remote tcp4 "*:*"))
+(deny network-outbound (remote ip "localhost:*"))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(allow file-read-metadata (literal "/var"))
+(allow-read (literal "/var/run/mDNSResponder") (literal "/private/var/run/mDNSResponder"))
+(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd"))
+; Whether a connection that was started came through. Many programs start one without waiting and then ask this. With no answer
+; they take every connection for a failed one. No other option of a socket is told.
+(each-known (lambda (action)
+    (allow action (require-all (socket-option-level SOL_SOCKET) (socket-option-name SO_ERROR))))
+  '(socket-option-get))
+
+; Sound goes through the first of these, and the second one finds the part of macOS that plays it. The first one also lets the
+; add-on change the volume of the Mac and choose its output, and there is no way to give it less. The microphone stays closed.
+(if (string=? (param "SOUND") "yes")
+  (allow mach-lookup (global-name "com.apple.audio.audiohald") (global-name "com.apple.audio.AudioComponentRegistrar")))

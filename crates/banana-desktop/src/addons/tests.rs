@@ -107,6 +107,8 @@ fn twice(message: &Value) -> Vec<Value> {
 #[derive(Default)]
 struct Spy {
     launches: AtomicUsize,
+    /// For each launch, whether the add-on may play sound.
+    sound: Mutex<Vec<bool>>,
     live: AtomicUsize,
     /// The ids of the ones that still run.
     alive: Mutex<Vec<String>>,
@@ -180,7 +182,7 @@ fn write_frame(output: &mut impl Write, value: &Value) -> bool {
 }
 
 impl Launcher for FakeLauncher {
-    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched> {
+    fn launch(&mut self, found: &Discovered, exe: &Path, sound: bool) -> io::Result<Launched> {
         assert!(exe.starts_with(std::fs::canonicalize(&found.folder).unwrap()));
         let behavior = *self
             .behaviors
@@ -229,6 +231,7 @@ impl Launcher for FakeLauncher {
             done.store(true, Ordering::SeqCst);
         });
         self.spy.launches.fetch_add(1, Ordering::SeqCst);
+        self.spy.sound.lock().unwrap().push(sound);
         self.spy.live.fetch_add(1, Ordering::SeqCst);
         self.spy.alive.lock().unwrap().push(found.id.clone());
         Ok(Launched {
@@ -1352,7 +1355,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
 
     let mut launched = SandboxLauncher::default()
-        .launch(&found, &exe)
+        .launch(&found, &exe, false)
         .expect("launch");
     launched
         .stdin
@@ -1381,6 +1384,49 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
     assert!(out.contains("written"), "{out}");
+}
+
+/// Says in its `hello` that it plays, whatever its manifest says.
+fn hello_play(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_verified_add_on_whose_manifest_says_that_it_plays_may_play_sound() {
+    const ID: &str = "soundcloud-web";
+    let mut harness = Harness::new("sound", &[(ID, "soundcloud", hello_play)]);
+    let starts_with_sound = |harness: &mut Harness| {
+        harness.switch(ID, true);
+        let sound = harness.spy.sound.lock().unwrap().pop();
+        harness.switch(ID, false);
+        harness.settled();
+        assert!(harness.spy.sound.lock().unwrap().is_empty());
+        sound.expect("it started")
+    };
+    assert!(!starts_with_sound(&mut harness), "a folder copied by hand");
+    harness.record_release(ID);
+    assert!(starts_with_sound(&mut harness), "the signed release");
+    let added = harness.folder(ID).join("bin/added");
+    std::fs::write(&added, "something").unwrap();
+    assert!(!starts_with_sound(&mut harness), "a changed folder");
+    std::fs::remove_file(added).unwrap();
+    assert!(starts_with_sound(&mut harness), "as it was signed again");
+
+    let manifest = harness.folder(ID).join(MANIFEST_FILE);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains(r#""play","#));
+    std::fs::write(&manifest, text.replace(r#""play","#, "")).unwrap();
+    harness.record_release(ID);
+    harness.request(AddonRequest::Refresh);
+    assert!(
+        !starts_with_sound(&mut harness),
+        "a signed release that does not say it"
+    );
 }
 
 /// How long the core thread may be kept by one request. The waits it must not make are a second long.

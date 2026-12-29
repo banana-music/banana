@@ -8,7 +8,8 @@
 //! An add-on with an account is asked for its state, and a sign-in that waits for the user's browser is followed by
 //! asking again until it ends. An add-on with `play` plays the tracks it found ([`playback`]).
 //!
-//! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], in tests a fake.
+//! The processes themselves come from a [`Launcher`]: on Windows the AppContainer one in [`launch`], on a Mac the one in
+//! `mac_launch`, in tests a fake.
 //! Official add-ons are installed and updated by [`install`], one at a time on a thread of its own; the supervisor moves
 //! the result into place here, after stopping the old process. See `docs/addons.md`.
 
@@ -57,6 +58,12 @@ pub mod launch;
 mod library;
 mod listed;
 mod listen;
+#[cfg(target_os = "macos")]
+pub mod mac_data;
+#[cfg(target_os = "macos")]
+pub mod mac_keeper;
+#[cfg(target_os = "macos")]
+pub mod mac_launch;
 mod playback;
 pub use playback::PLAY_TIMEOUT;
 
@@ -214,7 +221,9 @@ impl std::fmt::Debug for Launched {
 
 /// Starts add-on processes. The executable was checked and its hash matched the pinned one just before.
 pub trait Launcher: Send {
-    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched>;
+    /// `sound` says whether the add-on may play sound itself. A Mac forbids it in the sandbox otherwise. On Windows every
+    /// add-on can, so nothing depends on it there.
+    fn launch(&mut self, found: &Discovered, exe: &Path, sound: bool) -> io::Result<Launched>;
     /// Removes the sandbox (and the data in it) of add-on `id`, whose folder was deleted and whose process has ended.
     fn remove_sandbox(&mut self, id: &str) -> io::Result<()>;
 }
@@ -2848,12 +2857,15 @@ impl Addons {
                 .manifest
                 .as_ref()
                 .is_ok_and(|manifest| offers_sign_in_window(&found.id, &manifest.version));
+        // Only for the signed official release too, and only when its manifest says that it plays. What it says later, in its
+        // own `hello`, comes too late for this.
+        let sound = verified && allowed.contains(&Capability::Play);
         let Launched {
             stdin,
             stdout,
             stderr,
             mut process,
-        } = self.launcher.launch(&found, exe).ok()?;
+        } = self.launcher.launch(&found, exe, sound).ok()?;
         self.next_run += 1;
         let run = self.next_run;
         let (writer, rx) = mpsc::channel::<HostMessage>();
