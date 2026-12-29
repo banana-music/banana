@@ -13,9 +13,12 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
 const identifier = 'io.github.banana-music.banana';
 const legal = ['LICENSE', 'THIRD-PARTY-NOTICES.md', 'PRIVACY.md', 'TERMS.md', 'THIRD-PARTY-LICENSES.txt'];
-/** The names that give away a program with Banana accounts or Listen together. The Mac app does not support either yet. */
+/** The Cargo features of a public build, as the Windows installer names them. */
+const features = /^\$features = '(.+)'$/m.exec(read('tools/windows/package.ps1'))[1];
+/** The names that only the code of Banana accounts and of Listen together holds. Every public build has both. */
 const markers = ['Banana.Account.v1', 'listenTogether'];
-const refused = (marker) => new RegExp(`^package\\.sh: .* was built with a feature the Mac app does not support yet \\(${marker.replaceAll('.', '\\.')}\\)\\.$`, 'm');
+const without = (marker) => markers.filter((name) => name !== marker);
+const refused = (marker) => new RegExp(`^package\\.sh: .* was built without a feature every public build has \\(${marker.replaceAll('.', '\\.')}\\)\\. Build it with --features ${features}\\.$`, 'm');
 
 /** What `cargo metadata` says about a Banana that links the crate `a`, which comes with its own licence text. */
 function metadata(dir) {
@@ -34,8 +37,11 @@ test('the Mac app carries the same legal files as the Windows installer', () => 
   assert.deepEqual(expected, legal);
 });
 
-test('the Mac and Windows scripts look for the same feature names', () => {
+test('the Mac app has the same features as the Windows installer, and a program without them is refused', () => {
   const [windows, mac] = [read('tools/windows/package.ps1'), read('tools/macos/package.sh')];
+  assert.equal(/^features=(.+)$/m.exec(mac)[1], features);
+  // The licence texts are those of the crates that cargo metadata names, so it needs the features of the build.
+  for (const command of ['build', 'metadata']) assert.match(mac, new RegExp(`^ *cargo ${command} .*--features "\\$features"`, 'm'));
   assert.deepEqual(/foreach \(\$marker in (.+)\) \{/.exec(windows)[1].split(', '), markers.map((marker) => `'${marker}'`));
   assert.deepEqual(/for marker in (.+); do/.exec(mac)[1].split(' '), markers);
 });
@@ -67,6 +73,12 @@ test('the Mac app asks only for places that hold music, and macOS does not end i
   assert.equal(read('tools/macos/package.sh').match(/<key>NS/g).length, keys.length);
 });
 
+test('macOS opens the links to a Mash with the Mac app, and links of no other kind', () => {
+  const scheme = /^pub const LINK_SCHEME: &str = "(.+)";$/m.exec(read('crates/banana-listen/src/relay.rs'))[1];
+  const lists = read('tools/macos/package.sh').matchAll(/<key>CFBundleURLSchemes<\/key>\s*<array>\s*(.*?)\s*<\/array>/gs);
+  assert.deepEqual([...lists].map((m) => m[1]), [`<string>${scheme}</string>`]);
+});
+
 if (process.platform === 'darwin' && process.arch === 'arm64') {
   const run = (command, args, env = {}, cwd = root) => spawnSync(command, args, { encoding: 'utf8', cwd, env: { ...process.env, BANANA_SIGN_IDENTITY: '', ...env } });
   const pack = (args, env, cwd) => run('/bin/sh', [path.join(root, 'tools/macos/package.sh'), ...args], env, cwd);
@@ -76,12 +88,12 @@ if (process.platform === 'darwin' && process.arch === 'arm64') {
   const version = /^\[workspace\.package\]\nversion = "(.+)"$/m.exec(read('Cargo.toml'))[1];
   const diskImage = `Banana-${version}-arm64.dmg`;
 
-  /** C for a small program with a text in it, a name that only strip takes out and one name from macOS. */
-  const source = (text) => `extern int optind;\nconst char text[] = ${text};\n__attribute__((used)) static int local_name;\nint main(void) { return !optind; }\n`;
+  /** C for a small program with a text and these names in it, a name that only strip takes out and one name from macOS. */
+  const source = (text, names = markers) => `extern int optind;\nconst char text[] = ${text};\nconst char names[] = "${names}";\n__attribute__((used)) static int local_name;\nint main(void) { return !optind; }\n`;
 
   /** Compiles a small C file that has the name of a `folder` in it. */
-  function compile(file, { arch = 'arm64', folder = '/Users/Shared/', options = [] } = {}) {
-    fs.writeFileSync(`${file}.c`, source(`"${folder}main.rs"`));
+  function compile(file, { arch = 'arm64', folder = '/Users/Shared/', options = [], names } = {}) {
+    fs.writeFileSync(`${file}.c`, source(`"${folder}main.rs"`, names));
     const cc = run('cc', ['-arch', arch, '-mmacosx-version-min=15.0', ...options, '-o', file, `${file}.c`]);
     assert.equal(cc.status, 0, cc.stderr);
     return file;
@@ -208,6 +220,7 @@ if (process.platform === 'darwin' && process.arch === 'arm64') {
       CFBundleName: 'Banana',
       CFBundlePackageType: 'APPL',
       CFBundleShortVersionString: version,
+      CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: identifier, CFBundleURLSchemes: ['banana-music'] }],
       CFBundleVersion: version,
       LSApplicationCategoryType: 'public.app-category.music',
       LSMinimumSystemVersion: '15.0',
@@ -254,8 +267,9 @@ if (process.platform === 'darwin' && process.arch === 'arm64') {
     assert.match(fail(program, 'sips', 'case $* in *icon_16x16.png*) exec /usr/bin/sips "$@" ;; esac'), /The icon does not have all 10 sizes/);
 
     for (const marker of markers) {
-      const banned = compile(path.join(dir, marker), { folder: marker });
-      for (const args of [[], ['--dmg']]) assert.match(fail(banned, 'codesign', '', { args }), refused(marker));
+      // The linker writes the name of the file into the program, so that must not be the marker.
+      const lacking = compile(path.join(dir, 'lacking'), { names: without(marker) });
+      for (const args of [[], ['--dmg']]) assert.match(fail(lacking, 'codesign', '', { args }), refused(marker));
     }
     // A search that fails says nothing about the program.
     assert.match(fail(program, 'grep', 'case $* in *listenTogether*) exit 2 ;; esac; exec /usr/bin/grep "$@"'), /^package\.sh: Can't look for listenTogether in /m);
@@ -418,8 +432,8 @@ if (process.platform === 'darwin' && process.arch === 'arm64') {
 mkdir -p '${target}/release'
 cc -g $CPPFLAGS -c -o '${dir}/library.o' '${library}'
 cc -o '${target}/release/banana' '${dir}/library.o'`);
-    const build = (text, env) => {
-      fs.writeFileSync(library, source(text));
+    const build = (text, env, held) => {
+      fs.writeFileSync(library, source(text, held));
       return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo, ...env });
     };
 
@@ -430,12 +444,13 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
     assert.deepEqual(names(path.join(target, 'release/banana')), ['/cargo/library.c', '_main', 'local_name', dir]);
     assert.deepEqual(names(path.join(out, 'Banana.app/Contents/MacOS/Banana')), ['/cargo/library.c', '_main']);
     const [command, flags, strip] = fs.readFileSync(path.join(dir, 'asked-build'), 'utf8').split('\n');
-    assert.equal(command, `build -p banana-desktop --release --locked --bin banana --target-dir ${target}`);
+    assert.equal(command, `build -p banana-desktop --release --locked --features ${features} --bin banana --target-dir ${target}`);
     assert.deepEqual(flags.split('\x1f'), [[path.dirname(library), '/cargo'], [fs.realpathSync(root), '/banana'], [target, '/banana/target']]
       .map(([from, to]) => `--remap-path-prefix=${from}=${to}`));
     // Without this, macOS 27 refuses to load parts of the compiler and the real build stops. Banana's own symbol names would be misaligned too.
     assert.equal(strip, 'none');
-    assert.match(fs.readFileSync(path.join(dir, 'asked-metadata'), 'utf8'), /^metadata --format-version 1 --locked --filter-platform host-tuple\n/);
+    const [listed] = fs.readFileSync(path.join(dir, 'asked-metadata'), 'utf8').split('\n');
+    assert.equal(listed, `metadata --format-version 1 --locked --filter-platform host-tuple --features ${features}`);
     const resources = path.join(out, 'Banana.app/Contents/Resources');
     assert.deepEqual(fs.readdirSync(resources).sort(), ['Banana.icns', ...legal].sort());
     assert.match(fs.readFileSync(path.join(resources, 'THIRD-PARTY-LICENSES.txt'), 'utf8'), /^Third-party software in Banana\.app\n[^]*Text of a/);
@@ -455,15 +470,15 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
 
     fs.rmSync(out, { recursive: true });
     const misaligned = misalign(compile(path.join(dir, 'misaligned')));
-    for (const [text, message, env] of [
+    for (const [text, message, env, held] of [
       [`"${dir}/main.rs"`, /^package\.sh: The program contains folder names of the Mac that built it/m],
       ['"/Users/someone/main.rs"', /^package\.sh: The program contains folder names of the Mac that built it/m],
-      ...markers.map((marker) => [`"${marker}"`, refused(marker)]),
+      ...markers.map((marker) => ['__FILE__', refused(marker), {}, without(marker)]),
       ['__FILE__', refusedArch('release/banana', otherArch), fake(dir, 'lipo', `echo ${otherArch}`, cargo.PATH)],
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'xcrun', `cp '${misaligned}' "$3"`, cargo.PATH)],
       ['__FILE__', /^package\.sh: The symbol names in the program are misaligned/m, fake(dir, 'otool', '[ "$1" = -hv ] && exec /usr/bin/otool "$@"', cargo.PATH)],
     ]) {
-      const result = build(text, env);
+      const result = build(text, env, held);
       assert.equal(result.status, 1);
       assert.match(result.stderr, message);
       assert.deepEqual(fs.readdirSync(out), []);

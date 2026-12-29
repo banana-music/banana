@@ -244,6 +244,7 @@ dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "flate2",
+ "objc2-quartz-core",
  "rfd",
  "rustls",
  "rustls-platform-verifier",

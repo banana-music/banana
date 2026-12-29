@@ -2,9 +2,13 @@
 // Settings > Accounts, tells the host about likes and unlikes made in Banana, puts likes from the website in Banana's
 // own lists, and shows Friends. It never sends a like to Apple Music, Spotify or SoundCloud: a like from the website
 // goes through setLiked or the Apple like list directly, never through the click that also asks Apple.
-(() => {
+// The file is a function of the page's origin; `page_script` in account.rs ends it with its call.
+((origin) => {
     "use strict";
     if (window.__bananaAccount) return;
+
+    // A module of the page. Its whole address: on a Mac this script has none of its own that a path could start from.
+    const page = (path) => import(origin + path);
 
     let status = { available: false, state: "signedOut" };
     let mods = null;
@@ -19,7 +23,7 @@
     const applied = new Set();
 
     const load = () => mods || (mods = Promise.all([
-        import("/js/state.js"), import("/js/actions.js"), import("/js/host.js"),
+        page("/js/state.js"), page("/js/actions.js"), page("/js/host.js"),
     ]).then(([state, actions, host]) => {
         const m = { state, actions, host };
         if (!heard || syncing()) atStart = likesNow(m);
@@ -282,7 +286,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     const today = (d) => new Date().toDateString() + (d && ["tooOld", "refused"].includes(d.keep) ? d.keep : "");
     function drawLeaving() {
         const d = leaving();
-        if (card.keeping && !d && status.state === "signedIn") import("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
+        if (card.keeping && !d && status.state === "signedIn") page("/js/ui/toast.js").then((m) => m.toast("Your account stays")).catch(() => {});
         if (!d && status.state === "signedIn") card.hidden = "";
         card.keeping = !!d && ["sending", "waiting", "tooOld"].includes(d.keep);
         const draw = d && !over(d) && card.hidden !== today(d) ? JSON.stringify(d) : "";
@@ -320,7 +324,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (status.droppedPlays > 0) lines.push(plays(status.droppedPlays) + " couldn't be kept");
         return lines.join(". ");
     }
-    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account." };
+    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account.", keyStays: "Signed out, but Banana couldn't delete your sign-in from this Mac. Delete the file Banana.Account.v1 in Banana's folder." };
     // The card, from the parts Settings draws all its rows with (ui/js/views/settingsKit.js). Each press carries data-acct.
     function accountCard(k) {
         if (!status.available || !k) return "";
@@ -364,7 +368,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
         cardKey = key;
         if (!document.querySelector("#settings")?.open || tab?.getAttribute("aria-selected") !== "true") return;
-        import("/js/views/settings.js").then((m) => m.refreshSettings()).catch(() => {});
+        page("/js/views/settings.js").then((m) => m.refreshSettings()).catch(() => {});
     }
     async function onClick(event) {
         const b = event.target.closest && event.target.closest("[data-acct]");
@@ -471,9 +475,9 @@ second. Without steps the screen shows every frame it can for them. Under the fu
     const fr = { on: false, where: null, back: null, sentOpen: false, note: null, drawn: "", rows: [], button: null, focused: false, view: null, action: false };
     let frMods = null;
     const frLoad = () => frMods || (frMods = Promise.all([
-        import("/js/state.js"), import("/js/ui/toast.js"), import("/js/views/settings.js"), import("/js/player/nowplaying.js"),
-        import("/js/player/fullscreen.js"), import("/js/ui/menu.js"), import("/js/host/commands.js"), import("/js/player/cover.js"),
-        import("/js/ui/icons.js"),
+        page("/js/state.js"), page("/js/ui/toast.js"), page("/js/views/settings.js"), page("/js/player/nowplaying.js"),
+        page("/js/player/fullscreen.js"), page("/js/ui/menu.js"), page("/js/host/commands.js"), page("/js/player/cover.js"),
+        page("/js/ui/icons.js"),
     ]).then(([state, toast, settings, np, fs, menu, commands, cover, icons]) => ({ state, toast, settings, np, fs, menu, commands, cover, icons })));
     const friendsData = () => (status.state === "signedIn" && status.sync && status.friends && typeof status.friends === "object" ? status.friends : null);
     // Signed out, waiting for the browser, or Sync off: the view says so and has the one button that helps.
@@ -1007,4 +1011,4 @@ second. Without steps the screen shows every frame it can for them. Under the fu
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
     else start();
-})();
+})

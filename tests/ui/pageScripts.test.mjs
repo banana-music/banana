@@ -14,6 +14,8 @@ const IMPORT = /import\("(\/js\/[^"]+)"\)/g;
 
 /* Every [module, name] the script reads. `bare` are module names the script also uses without `m.` in front. */
 function uses(source, bare) {
+ // The desktop scripts also load page modules through page(path), which adds the page origin before importing.
+ source = source.replaceAll('page("/js/', 'import("/js/');
  const modules = new Map(), found = new Map();
  const use = (path, name) => found.set(path + ' ' + name, [path, name]);
  for (const [, imports, names] of source.matchAll(LOADER)) {

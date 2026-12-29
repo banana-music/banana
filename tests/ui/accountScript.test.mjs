@@ -14,11 +14,14 @@ const { setLiked } = await import('../../ui/js/actions.js');
 const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
-const LOAD = 'import("/js/state.js"), import("/js/actions.js"), import("/js/host.js"),';
-assert.ok(source.includes(LOAD), 'the script loads the page modules this way');
+const LOAD = 'import(';
+assert.equal(source.split(LOAD).length, 2, 'the script loads the modules of the page in one place');
+const PC = 'https://banana.localhost', MAC = 'banana://localhost';
 
-function page(appleLikesMax = 3) {
- const sent = [];
+/* The script run the way the app injects it: the file is a function, and page_script in account.rs ends it with the page's
+   origin. */
+function page(origin = PC, appleLikesMax = 3) {
+ const sent = [], asked = [];
  const intervals = [];
  const timers = [];
  const store = { likes: new Set(), appleLikes: {}, scLikes: {} };
@@ -60,20 +63,26 @@ function page(appleLikesMax = 3) {
  };
  const listeners = [];
  /* Settings, open on Accounts. */
- const settings = { '#tab-accounts': { getAttribute: () => 'true' } };
+ const settings = { '#settings': { open: true }, '#tab-accounts': { getAttribute: () => 'true' } };
+ let drawn = 0;
+ const modules = { '/js/state.js': state, '/js/actions.js': actions, '/js/host.js': host, '/js/views/settings.js': { refreshSettings() { drawn += 1; settings['#settings .acct-banana'] = {}; } } };
  const context = {
-  queueMicrotask, __modules: [state, actions, host],
+  queueMicrotask,
+  moduleAt: async address => { asked.push(address); return modules[address.slice(origin.length)] ?? Promise.reject(new Error(address)); },
   document: { readyState: 'complete', querySelector: sel => (sel === '#acctLeave' && body[0]) || settings[sel] || null, addEventListener: (type, f) => { if (type === 'click') listeners.push(f); }, createElement: node, body: { append: x => body.push(x) }, documentElement: { dataset: {} }, adoptedStyleSheets: [], activeElement: null },
   CSSStyleSheet: class { replaceSync() {} },
+  MutationObserver: class { observe() {} },
   setInterval: f => { intervals.push(f); return 0; }, setTimeout: (f, ms) => { timers.push({ f, ms }); return 0; },
   ipc: { postMessage: text => sent.push(JSON.parse(text).payload) },
   Date, Math, Number, String, JSON, Object, Array, Map, Set, Promise, Infinity, RegExp
  };
  context.window = context;
- vm.runInNewContext(source.replace(LOAD, 'Promise.resolve(__modules[0]), Promise.resolve(__modules[1]), Promise.resolve(__modules[2]),'), context);
+ vm.runInNewContext(`${source.trimEnd().replace(LOAD, 'moduleAt(')}("${origin}");\n`, context);
  const tick = () => new Promise(r => setTimeout(r, 0));
  return {
-  sent, store, Lib, host, elements: settings, trim: state.trimAppleLikes,
+  sent, asked, store, Lib, host, elements: settings, trim: state.trimAppleLikes,
+  /* How often Settings was drawn again for its account card. */
+  drawn: () => drawn,
   /* What state.js does right before the lists go to the host. */
   beforeWrite() { for (const f of state.beforeWrite) f(); },
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
@@ -94,6 +103,39 @@ function page(appleLikesMax = 3) {
 }
 
 const apple = (n, likedAt) => [String(n), { catalog: String(n), title: 'Song ' + n, artist: 'Band', album: '', durationMs: 200000, likedAt }];
+
+/* On a Mac the script that the app injects has no address of its own, so a bare path leads nowhere: no likes, no Friends. */
+test('the script asks for the modules of the page by their whole address', async () => {
+ for (const origin of [PC, MAC]) {
+  const p = page(origin);
+  p.status({});
+  await p.watch();
+  for (const path of ['/js/state.js', '/js/actions.js', '/js/host.js', '/js/ui/toast.js', '/js/player/cover.js']) assert.ok(p.asked.includes(origin + path), origin + path);
+  for (const address of p.asked) {
+   assert.ok(address.startsWith(origin + '/js/'), address);
+   assert.ok(readFileSync(new URL('../../ui' + address.slice(origin.length), import.meta.url)).length, address);
+  }
+ }
+});
+
+/* The card is part of Settings, which has to be told: else it goes on waiting for the browser after a sign-in. */
+test('Settings is drawn again when something in the account card changed, and only then', async () => {
+ for (const origin of [PC, MAC]) {
+  const p = page(origin);
+  const after = async s => { p.status(s); await p.tick(); return p.drawn(); };
+  assert.equal(await after({ state: 'waiting' }), 1, origin);
+  assert.equal(await after({ name: 'Ana', handle: 'ana' }), 2, origin);
+  assert.equal(await after({ name: 'Ana', handle: 'ana', waitingPlays: 0 }), 2, origin + ' said nothing new');
+  assert.equal(await after({ name: 'Ana', handle: 'ana', sync: false }), 3, origin);
+ }
+});
+
+/* The same words show on every system. Comments may name one. */
+test('no words of the script name Windows or a PC', () => {
+ const code = source.split('\n').map(line => line.replace(/(^|\s)\/\/.*$/, '')).join('\n');
+ assert.match(code, /Couldn't sign in\. Try again\./);
+ assert.doesNotMatch(code, /\bWindows\b|\bPCs?\b/);
+});
 
 test('a full Apple Music list dropping its oldest like is not an unlike', async () => {
  const p = page();
@@ -396,6 +438,22 @@ test('with Sync off, the card goes once its day is over, and Settings says that 
  assert.ok(p.card(), 'with Sync on the website says when it is over');
 });
 
+test('signed out, Settings says what went wrong, and which file to delete when the sign-in is still on this Mac', () => {
+ const p = page();
+ const says = problem => {
+  p.status({ state: 'signedOut', sync: false, problem });
+  assert.match(p.settingsHtml(), /data-acct="signIn" aria-label="Sign in"/, 'Sign in is there whatever went wrong');
+  return p.settings();
+ };
+ assert.match(says('keyStays'), /^Banana account Signed out, but Banana couldn't delete your sign-in from this Mac\. Delete the file Banana\.Account\.v1 in Banana's folder\. See your plays/);
+ assert.match(p.settingsHtml(), /<span class="ksm" role="status">Signed out, but Banana[^<]*folder\.<\/span>/, 'on the second line, where a person sees it');
+ assert.match(says('signedOutOnSite'), /^Banana account Signed out on the website\. See your plays/);
+ assert.match(says('signInFailed'), /^Banana account Couldn't sign in\. Try again\. See your plays/);
+ // With nothing wrong there is no second line, and the mark says what an account is for.
+ assert.match(says(undefined), /^Banana account See your plays and likes on the Banana website\./);
+ assert.doesNotMatch(p.settingsHtml(), /class="ksm"/);
+});
+
 test('Friends ended by the window puts back what it opened, as its button does', () => {
   const code = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
   const watch = code.slice(code.indexOf('async function watchFriends()'), code.indexOf('async function seatFullscreenAction'));
@@ -410,6 +468,7 @@ test('Friends says why there is no list: signed out, waiting for the browser, or
   const plain = status => { const a = asks(status); return a && [...a]; };
   assert.deepEqual(plain({ state: 'signedOut' }), ["You're not signed in to a Banana account", '', 'signIn', 'Sign in']);
   assert.equal(plain({ state: 'signedOut', problem: 'signInFailed' })[1], "Couldn't sign in. Try again.");
+  assert.match(plain({ state: 'signedOut', problem: 'keyStays' })[1], /^Signed out, but Banana couldn't delete your sign-in from this Mac\. /);
   assert.deepEqual(plain({ state: 'waiting' }), ['Finish in your browser', '', 'cancel', 'Cancel']);
   assert.deepEqual(plain({ state: 'signedIn', sync: false }), ['Friends needs Sync', '', 'syncOn', 'Turn on Sync']);
   assert.equal(plain({ state: 'signedIn', sync: true }), null, 'only while something is missing');
@@ -649,7 +708,7 @@ for (const [name, stop] of [
 
 for (const unliked of [true, false]) {
  test('"Add them" handles a like that ' + (unliked ? 'was unliked' : 'dropped out of a full list') + ' during the send', async () => {
-  const cap = 2600, p = page(cap);
+  const cap = 2600, p = page(PC, cap);
   p.store.appleLikes = Object.fromEntries(Array.from({ length: cap }, (_, i) => apple(i + 1, i + 1)));
   p.status({ askOld: true });
   await p.watch();

@@ -1,4 +1,5 @@
-//! Opens the page's links in the listener's browser on macOS, and the themes folder in the Finder.
+//! Opens the page's links and the account's pages on Banana's website in the listener's browser on macOS, and the themes folder
+//! in the Finder.
 
 use crate::{config, themes};
 use std::{
@@ -32,6 +33,41 @@ impl LinkOpener {
     pub fn open(&mut self, uri: &str) -> io::Result<()> {
         self.open_with(Path::new(OPEN), uri, Instant::now())
             .map(drop)
+    }
+
+    /// The same for a page of Banana's website: the sign-in to an account, a person's page and the friends. `site` is where the
+    /// build says the website is, and an address anywhere else opens nothing. True when the browser was asked, because a
+    /// sign-in waits for it.
+    #[cfg(feature = "accounts")]
+    pub fn open_site(&mut self, site: &str, uri: &str) -> io::Result<bool> {
+        #[cfg(not(test))]
+        let program = Path::new(OPEN);
+        // No test opens a browser, whichever way it gets here.
+        #[cfg(test)]
+        let program = &tests::STAND_IN
+            .with_borrow(Clone::clone)
+            .unwrap_or_default();
+        self.open_site_with(program, site, uri, Instant::now())
+            .map(|started| started.is_some())
+    }
+
+    #[cfg(feature = "accounts")]
+    fn open_site_with(
+        &mut self,
+        program: &Path,
+        site: &str,
+        uri: &str,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        let of_the_site = banana_addon::is_sign_in_url(site)
+            && uri
+                .strip_prefix(site)
+                .is_some_and(|page| page.starts_with('/'))
+            && banana_addon::is_sign_in_url(uri);
+        if !of_the_site || !self.takes_turn(now) {
+            return Ok(None);
+        }
+        start(program, uri.as_ref()).map(Some)
     }
 
     /// Shows the themes folder of `data_dir` in the Finder, and makes it first when it isn't there. It takes turns with the
@@ -101,7 +137,7 @@ fn start(program: &Path, target: &OsStr) -> io::Result<Waiting> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         fs::{self, Permissions},
@@ -110,13 +146,38 @@ mod tests {
     };
 
     const SONG: &str = "https://soundcloud.com/some-artist/some-song";
+    #[cfg(feature = "accounts")]
+    const SITE: &str = "https://banana.example";
+
+    #[cfg(feature = "accounts")]
+    thread_local! {
+        /// What opens the website's pages in place of `open` for a test on this thread. Without one nothing can start.
+        pub(super) static STAND_IN: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     /// Stands in for `open` in a folder of its own. It only writes down how many arguments it got, and each of them.
-    struct FakeOpen(PathBuf);
+    pub(crate) struct FakeOpen(PathBuf);
 
     impl FakeOpen {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             Self::with_script(tag, "printf '%s\\n' \"$#\" \"$@\" >> \"$0.calls\"")
+        }
+
+        /// Opens the website's pages from here on, for this thread only.
+        #[cfg(feature = "accounts")]
+        pub(crate) fn takes_the_place(&self) {
+            STAND_IN.set(Some(self.program()));
+        }
+
+        /// What it wrote down, once it has: for a page that opened with nobody to say when the program ended.
+        #[cfg(feature = "accounts")]
+        pub(crate) fn asked(&self) -> String {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until && self.calls().lines().count() < 2 {
+                thread::sleep(Duration::from_millis(10));
+            }
+            self.calls()
         }
 
         fn with_script(tag: &str, script: &str) -> Self {
@@ -183,6 +244,62 @@ mod tests {
         let mut links = LinkOpener::default();
         links.open("nothing-opens-this:\0").unwrap();
         assert!(links.last.is_none());
+    }
+
+    #[cfg(feature = "accounts")]
+    #[test]
+    fn an_account_opens_pages_of_the_website_and_nothing_else() {
+        let fake = FakeOpen::new("site");
+        let mut links = LinkOpener::default();
+        let now = Instant::now();
+        for (site, uri) in [
+            (SITE, ""),
+            (SITE, "-a"),
+            (SITE, SONG),
+            (SITE, "https://banana.example.evil.test/u/ana"),
+            (SITE, "https://banana.example@evil.test/u/ana"),
+            (SITE, "https://banana.example:8443/u/ana"),
+            (SITE, "http://banana.example/u/ana"),
+            (SITE, "https://banana.example/u/ana -a Calculator"),
+            (SITE, "https://banana.example/u/ana\n"),
+            (SITE, "file:///System/Applications/Calculator.app"),
+            // A website that is none lets nothing through.
+            ("", "https://evil.test/u/ana"),
+            ("", "/System/Applications/Calculator.app"),
+            ("https:", "https://evil.test/u/ana"),
+            ("http://localhost:8080", "http://localhost:8080/u/ana"),
+        ] {
+            let started = links.open_site_with(&fake.program(), site, uri, now);
+            assert!(started.unwrap().is_none(), "{site:?} {uri:?}");
+        }
+        assert_eq!(fake.calls(), "");
+
+        let page = "https://banana.example/connect?client=banana-desktop&challenge=a-_b&port=5012&device=Mac";
+        let started = links.open_site_with(&fake.program(), SITE, page, now);
+        assert!(ran(started.unwrap()));
+        assert_eq!(fake.calls(), format!("1\n{page}\n"));
+        // At most one a second, as every other link.
+        let again = links.open_site_with(&fake.program(), SITE, page, now);
+        assert!(again.unwrap().is_none());
+        // The page itself cannot go there as a link.
+        assert_eq!(config::external_link(page), None);
+    }
+
+    /// A sign-in waits ten minutes for the browser, so it has to know when none was asked.
+    #[cfg(feature = "accounts")]
+    #[test]
+    fn whoever_opens_a_page_of_the_website_hears_whether_it_opened() {
+        let page = "https://banana.example/friends";
+        assert!(LinkOpener::default().open_site(SITE, page).is_err());
+
+        let fake = FakeOpen::new("site-hears");
+        fake.takes_the_place();
+        let mut links = LinkOpener::default();
+        assert!(!links.open_site(SITE, "https://example.com/").unwrap());
+        let opened = links.open_site(SITE, page).unwrap();
+        assert_eq!(fake.asked(), format!("1\n{page}\n"));
+        assert!(opened);
+        assert!(!links.open_site(SITE, page).unwrap());
     }
 
     #[test]

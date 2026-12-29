@@ -1,32 +1,34 @@
 //! The keys the site still has to cancel after a sign-out.
 
-use super::{delete_key, write_key};
+use super::Vault;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
 /// The most keys that wait: one for each sign-out on this PC the site hasn't heard of.
 const MOST: usize = 9;
 
-/// Keys the site still has to cancel, the oldest first. They wait in Credential Manager too, so a quit loses none. The
+/// Keys the site still has to cancel, the oldest first. They wait in the vault too, so a quit loses none. The
 /// account's own thread shares them and takes a key out as soon as the site has cancelled it. So that counts also while
 /// Banana ends, when nobody else hears the answer.
 #[derive(Clone)]
 pub struct Leaving {
+    vault: Vault,
     pub target: String,
     keys: Arc<Mutex<Vec<Zeroizing<String>>>>,
 }
 
 impl Leaving {
-    pub fn new(target: String) -> Self {
+    pub fn new(target: String, vault: Vault) -> Self {
         Self {
+            vault,
             target,
             keys: Arc::default(),
         }
     }
 
-    /// Takes over what an earlier run left in Credential Manager.
+    /// Takes over what an earlier run left in the vault.
     pub fn read(&self) {
-        if let Ok(Some(saved)) = banana_win32::read_generic_credential(&self.target) {
+        if let Some(saved) = self.vault.read_bytes(&self.target) {
             *self.lock() = keys_in(&saved);
         }
     }
@@ -68,13 +70,10 @@ impl Leaving {
 
     fn save(&self, keys: &[Zeroizing<String>]) {
         let _ = if keys.is_empty() {
-            delete_key(&self.target).map(|_| ())
+            self.vault.delete(&self.target)
         } else {
-            write_key(
-                &self.target,
-                "Banana account sign-out",
-                text_of(keys).as_bytes(),
-            )
+            self.vault
+                .write(&self.target, "Banana account sign-out", &text_of(keys))
         };
     }
 }

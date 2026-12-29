@@ -123,13 +123,15 @@ Without a Banana account, the Banana project has no copy of this information, so
 
 The released version of Banana is for Windows. If you build Banana from source on a Mac, this is different there:
 
-- **Banana's files** are in `~/Library/Application Support/Banana`, with the names in the [table above](#what-stays-on-your-pc). Not all of them are there: a Mac has no `WebView2` folder, for example. One more, `banana.lock`, is always empty. It keeps a second copy of Banana out of the folder.
+- **Banana's files** are in `~/Library/Application Support/Banana`, with the names in the [table above](#what-stays-on-your-pc). Not all of them are there: a Mac has no `WebView2` folder, for example. One more, `banana.lock`, is always empty. It keeps a second copy of Banana out of the folder. The key of a Banana account is there too, as described below.
 - **macOS keeps a few things of its own** for Banana. The folder `~/Library/WebKit/io.github.banana-music.banana` has a list of Apple's web privacy rules. The file `~/Library/Preferences/io.github.banana-music.banana.plist` has the version of that list, the size of the folder dialog and the last folder the dialog showed. macOS also remembers which folders you let Banana read, and its cache has compiled graphics code for the page. If Banana crashes, macOS can save a report in `~/Library/Logs/DiagnosticReports`. The page runs in a private session, so its web storage is gone after you quit.
-- **A proxy.** For online lyrics, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one.
+- **A Banana account** works as described [below](#banana-account), except for two things. The website knows this computer as "Mac", not by its real name. And Banana keeps the key of your Banana account in the file `Banana.Account.v1` in its folder, `~/Library/Application Support/Banana`. It is not your password. The file is not encrypted. Every program that you run can read it, and with it could use your Banana account. It also goes into the backups of your Mac, such as those of Time Machine. Signing out asks the website to cancel the key. Up to nine keys waiting for cancellation are saved in `Banana.Account.Revoke.v1` in the same folder. If Banana cannot write that file, new requests can be lost when it closes. Banana deletes the sign-in file or, if it cannot delete it, tries to empty it, but not the copies in your backups. If the key stays, Settings warns you to delete the file yourself. Banana tries to record the sign-out in `Banana.Account.SignedOut.v1` using a short code, without the key. If the folder is read-only and the key cannot be removed or marked as signed out, reopening Banana can sign you back in.
+- **Mash** goes over the internet only, so what is said [below](#mash) about **On this network only** is only about Windows.
+- **A proxy.** For a Banana account, Mash and online lyrics, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one. It does not read the one set in macOS. Mash uses it only when it is a plain HTTP proxy. With another kind, its connection goes to bananatunes.com directly.
 - **Certificate checks** work as described [below](#certificate-checks), except that macOS does them instead of Windows.
 - **Copy and Share** put the text on your Mac's clipboard. Deleting Banana's folder does not clear it.
 
-To delete all of this, quit Banana, then delete the two folders, the file and any crash report. The [macOS guide](docs/macos-app.md#removing-the-app) has the steps, also for the folders you allowed, the cache and a copy started with `cargo run`.
+To delete all of this, first press **Sign out** in Settings, under Accounts, while you're online, if you're signed in to a Banana account. Then quit Banana, and delete the two folders, the file and any crash report. If you deleted Banana's folder before signing out, or the website couldn't be reached, disconnect this Mac at https://bananatunes.com/settings/listening. The [macOS guide](docs/macos-app.md#removing-the-app) has the steps, also for the folders you allowed, the cache and a copy started with `cargo run`.
 
 ## Who Banana contacts
 
@@ -139,7 +141,7 @@ A Banana account is optional. Nothing in this section happens until you press **
 
 The Banana website, at https://bananatunes.com, is run by insxnsive, the Banana maintainer. Requests to it pass through Cloudflare to Discloud, which hosts the website and its database. Your data may be stored outside Brazil. The website's [own privacy policy](https://bananatunes.com/privacy) says what it keeps, for how long, and how to download or delete it.
 
-**Signing in.** Banana opens the website in your browser and you sign in there. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager. Banana never writes the key to a log.
+**Signing in.** Banana opens the website in your browser and you sign in there. When you press **Connect** on the website, the browser hands Banana a one-time code on your own PC, at `127.0.0.1`, and Banana trades it for a key the website makes for this PC. Banana keeps the key in Windows Credential Manager, or [on a Mac](#on-a-mac) in a file. Banana never writes the key to a log.
 
 **What Banana sends.** Sync is on as soon as you sign in. While it's on, Banana sends:
 
@@ -335,7 +337,7 @@ Banana opens some links in your default browser, such as a SoundCloud page, a so
 
 ## Sign-ins and accounts
 
-- **Banana:** optional. You sign in on the Banana website in your browser, and Banana keeps only a key for this PC in Windows Credential Manager, as described in [Banana account](#banana-account).
+- **Banana:** optional. You sign in on the Banana website in your browser, and Banana keeps only a key for this PC in Windows Credential Manager, or [on a Mac](#on-a-mac) in a file, as described in [Banana account](#banana-account).
 - **SoundCloud:** Public links play through SoundCloud's widget. If you connect the verified add-on, Banana keeps the accepted session in Windows Credential Manager for later sign-in. The add-on uses it to read your likes, playlists and followed artists, as described above.
 - **Spotify:** only through the optional Spotify add-on, with the sign-in in your browser as described above. The add-on holds any sign-in it stores, and uses it to read your liked songs and playlists if you let Banana show your Spotify library, as described above.
 - **Spotify Soloist:** only if you set it up, with your own key and a pairing that Soloist keeps on your PC, as described above.

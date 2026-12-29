@@ -1,5 +1,5 @@
 // Collects the licence texts of everything built into Banana.app, as tools/windows/licenses.mjs does for the installer.
-//   cargo metadata --format-version 1 --locked --filter-platform host-tuple > <json>
+//   cargo metadata --format-version 1 --locked --filter-platform host-tuple --features <those of the build> > <json>
 //   node tools/macos/licenses.mjs <json> <output>
 import fs from 'node:fs';
 import { FONTS, collect, render } from '../windows/licenses.mjs';

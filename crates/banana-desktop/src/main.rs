@@ -488,10 +488,12 @@ mod desktop {
                 .with_initialization_script(BRIDGE_INIT_SCRIPT);
             // The Banana account's page script, only in builds with the feature.
             #[cfg(all(feature = "accounts", windows))]
-            let builder = builder.with_initialization_script(banana_desktop::account::PAGE_SCRIPT);
+            let builder =
+                builder.with_initialization_script(banana_desktop::account::page_script());
             // Listen together's panel, only in builds with the feature.
             #[cfg(feature = "listen-together")]
-            let builder = builder.with_initialization_script(banana_desktop::listen::PANEL_SCRIPT);
+            let builder =
+                builder.with_initialization_script(banana_desktop::listen::panel_script());
             let webview = builder
                 .with_on_page_load_handler(move |event, url| {
                     if is_ui_page(&url) {

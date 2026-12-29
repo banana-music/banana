@@ -295,7 +295,7 @@ test('while a Listen together session is followed Home asks for no artist page; 
 test('the Listen together panel calls the page by the names it has', async () => {
  const {readFileSync} = await import('node:fs');
  const panel = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
- assert.match(panel, /import\("\/js\/addons\.js"\)\.then\(\(m\) => m\.followSession\(following\)\)/);
+ assert.match(panel, /page\("\/js\/addons\.js"\)\.then\(\(m\) => m\.followSession\(following\)\)/);
  assert.match(panel, /const following = next\.state === "together" && next\.role !== "host"/);
  assert.equal(typeof followSession, 'function');
 });

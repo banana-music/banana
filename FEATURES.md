@@ -242,11 +242,12 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 - Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
 
 ## On a Mac
-The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
+The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash.
 
 ### Different on a Mac
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
+- Mash goes over the internet only, also for two people on one network.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
 
 ### Not on a Mac yet
@@ -254,11 +255,9 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 
 - Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
 - Apple Music.
-- Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Discord.
 - Exclusive mode.
-- Mash.
 - Media keys and Control Center.
 - Mini player.
 - Notices of a newer version.

@@ -3,7 +3,7 @@
 //! the listener's Google, Discord or email sign-in.
 
 use super::leaving::Leaving;
-use super::{AccountMsg, Kind, Site};
+use super::{AccountMsg, Kind, Site, browser::Browser, random::random_bytes};
 use crate::core_thread::CoreMsg;
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -24,6 +24,12 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ANSWER: u64 = 1024 * 1024;
 /// Cancels the key the call carries.
 pub const REVOKE: &str = "/api/v1/device/revoke";
+/// What the site calls this computer, as it stands in an address. Never the computer's own name: many have a person's in it.
+const DEVICE: &str = if cfg!(target_os = "macos") {
+    "Mac"
+} else {
+    "Windows%20PC"
+};
 
 #[derive(Debug)]
 pub enum Job {
@@ -311,7 +317,7 @@ fn url_safe(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn sign_in(
+pub(super) fn sign_in(
     agent: &ureq::Agent,
     site: &Site,
     back: &mpsc::Sender<CoreMsg>,
@@ -322,10 +328,7 @@ fn sign_in(
     if cancel.load(Ordering::SeqCst) {
         return failed;
     }
-    let (Some(secret), Some(state)) = (
-        banana_win32::random_bytes::<32>(),
-        banana_win32::random_bytes::<16>(),
-    ) else {
+    let (Some(secret), Some(state)) = (random_bytes::<32>(), random_bytes::<16>()) else {
         return failed;
     };
     let verifier = Zeroizing::new(url_safe(&secret[..]));
@@ -341,14 +344,14 @@ fn sign_in(
         return failed;
     }
     let url = format!(
-        "{}/connect?client=banana-desktop&challenge={challenge}&state={state}&port={port}&device=Windows%20PC",
+        "{}/connect?client=banana-desktop&challenge={challenge}&state={state}&port={port}&device={DEVICE}",
         site.base
     );
     let _ = back.send(CoreMsg::Account(AccountMsg::Net(Done::Connect {
         attempt,
         url: url.clone(),
     })));
-    if !site.local && banana_win32::open_https_url(&url).is_err() {
+    if !site.local && !Browser::default().open(site, &url) {
         return failed;
     }
     let Some(code) = wait_for_browser(&listener, &state, cancel) else {

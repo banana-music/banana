@@ -150,6 +150,17 @@ fn the_browser_answer_counts_only_with_the_state_banana_made() {
     assert!(net::code_from("GET /other?code=a&state=s1 HTTP/1.1\r\n\r\n", "s1").is_none());
 }
 
+/// `account.js` alone does nothing: the page knows of accounts only because the script ends with this call.
+#[test]
+fn the_page_script_ends_with_its_call_for_this_system() {
+    let script = page_script();
+    let origin = banana_ipc::UI_ORIGIN;
+    assert!(
+        script.ends_with(&format!("}})(\"{origin}\");\n")),
+        "{script}"
+    );
+}
+
 fn listened(identity: TrackIdentity) -> ListenSong {
     ListenSong {
         identity,
@@ -238,6 +249,20 @@ fn unit_tests_have_no_site_so_the_saved_key_stays_unread() {
 }
 
 #[test]
+fn the_build_selects_the_expected_key_names() {
+    // Exercise the feature switch without opening a key or changing the test process environment.
+    let suffix = credential_suffix(false);
+    #[cfg(not(feature = "cdp-test"))]
+    assert_eq!(suffix, "");
+    #[cfg(feature = "cdp-test")]
+    assert_eq!(
+        suffix,
+        suffix_for(false, true, std::env::var_os("BANANA_DATA_DIR").as_deref())
+    );
+    assert_eq!(credential_suffix(true), ".Test.unit");
+}
+
+#[test]
 fn only_a_normal_build_uses_bananas_own_key_names() {
     let dir = Some(std::ffi::OsStr::new(r"C:\test\Banana"));
     // The released app keeps these names, or its next update signs everybody out.
@@ -255,6 +280,10 @@ fn only_a_normal_build_uses_bananas_own_key_names() {
     let (account, _jobs) = signed_in();
     assert_eq!(account.key_target, "Banana.Account.v1.Test.unit");
     assert_eq!(account.leaving.target, "Banana.Account.Revoke.v1.Test.unit");
+    assert_eq!(
+        account.signed_out_target,
+        "Banana.Account.SignedOut.v1.Test.unit"
+    );
 }
 
 #[test]
@@ -511,16 +540,26 @@ fn an_unlike_on_the_site_of_a_song_banana_sent_carries_banana_s_key() {
     );
 }
 
+/// `name` in a music folder, as this system writes a path.
+fn in_music(name: &str) -> PathBuf {
+    let folder = if cfg!(windows) {
+        r"C:\Music\"
+    } else {
+        "/Users/ana/Music/"
+    };
+    PathBuf::from(format!("{folder}{name}"))
+}
+
 #[test]
 fn a_song_named_after_its_file_is_never_sent() {
-    let memo = Path::new(r"C:\Music\Voice memo - Dr Lee results 2026-03-02.m4a");
+    let memo = &in_music("Voice memo - Dr Lee results 2026-03-02.m4a");
     assert!(!has_own_title(
         memo,
         "Voice memo - Dr Lee results 2026-03-02"
     ));
     assert!(!has_own_title(Path::new("a.mp3"), "Unknown Title"));
     assert!(has_own_title(
-        Path::new(r"C:\Music\03 long way home.flac"),
+        &in_music("03 long way home.flac"),
         "Long Way Home"
     ));
 
@@ -636,7 +675,7 @@ fn the_like_book_stays_small() {
 #[test]
 fn a_long_file_name_is_held_back_too() {
     let stem = "a".repeat(240);
-    let path = std::path::PathBuf::from(format!(r"C:\Music\{stem}.mp3"));
+    let path = in_music(&format!("{stem}.mp3"));
     assert!(!has_own_title(&path, &stem));
     // The like's song is cut to 200 characters; the host compares the page's whole title, so the cut one doesn't pass.
     let cut = Song::new(&stem, "Me", None, None, Source::Pc, None).unwrap();
@@ -680,6 +719,13 @@ fn every_key_that_waits_is_there_after_a_restart() {
 #[test]
 fn a_sign_out_and_the_next_sign_in_do_not_wait_out_an_earlier_failure() {
     let (mut account, jobs) = signed_in();
+    // A successful sign-in on Mac needs a writable place for the new key.
+    #[cfg(target_os = "macos")]
+    let folder = on_a_mac::Folder::new();
+    #[cfg(target_os = "macos")]
+    {
+        account.vault = folder.vault();
+    }
     let mut router = router();
     // The site was away for a while: the next try is an hour off.
     let hour = |account: &mut Account| {
@@ -2196,6 +2242,863 @@ fn a_picture_reaches_the_page_as_a_local_path_and_a_failed_one_is_not_asked_for_
     account.handle(AccountMsg::Picture(NAME.into(), Some(jpeg(1))), &mut router);
     let path = pics(&mut account)[0].clone().expect("a path");
     assert!(art.holds(&path));
+}
+
+#[test]
+fn without_random_bytes_from_the_system_nobody_signs_in() {
+    let (back, news) = mpsc::channel();
+    let site = Site::local("http://localhost:1").unwrap();
+    let agent = net::agent_with(&site, Duration::from_secs(1), None);
+    random::MISSING.set(true);
+    // One that went on would wait ten minutes for the browser.
+    let cancel = Arc::new(AtomicBool::new(false));
+    let later = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        later.store(true, Ordering::SeqCst);
+    });
+    let done = net::sign_in(&agent, &site, &back, 3, &cancel);
+    assert!(matches!(done, Done::SignInFailed { attempt: 3 }));
+    assert!(news.try_recv().is_err(), "no address for the browser");
+    assert_eq!(uuid(), None);
+    random::MISSING.set(false);
+}
+
+#[test]
+fn a_key_is_in_no_debug_text() {
+    let key = || Zeroizing::new("bk_secret".to_owned());
+    let job = net::Job::call(Kind::State, "GET", "/api/v1/me", None, key());
+    let done = AccountMsg::Net(Done::SignedIn {
+        attempt: 1,
+        token: key(),
+        handle: "ana".to_owned(),
+        name: "Ana".to_owned(),
+    });
+    let (mut account, _jobs) = signed_in();
+    account.token = Some(key());
+    for text in [
+        format!("{job:?}"),
+        format!("{done:?}"),
+        format!("{account:?}"),
+    ] {
+        assert!(!text.contains("bk_secret"), "{text}");
+    }
+}
+
+/// On a Mac: the key as a file, the website in the browser, and the end of Banana.
+#[cfg(target_os = "macos")]
+mod on_a_mac {
+    use super::*;
+    use crate::mac_links::tests::FakeOpen;
+    use banana_account::PlayRecord;
+    use std::{
+        fs::Permissions,
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+        process::Command,
+        thread,
+    };
+
+    const KEY: &str = "bk_0123456789";
+
+    /// The names in a unit test, never Banana's own ones ([`suffix_for`]).
+    const KEY_TARGET: &str = "Banana.Account.v1.Test.unit";
+    const REVOKE_TARGET: &str = "Banana.Account.Revoke.v1.Test.unit";
+    const SIGNED_OUT_TARGET: &str = "Banana.Account.SignedOut.v1.Test.unit";
+
+    /// Whether one of the system's own programs did what it was asked for `path`.
+    fn run(program: &str, arguments: &[&str], path: &Path) -> bool {
+        let _guard = banana_win32::spawn_guard();
+        let done = Command::new(program).args(arguments).arg(path).status();
+        done.is_ok_and(|status| status.success())
+    }
+
+    /// A data folder of its own, gone after the test.
+    pub(super) struct Folder(PathBuf);
+
+    impl Folder {
+        pub(super) fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("banana-account-{}", uuid().unwrap()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn key(&self) -> PathBuf {
+            self.0.join(KEY_TARGET)
+        }
+
+        pub(super) fn vault(&self) -> Vault {
+            Vault::new(Some(&self.0))
+        }
+
+        /// Locks the key's file, as "Locked" in the Finder does. It can be read, but not changed, replaced or deleted.
+        fn lock(&self) {
+            assert!(run("/usr/bin/chflags", &["uchg"], &self.key()));
+        }
+
+        fn unlock(&self) {
+            assert!(run("/usr/bin/chflags", &["nouchg"], &self.key()));
+        }
+
+        /// Banana opened with this folder stays signed out, says that the key is still there and asks the site for nothing.
+        fn opens_signed_out_with_the_notice(&self) {
+            let (mut account, jobs) = self.open();
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert!(account.token.is_none());
+            let status = account.take_status().unwrap();
+            assert!(status.contains(r#""state":"signedOut""#), "{status}");
+            assert!(status.contains(r#""problem":"keyStays""#), "{status}");
+            let now = Instant::now();
+            assert_eq!(account.next_call(now), None);
+            account.step(&mut router(), now);
+            assert!(jobs.try_recv().is_err());
+        }
+
+        /// Banana opened with this folder is signed out as if there had never been an account, and leaves nothing behind.
+        fn opens_signed_out_and_clean(&self) {
+            let (account, _jobs) = self.open();
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert_eq!(account.problem, None);
+            assert!(self.names().is_empty(), "{:?}", self.names());
+        }
+
+        fn read(&self) -> Option<String> {
+            let key = self.vault().read(KEY_TARGET);
+            key.map(|key| key.as_str().to_owned())
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        /// Banana opened with this folder, up to the point where it has read the key. It has no thread that makes calls.
+        fn open(&self) -> (Account, mpsc::Receiver<net::Job>) {
+            let (tx, rx) = mpsc::channel();
+            let site = Site::local("http://localhost:1");
+            let mut account = Account::blank(site, Some(tx), Some(&self.0));
+            account.restore();
+            (account, rx)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, Permissions::from_mode(0o700));
+            run("/usr/bin/chflags", &["-R", "nouchg"], &self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sign_in(account: &mut Account) {
+        sign_in_with(account, KEY);
+    }
+
+    fn sign_in_with(account: &mut Account, key: &str) {
+        account.phase = Phase::Waiting;
+        account.sign_in = Some((1, Arc::new(AtomicBool::new(false))));
+        account.done(
+            Done::SignedIn {
+                attempt: 1,
+                token: Zeroizing::new(key.to_owned()),
+                handle: "ana".to_owned(),
+                name: "Ana".to_owned(),
+            },
+            &mut router(),
+        );
+    }
+
+    #[test]
+    fn a_sign_in_lasts_in_a_file_that_only_this_user_can_open() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        assert_eq!(account.phase, Phase::SignedOut);
+        sign_in(&mut account);
+        account.save(Instant::now(), true);
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+        assert_eq!(fs::metadata(folder.key()).unwrap().mode() & 0o7777, 0o600);
+        // The other file says which key it goes with, and does not hold it.
+        let state = fs::read_to_string(folder.0.join(STATE_FILE)).unwrap();
+        assert!(!state.contains(KEY), "{state}");
+        assert!(!account.take_status().unwrap().contains(KEY));
+
+        let (again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedIn);
+        assert_eq!(again.token.as_deref().map(String::as_str), Some(KEY));
+        assert_eq!(again.saved.handle, "ana");
+    }
+
+    #[test]
+    fn a_sign_in_is_whole_on_the_disk_at_once_and_a_sign_out_leaves_none_of_it() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        // The second one comes right after a sign-out, sooner than the next save would be due.
+        for key in [KEY, "bk_second"] {
+            sign_in_with(&mut account, key);
+            assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+            let state = folder.0.join(STATE_FILE);
+            assert_eq!(fs::metadata(&state).unwrap().mode() & 0o7777, 0o600);
+            assert!(!fs::read_to_string(state).unwrap().contains(key));
+            // As when Banana is ended by force now.
+            let (again, _jobs) = folder.open();
+            assert_eq!(again.phase, Phase::SignedIn);
+            assert_eq!(again.token.as_deref().map(String::as_str), Some(key));
+            assert_eq!(again.saved.handle, "ana");
+            assert!(again.saved.sync);
+            account.sign_out(&mut router(), false);
+            folder.opens_signed_out_and_clean();
+        }
+    }
+
+    #[test]
+    fn a_test_never_touches_the_keys_of_the_real_banana() {
+        let folder = Folder::new();
+        let own = [
+            super::super::REVOKE_TARGET,
+            super::super::SIGNED_OUT_TARGET,
+            super::super::KEY_TARGET,
+        ];
+        for name in own {
+            folder.vault().write(name, "", "bk_own").unwrap();
+        }
+        // Even with the folder of the real one it reads, replaces and deletes only what is its own.
+        let (mut account, _jobs) = folder.open();
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.token.is_none() && account.leaving.is_empty());
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedIn);
+        let mut router = router();
+        account.sign_out(&mut router, true);
+        account.leaving.cancelled(&account.leaving.first().unwrap());
+        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        assert_eq!(folder.names(), own);
+        for name in own {
+            let kept = folder.vault().read(name);
+            assert_eq!(kept.as_deref().map(String::as_str), Some("bk_own"));
+        }
+    }
+
+    #[test]
+    fn nobody_signs_in_when_the_key_cannot_be_kept() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::SignInFailed));
+        // The site gave a key that Banana does not keep, so it is cancelled there.
+        assert!(account.leaving.waits(KEY));
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+    }
+
+    #[test]
+    fn a_new_key_takes_the_place_of_the_old_one_in_one_step() {
+        let folder = Folder::new();
+        let vault = folder.vault();
+        vault.write(KEY_TARGET, "", "old").unwrap();
+        let old = fs::File::open(folder.key()).unwrap();
+        // Left by a Banana that ended while it wrote, and open to all.
+        let part = folder.0.join(format!("{KEY_TARGET}.part"));
+        fs::write(&part, "half").unwrap();
+        fs::set_permissions(&part, Permissions::from_mode(0o644)).unwrap();
+        vault.write(KEY_TARGET, "", KEY).unwrap();
+        assert_eq!(folder.read().as_deref(), Some(KEY));
+        assert_eq!(fs::metadata(folder.key()).unwrap().mode() & 0o7777, 0o600);
+        assert_eq!(folder.names(), [KEY_TARGET]);
+        // The old file was not written over: a crash in the middle leaves a whole key, the old one or the new one.
+        assert_ne!(
+            old.metadata().unwrap().ino(),
+            fs::metadata(folder.key()).unwrap().ino()
+        );
+        assert_eq!(std::io::read_to_string(old).unwrap(), "old");
+
+        // What a Banana that ended while it wrote has left goes at the next start too.
+        fs::write(&part, "half").unwrap();
+        assert_eq!(folder.read().as_deref(), Some(KEY));
+        assert_eq!(folder.names(), [KEY_TARGET]);
+    }
+
+    fn save_with_link(name: &str) {
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        let theirs = elsewhere.0.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::set_permissions(&theirs, Permissions::from_mode(0o755)).unwrap();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        let file = folder.0.join(STATE_FILE);
+        let _ = fs::remove_file(&file);
+        symlink(&theirs, folder.0.join(name)).unwrap();
+        account.dirty = true;
+        account.save(Instant::now(), true);
+
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(fs::metadata(&theirs).unwrap().mode() & 0o7777, 0o755);
+        let saved = fs::symlink_metadata(&file).unwrap();
+        assert!(saved.is_file());
+        assert_eq!(saved.mode() & 0o7777, 0o600);
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+        assert_eq!(folder.open().0.saved.handle, "ana");
+    }
+
+    #[test]
+    fn saving_account_state_replaces_a_link_at_the_final_name() {
+        save_with_link("account.json");
+    }
+
+    #[test]
+    fn saving_account_state_replaces_a_link_at_the_temporary_name() {
+        save_with_link("account.json.part");
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_key_is_not_followed() {
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        elsewhere.vault().write(KEY_TARGET, "", "planted").unwrap();
+        symlink(elsewhere.key(), folder.key()).unwrap();
+        assert_eq!(folder.read(), None);
+        assert_eq!(folder.open().0.phase, Phase::SignedOut);
+        // A new sign-in replaces the link, and a sign-out deletes one. What it led to stays as it was.
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        assert_eq!(folder.read().as_deref(), Some(KEY));
+        fs::remove_file(folder.key()).unwrap();
+        symlink(elsewhere.key(), folder.key()).unwrap();
+        folder.vault().delete(KEY_TARGET).unwrap();
+        assert!(folder.names().is_empty());
+        assert_eq!(elsewhere.read().as_deref(), Some("planted"));
+    }
+
+    #[test]
+    fn a_key_that_others_can_reach_is_not_used() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        for mode in [0o640, 0o604, 0o620, 0o602, 0o610, 0o601, 0o644] {
+            fs::set_permissions(folder.key(), Permissions::from_mode(mode)).unwrap();
+            assert_eq!(folder.read(), None, "{mode:o}");
+            assert_eq!(folder.open().0.phase, Phase::SignedOut);
+        }
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(folder.read().as_deref(), Some(KEY));
+        // A second name for the file is a second way to it.
+        fs::hard_link(folder.key(), folder.0.join("other")).unwrap();
+        assert_eq!(folder.read(), None);
+        fs::remove_file(folder.0.join("other")).unwrap();
+
+        // Nobody can make a file of another user in a test, so the owner is asked about on its own.
+        let file = fs::metadata(folder.key()).unwrap();
+        let me = vault::user().unwrap();
+        assert_eq!(file.uid(), me);
+        assert!(vault::is_private(&file, me));
+        assert!(!vault::is_private(&file, me + 1));
+    }
+
+    #[test]
+    fn something_else_in_place_of_the_key_neither_counts_nor_holds_banana_up() {
+        let folder = Folder::new();
+        assert!(run("/usr/bin/mkfifo", &["-m", "600"], &folder.key()));
+        assert_eq!(folder.read(), None);
+        fs::remove_file(folder.key()).unwrap();
+        fs::create_dir(folder.key()).unwrap();
+        assert_eq!(folder.read(), None);
+        assert!(folder.vault().write(KEY_TARGET, "", KEY).is_err());
+        assert_eq!(folder.names(), [KEY_TARGET]);
+        fs::remove_dir(folder.key()).unwrap();
+        for text in [
+            String::new(),
+            "two words".to_owned(),
+            "k".repeat(513),
+            "k".repeat(5000),
+        ] {
+            folder.vault().write(KEY_TARGET, "", &text).unwrap();
+            assert_eq!(folder.read(), None);
+        }
+    }
+
+    #[test]
+    fn a_sign_out_deletes_the_key() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        account.sign_out(&mut router(), true);
+        assert!(!folder.key().exists());
+        assert_eq!(account.problem, None);
+        // Kept until the site has cancelled it, so a quit does not lose it.
+        assert_eq!(folder.names(), [REVOKE_TARGET]);
+        let (mut again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedOut);
+        assert!(again.leaving.waits(KEY));
+        let now = Instant::now();
+        again.leaving.cancelled(KEY);
+        again.answer(Kind::Revoke, 200, "", None, &mut router(), now);
+        assert!(folder.names().is_empty());
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_deleted_is_told_and_does_not_sign_in_again() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        folder.lock();
+        account.sign_out(&mut router(), true);
+        assert!(folder.key().exists());
+        assert!(
+            account
+                .take_status()
+                .unwrap()
+                .contains(r#""problem":"keyStays""#)
+        );
+        // A site that does not answer is not the bigger news.
+        account.failed(Instant::now());
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+
+        let (mut again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedOut);
+        assert_eq!(again.problem, Some(Problem::KeyStays));
+        assert!(again.token.is_none());
+        folder.unlock();
+        sign_in(&mut again);
+        assert_eq!(again.problem, None);
+
+        // In a folder that lets nothing be deleted the file is emptied.
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.vault().delete(KEY_TARGET).unwrap();
+        assert_eq!(fs::metadata(folder.key()).unwrap().len(), 0);
+        assert_eq!(folder.read(), None);
+    }
+
+    #[test]
+    fn a_sign_out_is_remembered_as_long_as_the_key_stays_also_once_the_site_cancelled_it() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        folder.lock();
+        let mut router = router();
+        account.sign_out(&mut router, true);
+        assert_eq!(
+            folder.names(),
+            [REVOKE_TARGET, SIGNED_OUT_TARGET, KEY_TARGET]
+        );
+        account.leaving.cancelled(&account.leaving.first().unwrap());
+        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        assert_eq!(folder.names(), [SIGNED_OUT_TARGET, KEY_TARGET]);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+        let note = folder.0.join(SIGNED_OUT_TARGET);
+        assert!(!fs::read_to_string(&note).unwrap().contains(KEY));
+        assert_eq!(fs::metadata(&note).unwrap().mode() & 0o7777, 0o600);
+
+        // The site has said yes, so no start asks it again, however many there are.
+        for _ in 0..3 {
+            folder.opens_signed_out_with_the_notice();
+        }
+        folder.unlock();
+        folder.opens_signed_out_and_clean();
+        folder.opens_signed_out_and_clean();
+    }
+
+    #[test]
+    fn a_sign_out_that_the_site_made_is_remembered_and_does_not_hide_the_key_that_stays() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        let mut router = router();
+        sign_in(&mut account);
+        folder.lock();
+        answer(&mut account, &mut router, Kind::State, 401, "");
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+        // The site made it, so there is nothing to ask of it.
+        assert!(account.leaving.is_empty());
+        folder.opens_signed_out_with_the_notice();
+        folder.unlock();
+        folder.opens_signed_out_and_clean();
+
+        // Without a lock the key goes, and who signed out is the news.
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        answer(&mut account, &mut router, Kind::State, 401, "");
+        assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
+        folder.opens_signed_out_and_clean();
+    }
+
+    #[test]
+    fn all_nine_pending_cancellations_fit_in_the_vault_after_a_restart() {
+        let folder = Folder::new();
+        let (account, _jobs) = folder.open();
+        for n in 0..9 {
+            account.leaving.add(key(&n.to_string().repeat(512)));
+        }
+        let (again, _jobs) = folder.open();
+        assert_eq!(again.leaving.all().len(), 9);
+        assert_eq!(again.leaving.all(), account.leaving.all());
+        assert_eq!(
+            fs::metadata(folder.0.join(REVOKE_TARGET)).unwrap().mode() & 0o7777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn a_second_sign_out_is_remembered_while_the_first_still_waits_for_the_site() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        let mut router = router();
+        sign_in(&mut account);
+        account.sign_out(&mut router, true);
+        sign_in_with(&mut account, "bk_second");
+        folder.lock();
+        account.sign_out(&mut router, true);
+
+        // Both cancellations survived the restart, in order.
+        let (mut again, _jobs) = folder.open();
+        assert_eq!(again.leaving.all(), [key(KEY), key("bk_second")]);
+        assert_eq!(again.phase, Phase::SignedOut);
+        assert_eq!(again.problem, Some(Problem::KeyStays));
+        again.leaving.cancelled(KEY);
+        assert_eq!(folder.open().0.leaving.all(), [key("bk_second")]);
+        again.leaving.cancelled("bk_second");
+        answer(&mut again, &mut router, Kind::Revoke, 200, "");
+        folder.opens_signed_out_with_the_notice();
+        folder.unlock();
+        folder.opens_signed_out_and_clean();
+    }
+
+    #[test]
+    fn a_new_sign_in_clears_the_old_sign_out_and_an_old_one_never_ends_a_new_account() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        let mut router = router();
+        sign_in(&mut account);
+        folder.lock();
+        account.sign_out(&mut router, true);
+        account.leaving.cancelled(&account.leaving.first().unwrap());
+        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        let old = folder.vault().read(SIGNED_OUT_TARGET).unwrap();
+
+        // The locked file is in the way of a new key. Its notice says what to do; "try again" would not help.
+        sign_in_with(&mut account, "bk_second");
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+        account.leaving.cancelled(&account.leaving.first().unwrap());
+        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        folder.opens_signed_out_with_the_notice();
+
+        folder.unlock();
+        sign_in_with(&mut account, "bk_third");
+        assert_eq!(account.phase, Phase::SignedIn);
+        assert_eq!(account.problem, None);
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+        // As when Banana ended before it could delete the old note.
+        folder.vault().write(SIGNED_OUT_TARGET, "", &old).unwrap();
+        let (again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedIn);
+        assert_eq!(again.problem, None);
+        assert_eq!(folder.read().as_deref(), Some("bk_third"));
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_brings_the_notice_back_unless_the_key_can_go_now() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        let mut router = router();
+        sign_in(&mut account);
+        folder.lock();
+        account.sign_out(&mut router, false);
+        account.page(PageRequest::SignIn, &mut router);
+        account.page(PageRequest::Cancel, &mut router);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+        folder.opens_signed_out_with_the_notice();
+
+        folder.unlock();
+        account.page(PageRequest::SignIn, &mut router);
+        account.page(PageRequest::Cancel, &mut router);
+        assert_eq!(account.problem, None);
+        folder.opens_signed_out_and_clean();
+    }
+
+    #[test]
+    fn a_signed_out_key_that_cannot_be_read_now_does_not_come_back_later() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o644)).unwrap();
+        folder.lock();
+        account.sign_out(&mut router(), false);
+        folder.opens_signed_out_with_the_notice();
+        folder.unlock();
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o600)).unwrap();
+        folder.opens_signed_out_and_clean();
+    }
+
+    fn sign_out_with_hard_link(part: bool) {
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        let theirs = elsewhere.0.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::set_permissions(&theirs, Permissions::from_mode(0o600)).unwrap();
+        let path = if part {
+            folder.key().with_added_extension("part")
+        } else {
+            fs::remove_file(folder.key()).unwrap();
+            folder.key()
+        };
+        fs::hard_link(&theirs, path).unwrap();
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        account.sign_out(&mut router(), true);
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(fs::metadata(&theirs).unwrap().mode() & 0o7777, 0o600);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+    }
+
+    #[test]
+    fn sign_out_does_not_empty_a_hard_link_at_the_key() {
+        sign_out_with_hard_link(false);
+    }
+
+    #[test]
+    fn sign_out_does_not_empty_a_hard_link_at_the_partial_key() {
+        sign_out_with_hard_link(true);
+    }
+
+    #[test]
+    fn sign_out_does_not_empty_a_file_open_to_others() {
+        let folder = Folder::new();
+        fs::write(folder.key(), "theirs").unwrap();
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        assert!(folder.vault().delete(KEY_TARGET).is_err());
+        assert_eq!(fs::read(folder.key()).unwrap(), b"theirs");
+    }
+
+    #[test]
+    fn sign_out_warns_when_neither_the_key_nor_the_folder_is_writable() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o400)).unwrap();
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        account.sign_out(&mut router(), true);
+        account.failed(Instant::now());
+        assert_eq!(account.phase, Phase::SignedOut);
+        let status = account.take_status().unwrap();
+        let (again, _jobs) = folder.open();
+        assert!(again.phase == Phase::SignedOut || status.contains(r#""problem":"keyStays""#));
+    }
+
+    /// The one way out that is not remembered: with the folder closed too, nothing can be written down anywhere in it.
+    #[test]
+    fn with_no_place_to_note_a_sign_out_the_next_start_learns_it_from_the_site() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        let mut router = router();
+        sign_in(&mut account);
+        folder.lock();
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        account.sign_out(&mut router, true);
+        assert_eq!(account.problem, Some(Problem::KeyStays));
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+
+        let (mut again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedIn);
+        answer(&mut again, &mut router, Kind::State, 401, "");
+        assert_eq!(again.phase, Phase::SignedOut);
+        assert_eq!(again.problem, Some(Problem::KeyStays));
+    }
+
+    /// A website like the real one, and calls for it that would end at a port where nobody listens.
+    fn website() -> (Site, ureq::Agent) {
+        let site = Site::public("https://banana.example").unwrap();
+        let nobody = ureq::Proxy::new("http://127.0.0.1:1").unwrap();
+        let agent = net::agent_with(&site, Duration::from_secs(1), Some(nobody));
+        (site, agent)
+    }
+
+    #[test]
+    fn a_sign_in_opens_the_website_and_calls_this_computer_a_mac() {
+        let fake = FakeOpen::new("account-sign-in");
+        fake.takes_the_place();
+        let (site, agent) = website();
+        let (back, news) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let (asked, done) = thread::scope(|scope| {
+            // Nobody answers the sign-in. It ends once the browser was asked, or was not for ten seconds.
+            let asked = scope.spawn(|| {
+                let asked = fake.asked();
+                cancel.store(true, Ordering::SeqCst);
+                asked
+            });
+            let done = net::sign_in(&agent, &site, &back, 3, &cancel);
+            (asked.join().unwrap(), done)
+        });
+        assert!(matches!(done, Done::SignInFailed { attempt: 3 }));
+        let Ok(CoreMsg::Account(AccountMsg::Net(Done::Connect { url, .. }))) = news.try_recv()
+        else {
+            panic!("no address");
+        };
+        assert_eq!(asked, format!("1\n{url}\n"));
+        let start = "https://banana.example/connect?client=banana-desktop&challenge=";
+        assert!(
+            url.starts_with(start) && url.ends_with("&device=Mac"),
+            "{url}"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_that_opens_no_browser_ends_at_once() {
+        let (site, agent) = website();
+        let (back, _news) = mpsc::channel();
+        // One that went on would wait ten minutes for the browser.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let later = Arc::clone(&cancel);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(10));
+            later.store(true, Ordering::SeqCst);
+        });
+        let done = net::sign_in(&agent, &site, &back, 3, &cancel);
+        assert!(matches!(done, Done::SignInFailed { attempt: 3 }));
+        assert!(!cancel.load(Ordering::SeqCst), "it waited");
+    }
+
+    #[test]
+    fn a_person_and_the_friends_open_on_the_website() {
+        for (person, page) in [(Some("ana"), "u/ana"), (None, "friends")] {
+            let fake = FakeOpen::new("account-pages");
+            fake.takes_the_place();
+            let (mut account, _jobs) = signed_in();
+            account.site = Some(website().0);
+            let open = PageRequest::Open(person.map(str::to_owned));
+            account.page(open, &mut router());
+            assert_eq!(fake.asked(), format!("1\nhttps://banana.example/{page}\n"));
+            // Only a test build tells the page.
+            assert_eq!(account.opened, None);
+        }
+    }
+
+    /// Someone signed in, with a like and a play that wait, and `site` on this Mac.
+    fn with_news_for(site: &TcpListener, folder: &Folder) -> Account {
+        let (mut account, _jobs) = folder.open();
+        let port = site.local_addr().unwrap().port();
+        account.site = Site::local(&format!("http://localhost:{port}"));
+        sign_in(&mut account);
+        let song = Song::new("Title", "Artist", None, Some(200_000), Source::Pc, None).unwrap();
+        let like = account
+            .saved
+            .book
+            .local("op1".into(), song.clone(), true, 1);
+        account.saved.outbox.push_like(like);
+        account.saved.outbox.push_play(PlayRecord {
+            id: "play1".into(),
+            at_ms: 1,
+            tz_minutes: 0,
+            heard_ms: 100_000,
+            song,
+        });
+        // As the app does after a like or a play: the sign-in was saved before them.
+        account.dirty = true;
+        // Nothing else has to be said first.
+        account.sync_told = true;
+        account
+    }
+
+    /// Banana ends, with the thread that makes the calls. What this gives back is done once the site heard everything.
+    fn ends(account: &mut Account) -> mpsc::Receiver<()> {
+        let (back, _) = mpsc::channel();
+        account.jobs = net::start(account.site.clone().unwrap(), back, account.leaving.clone());
+        account.save_last(&mut router());
+        let (telling, told) = mpsc::channel();
+        account.tell_last(telling);
+        told
+    }
+
+    /// The website counts a play by its id, so one that was sent and is still kept counts once.
+    #[test]
+    fn what_waits_when_banana_ends_is_kept_and_the_plays_are_sent() {
+        let folder = Folder::new();
+        let site = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = site.local_addr().unwrap();
+        let mut account = with_news_for(&site, &folder);
+        let asked = thread::spawn(move || {
+            let (mut stream, _) = site.accept().unwrap();
+            let (mut asked, mut chunk) = (Vec::new(), [0; 1024]);
+            // The list of plays comes last.
+            while !asked.ends_with(b"]") {
+                match stream.read(&mut chunk).unwrap() {
+                    0 => break,
+                    n => asked.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            String::from_utf8(asked).unwrap()
+        });
+        let told = ends(&mut account).recv_timeout(Duration::from_secs(10));
+        assert_eq!(told, Err(mpsc::RecvTimeoutError::Disconnected));
+        // If nobody has asked by now, this ends the wait.
+        drop(TcpStream::connect(address));
+        let asked = asked.join().unwrap();
+        assert!(asked.starts_with("POST /api/v1/me/plays "), "{asked}");
+        assert!(asked.contains(r#""id":"play1""#), "{asked}");
+
+        let (next, _jobs) = folder.open();
+        assert_eq!(next.phase, Phase::SignedIn);
+        let waits = &next.saved.outbox;
+        assert_eq!((waits.waiting_plays(), waits.waiting_likes()), (1, 1));
+    }
+
+    /// The window waits 3 seconds for the core, and the add-ons close in that time.
+    #[test]
+    fn a_website_that_never_answers_does_not_hold_up_the_core() {
+        let folder = Folder::new();
+        // It lets everybody in and says nothing.
+        let site = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut account = with_news_for(&site, &folder);
+        account.saved.keep = true;
+        account.now_shared = Some(1);
+        let start = Instant::now();
+        let told = ends(&mut account);
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        // Only who waits for the site sees that it has not heard yet.
+        let told = told.recv_timeout(Duration::from_millis(200));
+        assert_eq!(told, Err(mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(folder.open().0.saved.outbox.waiting_plays(), 1);
+    }
+
+    /// New code for an account comes with a lock that only Windows opens, as the pictures and the Mash invites did. One
+    /// that stays leaves that code out here and nothing says so, so this reads the source.
+    #[test]
+    fn the_core_leaves_out_nothing_of_an_account_here() {
+        for source in [
+            include_str!("../core_thread.rs"),
+            include_str!("../bridge.rs"),
+            include_str!("../lib.rs"),
+        ] {
+            let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+            for rule in source.split("#[cfg(").skip(1) {
+                let rule = rule.split(")]").next().unwrap();
+                let locked = rule.contains(r#"feature = "accounts""#) && rule.contains("windows");
+                assert!(!locked, "{rule}");
+            }
+        }
+    }
+
+    #[test]
+    fn random_bytes_come_from_the_system_or_not_at_all() {
+        let bytes = random::random_bytes::<32>().unwrap();
+        assert_ne!(*bytes, *random::random_bytes::<32>().unwrap());
+        assert_ne!(*bytes, [0; 32]);
+        let folder = Folder::new();
+        let file = folder.0.join("random");
+        assert!(random::from::<16>(&file).is_none());
+        fs::write(&file, [7; 64]).unwrap();
+        assert!(random::from::<16>(&file).is_none());
+        assert!(random::from::<16>(Path::new("/dev/null")).is_none());
+    }
 }
 
 fn waiting_play(id: &str) -> banana_account::PlayRecord {
