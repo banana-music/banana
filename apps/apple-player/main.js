@@ -5,7 +5,7 @@
 //   stderr  short diagnostics: codes and host names only, never tokens, headers, URLs with query or storage
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, components, ipcMain, nativeImage, protocol, session } = require('electron');
+const { app, BrowserWindow, Menu, components, ipcMain, nativeImage, powerMonitor, protocol, session } = require('electron');
 
 const pkg = require('./package.json');
 const policy = require('./lib/allowlist');
@@ -47,6 +47,14 @@ const KEEP_ALIVE = process.argv.includes('--no-exit-on-stdin-close');
 app.commandLine.appendSwitch('disable-breakpad');
 // No Windows media session or hardware media keys: Banana's own pipeline owns them. Set before the app is ready.
 app.commandLine.appendSwitch('disable-features', switches.DISABLE_FEATURES);
+if (process.platform === 'darwin') {
+  // No icon in the Dock and no menu bar, like the hidden window that stays off the taskbar on Windows, until the sign-in window
+  // opens (guard.macSignIn). The packaged app says the same in its Info.plist (scripts/stage.mjs).
+  app.setActivationPolicy('accessory');
+  // Without a signature from Apple, macOS takes each new version for another program and asks for the password of the Keychain
+  // again. Chromium would keep only its own key there, and Electron encrypts no cookies with it, on Windows neither.
+  app.commandLine.appendSwitch('use-mock-keychain');
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: policy.SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -83,6 +91,7 @@ let ses = null;
 let playerWin = null;
 let popupWin = null;
 let popupTimer = null;
+let macSignIn = null; // only on a Mac, once the app is ready
 let crashes = 0;
 let tokens = null; // the TokenKeeper, once the app is ready
 let configureSeq = 0;
@@ -275,7 +284,9 @@ function lockNavigation(wc, role) {
 // The sign in popup wears Banana's own icon (the yellow one the desktop app uses, banana.rc resource 1) instead of Electron's.
 // It is the 32 px picture, which has the same simple logo as Banana's own window in the title bar and on the taskbar.
 // Resolved from the repo layout; a helper without the repo assets keeps the default icon.
+// Windows on a Mac have no icon, and no setIcon either.
 const POPUP_ICON = (() => {
+  if (process.platform === 'darwin') return undefined;
   const file = path.join(__dirname, '..', '..', 'assets', 'brand', 'app-icons', 'png', 'yellow', 'icon-yellow-32.png');
   try {
     if (!fs.existsSync(file)) return undefined;
@@ -364,6 +375,7 @@ function createPlayerWindow() {
   });
   wc.on('did-create-window', (child) => {
     popupWin = child;
+    if (macSignIn) macSignIn.opened(child);
     if (POPUP_ICON) child.setIcon(POPUP_ICON);
     guard.bringToFront(child);
     const cwc = child.webContents;
@@ -377,6 +389,7 @@ function createPlayerWindow() {
     child.on('closed', () => {
       clearTimeout(popupTimer);
       popupWin = null;
+      if (macSignIn) macSignIn.closed();
       signInWindows -= 1;
       reportSignInWindow();
     });
@@ -459,6 +472,8 @@ function handleLine(line) {
     configurePlayer(cmd).catch(() => emitError('internal', 'configure failed', cmd.id));
     return undefined;
   }
+  // The page answers a second Sign in with the window that is already open, and on a Mac that one can be hidden.
+  if (cmd.op === 'authorize' && macSignIn) macSignIn.back();
   if (cmd.op === 'signOut') {
     signingOut = true;
     signOutId = cmd.id;
@@ -504,6 +519,7 @@ app.on('web-contents-created', (_e, wc) => {
 });
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin') macSignIn = guard.macSignIn({ app, Menu, powerMonitor });
   tokens = createTokenKeeper();
   tokens.prefetch();
   ses = session.fromPartition(policy.PARTITION);

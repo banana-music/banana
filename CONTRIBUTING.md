@@ -29,7 +29,7 @@ cargo run -p banana-desktop                      # debug build, starts Banana
 cargo build -p banana-desktop --release          # target/release/banana.exe, or banana on a Mac
 ```
 
-The binary is called `banana`. A second binary, `banana-musickit-token`, stores an Apple Music developer token from stdin in Windows Credential Manager (`cargo run -p banana-desktop --bin banana-musickit-token`).
+The binary is called `banana`. A second binary, `banana-musickit-token`, stores an Apple Music developer token from stdin in Windows Credential Manager, or on a Mac in Banana's data folder (`cargo run -p banana-desktop --bin banana-musickit-token`).
 
 Banana keeps its settings and library files in `%LOCALAPPDATA%\Banana`, on a Mac in `~/Library/Application Support/Banana`. Without music folders it starts in Demo mode with built-in sample songs and a silent fake player. Add a folder in Settings to switch to your own files.
 

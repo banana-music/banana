@@ -248,12 +248,12 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - The Christmas logo shows in the window only. The icon in the Dock stays the same.
+- Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
 
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:
 
 - Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
-- Apple Music.
 - Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Discord.

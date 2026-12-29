@@ -40,7 +40,10 @@ mod instance;
 mod instance;
 #[cfg(windows)]
 mod job;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "job_mac.rs"]
+mod job;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "job_stub.rs"]
 mod job;
 #[cfg(windows)]
@@ -57,7 +60,10 @@ mod small_picture;
 mod small_picture;
 #[cfg(windows)]
 mod spawn;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "spawn_mac.rs"]
+mod spawn;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "spawn_stub.rs"]
 mod spawn;
 #[cfg(windows)]
@@ -76,6 +82,8 @@ pub mod window_chrome;
 #[cfg(windows)]
 pub mod work_area;
 
+#[cfg(all(test, target_os = "macos"))]
+mod job_mac_tests;
 #[cfg(all(test, windows))]
 mod job_tests;
 #[cfg(all(test, windows))]

@@ -178,3 +178,112 @@ test('a popup that already has focus does not stay flashing', () => {
   bringToFront(win);
   assert.equal(log.at(-1), 'flash:false');
 });
+
+// ---------- the sign-in window on a Mac ----------
+const { macSignIn } = require('../lib/guard');
+
+/** Stand-ins for Electron's app, Menu and window. They write down what happens to them. */
+function mac() {
+  const log = [];
+  const on = {};
+  let menu;
+  const app = { show: () => log.push('show'), setActivationPolicy: (policy) => log.push(policy), on: (name, fn) => (on[name] = fn) };
+  const Menu = { buildFromTemplate: (template) => template, setApplicationMenu: (template) => (menu = template) };
+  const signIn = macSignIn({ app, Menu, powerMonitor: { on: (name, fn) => (on[name] = fn) } });
+  const win = {
+    gone: false, minimized: false,
+    isDestroyed() { return this.gone; }, isMinimized() { return this.minimized; }, isFocused: () => true,
+    restore: () => log.push('restore'), moveTop: () => log.push('moveTop'), focus: () => log.push('focus'), close: () => log.push('close'),
+    destroy() { log.push('destroy'); this.gone = true; },
+    flashFrame() {}, once() {},
+  };
+  const take = () => log.splice(0);
+  /** Asks the helper to quit, as the Dock and macOS do. Says whether it goes on to quit. */
+  const quit = () => {
+    let goes = true;
+    on['before-quit']({ preventDefault: () => (goes = false) });
+    return goes;
+  };
+  return { signIn, win, take, on, quit, items: menu.flatMap((entry) => entry.submenu || []), menu };
+}
+
+test('on a Mac the helper is in the Dock exactly while the sign-in window is open', () => {
+  const { signIn, win, take } = mac();
+  assert.deepEqual(take(), [], 'the start leaves the Dock alone');
+  signIn.opened(win);
+  assert.deepEqual(take(), ['regular']);
+  signIn.closed();
+  assert.deepEqual(take(), ['accessory']);
+});
+
+test('on a Mac a second Sign in or a click in the Dock brings the same window back, hidden or minimized', () => {
+  const { signIn, win, take, on } = mac();
+  signIn.back();
+  assert.deepEqual(take(), [], 'nothing is open yet');
+  signIn.opened(win);
+  take();
+  signIn.back();
+  assert.deepEqual(take(), ['show', 'moveTop', 'focus']);
+  win.minimized = true;
+  on.activate();
+  assert.deepEqual(take(), ['show', 'restore', 'moveTop', 'focus']);
+  win.gone = true;
+  on.activate();
+  assert.deepEqual(take(), []);
+});
+
+test('on a Mac Command+Q closes the sign-in window and not the helper, and a password can still be pasted', () => {
+  const { signIn, win, take, items, menu } = mac();
+  const quit = items.filter((item) => item.accelerator === 'Command+Q');
+  assert.equal(quit.length, 1);
+  assert.ok(!items.some((item) => item.role === 'quit'));
+  quit[0].click();
+  assert.deepEqual(take(), []);
+  signIn.opened(win);
+  take();
+  quit[0].click();
+  assert.deepEqual(take(), ['close']);
+  assert.ok(menu.some((entry) => entry.role === 'editMenu'));
+});
+
+test('on a Mac Quit in the Dock closes only the sign-in window, and without one it ends the helper', () => {
+  const { signIn, win, take, quit } = mac();
+  assert.equal(quit(), true, 'no window yet');
+  signIn.opened(win);
+  take();
+  assert.equal(quit(), false);
+  assert.deepEqual(take(), ['close']);
+  win.gone = true;
+  signIn.closed();
+  assert.equal(quit(), true, 'the window is closed');
+});
+
+test('on a Mac a second request to quit ends the helper, also when the page keeps its window open', () => {
+  const { signIn, win, take, quit } = mac();
+  signIn.opened(win);
+  take();
+  assert.equal(quit(), false);
+  assert.equal(quit(), true);
+  assert.deepEqual(take(), ['close', 'destroy']);
+  // The next sign-in window starts afresh.
+  win.gone = false;
+  signIn.opened(win);
+  assert.equal(quit(), false);
+});
+
+test('on a Mac the open sign-in window does not hold up a shutdown', () => {
+  const { signIn, win, take, on, quit } = mac();
+  signIn.opened(win);
+  take();
+  let held = false;
+  on.shutdown({ preventDefault: () => (held = true) });
+  assert.equal(held, false, 'Electron waits for a helper that asks it to');
+  assert.equal(quit(), true);
+  assert.deepEqual(take(), ['destroy']);
+});
+
+test('on a Mac the sign-in window has the View menu, without the developer tools', () => {
+  const roles = mac().items.map((item) => item.role);
+  for (const role of ['reload', 'resetZoom', 'zoomIn', 'zoomOut']) assert.ok(roles.includes(role), role);
+  assert.ok(!mac().menu.some((entry) => entry.role === 'viewMenu') && !roles.includes('toggleDevTools'));
+});

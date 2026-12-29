@@ -7,7 +7,8 @@
 //! * the only arguments are the app directory and `--data-dir=<abs>`: the test-only switches of the helper are never passed;
 //! * the child is created inside a kill-on-close Job Object, so it is in the job before its first instruction and nothing it
 //!   starts can be outside it (`banana_win32::spawn_in_job`: `CreateProcessW` with a job list). If the job cannot be set up,
-//!   nothing is spawned. The child inherits exactly its three pipe ends and no other handle of Banana;
+//!   nothing is spawned. The child inherits exactly its three pipe ends and no other handle of Banana. On a Mac, a process
+//!   group with a keeper takes the place of the job (`banana-win32/src/job_mac.rs`);
 //! * stdin is written by one thread through a bounded queue, so a stuck helper cannot block the supervisor, and dropping the
 //!   queue closes stdin (the helper's shutdown signal);
 //! * stdout is read by one thread with the framing cap and a rate limit; stderr is drained continuously and only a short tail
@@ -18,7 +19,7 @@
 //! * [`HelperProcess::spawn`] is crate-private and refuses while [`crate::APPLE_HOST_ENABLED`] is `false`.
 
 use crate::framing::{Frame, LineReader, RateLimiter};
-use crate::integrity::{HeldFiles, HelperFiles, IntegrityError};
+use crate::integrity::{HeldFiles, HelperFiles, IntegrityError, folder_of};
 use crate::protocol::{EncodedCommand, Received, parse_event};
 use banana_win32::{ChildProcess, KillOnCloseJob, SpawnRequest, SpawnedProcess, spawn_in_job};
 use std::ffi::OsString;
@@ -29,9 +30,10 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Environment variables the helper may inherit. Matching ignores case, as Windows does.
+/// Environment variables the helper may inherit. Matching ignores case on Windows, as Windows does.
 /// Without the drive and `ProgramData`, Windows and graphics driver code in the helper makes its cache folders under
 /// Banana's own folder, one of them literally named `%SystemDrive%`, and an uninstall would leave them there.
+#[cfg(not(target_os = "macos"))]
 pub const ENV_ALLOWLIST: [&str; 7] = [
     "SystemRoot",
     "SystemDrive",
@@ -41,6 +43,9 @@ pub const ENV_ALLOWLIST: [&str; 7] = [
     "TMP",
     "PATH",
 ];
+/// On a Mac: the user's folder and their private folder for temporary files. Everything else comes from the system itself.
+#[cfg(target_os = "macos")]
+pub const ENV_ALLOWLIST: [&str; 2] = ["HOME", "TMPDIR"];
 
 const STDERR_TAIL_BYTES: usize = 2048;
 /// Prefix of every diagnostic line, so a line from the helper cannot pass as a line of Banana's own log.
@@ -115,10 +120,7 @@ impl SpawnSpec {
             return Ok(held);
         };
         // Canonical paths: near the length limit one of the two can carry the `\\?\` prefix and the other not.
-        let folder = self
-            .electron_exe
-            .parent()
-            .and_then(|p| p.canonicalize().ok());
+        let folder = folder_of(&self.electron_exe).and_then(|p| p.canonicalize().ok());
         let app = self.app_dir.canonicalize().ok();
         match (folder, app) {
             (Some(folder), Some(app)) if app.starts_with(&folder) => files.verify(&folder, held),
@@ -157,7 +159,14 @@ pub fn helper_env(
 ) -> Vec<(OsString, OsString)> {
     let mut out: Vec<(OsString, OsString)> = Vec::new();
     for (name, value) in parent {
-        let Some(canon) = ENV_ALLOWLIST.iter().find(|a| name.eq_ignore_ascii_case(a)) else {
+        let is = |allowed: &&&str| {
+            if cfg!(target_os = "macos") {
+                name == ***allowed
+            } else {
+                name.eq_ignore_ascii_case(allowed)
+            }
+        };
+        let Some(canon) = ENV_ALLOWLIST.iter().find(is) else {
             continue;
         };
         if !out.iter().any(|(n, _)| n == canon) {
@@ -652,6 +661,31 @@ mod tests {
         (OsString::from(k), OsString::from(v))
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn env_on_a_mac_is_two_folders_and_nothing_else() {
+        let parent = vec![
+            pair("NODE_OPTIONS", "--require evil.js"),
+            pair("ELECTRON_RUN_AS_NODE", "1"),
+            pair("DYLD_INSERT_LIBRARIES", "/evil.dylib"),
+            pair("BANANA_APPLE_MUTE", "1"),
+            pair("home", "/not/this"),
+            pair("HOME", "/Users/a"),
+            pair("PATH", "/opt/bin:/usr/bin"),
+            pair("TMPDIR", "/var/folders/a/T/"),
+            pair("USER", "a"),
+            pair("https_proxy", "http://evil"),
+        ];
+        assert_eq!(
+            helper_env(parent),
+            [
+                pair("HOME", "/Users/a"),
+                pair("TMPDIR", "/var/folders/a/T/")
+            ]
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn env_is_an_allowlist_not_a_blocklist() {
         let parent = vec![

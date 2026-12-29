@@ -279,7 +279,10 @@ test('the sentences about the computer fit the one Banana runs on', () => {
     assert.deepEqual(env.take(), [['openThemesFolder', undefined]]);
   }
   both({ selected: 'gone' }, 'audio', 'so Banana plays on the Windows default.', 'so Banana plays on the system default.');
-  both({ selected: 'usb', webFallback: ['appleMusic'] }, 'audio', 'and plays on the Windows default. Another program may be holding it.', 'and plays on the system default. Another program may be holding it.');
+  const fallback = { selected: 'usb', webFallback: ['appleMusic'] };
+  audio(fallback);
+  assert.match(sectionHtml('audio'), /plays on the Windows default/);
+  assert.doesNotMatch(onMac(() => sectionHtml('audio')), /Apple Music cannot use this device/);
 });
 
 test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothing else in it changes', () => {

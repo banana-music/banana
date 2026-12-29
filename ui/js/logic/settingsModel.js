@@ -5,6 +5,8 @@ import {clamp, count} from './util.js';
 export const LATER_NOTE = 'Coming later.', ALWAYS_ON_NOTE = 'Always on for now.';
 // The one sentence for everything a Mac does not have yet.
 export const MAC_UNAVAILABLE_NOTE = 'Not available on Mac yet.';
+// The same about a song: a like or a recent play can come from a computer that has Apple Music.
+export const MAC_APPLE_SONG_NOTE = 'This Mac build does not include the Apple Music helper.';
 /* Gapless is the engine's normal behaviour: banana-audio decodes the next song into the same output
    stream, and the decoders drop the encoder delay and padding that MP3 (LAME tag) and Ogg files record.
    AAC files keep theirs (the AAC decoder does not trim), and so do MP3s without a LAME tag, so say so. */

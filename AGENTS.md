@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Banana is a music player for Windows. Built from source it also runs on macOS, with [fewer features](FEATURES.md#on-a-mac). A Rust desktop shell (tao and wry, on WebView2 or on a Mac's WKWebView) serves a build-free ES module UI from memory and plays local files natively. On Windows, SoundCloud links play in an isolated widget window, and Apple Music is on in every build and starts its helper when the helper is installed (see Traps).
+Banana is a music player for Windows. Built from source it also runs on macOS, with [fewer features](FEATURES.md#on-a-mac). A Rust desktop shell (tao and wry, on WebView2 or on a Mac's WKWebView) serves a build-free ES module UI from memory and plays local files natively. On Windows, SoundCloud links play in an isolated widget window, and Apple Music starts its helper when installed. On macOS Banana starts the helper only in a build packaged with it (see Traps).
 
 Read this file first. Use the map to go straight to the file you need instead of searching the tree.
 
