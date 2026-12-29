@@ -3,7 +3,8 @@
 //!
 //! The keeper gets three pipes. The add-on takes over the first two, its standard input and output. The third one, in the
 //! place of standard error, is the lifeline. Banana writes on it what to open, and holds its end after that. However Banana
-//! ends, macOS closes that end, and then the keeper ends the add-on.
+//! ends, macOS closes that end, and then the keeper ends the add-on. A keeper that is killed along with Banana, as by
+//! `killall -9 banana`, can't do that. Then only an add-on that ends when its standard input closes does not go on.
 
 use super::mac_data;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
