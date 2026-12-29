@@ -10,6 +10,7 @@ const env = installEnv();
 // The source menu places itself in the window.
 globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
 const { A, hasOp, onBridge } = await import('../../ui/js/host.js');
+const { updateAction } = await import('../../ui/js/updates.js');
 const { H, Lib, S, store } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
@@ -53,7 +54,7 @@ const pickSource = id => {
   env.el('#menu')._onPick(id);
 };
 /** The controls that only work with something a Mac does not have yet. */
-const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|checkForUpdate|installUpdate|openReleasePage)["|]/;
+const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|installUpdate)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
 const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -88,7 +89,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^(checkForUpdate|dismissUpdate|openReleasePage|installUpdate)$/;
+  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^installUpdate$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   for (const op of ops) {
@@ -236,6 +237,47 @@ test('a build with the number of Discord has its switch on a Mac, off at first, 
     assert.doesNotMatch(sectionHtml('integrations'), ABOUT_WINDOWS);
   });
   env.take();
+});
+
+test('a Mac offers the release page and respects dismissal and the automatic check setting', () => {
+  onMac(() => {
+    const available = { state: 'available', version: '9.0.0', dismissed: false };
+    const latest = payload => onBridge({ op: 'updateStatus', payload });
+    const notice = env.el('#updateNotice');
+    const locked = MAC_APP.locked.filter(key => key !== 'autoUpdate');
+    settings({ ...MAC_APP, locked, autoUpdate: true });
+    latest(available);
+    assert.equal(notice.hidden, false);
+    assert.match(notice.innerHTML, /data-act="openReleasePage"/);
+    assert.match(notice.innerHTML, /data-act="dismissUpdate"/);
+    assert.equal(notice.innerHTML.match(/data-act=/g)?.length, 2);
+    const system = () => sectionHtml('system');
+    assert.match(system(), /data-act="checkForUpdate"/);
+    assert.match(system(), /data-act="openReleasePage"/);
+    env.take();
+    updateAction('openReleasePage');
+    updateAction('dismissUpdate');
+    assert.deepEqual(env.take(), [['openReleasePage', undefined], ['dismissUpdate', undefined]]);
+    latest({ ...available, dismissed: true });
+    assert.equal(notice.hidden, true);
+    latest({ state: 'notForMac' });
+    assert.equal(notice.hidden, true);
+    assert.match(plain(system()), /The newest Banana isn't out for Mac yet/);
+    assert.doesNotMatch(system(), /data-act="openReleasePage"/);
+    latest({ state: 'failed' });
+    assert.equal(notice.hidden, true);
+    assert.match(plain(system()), /Couldn't check just now/);
+    settings({ ...MAC_APP, locked, autoUpdate: false });
+    latest(available);
+    assert.equal(notice.hidden, true);
+    assert.match(system(), /data-act="checkForUpdate"/);
+    env.take();
+    updateAction('checkForUpdate');
+    assert.deepEqual(env.take(), [['checkForUpdate', undefined]]);
+    latest({ state: 'idle' });
+    settings(MAC_APP);
+    env.take();
+  });
 });
 
 test('an older app on Windows lacks the same operations, and the page keeps the words it has for it', () => {

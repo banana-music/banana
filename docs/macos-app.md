@@ -87,6 +87,10 @@ The script can't tell which crates are in a program that comes with `--binary`. 
 
 A test build (`cdp-test`) has the switch only when `BANANA_TEST_HOME` names a home folder for it, so it never changes what opens on your Mac.
 
+## Release notices
+
+Banana can tell you when a newer release has a disk image for Mac. **Open release page** opens that release in your browser. **Not now** dismisses that version. To stop automatic checks, turn off **Check for updates automatically** in Settings under System. You can still press **Check now** there.
+
 ## Removing the app
 
 1. Turn off **Open Banana when you log in** in Settings if it is on. If the app is gone or the switch is off after you moved it, delete `~/Library/LaunchAgents/io.github.banana-music.banana.plist`.

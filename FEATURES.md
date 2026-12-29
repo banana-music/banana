@@ -250,6 +250,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.
 - Open the menu of the song or playlist in focus with Control+Return.
 - Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
+- Get a notice when a newer release is available for Mac and open its release page. You can turn off automatic checks or press **Check now** in Settings under System.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
@@ -266,6 +267,5 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Exclusive mode.
 - Mash.
 - Media keys and Control Center.
-- Notices of a newer version.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.

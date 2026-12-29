@@ -3,7 +3,7 @@
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
 //! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together and the update check.
+//! media keys and Listen together.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -33,6 +33,7 @@ use banana_desktop::{
     theme_gallery,
     themes::{self, InstalledThemes},
     tray::Tray,
+    update_check,
 };
 use banana_host::HostMode;
 use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, Outbound};
@@ -109,6 +110,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
+        CoreEvent::OpenReleasePage(version) => {
+            update_check::release_page(&version).map(UserEvent::OpenLink)
+        }
         CoreEvent::Settings { keep_in_tray, .. } => {
             Some(UserEvent::KeepPlayingWhenClosed(keep_in_tray))
         }
@@ -119,7 +123,6 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::SoundCloudSignIn(_)
         | CoreEvent::SignInWindow(_)
         | CoreEvent::OpenSignIn(_)
-        | CoreEvent::OpenReleasePage(_)
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
@@ -436,6 +439,9 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let gallery = theme_gallery::source(&diag)
         .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok());
     let themes = InstalledThemes::new(&themes::read(data_dir), gallery);
+    if let Some(releases) = update_check::source(&diag) {
+        let _ = core.enable_update_check(releases);
+    }
     let files = PageFiles::new(saved, themes, art);
 
     let screen = Screen {
@@ -803,7 +809,7 @@ mod tests {
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
             CoreEvent::OpenSignIn("https://example.com/".into()),
-            CoreEvent::OpenReleasePage("0.2.0".into()),
+            CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
             CoreEvent::PickSoloist,
             CoreEvent::OpenSoloistPage(SoloistPage::Key),
         ] {
@@ -820,6 +826,23 @@ mod tests {
                 Some(UserEvent::KeepPlayingWhenClosed(keep)) if keep == keep_in_tray
             ));
         }
+    }
+
+    #[test]
+    fn a_release_from_the_core_opens_in_the_browser() {
+        let life = include_str!("mac_window.rs");
+        assert!(life.contains("Event::UserEvent(event) => exit = self.hear(event)"));
+        assert!(life.contains("if let Err(error) = self.window.open_link(&link)"));
+
+        assert!(matches!(
+            from_core(CoreEvent::OpenReleasePage("0.2.0".into())),
+            Some(UserEvent::OpenLink(page))
+                if page == "https://github.com/banana-music/banana/releases/tag/v0.2.0"
+        ));
+        assert!(matches!(
+            destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
+            Destination::Nowhere
+        ));
     }
 
     #[test]
@@ -1323,6 +1346,14 @@ mod tests {
                 "let gallery = theme_gallery::source(&diag) \
                  .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok()); \
                  let themes = InstalledThemes::new(&themes::read(data_dir), gallery);",
+            ),
+            (
+                "the Mac core gets the release checker",
+                "if let Some(releases) = update_check::source(&diag) { let _ = core.enable_update_check(releases); }",
+            ),
+            (
+                "the event loop hands each release link to the window",
+                "*control_flow = life.turn(event).control_flow(clock);",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (

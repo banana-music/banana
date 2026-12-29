@@ -145,7 +145,7 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 
 ## Newer versions
 
-`checkForUpdate`, `dismissUpdate` and `openReleasePage` take no payload. The answer is `updateStatus {state, version?, dismissed}`, where `state` is `idle`, `checking`, `current`, `available`, `noRelease` or `failed`. It is also sent after `requestSettings`. Only a host that can ask GitHub sends it; otherwise `autoUpdate` stays in the `locked` list of the settings. The page never sends or receives an address: the desktop builds the release page from its fixed repository and the version.
+`checkForUpdate`, `dismissUpdate` and `openReleasePage` take no payload. The answer is `updateStatus {state, version?, dismissed}`, where `state` is `idle`, `checking`, `current`, `available`, `notForMac` (the newest release has no file for a Mac; only a Mac says so), `noRelease` or `failed`. It is also sent after `requestSettings`. Only a host that can ask GitHub sends it; otherwise `autoUpdate` stays in the `locked` list of the settings. The page never sends or receives an address: the desktop builds the release page from its fixed repository and the version.
 
 ## Color themes
 
