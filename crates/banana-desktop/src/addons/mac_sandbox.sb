@@ -56,6 +56,7 @@
 ; mDNSResponder, which the link /var leads to, finds the addresses, and trustd checks the certificates.
 (allow network-outbound (remote tcp4 "*:*"))
 (deny network-outbound (remote ip "localhost:*"))
+(deny network-outbound (remote tcp4 "localhost:*"))
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
 (allow file-read-metadata (literal "/var"))
 (allow-read (literal "/var/run/mDNSResponder") (literal "/private/var/run/mDNSResponder"))
