@@ -115,7 +115,7 @@ pub struct WidgetTransport<V = WidgetView> {
     view_id: u32,
     /// Ticks since the player's last word.
     quiet_ticks: u8,
-    /// Ticks since its last word other than that it is there.
+    /// Ticks since its last word other than that it is there. A song that names the same place again says no more than that.
     silent_ticks: u8,
     /// First tick since the player last had work.
     idle_since: Option<Instant>,
@@ -444,10 +444,14 @@ impl<V: Player> WidgetTransport<V> {
             return None;
         }
         self.quiet_ticks = 0;
-        if !matches!(
-            event,
-            WidgetEvent::Alive { .. } | WidgetEvent::Seeked { .. }
-        ) {
+        let same_place = matches!(event, WidgetEvent::Progress { load_id, position_ms }
+            if self.current.as_ref().is_some_and(|load| load.id == load_id && load.position_ms == position_ms));
+        if !same_place
+            && !matches!(
+                event,
+                WidgetEvent::Alive { .. } | WidgetEvent::Seeked { .. }
+            )
+        {
             self.silent_ticks = 0;
         }
         if event == (WidgetEvent::BridgeReady {}) {
@@ -524,6 +528,10 @@ impl<V: Player> WidgetTransport<V> {
             WidgetEvent::Duration { duration_ms, .. } => {
                 PlayerReport::Duration { entry, duration_ms }
             }
+            // Only a place that it named before leaves the song silent for so long.
+            WidgetEvent::Progress { position_ms, .. } if silent => load
+                .stand_still()
+                .unwrap_or(PlayerReport::Position { entry, position_ms }),
             WidgetEvent::Progress { position_ms, .. } | WidgetEvent::Seeked { position_ms, .. } => {
                 PlayerReport::Position { entry, position_ms }
             }
@@ -1314,6 +1322,81 @@ mod tests {
         start(&mut t, &views, 1);
         assert_eq!(wait(&mut t, SILENT_TICKS), failed(1));
         assert_eq!(views.count(), 2);
+    }
+
+    /// Ticks at which the player names the same place twice, as it would many times. Returns what the host was told other
+    /// than that place, and stops at a new player.
+    fn repeat(t: &mut Transport, views: &Views, at: u32, ticks: u8) -> Vec<PlayerReport> {
+        let view = views.count();
+        let mut told = Vec::new();
+        for _ in 0..ticks {
+            told.extend(t.tick(Instant::now(), |id| views.open(id)));
+            if views.count() != view {
+                break;
+            }
+            for _ in 0..2 {
+                told.extend(t.event(view, progress(1, at)));
+            }
+        }
+        told.retain(|report| !matches!(report, PlayerReport::Position { .. }));
+        told
+    }
+
+    #[test]
+    fn a_song_that_names_one_place_and_never_starts_is_replaced_once_and_then_fails() {
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        t.command(window(1, true), |id| views.open(id));
+        for view in 1..=2 {
+            t.event(view, WidgetEvent::BridgeReady {});
+            t.event(view, WidgetEvent::Ready { load_id: 1 });
+            t.event(view, WidgetEvent::Play { load_id: 1 });
+            assert_eq!(repeat(&mut t, &views, 0, SILENT_TICKS - 1), []);
+            assert_eq!(views.count(), view, "it still has its time");
+            let told = repeat(&mut t, &views, 0, 1);
+            assert_eq!(
+                told,
+                Vec::from_iter((view == 2).then(|| failed(1)).flatten())
+            );
+        }
+        assert_eq!(views.count(), 2, "no third player");
+    }
+
+    #[test]
+    fn a_song_that_names_one_place_in_the_middle_stands_still_until_it_moves() {
+        let (mut t, views) = playing();
+        let entry = EntryId::from_raw(1);
+        let stands = Vec::from_iter(loading(1));
+        assert_eq!(repeat(&mut t, &views, 60_000, STILL_TICKS - 1), []);
+        assert_eq!(repeat(&mut t, &views, 60_000, SILENT_TICKS - 2), stands);
+        // A move gives it all of its time back.
+        assert_eq!(
+            t.event(1, progress(1, 60_200)),
+            Some(PlayerReport::Started { entry })
+        );
+        assert_eq!(repeat(&mut t, &views, 60_200, SILENT_TICKS - 1), stands);
+        // So does a pause, after which it starts at the same place.
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        assert_eq!(repeat(&mut t, &views, 60_200, SILENT_TICKS), []);
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        assert_eq!(repeat(&mut t, &views, 60_200, SILENT_TICKS - 1), []);
+        // And the song that is played again from its beginning.
+        t.event(1, WidgetEvent::Finish { load_id: 1 });
+        t.command(PlayerCommand::Seek { position_ms: 0 }, |id| views.open(id));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        assert_eq!(repeat(&mut t, &views, 0, SILENT_TICKS - 1), []);
+        assert_eq!(views.count(), 1);
+        // A song that goes on, and a jump back to where it is, are no silence.
+        for second in 1..=u32::from(SILENT_TICKS) * 2 {
+            t.event(1, progress(1, second * 1_000));
+            let back = PlayerCommand::Seek {
+                position_ms: second * 1_000,
+            };
+            t.command(back, |id| views.open(id));
+            assert_eq!(repeat(&mut t, &views, second * 1_000, 1), []);
+        }
+        assert_eq!(views.count(), 1);
     }
 
     #[test]
