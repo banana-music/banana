@@ -36,18 +36,25 @@ mod tests;
 
 /// How long a device may take to open in exclusive mode before shared mode is used instead, as on Windows.
 pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-/// When to stop trying formats, so that the last try and putting the old format back still fit in [`OPEN_TIMEOUT`].
-/// macOS gives each change up to two seconds.
+/// When to stop trying formats. A device that changes at the usual pace is then open, or has its old format back, within
+/// [`OPEN_TIMEOUT`]. macOS gives each change up to two seconds, so a slow one can take longer: shared mode plays by then,
+/// and the thread that opened the device gives it back.
 const LAST_TRY: Duration = Duration::from_secs(1);
 /// How long to wait for macOS to make a device the system default again once Banana no longer holds it.
 const DEFAULT_RETURNS: Duration = Duration::from_secs(1);
 /// How often Banana asks whether a device it plays through is still its own. macOS says nothing when it is not, and that may
 /// be so after the Mac slept.
 const ASK_HOLDER: Duration = Duration::from_secs(1);
-/// How long to go on asking who holds a device when macOS does not say. Short, so that opening the device still fits in
-/// [`OPEN_TIMEOUT`] and giving it back in [`QUIT_WAIT`].
+/// How many times in a row macOS may not say who holds the device that plays before it counts as lost. Asked once a second,
+/// so about five seconds: longer than the two that macOS gives a driver to change its format, and one unanswered question
+/// must not cut the song. The stream is then opened again, in shared mode when macOS still does not answer.
+const UNANSWERED: u32 = 5;
+/// How long to go on asking who holds a device when macOS does not say, when it is taken and when it is given back. Short,
+/// because the listener waits for the song or for Banana to quit.
 const HOLDER_ANSWERS: Duration = Duration::from_millis(200);
-/// How long quitting waits for the output to be given back.
+/// How long quitting waits for the output to be given back. That is enough for a device that takes its old format at once,
+/// but not always: at worst it takes 5.2 seconds ([`HOLDER_ANSWERS`], two tries of two seconds and [`DEFAULT_RETURNS`]).
+/// When Banana ends before that, the note is still there and the next start puts the old format back.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_millis(2_500);
 /// The owner macOS names for a device that no app holds.
 const NOBODY: i32 = -1;
@@ -464,6 +471,8 @@ struct Held {
     was_default: bool,
     /// When macOS was last asked who holds the device.
     asked: Cell<Instant>,
+    /// How many times in a row it did not say.
+    unanswered: Cell<u32>,
 }
 
 impl Held {
@@ -488,13 +497,19 @@ impl Held {
         Ok(self.hal.set_format(self.device, format))
     }
 
-    /// Whether macOS no longer counts Banana as the holder. It is asked once a second.
+    /// Whether macOS names another holder or none, or has not named one for [`UNANSWERED`] questions in a row. It is asked
+    /// once a second, and an unanswered question is not repeated before that: the thread that feeds the song waits here.
     fn lost(&self) -> bool {
         if self.asked.get().elapsed() < ASK_HOLDER {
             return false;
         }
         self.asked.set(Instant::now());
-        self.hal.holder(self.device) != Some(own())
+        if let Some(holder) = self.hal.holder(self.device) {
+            self.unanswered.set(0);
+            return holder != own();
+        }
+        self.unanswered.set(self.unanswered.get() + 1);
+        self.unanswered.get() >= UNANSWERED
     }
 
     /// Gives the device its old format. A driver that is busy may refuse the first time.
@@ -604,6 +619,7 @@ fn take<T>(
         given,
         was_default,
         asked: Cell::new(since),
+        unanswered: Cell::new(0),
     };
     let mut refusal = ExclusiveRefusal::NoFormat;
     for format in formats {

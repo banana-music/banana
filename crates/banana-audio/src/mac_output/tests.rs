@@ -500,6 +500,40 @@ fn a_device_that_banana_no_longer_holds_is_noticed_and_left_to_who_holds_it() {
     }
 }
 
+/// macOS may leave a question open while the device is still Banana's: the song goes on. Only a long silence ends it.
+#[test]
+fn a_device_is_not_lost_because_macos_does_not_say_who_holds_it() {
+    let scratch = Scratch::new();
+    let fake = Fake::new(&scratch);
+    let (_playing, _, held) = fake.play(44_100, 16, |_| true).unwrap();
+    let a_second_later = || {
+        held.asked.set(Instant::now() - ASK_HOLDER);
+        held.lost()
+    };
+    // One answer starts the count again.
+    for _ in 0..2 {
+        fake.change(|device| device.silent = 4);
+        for _ in 0..4 {
+            assert!(!a_second_later());
+            assert!(!held.lost(), "it asks once a second");
+        }
+        assert!(!a_second_later());
+        assert_eq!(fake.now().1, own());
+    }
+    fake.change(|device| device.silent = usize::MAX);
+    let lost: Vec<_> = (0..5).map(|_| a_second_later()).collect();
+    assert_eq!(lost, [false, false, false, false, true]);
+
+    // After a silence the first answer counts, not the silence.
+    fake.change(|device| {
+        device.silent = 1;
+        device.holder = ANOTHER_APP;
+    });
+    held.unanswered.set(0);
+    assert!(!a_second_later());
+    assert!(a_second_later());
+}
+
 /// The worker opens the output again when its stream says that it failed.
 #[test]
 fn a_stream_fails_when_its_device_is_no_longer_bananas() {
