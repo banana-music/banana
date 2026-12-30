@@ -1973,7 +1973,7 @@ fn run(
         let now = Instant::now();
         let ticked = now >= beat.next;
         if ticked {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(runtime) = library.as_mut()
                 && runtime.watch_for_changes(router.preferences().watch_folders, now)
                 && !deliver(&mut sink, library_host::scan_progress(&mut router, 0))

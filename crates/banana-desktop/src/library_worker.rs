@@ -14,7 +14,7 @@
 //!   and the worker, and is used from the core thread only.
 
 use crate::art::{ArtFile, ArtKey, ArtKind, ArtSource};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::folder_watch::FolderWatcher;
 use banana_audio::{NativeEngine, PathResolver, SinkFactory};
 use banana_core::ids::LocalId;
@@ -509,24 +509,24 @@ pub enum RootsOutcome {
 }
 
 /// The first wait before a scan looks again at files another program held locked, and the longest wait.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const BUSY_FIRST_WAIT: Duration = Duration::from_secs(3);
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const BUSY_LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// How many times in a row a scan is repeated for locked files, so a file that stays locked cannot cause endless scans.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const BUSY_TRIES: u32 = 8;
 
 /// Looks again, with a growing wait and a limit, at files that were locked while a scan read the folders. Closing a file
 /// that was only read or left unchanged sends no folder notification, so nothing else would bring the song in.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Default)]
 struct BusyRetry {
     at: Option<Instant>,
     tries: u32,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl BusyRetry {
     /// A scan finished and met `busy` locked files.
     fn scanned(&mut self, busy: u32, now: Instant) {
@@ -570,17 +570,17 @@ pub struct LibraryRuntime {
     /// The scan whose reports are current. Reports of an older scan are dropped.
     active_scan: Option<u64>,
     /// Watches the saved folders while Settings asks for it. Its thread ends when this is dropped.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     watch: Option<FolderWatcher>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     watch_failed: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     watch_exclusion: PathBuf,
     /// With watching off, looks only for the folders that could not be reached, so their return is still noticed.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return_watch: Option<(Vec<String>, FolderWatcher)>,
     /// Files another program held locked in the last scan: when to look again, and how many times it has been tried.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     busy_retry: BusyRetry,
     scan_options: ScanOptions,
     initial: Option<LocalLibrary>,
@@ -630,7 +630,7 @@ impl LibraryRuntime {
                 library
             });
         let engine = engine(&indexes);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let watch_exclusion = data_dir.clone();
         let worker = LibraryWorker::spawn(scanner, data_dir, art_dir.clone(), report)?;
         let mut runtime = Self {
@@ -641,15 +641,15 @@ impl LibraryRuntime {
             indexes,
             worker,
             active_scan: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             watch: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             watch_failed: false,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             watch_exclusion,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             return_watch: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             busy_retry: BusyRetry::default(),
             scan_options,
             initial,
@@ -722,7 +722,7 @@ impl LibraryRuntime {
             },
         );
         // The list applies for this run even when the write fails.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(watch) = &self.watch {
             watch.set_roots(&self.roots);
         }
@@ -768,7 +768,7 @@ impl LibraryRuntime {
     /// Follows the Settings switch on each core tick: starts or stops watching the saved folders, and starts a scan when
     /// files changed, or when a file that was locked is due to be read again, and no scan is running. True when it
     /// started one, so the page can show it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn watch_for_changes(&mut self, enabled: bool, now: Instant) -> bool {
         if !enabled {
             self.watch = None;
@@ -805,7 +805,7 @@ impl LibraryRuntime {
     }
 
     /// With watching off, a folder that could not be reached still brings its songs up to date when it returns.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn watch_for_return(&mut self) -> bool {
         let missing = self.missing_folders();
         if missing.is_empty() {
@@ -862,9 +862,9 @@ impl LibraryRuntime {
         if cancelled {
             return ScanResult::Cancelled;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.busy_retry.scanned(busy, Instant::now());
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = busy;
         self.indexes.swap(paths, art);
         self.cache = cache;

@@ -66,6 +66,7 @@ test('queue entry keys and unavailable reasons', () => {
   assert.ok(keyOk(0) && keyOk(42));
   for (const k of [-1, 1.5, '3', null, undefined, 2 ** 53]) assert.ok(!keyOk(k), String(k));
   assert.equal(reasonText('fileMissing'), 'File not found');
+  assert.equal(reasonText('onlyInCloud'), 'This song is only in the cloud. Download it in the Finder, then play it again.');
   assert.equal(reasonText('unsupportedFormat'), 'This format isn\'t supported');
   assert.equal(reasonText('decodeFailed'), 'Couldn\'t read this file');
   assert.equal(reasonText('outputUnavailable'), 'No audio output');
@@ -85,6 +86,14 @@ test('host settings need every field, clamp the volume and treat zero as muted',
   assert.deepEqual(s.scan, { state: 'idle', songs: 12, skipped: { unsupported: 0, unreadable: 1, overCap: 0 } });
   assert.equal(cleanSettings({ ...base, volume: 0 }).muted, true);
   assert.deepEqual(scanLines(s.scan), ['12 songs in your library', '1 file couldn\'t be read']);
+  const denied = n => scanLines(cleanSettings({ ...base, scan: { state: 'idle', songs: 12, skipped: { unreadable: 1, denied: n } } }).scan);
+  assert.deepEqual(denied(1), ['12 songs in your library', 'macOS didn\'t let Banana into 1 folder. Allow it in System Settings, Privacy & Security, Files & Folders. Then rescan.', '1 file couldn\'t be read']);
+  assert.match(denied(2)[1], /^macOS didn't let Banana into 2 folders\. Allow them in /);
+  assert.deepEqual(denied(0), ['12 songs in your library', '1 file couldn\'t be read']);
+  const inCloud = n => scanLines(cleanSettings({ ...base, scan: { state: 'idle', songs: 12, skipped: { inCloud: n } } }).scan);
+  assert.deepEqual(inCloud(1234), ['12 songs in your library', '1,234 songs are only in the cloud. Download them in the Finder, then rescan.']);
+  assert.deepEqual(inCloud(1), ['12 songs in your library', '1 song is only in the cloud. Download it in the Finder, then rescan.']);
+  assert.deepEqual(inCloud(0), ['12 songs in your library']);
   assert.deepEqual(scanLines({ state: 'scanning', found: 1234 }), ['Scanning… 1,234 songs found']);
   assert.deepEqual(scanLines(null), ['Not scanned yet']);
 });

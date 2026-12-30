@@ -45,8 +45,6 @@
 .fs-top .fs-close svg{width:24px;height:24px}
 .fs-top .iconbtn:hover:not(:disabled){color:#FFFFFF;background:rgba(255,255,255,.12)}
 .fs-top .iconbtn[aria-pressed="true"]{color:var(--accent);background:rgba(255,255,255,.12)}
-/* The button that opens the mini player is only locked on a Mac (player/mini.js). */
-.iconbtn[data-act="openMini"]:disabled{opacity:.4;background:none}
 .mini .iconbtn{color:var(--text2)}
 .mini .iconbtn:hover{color:var(--text)}
 .mini .iconbtn[aria-pressed="true"]{color:var(--accent-text)}
@@ -176,6 +174,8 @@ html.mini-mode section.mini:not([hidden]){display:flex}
 html.mini-mode .mini .prog{anchor-name:--mini-prog}
 html.mini-mode:has(#toast:not([hidden])) .mini .prog{visibility:hidden}
 html.mini-mode #toast{position-anchor:--mini-prog;position-visibility:always;top:calc(anchor(top) - 4px);left:anchor(left);right:anchor(right);bottom:auto;height:calc(anchor-size(height) + 8px);box-sizing:border-box;max-width:none;justify-content:space-between;gap:8px;padding:0 0 0 10px;border-radius:8px;font-size:13px;line-height:18px;z-index:61}
+/* WebKit has no anchor() in macOS 15. The middle of that row is 6px below the window's. Only WebKit knows this font. */
+@supports (font:-apple-system-body){@supports not (bottom:anchor(top)){html.mini-mode #toast{top:calc(50% - 7px);left:14px;right:14px;height:26px}}}
 html.mini-mode #toast span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 html.mini-mode #toast button{flex:none;align-self:stretch;padding:0 10px;border-width:0 0 0 1px;border-radius:0 8px 8px 0}
 @media (max-width:340px){.mini [data-ctl="shuffle"],.mini [data-ctl="repeat"]{display:none}}

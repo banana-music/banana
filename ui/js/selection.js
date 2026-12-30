@@ -1,6 +1,7 @@
 import {keyOk} from './logic/availability.js';
 import {listOf, rowElement, rowEntry} from './logic/rowWindow.js';
 import {clickSelect, extendSelect, selectAll} from './logic/selection.js';
+import {selectKey} from './shortcuts.js';
 import {S} from './state.js';
 import {$, $$} from './ui/dom.js';
 import {dragJustEnded} from './views/sidebarMotion.js';
@@ -58,7 +59,7 @@ export function paintQueue() {
   const button = queueButton(row);
   const on = sel.queue && sel.ids.has(Number(button?.dataset.key));
   row.classList.toggle('selected', on);
-  if (button) button.setAttribute('aria-description', (on ? 'Selected. ' : '') + 'Ctrl+Space toggles selection.');
+  if (button) button.setAttribute('aria-description', (on ? 'Selected. ' : '') + selectKey() + ' toggles selection.');
  }
 }
 /* Marks the selected rows among these. */
@@ -67,7 +68,7 @@ function mark(rows) {
   const on = isSelected(r);
   r.classList.toggle('selected', on);
   const play = r.querySelector?.('.findNum');
-  if (play) play.setAttribute('aria-description', (on ? 'Selected. ' : '') + 'Ctrl+Space toggles selection.');
+  if (play) play.setAttribute('aria-description', (on ? 'Selected. ' : '') + selectKey() + ' toggles selection.');
   else if (on) r.setAttribute('aria-selected', 'true');
   else r.removeAttribute('aria-selected');
  }
