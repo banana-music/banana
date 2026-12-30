@@ -343,6 +343,10 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         page("/js/views/settingsKit.js"),
     ]).then(([state, cover, toast, zoom, art, color, mq, np, kit]) => (M = { state, cover, toast, zoom, art, color, mq, np, kit })));
     let M = null;
+    // The page hears of Apple Music only from an app that has it. A Mac app without the helper hides it, Settings included.
+    // Only a Mac asks: on Windows Settings always has its row.
+    let apple = null;
+    const askApple = async () => { if (mac && !apple) apple = await page("/js/apple.js").catch(() => null); };
 
     function send(payload) {
         const id = nextId;
@@ -620,7 +624,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function missingText(host) {
         if (host) return "Your friend can't play this song";
         const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
-        if (mac && status.service === "apple") return "Apple Music isn't available on Mac yet";
+        const settings = status.why === "noService" || status.why === "signedOut";
+        if (settings && mac && status.service === "apple" && !apple?.appleOn()) return "This copy of Banana doesn't have Apple Music";
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
@@ -633,7 +638,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
+        status.missing, status.why, status.service, !!apple?.appleOn(), status.unshared, status.untitled, status.reason, status.connected,
         status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding, codeTimer > 0, noCode,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
@@ -657,7 +662,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     }
 
     async function draw(force) {
-        const m = await load().catch(() => null);
+        const [m] = await Promise.all([load().catch(() => null), askApple()]);
         if (button) {
             button.classList.toggle("on", live());
             button.classList.toggle("live", live());
