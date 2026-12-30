@@ -1449,6 +1449,10 @@ fn run(
     if artist_looks.is_some() {
         router.enable_artist_look();
     }
+    // Before the Apple side, Discord, the add-ons and Soloist, so it is dropped after them: they are told to end while the
+    // engine closes.
+    #[cfg(target_os = "macos")]
+    let mut closing_engine = ClosingEngine::default();
     // Decided once, here: the mode never follows the helper's status later.
     let mut apple =
         apple.map(|(start, tx)| start(tx, AppleLeft::from_preferences(router.preferences())));
@@ -1488,9 +1492,6 @@ fn run(
     let mut cover_reader: Option<thread::JoinHandle<()>> = None;
     let mut row_connections = soundcloud_pictures::RowConnections::default();
     let discord_art = soundcloud.as_ref().map(|(art, _)| Arc::clone(art));
-    // Before the add-ons and Soloist, so it is dropped after them: they end while the engine closes.
-    #[cfg(target_os = "macos")]
-    let mut closing_engine = ClosingEngine::default();
     // Dropped when this thread ends, which asks every add-on to stop (see `Addons::shutdown`).
     let mut addons: Option<Box<Addons>> = None;
     // The song tracker for listening add-ons, asked for once the add-ons run; nothing is collected before.
