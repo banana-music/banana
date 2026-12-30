@@ -91,7 +91,7 @@ mod controls {
     use crate::media::{KeyGate, MediaSync};
     use banana_core::ids::EntryId;
     use banana_core::session::QueueSnapshot;
-    use banana_ipc::TrayActionWire;
+    use banana_ipc::{LibMode, Outbound, TrayActionWire};
     use banana_os::{
         MediaControls, MediaKey, MediaPlayback, OsError, TrayAction, media_key_to_tray_action,
         snapshot_to_media,
@@ -191,6 +191,23 @@ mod controls {
             self.demo_mode = demo_mode;
         }
 
+        /// Takes from a message of the core what the system panel shows. Every other message is for the page alone.
+        /// Errors are as in [`on_snapshot`](Self::on_snapshot).
+        pub fn on_message(&mut self, message: &Outbound, now_ms: u64) -> Option<OsError> {
+            match message {
+                // The host sends its settings on every mode switch.
+                Outbound::Settings(settings) => {
+                    self.set_demo_mode(settings.mode == LibMode::Demo);
+                    None
+                }
+                Outbound::Snapshot(snapshot) => self.on_snapshot(snapshot, now_ms),
+                Outbound::Position {
+                    entry, position_ms, ..
+                } => self.on_position(*entry, *position_ms, now_ms),
+                _ => None,
+            }
+        }
+
         /// Pushes what changed to the system panel and remembers the playing
         /// state for the key filter. Returns an error only the first time each
         /// kind occurs, so the caller can log it once.
@@ -249,6 +266,14 @@ mod controls {
             }
         }
 
+        /// The listener moved the bar of the system panel to `position_ms`. Returns that place when the song shall go
+        /// there. While the keys are off nothing in the panel works, and neither does this. The panel has moved its bar
+        /// already either way, so the next snapshot tells it where the song is.
+        pub fn on_seek(&mut self, position_ms: u32) -> Option<u32> {
+            self.sync.bar_was_moved();
+            self.keys_enabled.then_some(position_ms)
+        }
+
         /// Filters a pressed key and maps it to the tray action for the core.
         pub fn on_key(&mut self, key: MediaKey, now_ms: u64) -> Option<TrayAction> {
             // Off means off: the filter does not even see the key.
@@ -272,7 +297,8 @@ pub(crate) mod tests {
     use banana_core::queue::{Entry, Origin, RepeatMode};
     use banana_core::session::{EntryView, QueueSnapshot};
     use banana_core::track::{PlainText, TrackMeta};
-    use banana_ipc::TrayActionWire;
+    use banana_host::{HostMode, Router};
+    use banana_ipc::{LibMode, Outbound, SettingsSnapshot, TrayActionWire};
     use banana_os::{MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError, TrayAction};
     use std::cell::RefCell;
     use std::sync::{Arc, Mutex};
@@ -606,6 +632,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn t_pipeline_takes_the_song_its_place_and_the_mode_from_the_cores_messages() {
+        let recorder = Recorder::default();
+        let (metadata, playback) = (recorder.metadata.clone(), recorder.playback.clone());
+        let mut media = pipeline(recorder);
+        let settings = Router::new(HostMode::Demo).settings_snapshot();
+        let entry = EntryId::from_raw(1);
+        // How old a place is changes nothing here, as on Windows.
+        let place = |position_ms| Outbound::Position {
+            entry,
+            position_ms,
+            age_ms: 140,
+        };
+        for (message, now_ms) in [
+            (Outbound::Snapshot(open(true, 1_000)), 0),
+            (
+                Outbound::Settings(SettingsSnapshot {
+                    mode: LibMode::Local,
+                    ..settings.clone()
+                }),
+                100,
+            ),
+            (Outbound::Snapshot(open(true, 1_200)), 200),
+            (place(1_300), 300),
+            (place(60_000), 400),
+            (Outbound::SettingsReset, 500),
+            (Outbound::Settings(settings), 600),
+            (Outbound::Snapshot(open(false, 60_300)), 700),
+        ] {
+            assert_eq!(media.on_message(&message, now_ms), None);
+        }
+        let albums: Vec<_> = metadata
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|meta| meta.as_ref().unwrap().album.clone().unwrap())
+            .collect();
+        assert_eq!(
+            albums.iter().map(PlainText::as_str).collect::<Vec<_>>(),
+            ["Silent demo", "Shoreline", "Silent demo"]
+        );
+        assert_eq!(
+            *playback.lock().unwrap(),
+            [
+                MediaPlayback::Playing { position_ms: 1_000 },
+                MediaPlayback::Playing { position_ms: 1_200 },
+                MediaPlayback::Playing {
+                    position_ms: 60_000
+                },
+                MediaPlayback::Paused {
+                    position_ms: 60_300
+                },
+            ]
+        );
+
+        let mut failing = pipeline(Recorder {
+            fail_pushes: true,
+            ..Recorder::default()
+        });
+        let song = Outbound::Snapshot(open(true, 0));
+        assert_eq!(failing.on_message(&song, 0), Some(OsError::Unavailable));
+        assert_eq!(failing.on_message(&song, 100), None, "said once");
+    }
+
+    #[test]
     fn t_pipeline_reports_each_error_kind_once() {
         let recorder = Recorder {
             fail_pushes: true,
@@ -705,6 +795,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn t_pipeline_moves_the_song_with_the_panels_bar_only_while_the_keys_are_on() {
+        let recorder = Recorder::default();
+        let playback = recorder.playback.clone();
+        let mut pipeline = pipeline(recorder);
+        pipeline.on_snapshot(&open(true, 1_000), 0);
+        for (on, place) in [(true, Some(60_000)), (false, None)] {
+            pipeline.set_keys_enabled(on);
+            playback.lock().unwrap().clear();
+            assert_eq!(pipeline.on_seek(60_000), place);
+            // The song is where it would be anyway, and the panel hears of it all the same.
+            pipeline.on_snapshot(&open(true, 1_100), 100);
+            assert_eq!(
+                *playback.lock().unwrap(),
+                [MediaPlayback::Playing { position_ms: 1_100 }]
+            );
+        }
+    }
+
+    #[test]
     fn t_local_mode_shows_the_real_album_and_demo_the_placeholder() {
         let metadata = Arc::new(Mutex::new(Vec::new()));
         let mut pipeline = pipeline(Recorder {
@@ -777,6 +886,19 @@ pub(crate) mod tests {
         assert!(
             playback.lock().unwrap().len() > pushed_before,
             "the system panel keeps following playback"
+        );
+        // Also when the core says only where the song is now, as after a move of the page's bar.
+        let moved = Outbound::Position {
+            entry: EntryId::from_raw(1),
+            position_ms: 90_000,
+            age_ms: 0,
+        };
+        assert_eq!(pipeline.on_message(&moved, 9_100), None);
+        assert_eq!(
+            playback.lock().unwrap().last(),
+            Some(&MediaPlayback::Playing {
+                position_ms: 90_000
+            })
         );
         assert!(!metadata.lock().unwrap().is_empty());
 
