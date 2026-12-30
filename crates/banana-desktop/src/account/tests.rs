@@ -223,6 +223,7 @@ fn signed_in() -> (Account, mpsc::Receiver<net::Job>) {
     (account, rx)
 }
 
+const DEVICE_REVOKED: &str = r#"{"error":"deviceRevoked"}"#;
 const REVOKED: &str = r#"{"revoked":true}"#;
 const REVOKED_HTTP: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 16\r\n\r\n{\"revoked\":true}";
 
@@ -725,11 +726,70 @@ fn sign_out_pending(account: &mut Account) -> bool {
 }
 
 #[test]
-fn a_401_signs_out_but_only_the_receipt_cancels_the_key() {
+fn a_filters_401_keeps_the_key_and_both_batches_for_the_next_try() {
+    for body in [
+        "<html>Sign in</html>",
+        "",
+        r#"{"error":"unauthorized"}"#,
+        r#"{"error":"signedOut"}"#,
+        r#"{"error":true}"#,
+        r#"["deviceRevoked"]"#,
+        r#"{"error":"other","error":"deviceRevoked"}"#,
+        r#"{"error":"deviceExpired"}!"#,
+    ] {
+        let (mut account, jobs) = signed_in();
+        let mut router = router();
+        let now = Instant::now();
+        account.saved.outbox.push_play(waiting_play("sent"));
+        account.likes(vec![page_like(1)], now);
+        account.next_plays = Some(now);
+        account.step(&mut router, now);
+        assert!(matches!(call_of(&jobs), Some((Kind::Plays, ..))));
+        answer(&mut account, &mut router, Kind::Plays, 401, body);
+        assert!(account.signed_in(), "{body}");
+        assert!(account.leaving.is_empty());
+        assert_eq!(account.problem, Some(Problem::Offline));
+        let retry = account.next_try.unwrap();
+        assert!(retry >= now + BACKOFF[0]);
+        account.step(&mut router, now);
+        assert!(jobs.try_recv().is_err());
+        account.step(&mut router, retry);
+        assert!(matches!(call_of(&jobs), Some((Kind::Plays, ..))));
+        let saved: Saved =
+            serde_json::from_str(&serde_json::to_string(&account.saved).unwrap()).unwrap();
+        assert_eq!(saved.outbox.waiting_plays(), 1);
+        assert_eq!(saved.outbox.waiting_likes(), 1);
+    }
+}
+
+#[test]
+fn only_a_device_error_signs_out_from_friends_and_mash() {
+    for (kind, reason) in [
+        (Kind::FriendsNow, r#"{"error":"deviceExpired","extra":1}"#),
+        (Kind::FriendBlock, DEVICE_REVOKED),
+        (Kind::MashOpen, r#"{"error":"accountDeleted"}"#),
+    ] {
+        let (mut account, _jobs) = signed_in();
+        let mut router = router();
+        account.saved.outbox.push_play(waiting_play("sent"));
+        account.likes(vec![page_like(1)], Instant::now());
+        answer(&mut account, &mut router, kind, 401, "{}");
+        assert!(account.signed_in());
+        assert_eq!(account.saved.outbox.waiting_plays(), 1);
+        assert_eq!(account.saved.outbox.waiting_likes(), 1);
+        answer(&mut account, &mut router, kind, 401, reason);
+        assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
+        assert_eq!(account.saved.outbox.waiting_plays(), 0);
+        assert_eq!(account.saved.outbox.waiting_likes(), 0);
+    }
+}
+
+#[test]
+fn a_rejected_key_signs_out_but_only_the_receipt_cancels_the_key() {
     for confirmed in [true, false] {
         let (mut account, jobs) = signed_in();
         let mut router = router();
-        answer(&mut account, &mut router, Kind::State, 401, "");
+        answer(&mut account, &mut router, Kind::State, 401, DEVICE_REVOKED);
         assert_eq!(account.phase, Phase::SignedOut);
         assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
         assert!(!sign_out_pending(&mut account));
@@ -1584,7 +1644,7 @@ fn a_deletion_whose_day_cannot_be_read_is_still_shown_and_signing_out_forgets_it
     assert_eq!(deletion(&mut account)["from"], 0);
     // The key doesn't open the site any more: the account is gone, or this PC was disconnected.
     account.next_state = Some(Instant::now());
-    reply(&mut account, &jobs, &mut router, 401, "");
+    reply(&mut account, &jobs, &mut router, 401, DEVICE_REVOKED);
     assert!(deletion(&mut account).is_null());
     assert_eq!(account.saved.deletes_at, None);
 }
@@ -3179,7 +3239,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         let mut router = router();
         sign_in(&mut account);
         folder.lock();
-        answer(&mut account, &mut router, Kind::State, 401, "");
+        answer(&mut account, &mut router, Kind::State, 401, DEVICE_REVOKED);
         assert_eq!(account.phase, Phase::SignedOut);
         assert_eq!(account.problem, Some(Problem::KeyStays));
         assert!(account.leaving.waits(KEY));
@@ -3195,7 +3255,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         // Without a lock the key goes, and who signed out is the news.
         let (mut account, _jobs) = folder.open();
         sign_in(&mut account);
-        answer(&mut account, &mut router, Kind::State, 401, "");
+        answer(&mut account, &mut router, Kind::State, 401, DEVICE_REVOKED);
         assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
         assert!(account.leaving.waits(KEY));
         account.leaving.cancelled(KEY);
@@ -3390,7 +3450,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
 
         let (mut again, _jobs) = folder.open();
         assert_eq!(again.phase, Phase::SignedIn);
-        answer(&mut again, &mut router, Kind::State, 401, "");
+        answer(&mut again, &mut router, Kind::State, 401, DEVICE_REVOKED);
         assert_eq!(again.phase, Phase::SignedOut);
         assert_eq!(again.problem, Some(Problem::KeyStays));
     }

@@ -236,7 +236,7 @@ pub(super) fn call(
     match result {
         Ok(mut response) => {
             let status = response.status().as_u16();
-            if path == REVOKE {
+            if path == REVOKE || status == 401 {
                 let mut types = response.headers().get_all("content-type").iter();
                 let json = types.next().and_then(|v| v.to_str().ok()).is_some_and(|v| {
                     v.split(';')
@@ -265,6 +265,22 @@ pub(super) fn call(
         }
         Err(_) => (0, String::new(), None),
     }
+}
+
+/// Only these errors from the device API mean the key no longer works. A filter can send its own 401.
+pub(super) fn key_rejected(body: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Rejection {
+        error: String,
+    }
+
+    body.trim_start().starts_with('{')
+        && serde_json::from_str::<Rejection>(body).is_ok_and(|r| {
+            matches!(
+                r.error.as_str(),
+                "deviceRevoked" | "deviceExpired" | "accountDeleted"
+            )
+        })
 }
 
 /// The site gives the same receipt for a key it has already forgotten.
@@ -333,9 +349,9 @@ pub fn start(
                                 continue;
                             }
                             let body = last.body.as_deref();
-                            let (status, ..) =
+                            let (status, reply, _) =
                                 send(last.method, last.path, body, &last.token, None);
-                            if status == 0 {
+                            if status == 0 || (status == 401 && !key_rejected(&reply)) {
                                 break;
                             }
                         }
