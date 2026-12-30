@@ -2325,7 +2325,17 @@ mod on_a_mac {
         }
 
         fn key(&self) -> PathBuf {
-            self.0.join(KEY_TARGET)
+            self.keys().join(KEY_TARGET)
+        }
+
+        /// The folder of the account's files.
+        fn keys(&self) -> PathBuf {
+            self.0.join("account-key")
+        }
+
+        /// Locks the folder of the account's files: nothing in it can be added or deleted, and Banana can't change that.
+        fn lock_keys(&self) {
+            assert!(run("/usr/bin/chflags", &["uchg"], &self.keys()));
         }
 
         pub(super) fn vault(&self) -> Vault {
@@ -2368,10 +2378,14 @@ mod on_a_mac {
             key.map(|key| key.as_str().to_owned())
         }
 
+        /// The files in the data folder and in the account's own, which is not named itself.
         fn names(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.0)
-                .unwrap()
+            let mut names: Vec<String> = [self.0.clone(), self.keys()]
+                .iter()
+                .filter_map(|folder| fs::read_dir(folder).ok())
+                .flatten()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name != "account-key")
                 .collect();
             names.sort();
             names
@@ -2496,6 +2510,161 @@ mod on_a_mac {
         assert!(folder.names().is_empty(), "{:?}", folder.names());
     }
 
+    /// The site's key is cancelled there and is nowhere on this Mac.
+    fn signs_nobody_in(folder: &Folder) {
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.token.is_none());
+        assert_eq!(account.problem, Some(Problem::SignInFailed));
+        assert!(account.leaving.waits(KEY));
+    }
+
+    #[test]
+    fn no_key_goes_into_a_folder_that_stays_open_to_others() {
+        let folder = Folder::new();
+        fs::create_dir(folder.keys()).unwrap();
+        fs::set_permissions(folder.keys(), Permissions::from_mode(0o755)).unwrap();
+        folder.lock_keys();
+        signs_nobody_in(&folder);
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+        // Once it can be closed, the sign-in works and the folder is.
+        assert!(run("/usr/bin/chflags", &["nouchg"], &folder.keys()));
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedIn);
+        assert_eq!(fs::metadata(folder.keys()).unwrap().mode() & 0o7777, 0o700);
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_folder_is_not_followed() {
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        elsewhere.vault().write(KEY_TARGET, "", "planted").unwrap();
+        fs::set_permissions(elsewhere.keys(), Permissions::from_mode(0o755)).unwrap();
+        symlink(elsewhere.keys(), folder.keys()).unwrap();
+        assert_eq!(folder.read(), None);
+        signs_nobody_in(&folder);
+        assert!(folder.vault().delete(KEY_TARGET).is_err());
+        assert!(fs::symlink_metadata(folder.keys()).unwrap().is_symlink());
+        assert_eq!(fs::read(elsewhere.key()).unwrap(), b"planted");
+        assert_eq!(elsewhere.names(), [KEY_TARGET]);
+        let mode = fs::metadata(elsewhere.keys()).unwrap().mode();
+        assert_eq!(mode & 0o7777, 0o755);
+    }
+
+    #[test]
+    fn the_folder_is_there_and_closed_before_the_browser_opens_and_not_without_a_sign_in() {
+        let folder = Folder::new();
+        let (mut account, jobs) = folder.open();
+        assert!(!folder.keys().exists());
+        account.page(PageRequest::SignIn, &mut router());
+        assert!(matches!(jobs.try_recv(), Ok(net::Job::SignIn { .. })));
+        assert_eq!(fs::metadata(folder.keys()).unwrap().mode() & 0o7777, 0o700);
+        // A start puts right what somebody changed in between.
+        fs::set_permissions(folder.keys(), Permissions::from_mode(0o755)).unwrap();
+        drop(folder.open());
+        assert_eq!(fs::metadata(folder.keys()).unwrap().mode() & 0o7777, 0o700);
+    }
+
+    /// A whole sign-in, with a website of its own and `tmutil` as a program that takes a second to leave the folder out, or to
+    /// refuse it. Gives what `tmutil` had done when the key came to the core.
+    fn sign_in_with_time_machine(folder: &Folder, refuses: bool) -> (Account, String) {
+        let elsewhere = Folder::new();
+        let tmutil = elsewhere.0.join("tmutil");
+        let end = if refuses { "exit 1" } else { "exit 0" };
+        let script = format!(
+            r#"#!/bin/sh
+case "$1" in
+addexclusion) /bin/sleep 1; echo "tried $2" >> "$0.done"; {end} ;;
+esac
+if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else echo "[Included]  $2"; fi
+"#
+        );
+        fs::write(&tmutil, script).unwrap();
+        fs::set_permissions(&tmutil, Permissions::from_mode(0o700)).unwrap();
+
+        let website = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = website.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = website.accept().unwrap();
+            let (mut asked, mut chunk) = (Vec::new(), [0; 1024]);
+            while !asked.ends_with(b"}") {
+                match stream.read(&mut chunk).unwrap() {
+                    0 => break,
+                    n => asked.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let answer = format!(r#"{{"token":"{KEY}","handle":"ana","name":"Ana"}}"#);
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+            let _ = write!(stream, "{head} {}\r\n\r\n{answer}", answer.len());
+        });
+        let site = Site {
+            base: format!("http://127.0.0.1:{port}"),
+            local: true,
+        };
+        let (back, news) = mpsc::channel();
+        let mut account = Account::blank(Some(site.clone()), None, Some(&folder.0));
+        account.vault = Vault::with_tmutil(&folder.0, tmutil.clone());
+        account.leaving = Leaving::new(REVOKE_TARGET.to_owned(), account.vault.clone());
+        account.jobs = net::start(site, back, account.leaving.clone());
+        let mut router = router();
+        let pressed = Instant::now();
+        account.page(PageRequest::SignIn, &mut router);
+        assert!(
+            pressed.elapsed() < Duration::from_secs(1),
+            "the core waited"
+        );
+        let next = || match news.recv_timeout(Duration::from_secs(30)).unwrap() {
+            CoreMsg::Account(AccountMsg::Net(done)) => done,
+            _ => panic!("not from the account"),
+        };
+        let Done::Connect { url, .. } = next() else {
+            panic!("no address");
+        };
+        let part = |name: &str| {
+            let (_, rest) = url.split_once(name).unwrap();
+            rest.split('&').next().unwrap().to_owned()
+        };
+        let mut browser = TcpStream::connect(format!("127.0.0.1:{}", part("&port="))).unwrap();
+        let state = part("&state=");
+        write!(browser, "GET /done?code=abc&state={state} HTTP/1.1\r\n\r\n").unwrap();
+        let done = next();
+        assert!(matches!(done, Done::SignedIn { .. }));
+        assert!(!folder.key().exists());
+        let tried = fs::read_to_string(tmutil.with_added_extension("done")).unwrap_or_default();
+        account.done(done, &mut router);
+        (account, tried)
+    }
+
+    #[test]
+    fn the_first_key_is_saved_only_after_time_machine_was_told() {
+        for refuses in [false, true] {
+            let folder = Folder::new();
+            let (account, tried) = sign_in_with_time_machine(&folder, refuses);
+            let place = fs::canonicalize(folder.keys()).unwrap();
+            let line = format!("tried {}", place.display());
+            assert!(tried.lines().any(|tried| tried == line), "{tried:?}");
+            // A Time Machine that refuses keeps nobody out.
+            assert_eq!(account.phase, Phase::SignedIn, "{refuses}");
+            assert_eq!(folder.read().as_deref(), Some(KEY));
+        }
+    }
+
+    #[test]
+    fn a_key_beside_the_folder_signs_nobody_in_and_stays() {
+        let folder = Folder::new();
+        for name in [KEY_TARGET, REVOKE_TARGET] {
+            let file = folder.0.join(name);
+            fs::write(&file, "bk_old").unwrap();
+            fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+        }
+        let (account, _jobs) = folder.open();
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.leaving.is_empty());
+        assert_eq!(folder.names(), [REVOKE_TARGET, KEY_TARGET]);
+    }
+
     #[test]
     fn a_new_key_takes_the_place_of_the_old_one_in_one_step() {
         let folder = Folder::new();
@@ -2503,7 +2672,7 @@ mod on_a_mac {
         vault.write(KEY_TARGET, "", "old").unwrap();
         let old = fs::File::open(folder.key()).unwrap();
         // Left by a Banana that ended while it wrote, and open to all.
-        let part = folder.0.join(format!("{KEY_TARGET}.part"));
+        let part = folder.keys().join(format!("{KEY_TARGET}.part"));
         fs::write(&part, "half").unwrap();
         fs::set_permissions(&part, Permissions::from_mode(0o644)).unwrap();
         vault.write(KEY_TARGET, "", KEY).unwrap();
@@ -2561,6 +2730,7 @@ mod on_a_mac {
         let folder = Folder::new();
         let elsewhere = Folder::new();
         elsewhere.vault().write(KEY_TARGET, "", "planted").unwrap();
+        fs::create_dir(folder.keys()).unwrap();
         symlink(elsewhere.key(), folder.key()).unwrap();
         assert_eq!(folder.read(), None);
         assert_eq!(folder.open().0.phase, Phase::SignedOut);
@@ -2736,7 +2906,7 @@ mod on_a_mac {
             .vault()
             .write(REVOKE_TARGET, "", "bk_one\nbk_two\nbk_three")
             .unwrap();
-        let file = folder.0.join(REVOKE_TARGET);
+        let file = folder.keys().join(REVOKE_TARGET);
         open_to_all(&file);
         let (site, server) = cancelling_site(3, file.clone());
         let (mut account, answers) = open_online(&folder, site);
@@ -2757,7 +2927,7 @@ mod on_a_mac {
         let folder = Folder::new();
         folder.vault().write(KEY_TARGET, "", KEY).unwrap();
         open_to_all(&folder.key());
-        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         let (site, server) = cancelling_site(1, folder.key());
         let (mut account, answers) = open_online(&folder, site);
         one_call(&mut account, &answers);
@@ -2774,6 +2944,7 @@ mod on_a_mac {
         let elsewhere = Folder::new();
         elsewhere.vault().write(KEY_TARGET, "", "planted").unwrap();
         open_to_all(&elsewhere.key());
+        fs::create_dir(folder.keys()).unwrap();
         symlink(elsewhere.key(), folder.key()).unwrap();
         let (mut account, jobs) = folder.open();
         assert!(account.token.is_none() && account.leaving.is_empty());
@@ -2786,6 +2957,7 @@ mod on_a_mac {
     #[test]
     fn something_else_in_place_of_the_key_neither_counts_nor_holds_banana_up() {
         let folder = Folder::new();
+        fs::create_dir(folder.keys()).unwrap();
         assert!(run("/usr/bin/mkfifo", &["-m", "600"], &folder.key()));
         assert_eq!(folder.read(), None);
         fs::remove_file(folder.key()).unwrap();
@@ -2851,7 +3023,7 @@ mod on_a_mac {
         assert_eq!(again.problem, None);
 
         // In a folder that lets nothing be deleted the file is emptied.
-        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         folder.vault().delete(KEY_TARGET).unwrap();
         assert_eq!(fs::metadata(folder.key()).unwrap().len(), 0);
         assert_eq!(folder.read(), None);
@@ -2873,7 +3045,7 @@ mod on_a_mac {
         answer(&mut account, &mut router, Kind::Revoke, 200, "");
         assert_eq!(folder.names(), [SIGNED_OUT_TARGET, KEY_TARGET]);
         assert_eq!(account.problem, Some(Problem::KeyStays));
-        let note = folder.0.join(SIGNED_OUT_TARGET);
+        let note = folder.keys().join(SIGNED_OUT_TARGET);
         assert!(!fs::read_to_string(&note).unwrap().contains(KEY));
         assert_eq!(fs::metadata(&note).unwrap().mode() & 0o7777, 0o600);
 
@@ -2921,7 +3093,10 @@ mod on_a_mac {
         assert_eq!(again.leaving.all().len(), 9);
         assert_eq!(again.leaving.all(), account.leaving.all());
         assert_eq!(
-            fs::metadata(folder.0.join(REVOKE_TARGET)).unwrap().mode() & 0o7777,
+            fs::metadata(folder.keys().join(REVOKE_TARGET))
+                .unwrap()
+                .mode()
+                & 0o7777,
             0o600
         );
     }
@@ -3034,7 +3209,7 @@ mod on_a_mac {
             folder.key()
         };
         fs::hard_link(&theirs, path).unwrap();
-        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         account.sign_out(&mut router(), true);
         assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
         assert_eq!(fs::metadata(&theirs).unwrap().mode() & 0o7777, 0o600);
@@ -3054,9 +3229,10 @@ mod on_a_mac {
     #[test]
     fn sign_out_does_not_empty_a_file_open_to_others() {
         let folder = Folder::new();
+        fs::create_dir(folder.keys()).unwrap();
         fs::write(folder.key(), "theirs").unwrap();
         fs::set_permissions(folder.key(), Permissions::from_mode(0o644)).unwrap();
-        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         assert!(folder.vault().delete(KEY_TARGET).is_err());
         assert_eq!(fs::read(folder.key()).unwrap(), b"theirs");
     }
@@ -3067,7 +3243,7 @@ mod on_a_mac {
         let (mut account, _jobs) = folder.open();
         sign_in(&mut account);
         fs::set_permissions(folder.key(), Permissions::from_mode(0o400)).unwrap();
-        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         account.sign_out(&mut router(), true);
         account.failed(Instant::now());
         assert_eq!(account.phase, Phase::SignedOut);
@@ -3085,6 +3261,7 @@ mod on_a_mac {
         sign_in(&mut account);
         folder.lock();
         fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        folder.lock_keys();
         account.sign_out(&mut router, true);
         assert_eq!(account.problem, Some(Problem::KeyStays));
         assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
@@ -3376,7 +3553,7 @@ mod on_a_mac {
         let vault = folder.vault();
         vault.write(REVOKE_TARGET, "", &nine_long_keys()).unwrap();
         vault.write(KEY_TARGET, "", &last).unwrap();
-        open_to_all(&folder.0.join(REVOKE_TARGET));
+        open_to_all(&folder.keys().join(REVOKE_TARGET));
         open_to_all(&folder.key());
         let (site, server) = cancelling_site(10, folder.key());
         let (mut account, answers) = open_online(&folder, site);
@@ -3407,7 +3584,7 @@ mod on_a_mac {
         let expected: Vec<String> = (0..10).map(long_key).collect();
         for open in [false, true] {
             if open {
-                open_to_all(&folder.0.join(REVOKE_TARGET));
+                open_to_all(&folder.keys().join(REVOKE_TARGET));
             }
             let (again, _jobs) = folder.open();
             let kept: Vec<String> = again.leaving.all().iter().map(|k| k.to_string()).collect();

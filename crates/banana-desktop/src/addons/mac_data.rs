@@ -74,7 +74,7 @@ fn checked(id: &str) -> io::Result<&str> {
 }
 
 /// The folder `name` in `parent`, made if it is missing.
-fn made(parent: &Path, name: &str) -> io::Result<PathBuf> {
+pub(crate) fn made(parent: &Path, name: &str) -> io::Result<PathBuf> {
     let path = parent.join(name);
     match fs::create_dir(&path) {
         Err(error) if error.kind() != ErrorKind::AlreadyExists => Err(error),
@@ -83,13 +83,13 @@ fn made(parent: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// `folder`, closed to everybody but the user. This would follow a link, so it is only for a folder that [`real`] has seen.
-fn private(folder: PathBuf) -> io::Result<PathBuf> {
+pub(crate) fn private(folder: PathBuf) -> io::Result<PathBuf> {
     fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
     Ok(folder)
 }
 
 /// `path`, when a folder is there and this is its real path, which it is not when it is a link or leads through one.
-fn real(path: PathBuf) -> io::Result<PathBuf> {
+pub(crate) fn real(path: PathBuf) -> io::Result<PathBuf> {
     if fs::symlink_metadata(&path)?.is_dir() && fs::canonicalize(&path)? == path {
         Ok(path)
     } else {
