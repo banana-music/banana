@@ -49,7 +49,8 @@ const KEEP_ALIVE = process.argv.includes('--no-exit-on-stdin-close');
 
 // No crash uploads: the crash reporter is never started, and breakpad is switched off as well.
 app.commandLine.appendSwitch('disable-breakpad');
-// No Windows media session or hardware media keys: Banana's own pipeline owns them. Set before the app is ready.
+// No media session and no hardware media keys here, on Windows or on a Mac: Banana's own pipeline owns them. Set before the
+// app is ready.
 app.commandLine.appendSwitch('disable-features', switches.DISABLE_FEATURES);
 if (process.platform === 'darwin') {
   // No icon in the Dock and no menu bar, like the hidden window that stays off the taskbar on Windows, until the sign-in window
