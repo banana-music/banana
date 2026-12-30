@@ -133,6 +133,16 @@ test('before the first status a Mac starts nothing that macOS would ask about', 
   assert.deepEqual(plain(pc.press('Start a Mash')), { do: 'host' });
 });
 
+test('the first status of a build that knows no server moves the button of a Mac to this network', async () => {
+  const mac = page(MAC);
+  await mac.open();
+  assert.deepEqual(plain(mac.press('Start a Mash')), { do: 'host', over: 'internet' });
+  // Nothing else in this status is new to the panel, so only the first word from the app can draw it again.
+  await mac.hears({ state: 'off' });
+  assert.deepEqual(mac.buttons(), ['Start a Mash', 'Join']);
+  assert.deepEqual(plain(mac.press('Start a Mash')), { do: 'host' });
+});
+
 // Without a connection the error is the same, so the panel can't know that macOS refused.
 const CLAIM = /Mac (keeps|kept|blocks|blocked|refused)|didn't let/;
 
