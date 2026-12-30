@@ -375,40 +375,94 @@ fn may_go(url: &str) -> bool {
     allowed_popup_navigation(url) || url == "about:srcdoc"
 }
 
+/// The popup's window, as far as [`Popup`] needs it.
+trait PopupWindow {
+    fn name(&self, title: &str);
+    fn resize(&self, size: LogicalSize<f64>);
+}
+
+impl PopupWindow for Window {
+    fn name(&self, title: &str) {
+        self.set_title(title);
+    }
+
+    fn resize(&self, size: LogicalSize<f64>) {
+        self.set_inner_size(size);
+    }
+}
+
 /// The window for a sign-in at Google, Apple or Facebook, which is hidden until the page asks for one, and the page in it.
-struct Popup {
-    window: Option<Window>,
-    page: Option<WebView>,
+struct Popup<W = Window, P = WebView> {
+    window: Option<W>,
+    page: Option<P>,
     /// Of the page in it, or of the last one.
     number: u32,
+}
+
+impl<W: PopupWindow, P> Popup<W, P> {
+    /// The window for one more page, in the size that was asked for, and that page's number. `None` while there is another.
+    fn next(&mut self, asked: Option<LogicalSize<f64>>) -> Option<(u32, &W)> {
+        if self.page.is_some() {
+            return None;
+        }
+        self.number = self.number.wrapping_add(1);
+        let window = self.window.as_ref()?;
+        window.resize(popup_size(asked));
+        Some((self.number, window))
+    }
+
+    /// Names the site in the window's title: it is how somebody sees whose page asks for the password.
+    fn shows(&self, url: &str) {
+        if let Some(window) = &self.window {
+            window.name(&popup_title(url));
+        }
+    }
 }
 
 /// The window's page, which is also in [`PAGE`].
 struct Page {
     view: WebView,
-    /// Set while its cookies are read, as a second read could start in the middle of that.
+    /// Set while its cookies are read. See [`alone`].
     reading: Cell<bool>,
 }
 
+/// The page of the open window under that one's number.
+struct Kept<T>(Option<(u64, Rc<T>)>);
+
+impl<T> Kept<T> {
+    /// A copy, because the window can close while somebody waits for the page's cookies.
+    fn get(&self, number: u64) -> Option<Rc<T>> {
+        let (_, page) = self.0.as_ref().filter(|(open, _)| *open == number)?;
+        Some(Rc::clone(page))
+    }
+
+    /// Gives the page away when the window with this number closes. The next window's stays.
+    fn let_go(&mut self, number: u64) -> Option<Rc<T>> {
+        let (_, page) = self.0.take_if(|(open, _)| *open == number)?;
+        Some(page)
+    }
+}
+
+/// Does `read` unless one is going on, as a second could start in the middle of it.
+fn alone<T>(reading: &Cell<bool>, read: impl FnOnce() -> T) -> Option<T> {
+    if reading.replace(true) {
+        return None;
+    }
+    let answer = read();
+    reading.set(false);
+    Some(answer)
+}
+
 thread_local! {
-    /// The page of the open window under that one's number. An answer from WebKit can hold nothing but the number, since it
-    /// has to be `Send`.
-    static PAGE: RefCell<Option<(u64, Rc<Page>)>> = const { RefCell::new(None) };
+    /// An answer from WebKit can hold nothing but the window's number, since it has to be `Send`.
+    static PAGE: RefCell<Kept<Page>> = const { RefCell::new(Kept(None)) };
 }
 
 /// Reads SoundCloud's session cookie from the window with this number. Not for an event of the loop, see the top of this
 /// file. `None` when it cannot be read now, or the window is gone.
 fn read_session(number: u64) -> Option<Option<SessionToken>> {
-    // A copy, because the window can close while this waits for the cookies.
-    let page = PAGE.with_borrow(|page| {
-        let (_, page) = page.as_ref().filter(|(open, _)| *open == number)?;
-        Some(Rc::clone(page))
-    })?;
-    if page.reading.replace(true) {
-        return None;
-    }
-    let cookies = page.view.cookies_for_url(COOKIE_URL);
-    page.reading.set(false);
+    let page = PAGE.with_borrow(|page| page.get(number))?;
+    let cookies = alone(&page.reading, || page.view.cookies_for_url(COOKIE_URL))?;
     Some(session_cookie(&cookies.ok()?).map(SessionToken::new))
 }
 
@@ -432,15 +486,10 @@ fn open_popup(
     let Ok(mut popup) = host.try_borrow_mut() else {
         return NewWindowResponse::Deny;
     };
-    if popup.page.is_some() {
-        return NewWindowResponse::Deny;
-    }
-    popup.number = popup.number.wrapping_add(1);
-    let (number, lost) = (popup.number, Arc::clone(send));
-    let Some(window) = popup.window.as_ref() else {
+    let Some((number, window)) = popup.next(features.size) else {
         return NewWindowResponse::Deny;
     };
-    window.set_inner_size(popup_size(features.size));
+    let lost = Arc::clone(send);
     // Weak, so the page does not keep itself alive.
     let titled = Rc::downgrade(host);
     let page = WebViewBuilder::new()
@@ -455,9 +504,8 @@ fn open_popup(
         .with_on_page_load_handler(move |_, url| {
             if let Some(host) = titled.upgrade()
                 && let Ok(popup) = host.try_borrow()
-                && let Some(window) = &popup.window
             {
-                window.set_title(&popup_title(&url));
+                popup.shows(&url);
             }
         })
         .with_on_web_content_process_terminate_handler(move || lost(PageSays::PopupClosed(number)))
@@ -539,7 +587,7 @@ impl SignInView {
             .map_err(|error| format!("page: {error}"))?;
         let reading = Cell::new(false);
         let page = Rc::new(Page { view, reading });
-        PAGE.set(Some((number, Rc::clone(&page))));
+        PAGE.set(Kept(Some((number, Rc::clone(&page)))));
         Ok(Self {
             number,
             popup,
@@ -627,7 +675,7 @@ impl View for SignInView {
 
 impl Drop for SignInView {
     fn drop(&mut self) {
-        let page = PAGE.with_borrow_mut(|page| page.take_if(|(open, _)| *open == self.number));
+        let page = PAGE.with_borrow_mut(|page| page.let_go(self.number));
         drop(page);
         // The session is gone with its pages. This is for one that WebKit still holds for a moment.
         let _ = self.page.view.clear_all_browsing_data();
@@ -1165,6 +1213,90 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// What the popup's window was told, in order.
+    #[derive(Default)]
+    struct FakeWindow(RefCell<Vec<String>>);
+
+    impl PopupWindow for FakeWindow {
+        fn name(&self, title: &str) {
+            self.0.borrow_mut().push(title.to_owned());
+        }
+
+        fn resize(&self, size: LogicalSize<f64>) {
+            let size = format!("{} x {}", size.width, size.height);
+            self.0.borrow_mut().push(size);
+        }
+    }
+
+    fn popup() -> Popup<FakeWindow, ()> {
+        Popup {
+            window: Some(FakeWindow::default()),
+            page: None,
+            number: 0,
+        }
+    }
+
+    #[test]
+    fn the_popups_title_follows_the_site_that_it_shows() {
+        let popup = popup();
+        for url in [
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://example.test/?https://accounts.google.com/",
+            "about:blank",
+        ] {
+            popup.shows(url);
+        }
+        assert_eq!(
+            popup.window.unwrap().0.take(),
+            [
+                "accounts.google.com - Sign in - Banana",
+                "example.test - Sign in - Banana",
+                "Sign in - Banana"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_second_popup_is_refused_until_the_first_is_gone() {
+        let mut popup = popup();
+        let asked = |width, height| Some(LogicalSize::new(width, height));
+        assert_eq!(
+            popup.next(asked(600.0, 700.0)).map(|(number, _)| number),
+            Some(1)
+        );
+        popup.page = Some(());
+        assert!(popup.next(asked(400.0, 400.0)).is_none());
+        assert_eq!(popup.number, 1, "it is still the first one's");
+        popup.page = None;
+        assert_eq!(popup.next(None).map(|(number, _)| number), Some(2));
+        // The size that was asked for or the usual one, and nothing of the one that was refused.
+        assert_eq!(
+            popup.window.take().unwrap().0.take(),
+            ["600 x 700", "500 x 680"]
+        );
+        assert!(popup.next(None).is_none(), "there is no window for it");
+    }
+
+    #[test]
+    fn a_closed_windows_page_is_let_go_and_the_next_ones_is_not() {
+        let page = Rc::new(());
+        let mut kept = Kept(Some((2, Rc::clone(&page))));
+        assert!(kept.get(1).is_none() && kept.let_go(1).is_none());
+        assert!(kept.get(2).is_some());
+        assert_eq!(Rc::strong_count(&page), 2);
+        drop(kept.let_go(2));
+        assert_eq!(Rc::strong_count(&page), 1, "nobody holds it any more");
+        assert!(kept.get(2).is_none());
+    }
+
+    #[test]
+    fn the_cookies_are_not_read_in_the_middle_of_a_read() {
+        let reading = Cell::new(false);
+        let inner = alone(&reading, || alone(&reading, || "second"));
+        assert_eq!(inner, Some(None));
+        assert_eq!(alone(&reading, || "next"), Some("next"));
+    }
+
     /// No window can open in a unit test, so this reads the code for what nobody would miss at once.
     #[test]
     fn both_pages_are_private_and_ask_before_they_go_anywhere() {
@@ -1191,6 +1323,11 @@ mod tests {
             popup.contains(".with_webview_configuration(features.opener.target_configuration)")
         );
         assert!(popup.contains(".with_new_window_req_handler(|_, _| NewWindowResponse::Deny)"));
+        // The window goes by what the tests above look at.
+        assert!(popup.contains("= popup.next(features.size) else {"));
+        assert!(popup.contains("popup.shows(&url);"));
+        assert!(code.contains("alone(&page.reading, || page.view.cookies_for_url(COOKIE_URL))?"));
+        assert!(main.contains("PAGE.with_borrow_mut(|page| page.let_go(self.number));"));
         assert!(main.contains(".with_incognito(true)"));
         assert!(main.contains("matches!(event, PageLoadEvent::Started) && strayed(&url)"));
         assert!(main.contains("self.page.view.clear_all_browsing_data()"));
