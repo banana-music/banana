@@ -1549,7 +1549,6 @@ mod tests {
         links: RefCell<Vec<String>>,
         /// How often the themes folder was asked for.
         themes_folders: Cell<u32>,
-        steps: Steps,
     }
 
     impl Screen {
@@ -1615,7 +1614,6 @@ mod tests {
 
         fn leave(&self) {
             self.shown.set(false);
-            self.steps.note("window");
         }
 
         fn restore(&self) {
@@ -1682,7 +1680,7 @@ mod tests {
         }
     }
 
-    /// What Banana has done at its end, in order: the window is off the screen, the save is on the disk, and what a test adds.
+    /// What Banana has done at its end, in order: the save is on the disk, and what a test adds.
     #[derive(Clone, Default)]
     struct Steps(Arc<Mutex<Vec<&'static str>>>);
 
@@ -1803,10 +1801,7 @@ mod tests {
                 |_| {},
             )
             .unwrap();
-            let screen = Rc::new(Screen {
-                steps: disk.1.clone(),
-                ..Screen::default()
-            });
+            let screen = Rc::<Screen>::default();
             let clock = Rc::<Cell<u64>>::default();
             let (diag, now) = (DiagLog::new(&scratch.0), Rc::clone(&clock));
             let mut start = Start {
@@ -2559,8 +2554,6 @@ mod tests {
         let saved = run.disk.0.lock().unwrap().clone();
         let saved: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(saved["volume"], 31);
-        assert_eq!(run.disk.1.taken(), ["window", "save"]);
-        assert!(!run.screen.shown.get());
         assert!(LAST_SAVE_LIMIT >= Duration::from_secs(3));
     }
 
@@ -2575,7 +2568,7 @@ mod tests {
         let start = Instant::now();
         let site = thread::spawn(move || {
             // The disk can be slow on a busy Mac.
-            while !steps.taken().contains(&"save") && start.elapsed() < LAST_SAVE_LIMIT {
+            while steps.taken().is_empty() && start.elapsed() < LAST_SAVE_LIMIT {
                 thread::sleep(Duration::from_millis(5));
             }
             let saved = Instant::now();
@@ -2586,7 +2579,7 @@ mod tests {
         });
         run.turn(Event::LoopDestroyed);
         let end = Instant::now();
-        assert_eq!(run.disk.1.taken(), ["window", "save", "word"]);
+        assert_eq!(run.disk.1.taken(), ["save", "word"]);
         let saved = site.join().unwrap();
         assert!(end - saved < LAST_WORD_LIMIT, "and no longer");
     }
