@@ -132,7 +132,7 @@ test('Settings is drawn again when something in the account card changed, and on
 
 /* The same words show on every system. Comments may name one. */
 test('no words of the script name Windows or a PC', () => {
- const code = source.split('\n').map(line => line.replace(/(^|\s)\/\/.*$/, '')).join('\n');
+ const code = source.split(/\r?\n/).map(line => line.replace(/(^|\s)\/\/.*$/, '')).join('\n');
  assert.match(code, /Couldn't sign in\. Try again\./);
  assert.doesNotMatch(code, /\bWindows\b|\bPCs?\b/);
 });
