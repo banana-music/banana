@@ -4,7 +4,7 @@
 
 The app is only for Macs with Apple silicon, from macOS 15 on. The script needs such a Mac too, and it refuses a program that isn't for Apple silicon alone, also one from `--binary`.
 
-On macOS Banana plays local files and can play Apple Music when packaged with its helper. It keeps settings, likes and playlists. [FEATURES.md](../FEATURES.md#not-on-a-mac-yet) lists the features still missing.
+On macOS Banana opens, plays the listener's own files and keeps their settings, likes and playlists. Apple Music plays when the app is packaged with its helper. SoundCloud, Spotify and some smaller parts aren't there yet. [FEATURES.md](../FEATURES.md#not-on-a-mac-yet) lists them.
 
 ```
 export BANANA_APPLE_TOKEN_SERVER=https://tokens.example.com
@@ -125,8 +125,8 @@ Banana can tell you when a newer release has a disk image for Mac. **Open releas
 
 What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
 
-- `~/Library/Application Support/Banana` holds settings, the list of music folders, likes, playlists, caches and the log. Its `apple-player` profile can hold your Apple Music sign-in. The music files are elsewhere.
-- `~/Library/WebKit/io.github.banana-music.banana` holds Apple's web privacy rules.
+- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data and the log. Its `apple-player` profile can hold your Apple Music sign-in. The music files are not in it.
+- `~/Library/WebKit/io.github.banana-music.banana`. macOS makes this folder for the page and keeps a list of Apple's web privacy rules in it.
 - `~/Library/Preferences/io.github.banana-music.banana.plist`. macOS makes this file too. It has the version of that list, the size of the folder dialog and the last folder the dialog showed.
 - The folders with `io.github.banana-music.banana` in their name, in the folder that `getconf DARWIN_USER_CACHE_DIR` prints. macOS keeps compiled graphics code for the page there.
 - `~/Library/Preferences/io.github.banana-music.banana.player.plist` holds the helper's text-direction and startup settings.
