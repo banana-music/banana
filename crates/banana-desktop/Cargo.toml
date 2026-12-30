@@ -87,14 +87,14 @@ rfd.workspace = true
 # Tells when files change in a music folder (FSEvents), without `unsafe` here. Exact, so an update is looked at first. It
 # declares rust-version 1.91, below this crate's 1.92.
 notify = { version = "=9.0.1", default-features = false, features = ["macos_fsevent"] }
-# The mini player's window (mac_mini.rs) and the icon in the Dock (mac_app_icon.rs), without `unsafe`. The releases already in the lock file.
+# The field that souvlaki reads (media.rs), the mini player's window (mac_mini.rs) and the icon in the Dock (mac_app_icon.rs), without `unsafe`. The releases already in the lock file.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSControl", "NSDockTile", "NSImage", "NSImageView", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
-# Opens the art for the icons in the menu bar and the Dock (mac_tray_icon.rs, mac_app_icon.rs). The release that tray-icon already brings.
-png = "0.18.1"
 # Takes the window off the screen at the end of Banana, without `unsafe` (mac.rs). The release already in the lock file.
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CATransaction"] }
+# Opens the art for the icons in the menu bar and the Dock (mac_tray_icon.rs, mac_app_icon.rs). The release that tray-icon already brings.
+png = "0.18.1"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Asks for the menu of the Dock as macOS does. The release already in the lock file.

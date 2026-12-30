@@ -34,7 +34,7 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
 // What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
-const MAC_OFF = ['exclusive', 'mediaKeys'];
+const MAC_OFF = ['exclusive'];
 // A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
 const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 // The Mac app offers to open at login when it is in a place that is still there at the next login, not on the disk image.

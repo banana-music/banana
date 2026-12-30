@@ -14,7 +14,7 @@ use crate::{
     start_watch::{StartLog, StartWatch},
 };
 use banana_ipc::{Outbound, to_ui_script};
-use banana_os::Frame;
+use banana_os::{Frame, MediaKey};
 use std::{
     fmt,
     io::{self, Write},
@@ -77,10 +77,17 @@ pub enum UserEvent {
     OpenThemesFolder,
     /// A checked page link or the release page of a newer Banana.
     OpenLink(String),
+    /// The keyboard, the headphones or Control Center asked for this.
+    MediaKey(MediaKey),
+    /// The bar in Control Center was moved to this place in the song, in milliseconds.
+    MediaSeek(u32),
     /// Banana was opened again, by a click in the Dock for example.
     Show,
-    /// The listener changed what closing the window does.
-    KeepPlayingWhenClosed(bool),
+    /// The settings that count outside the page: what closing the window does, and the media keys.
+    Settings {
+        keep_playing_when_closed: bool,
+        media_keys: bool,
+    },
     Quit,
 }
 
@@ -321,9 +328,13 @@ impl<W: Window> Lifecycle<W> {
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
             Event::LoopDestroyed => {
+                // The mini player's place is read while its window is still there.
                 self.window.remember_place();
                 // It no longer answers. In full screen it stays, because macOS would keep its empty space.
-                if !self.window.is_full_screen() && self.place != Place::LeavingFullScreen {
+                if !self.leaving
+                    && self.place != Place::LeavingFullScreen
+                    && !self.window.is_full_screen()
+                {
                     self.window.leave();
                 }
                 let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
@@ -532,9 +543,12 @@ impl<W: Window> Lifecycle<W> {
                     self.bring_back();
                 }
             }
-            UserEvent::KeepPlayingWhenClosed(keep) => self.keep_playing_when_closed = keep,
+            UserEvent::Settings {
+                keep_playing_when_closed,
+                ..
+            } => self.keep_playing_when_closed = keep_playing_when_closed,
             UserEvent::Quit => return Some(0),
-            // From a page that is gone or does not listen yet.
+            // From a page that is gone or does not listen yet, or for the media controls (mac.rs).
             _ => {}
         }
         None
@@ -980,24 +994,44 @@ pub fn log_both(diag: &DiagLog, line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::RebuildReason;
+    use crate::{
+        bridge::{REBUILD_WINDOW_MS, RebuildReason},
+        config::INITIAL_URL,
+        core_thread::CoreEvent,
+        library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache},
+        mac_folder::tests::FakeDialog,
+    };
+    use banana_core::ids::EntryId;
     use banana_host::HostMode;
     use banana_ipc::Sender;
-    use banana_store::{Preferences, PrefsBackend, load_prefs};
+    use banana_library::{ScanCache, ScanOptions};
+    use banana_playback::{FakePlaybackEngine, FakeScript};
+    use banana_store::{LibraryRoots, MemoryPrefsBackend, Preferences, PrefsBackend, load_prefs};
+    use serde_json::{Value, json};
     use std::{
         cell::{Cell, RefCell},
+        fs,
+        path::PathBuf,
         rc::Rc,
-        sync::Mutex,
-        thread::JoinHandle,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc::{self, RecvTimeoutError},
+        },
+        thread::{self, JoinHandle},
     };
+    use tao::dpi::PhysicalSize;
+
+    /// How long a test waits for another thread, which can be slow on a busy Mac.
+    const PATIENCE: Duration = Duration::from_secs(60);
 
     /// What the window did at the end of Banana and what the disk got, in the order it happened.
-    type Steps = Arc<Mutex<Vec<&'static str>>>;
+    type Marks = Arc<Mutex<Vec<&'static str>>>;
 
     /// A page that only keeps the scripts it is given.
-    struct FakePage(Rc<RefCell<Vec<String>>>);
+    struct ScriptPage(Rc<RefCell<Vec<String>>>);
 
-    impl Page for FakePage {
+    impl Page for ScriptPage {
         fn run(&self, script: &str) {
             self.0.borrow_mut().push(script.to_owned());
         }
@@ -1014,11 +1048,11 @@ mod tests {
 
     struct FakeWindow {
         full_screen: bool,
-        steps: Steps,
+        steps: Marks,
     }
 
     impl Window for FakeWindow {
-        type Page = FakePage;
+        type Page = ScriptPage;
         type Id = Main;
 
         fn id(&self) -> Main {
@@ -1030,7 +1064,7 @@ mod tests {
         fn is_mini(&self) -> bool {
             false
         }
-        fn apply(&mut self, _: &FakePage, _: WindowMode, _: bool) -> Result<(), &'static str> {
+        fn apply(&mut self, _: &ScriptPage, _: WindowMode, _: bool) -> Result<(), &'static str> {
             unreachable!("these tests ask for no mini player")
         }
         fn remember_place(&mut self) {
@@ -1075,9 +1109,9 @@ mod tests {
         }
     }
 
-    struct Disk(Steps);
+    struct MarkDisk(Marks);
 
-    impl PrefsBackend for Disk {
+    impl PrefsBackend for MarkDisk {
         fn read(&self) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
         }
@@ -1087,7 +1121,7 @@ mod tests {
         }
     }
 
-    struct Run {
+    struct Bare {
         life: Lifecycle<FakeWindow>,
         // Only the tests of a build with Listen together read these two.
         #[cfg_attr(
@@ -1102,17 +1136,17 @@ mod tests {
         )]
         said: std::sync::mpsc::Receiver<String>,
         worker: JoinHandle<()>,
-        steps: Steps,
+        steps: Marks,
     }
 
     /// A window over a core of its own, without anything on the screen.
-    fn run(full_screen: bool) -> Run {
-        let steps = Steps::default();
+    fn bare(full_screen: bool) -> Bare {
+        let steps = Marks::default();
         let (tell, said) = std::sync::mpsc::channel();
         let (core, worker) = CoreHandle::spawn_with_prefs(
             HostMode::Demo,
             Preferences::default(),
-            Box::new(Disk(Arc::clone(&steps))),
+            Box::new(MarkDisk(Arc::clone(&steps))),
             move |event| {
                 #[cfg(feature = "listen-together")]
                 if let crate::core_thread::CoreEvent::Listen(status) = event {
@@ -1145,7 +1179,7 @@ mod tests {
             send: Arc::new(move |event| kept.lock().unwrap().push(format!("{event:?}"))),
             now_ms: Box::new(|| 0),
         });
-        Run {
+        Bare {
             life,
             sent,
             core,
@@ -1155,7 +1189,7 @@ mod tests {
         }
     }
 
-    impl Run {
+    impl Bare {
         fn ends(mut self) -> Vec<&'static str> {
             self.life.turn(Event::LoopDestroyed);
             self.worker.join().unwrap();
@@ -1172,7 +1206,7 @@ mod tests {
             (true, false, "save"),
             (false, true, "save"),
         ] {
-            let mut run = run(full_screen);
+            let mut run = bare(full_screen);
             if leaving {
                 run.life.place = Place::LeavingFullScreen;
             }
@@ -1197,9 +1231,9 @@ mod tests {
     /// A status for a script in the page: `script` is what the page runs for it, but only once it listens.
     #[cfg(any(feature = "accounts", feature = "listen-together"))]
     fn is_heard_once_the_page_listens(status: impl Fn() -> UserEvent, script: &str) {
-        let mut run = run(false);
+        let mut run = bare(false);
         let scripts = Rc::new(RefCell::new(Vec::new()));
-        run.life.page = Some(FakePage(Rc::clone(&scripts)));
+        run.life.page = Some(ScriptPage(Rc::clone(&scripts)));
         run.life.turn(Event::UserEvent(status()));
         assert!(scripts.borrow().is_empty());
         run.life.listens = true;
@@ -1233,7 +1267,7 @@ mod tests {
     fn of_the_links_only_the_last_one_to_a_mash_offers_its_code() {
         use crate::listen::{ListenMsg, PageRequest};
 
-        let mut run = run(false);
+        let mut run = bare(false);
         let mut opens = |links: &[&str]| {
             let urls = links.iter().map(|link| link.parse().unwrap()).collect();
             run.life.turn(Event::Opened { urls });
@@ -1268,6 +1302,7 @@ mod tests {
     struct TestWindow {
         shown: Cell<bool>,
         full_screen: bool,
+        steps: Steps,
     }
 
     /// The one window of this stand-in.
@@ -1305,7 +1340,7 @@ mod tests {
             self.shown.set(shown);
         }
         fn leave(&self) {
-            self.shown.set(false);
+            self.steps.note("window");
         }
         fn restore(&self) {}
         fn focus(&self) {}
@@ -1355,25 +1390,39 @@ mod tests {
         }
     }
 
+    /// The settings of the core, of which only this one counts for the window.
+    fn keep_playing(keep_playing_when_closed: bool) -> UserEvent {
+        UserEvent::Settings {
+            keep_playing_when_closed,
+            media_keys: true,
+        }
+    }
+
     fn close_test(
         prefs: Preferences,
         full_screen: bool,
     ) -> (Lifecycle<TestWindow>, JoinHandle<()>, TestPrefs) {
-        let keep_playing_when_closed = prefs.close_to_tray;
         let saved = TestPrefs::default();
-        let (core, worker) = CoreHandle::spawn_with_prefs(
-            HostMode::Demo,
-            prefs,
-            Box::new(saved.clone()),
-            |_| true,
-            |_| {},
-        )
-        .unwrap();
+        let (life, worker) = life_with(prefs, saved.clone(), full_screen, Steps::default());
+        (life, worker, saved)
+    }
+
+    fn life_with(
+        prefs: Preferences,
+        file: impl PrefsBackend + Send + 'static,
+        full_screen: bool,
+        steps: Steps,
+    ) -> (Lifecycle<TestWindow>, JoinHandle<()>) {
+        let keep_playing_when_closed = prefs.close_to_tray;
+        let (core, worker) =
+            CoreHandle::spawn_with_prefs(HostMode::Demo, prefs, Box::new(file), |_| true, |_| {})
+                .unwrap();
         let diag = DiagLog::new(&std::env::temp_dir());
         let life = Lifecycle::new(Start {
             window: TestWindow {
                 shown: Cell::new(false),
                 full_screen,
+                steps,
             },
             frame: Frame::Dark,
             keep_playing_when_closed,
@@ -1387,7 +1436,43 @@ mod tests {
             send: Arc::new(|_| {}),
             now_ms: Box::new(|| 0),
         });
-        (life, worker, saved)
+        (life, worker)
+    }
+
+    /// A new volume for the core to save.
+    fn change_volume(core: &CoreHandle) {
+        let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+    }
+
+    /// Ends Banana with something to save. `leaving` is a window that was asked to leave full screen and is not out yet.
+    fn steps_at_the_end(full_screen: bool, leaving: bool) -> Vec<&'static str> {
+        let steps = Steps::default();
+        let disk = SlowDisk(Arc::default(), steps.clone());
+        let (mut life, worker) =
+            life_with(Preferences::default(), disk, full_screen, steps.clone());
+        (life.place, life.leaving) = (Place::Shown, leaving);
+        change_volume(&life.core);
+        life.turn(Event::LoopDestroyed);
+        worker.join().unwrap();
+        steps.taken()
+    }
+
+    /// A window that no longer answers should not be what the listener looks at while Banana ends.
+    #[test]
+    fn at_the_end_the_window_goes_first_and_then_the_save_comes() {
+        assert_eq!(steps_at_the_end(false, false), ["window", "save"]);
+    }
+
+    /// Without its window macOS would show an empty space there until Banana is gone. tao says that the window is out from the
+    /// moment it is asked to leave.
+    #[test]
+    fn a_window_in_full_screen_stays_to_the_end() {
+        for (full_screen, leaving) in [(true, false), (false, true)] {
+            assert_eq!(steps_at_the_end(full_screen, leaving), ["save"]);
+        }
     }
 
     #[test]
@@ -1401,13 +1486,13 @@ mod tests {
 
         life.turn(Event::UserEvent(UserEvent::Show));
         assert!(life.window.shown.get());
-        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(false)));
+        life.turn(Event::UserEvent(keep_playing(false)));
         assert_eq!(
             life.window_event(&Main, &WindowEvent::CloseRequested),
             Some(0)
         );
 
-        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(true)));
+        life.turn(Event::UserEvent(keep_playing(true)));
         assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), None);
         assert_eq!(life.place, Place::Hidden);
         life.turn(Event::LoopDestroyed);
@@ -1438,10 +1523,7 @@ mod tests {
         };
         let (mut life, worker, saved) = close_test(prefs, true);
         life.place = Place::Shown;
-        let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
-        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
-        frame.extend_from_slice(body);
-        life.core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+        change_volume(&life.core);
         assert_eq!(
             life.window_event(&Main, &WindowEvent::CloseRequested),
             Some(0)
@@ -1646,6 +1728,1259 @@ mod tests {
         assert_eq!(watch.probe.page_loaded(0, 1_300), None);
         assert_eq!(watch.beat(3_000, false), ProbeAction::Send(1));
         assert_eq!(watch.probe.page_loaded(1, 3_100), Some(2_100));
+    }
+
+    /// Whether a page answers.
+    #[derive(Clone, Copy, Default)]
+    enum Health {
+        #[default]
+        Well,
+        Stuck,
+        /// Its process is gone.
+        Dead,
+    }
+
+    type Answer = Box<dyn Fn(String)>;
+
+    /// What a test sees of a page.
+    #[derive(Default)]
+    struct Sheet {
+        generation: u64,
+        /// It was allowed to bring Banana to the front.
+        focused: bool,
+        first_frame: Frame,
+        frame: Cell<Frame>,
+        address: RefCell<Option<String>>,
+        health: Cell<Health>,
+        shown: Cell<bool>,
+        keyboard: Cell<bool>,
+        in_first_button: Cell<bool>,
+        /// What ran in it, without the check around it.
+        scripts: RefCell<Vec<String>>,
+        questions: Cell<usize>,
+        /// The answers that a stuck page still owes.
+        owed: RefCell<Vec<Answer>>,
+        gone: Cell<bool>,
+    }
+
+    impl Sheet {
+        /// How many of the core's messages with this name it got.
+        fn heard(&self, op: &str) -> usize {
+            let op = format!("\"op\":\"{op}\"");
+            let scripts = self.scripts.borrow();
+            scripts.iter().filter(|script| script.contains(&op)).count()
+        }
+
+        /// The places in the song that it got, in order.
+        fn places(&self) -> Vec<u64> {
+            let place = |script: &String| {
+                let message = script.strip_prefix("window.__bananaReceive(")?;
+                let message: Value = serde_json::from_str(message.strip_suffix(");")?).unwrap();
+                (message["op"] == "position")
+                    .then(|| message["payload"]["position_ms"].as_u64().unwrap())
+            };
+            self.scripts.borrow().iter().filter_map(place).collect()
+        }
+
+        /// What the window told it of itself, in order.
+        fn told(&self) -> Vec<String> {
+            let name = |script: &String| {
+                let event = script.strip_prefix("document.dispatchEvent(new Event('banana:")?;
+                event.strip_suffix("'))").map(str::to_owned)
+            };
+            self.scripts.borrow().iter().filter_map(name).collect()
+        }
+    }
+
+    struct FakePage(Rc<Sheet>);
+
+    impl Drop for FakePage {
+        fn drop(&mut self) {
+            self.0.gone.set(true);
+        }
+    }
+
+    impl Page for FakePage {
+        fn run(&self, script: &str) {
+            let checked = format!("if (window.location.href === \"{INITIAL_URL}\") {{ ");
+            let script = script.strip_prefix(&checked);
+            let script = script.and_then(|script| script.strip_suffix(" }"));
+            let script = script.expect("the page checks its address first");
+            self.0.scripts.borrow_mut().push(script.to_owned());
+        }
+
+        fn ask(&self, question: &str, answer: impl Fn(String) + Send + 'static) {
+            self.0.questions.set(self.0.questions.get() + 1);
+            match self.0.health.get() {
+                Health::Well if question == "document.visibilityState" => {
+                    answer("\"visible\"".into());
+                }
+                Health::Stuck => self.0.owed.borrow_mut().push(Box::new(answer)),
+                // wry says this for a question that went wrong too.
+                Health::Well | Health::Dead => answer(String::new()),
+            }
+        }
+
+        fn address(&self) -> Option<String> {
+            self.0.address.borrow().clone()
+        }
+
+        fn show(&self, shown: bool) {
+            self.0.shown.set(shown);
+            // What is hidden loses the keyboard, and does not get it back by itself.
+            if !shown {
+                self.0.keyboard.set(false);
+                self.0.in_first_button.set(false);
+            }
+        }
+
+        fn focus_here(&self) {
+            if self.0.shown.get() {
+                self.0.keyboard.set(true);
+            }
+        }
+
+        fn paint(&self, frame: Frame) -> wry::Result<()> {
+            self.0.frame.set(frame);
+            Ok(())
+        }
+    }
+
+    /// What a test sees of the window, which keeps the habits of tao's.
+    #[derive(Default)]
+    struct Screen {
+        shown: Cell<bool>,
+        minimized: Cell<bool>,
+        focused: Cell<bool>,
+        frame: Cell<Frame>,
+        /// What tao says of full screen. It takes the request for the deed.
+        full_screen: Cell<bool>,
+        fixed_size: Cell<bool>,
+        /// The change to that which tao holds back while the window is in full screen.
+        fixed_later: Cell<Option<bool>>,
+        /// macOS makes no page any more.
+        no_pages: Cell<bool>,
+        pages: RefCell<Vec<Rc<Sheet>>>,
+        dialogs: RefCell<Vec<(Vec<String>, FakeDialog)>>,
+        links: RefCell<Vec<String>>,
+        /// How often the themes folder was asked for.
+        themes_folders: Cell<u32>,
+    }
+
+    impl Screen {
+        /// The page that was made last.
+        fn page(&self) -> Rc<Sheet> {
+            Rc::clone(self.pages.borrow().last().unwrap())
+        }
+    }
+
+    impl Window for Rc<Screen> {
+        type Page = FakePage;
+        type Id = Main;
+
+        fn id(&self) -> Main {
+            Main
+        }
+
+        fn mini_id(&self) -> Option<Main> {
+            None
+        }
+
+        fn is_mini(&self) -> bool {
+            false
+        }
+
+        fn apply(&mut self, _: &FakePage, mode: WindowMode, _: bool) -> Result<(), &'static str> {
+            assert!(!mode.mini, "the mini player has tests of its own below");
+            Ok(())
+        }
+
+        fn remember_place(&mut self) {}
+
+        fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<FakePage> {
+            let mut pages = self.pages.borrow_mut();
+            assert!(pages.iter().all(|page| page.gone.get()), "two at once");
+            if self.no_pages.get() {
+                return Err(wry::Error::InitScriptError);
+            }
+            let page = Rc::new(Sheet {
+                generation,
+                focused,
+                first_frame: frame,
+                address: RefCell::new(Some(INITIAL_URL.to_owned())),
+                shown: Cell::new(true),
+                keyboard: Cell::new(focused),
+                ..Sheet::default()
+            });
+            pages.push(Rc::clone(&page));
+            Ok(FakePage(page))
+        }
+
+        /// When nothing has the keyboard as the window comes up, macOS puts it in the first button of the page.
+        fn show(&self, shown: bool) {
+            let comes_up = !self.shown.replace(shown) && shown;
+            if comes_up
+                && let Some(page) = self.pages.borrow().last()
+                && page.shown.get()
+                && !page.keyboard.replace(true)
+            {
+                page.in_first_button.set(true);
+            }
+        }
+
+        fn leave(&self) {
+            self.shown.set(false);
+        }
+
+        fn restore(&self) {
+            self.minimized.set(false);
+        }
+
+        fn focus(&self) {
+            self.focused.set(true);
+        }
+
+        fn paint(&self, frame: Frame) {
+            self.frame.set(frame);
+        }
+
+        fn is_minimized(&self) -> bool {
+            self.minimized.get()
+        }
+
+        fn is_focused(&self) -> bool {
+            self.focused.get()
+        }
+
+        fn is_full_screen(&self) -> bool {
+            self.full_screen.get()
+        }
+
+        fn leave_full_screen(&self) {
+            self.full_screen.set(false);
+        }
+
+        fn is_resizable(&self) -> bool {
+            !self.fixed_size.get()
+        }
+
+        /// tao takes the keyboard with every change of the style.
+        fn set_resizable(&self, resizable: bool) {
+            if self.full_screen.get() {
+                self.fixed_later.set(Some(!resizable));
+            } else {
+                self.fixed_size.set(!resizable);
+                self.page().keyboard.set(false);
+            }
+        }
+
+        fn pick_folder(
+            &self,
+            roots: Vec<String>,
+            closed: impl Fn() + Send + Sync + 'static,
+        ) -> FolderPicker {
+            let dialog = FakeDialog::default();
+            let open = (roots.clone(), dialog.clone());
+            self.dialogs.borrow_mut().push(open);
+            FolderPicker::watch(dialog, roots, closed)
+        }
+
+        fn open_link(&mut self, link: &str) -> io::Result<()> {
+            self.links.borrow_mut().push(link.to_owned());
+            Ok(())
+        }
+
+        fn open_themes_folder(&mut self) -> io::Result<()> {
+            self.themes_folders.set(self.themes_folders.get() + 1);
+            Ok(())
+        }
+    }
+
+    /// What Banana has done at its end, in order: the save is on the disk, and what a test adds.
+    #[derive(Clone, Default)]
+    struct Steps(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Steps {
+        fn note(&self, step: &'static str) {
+            self.0.lock().unwrap().push(step);
+        }
+
+        fn taken(&self) -> Vec<&'static str> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    /// The saved settings, on a slow disk.
+    #[derive(Clone, Default)]
+    struct SlowDisk(Arc<Mutex<Vec<u8>>>, Steps);
+
+    impl PrefsBackend for SlowDisk {
+        fn read(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+
+        fn write_atomic(&mut self, bytes: &[u8]) -> io::Result<()> {
+            thread::sleep(Duration::from_millis(100));
+            *self.0.lock().unwrap() = bytes.to_owned();
+            self.1.note("save");
+            Ok(())
+        }
+    }
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let (process, next) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+            let dir = std::env::temp_dir().join(format!("banana-life-{process}-{next}"));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The real core, which ends with the test.
+    struct Core(CoreHandle, Option<JoinHandle<()>>);
+
+    impl Drop for Core {
+        fn drop(&mut self) {
+            let _ = self.0.shutdown();
+            let _ = self.1.take().map(JoinHandle::join);
+        }
+    }
+
+    /// Banana's loop as `mac.rs` runs it, with a window and pages that only a test sees and a clock that it moves.
+    struct Run {
+        life: Lifecycle<Rc<Screen>>,
+        next: Next,
+        screen: Rc<Screen>,
+        clock: Rc<Cell<u64>>,
+        events: mpsc::Receiver<UserEvent>,
+        last_id: u32,
+        disk: SlowDisk,
+        /// What the core waits for between its last save and its last word.
+        last_word: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+        core: Core,
+        scratch: Scratch,
+    }
+
+    impl Run {
+        /// Banana after its first turn, with a page that is still loading.
+        fn new() -> Self {
+            Self::with(|_| {})
+        }
+
+        fn with(change: impl FnOnce(&mut Start<Rc<Screen>>)) -> Self {
+            let (scratch, disk) = (Scratch::new(), SlowDisk::default());
+            let (sender, events) = mpsc::channel();
+            let from_core = sender.clone();
+            let last_word = Arc::<Mutex<Option<mpsc::Receiver<()>>>>::default();
+            let kept = Arc::clone(&last_word);
+            let library = LibrarySetup {
+                roots: LibraryRoots::default(),
+                roots_store: Box::new(MemoryPrefsBackend::default()),
+                cache: SavedCache::Read(ScanCache::default()),
+                data_dir: scratch.0.clone(),
+                art_dir: scratch.0.join(ART_DIR_NAME),
+                indexes: Indexes::new(),
+                scanner: Arc::new(DiskScanner),
+                scan_options: ScanOptions::default(),
+                engine: Box::new(|_| Box::new(FakePlaybackEngine::new(FakeScript::default()))),
+            };
+            let (core, worker) = CoreHandle::spawn_with_library(
+                HostMode::Demo,
+                Preferences::default(),
+                Box::new(disk.clone()),
+                Some(library),
+                move |event| {
+                    let event = match event {
+                        CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
+                        CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::OpenThemesFolder => UserEvent::OpenThemesFolder,
+                        // It has saved by now, and has told nobody yet that Banana ends.
+                        CoreEvent::Quit => {
+                            let told = kept.lock().unwrap().take();
+                            let _ = told.map(|told| told.recv());
+                            return true;
+                        }
+                        _ => return true,
+                    };
+                    from_core.send(event).is_ok()
+                },
+                |_| {},
+            )
+            .unwrap();
+            let screen = Rc::<Screen>::default();
+            let clock = Rc::<Cell<u64>>::default();
+            let (diag, now) = (DiagLog::new(&scratch.0), Rc::clone(&clock));
+            let mut start = Start {
+                window: Rc::clone(&screen),
+                frame: Frame::Dark,
+                keep_playing_when_closed: true,
+                takes_focus: true,
+                settings_reset: false,
+                folders_reset: false,
+                core: core.clone(),
+                start_log: StartLog::new(diag.clone()),
+                diag,
+                late: None,
+                send: Arc::new(move |event| {
+                    let _ = sender.send(event);
+                }),
+                now_ms: Box::new(move || now.get()),
+            };
+            change(&mut start);
+            let mut run = Self {
+                life: Lifecycle::new(start),
+                next: Next::Wait,
+                screen,
+                clock,
+                events,
+                last_id: 0,
+                disk,
+                last_word,
+                core: Core(core, Some(worker)),
+                scratch,
+            };
+            run.turn(Event::NewEvents(StartCause::Init));
+            run
+        }
+
+        fn turn(&mut self, event: Event<'_, UserEvent>) {
+            let next = self.life.turn(event);
+            // tao keeps to the end once it is told.
+            if !matches!(self.next, Next::Exit(_)) {
+                self.next = next;
+            }
+        }
+
+        fn hear(&mut self, event: UserEvent) {
+            self.turn(Event::UserEvent(event));
+        }
+
+        /// An event of the window, which only tao can put in a whole one, and the end of that round of the loop.
+        fn window(&mut self, event: &WindowEvent<'_>) {
+            if let Some(code) = self.life.window_event(&Main, event) {
+                self.next = Next::Exit(code);
+            }
+            self.turn(Event::MainEventsCleared);
+        }
+
+        fn close(&mut self) {
+            self.window(&WindowEvent::CloseRequested);
+        }
+
+        fn resized(&mut self) {
+            self.window(&WindowEvent::Resized(PhysicalSize::new(1_366, 860)));
+        }
+
+        /// The window is out of full screen, and tao gives it its style back.
+        fn full_screen_ends(&mut self) {
+            let screen = &self.screen;
+            screen.full_screen.set(false);
+            screen.set_resizable(!screen.fixed_later.take().unwrap_or(false));
+            self.resized();
+        }
+
+        fn click_in_the_dock(&mut self) {
+            self.life.dock_clicked();
+            self.settle();
+        }
+
+        /// The core says how far the song is, in milliseconds.
+        fn song_is_at(&mut self, position_ms: u32) {
+            self.hear(UserEvent::Deliver(vec![Outbound::Position {
+                entry: EntryId::from_raw(1),
+                position_ms,
+                age_ms: 0,
+            }]));
+        }
+
+        /// Banana is asked to end, and somebody has to hear of it. They have once this gives back is dropped.
+        fn has_somebody_to_tell(&mut self) -> mpsc::Sender<()> {
+            let (telling, told) = mpsc::channel();
+            *self.last_word.lock().unwrap() = Some(told);
+            self.core.0.quit().unwrap();
+            telling
+        }
+
+        /// The page in the window loads and listens.
+        fn page_comes(&mut self) {
+            let generation = self.screen.page().generation;
+            for event in [
+                UserEvent::PageLoad {
+                    generation,
+                    finished: false,
+                },
+                UserEvent::PageListens { generation },
+                UserEvent::PageLoad {
+                    generation,
+                    finished: true,
+                },
+            ] {
+                self.hear(event);
+            }
+            self.settle();
+        }
+
+        /// The process of the page in the window ends, and the loop goes on at once.
+        fn page_dies(&mut self) {
+            let page = self.screen.page();
+            page.health.set(Health::Dead);
+            self.hear(UserEvent::PageProcessEnded {
+                generation: page.generation,
+            });
+            self.wait(0);
+        }
+
+        /// What the page asks of the core, and all that comes of it.
+        fn asks(&mut self, op: &str, payload: Value) {
+            self.send(op, payload);
+            self.settle();
+        }
+
+        fn send(&mut self, op: &str, payload: Value) {
+            self.last_id += 1;
+            let message =
+                json!({"v": 1, "id": self.last_id, "sender": "ui", "op": op, "payload": payload});
+            let body = message.to_string();
+            let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+            frame.extend_from_slice(body.as_bytes());
+            self.core.0.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+        }
+
+        /// Runs the loop until the core has answered everything.
+        fn settle(&mut self) {
+            // What is here already comes first, because the core may hear of it.
+            while let Ok(event) = self.events.try_recv() {
+                self.hear(event);
+            }
+            // It works through its messages in order, so the answer to this one is the last.
+            self.send("search", json!({"query": "x"}));
+            let last = self.last_id;
+            loop {
+                let event = self.events.recv_timeout(PATIENCE).unwrap();
+                let answer = |message: &Outbound| matches!(message, Outbound::SearchResults { query_id, .. } if *query_id == last);
+                let done =
+                    matches!(&event, UserEvent::Deliver(messages) if messages.iter().any(answer));
+                self.hear(event);
+                if done {
+                    return;
+                }
+            }
+        }
+
+        /// Lets time go by. Like tao it runs the loop only when it was asked to, and for what comes in meanwhile.
+        fn wait(&mut self, ms: u64) {
+            let end = self.clock.get() + ms;
+            while let Next::WakeAt(at) = self.next
+                && at <= end
+            {
+                self.clock.set(self.clock.get().max(at));
+                self.turn(Event::NewEvents(StartCause::Poll));
+                assert_ne!(self.next, Next::WakeAt(at), "it never sleeps");
+                while let Ok(event) = self.events.try_recv() {
+                    self.hear(event);
+                }
+            }
+            self.clock.set(end);
+        }
+
+        /// The lines in the log file that start like this, without their time.
+        fn log(&self, start: &str) -> Vec<String> {
+            let file = DiagLog::new(&self.scratch.0).path();
+            let text = fs::read_to_string(file).unwrap_or_default();
+            let lines = text.lines().filter_map(|line| line.split_once(' '));
+            lines
+                .filter(|(_, line)| line.starts_with(start))
+                .map(|(_, line)| line.to_owned())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn the_window_comes_up_with_its_page_and_the_keyboard_in_it() {
+        let (kept, let_go) = mpsc::channel::<()>();
+        let mut run = Run::with(|start| {
+            start.frame = Frame::Christmas;
+            let ask = move || kept.send(()).is_err();
+            start.late = StartWatch::spawn(start.diag.clone(), ask, || {});
+        });
+        let page = run.screen.page();
+        assert_eq!((page.generation, page.focused), (0, true));
+        assert_eq!(page.first_frame, Frame::Christmas);
+        assert!(page.keyboard.get());
+        for finished in [false, true] {
+            assert!(!run.screen.shown.get());
+            assert!(let_go.try_recv() != Err(mpsc::TryRecvError::Disconnected));
+            run.clock.set(run.clock.get() + 150);
+            run.hear(UserEvent::PageLoad {
+                generation: 0,
+                finished,
+            });
+        }
+        assert!(run.screen.shown.get());
+        // Nobody asks the listener any more whether to go on waiting.
+        let waits = let_go.recv_timeout(PATIENCE);
+        assert_eq!(waits, Err(RecvTimeoutError::Disconnected));
+        assert_eq!(
+            run.log("webview"),
+            ["webview page loaded generation=0 load_ms=300 window=shown focused=no"]
+        );
+        assert_eq!(run.log("start step=").len(), 2);
+    }
+
+    #[test]
+    fn a_page_that_is_late_does_not_keep_the_window_away() {
+        let mut run = Run::new();
+        run.hear(UserEvent::PageLate);
+        assert!(run.screen.shown.get());
+        let late = ["webview page late, window shown without it window=shown focused=no"];
+        assert_eq!(run.log("webview"), late);
+        // It is closed before the page comes, and stays closed.
+        run.close();
+        run.hear(UserEvent::PageLate);
+        run.page_comes();
+        run.hear(UserEvent::PageLate);
+        assert!(!run.screen.shown.get());
+        assert_eq!(run.log("webview page late").len(), 1);
+    }
+
+    #[test]
+    fn a_page_that_stops_halfway_does_not_keep_the_window_away() {
+        let mut run = Run::new();
+        run.hear(UserEvent::PageLoad {
+            generation: 0,
+            finished: false,
+        });
+        assert!(!run.screen.shown.get());
+        run.hear(UserEvent::PageLate);
+        assert!(run.screen.shown.get());
+    }
+
+    #[test]
+    fn a_start_without_a_page_is_an_error_and_main_shows_it() {
+        let run = Run::with(|start| start.window.no_pages.set(true));
+        assert_eq!(run.next, Next::Exit(0));
+        assert_eq!(run.log("start failed step=web view code=none").len(), 1);
+        assert_eq!(
+            run.life.end(0, |_| panic!("the message comes twice")),
+            Err(StartupError::Setup("web page"))
+        );
+    }
+
+    #[test]
+    fn a_page_hears_nothing_before_it_listens_and_then_what_was_lost_and_the_song() {
+        let mut run = Run::with(|start| {
+            start.settings_reset = true;
+            start.folders_reset = true;
+        });
+        for finished in [false, true] {
+            run.hear(UserEvent::PageLoad {
+                generation: 0,
+                finished,
+            });
+            run.settle();
+            assert!(run.screen.page().scripts.borrow().is_empty());
+        }
+        run.hear(UserEvent::PageListens { generation: 0 });
+        run.settle();
+        let page = run.screen.page();
+        assert_eq!(page.heard("settingsReset"), 1);
+        assert_eq!(page.heard("foldersReset"), 1);
+        assert_eq!(page.heard("snapshot"), 1);
+
+        // The next page is told of the song, and of the settings and folders no more.
+        run.page_dies();
+        run.settle();
+        let page = run.screen.page();
+        assert_eq!(page.generation, 1);
+        assert!(page.scripts.borrow().is_empty());
+        run.page_comes();
+        assert_eq!(page.heard("settingsReset"), 0);
+        assert_eq!(page.heard("foldersReset"), 0);
+        assert_eq!(page.heard("snapshot"), 1);
+    }
+
+    #[test]
+    fn every_message_goes_to_the_page_and_to_no_other_document() {
+        let mut run = Run::new();
+        run.page_comes();
+        let page = run.screen.page();
+        let two = || UserEvent::Deliver(vec![Outbound::SettingsReset, Outbound::SettingsReset]);
+        run.hear(two());
+        assert_eq!(page.heard("settingsReset"), 2);
+        for other in [None, Some("about:blank"), Some("https://example.com/")] {
+            *page.address.borrow_mut() = other.map(str::to_owned);
+            run.hear(two());
+            assert_eq!(page.heard("settingsReset"), 2, "{other:?}");
+        }
+    }
+
+    /// What an older page still says is not about the one in the window.
+    #[test]
+    fn the_pages_events_carry_its_number() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.page_dies();
+        for event in [
+            UserEvent::PageListens { generation: 0 },
+            UserEvent::PageLoad {
+                generation: 0,
+                finished: true,
+            },
+            UserEvent::PageProcessEnded { generation: 0 },
+        ] {
+            run.hear(event);
+        }
+        run.settle();
+        let page = run.screen.page();
+        assert_eq!(page.generation, 1);
+        assert!(page.scripts.borrow().is_empty(), "it does not listen yet");
+        assert_eq!(run.log("webview page loaded").len(), 1);
+        assert_eq!(
+            run.log("webview process failed"),
+            [true, false].map(|current| format!(
+                "webview process failed kind=render_exited exit_code=none current={current} window=shown focused=no"
+            ))
+        );
+        // It still has its half a minute to load, all of it again after the window was away, and is made anew after that.
+        run.wait(20_000);
+        run.close();
+        run.click_in_the_dock();
+        for pages in [2, 3] {
+            run.wait(29_000);
+            assert_eq!(run.screen.pages.borrow().len(), pages);
+            run.wait(1_000);
+            assert_eq!(run.screen.pages.borrow().len(), pages + 1);
+        }
+        assert_eq!(
+            run.log("webview rebuild").last().unwrap(),
+            "webview rebuild count=3 reason=load_timeout waited_ms=30000 window=shown focused=yes"
+        );
+    }
+
+    #[test]
+    fn a_page_that_answers_is_left_alone() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.wait(3_600_000);
+        assert_eq!(run.screen.pages.borrow().len(), 1);
+        assert_eq!(run.screen.page().questions.get(), 1_800);
+        assert_eq!(run.log("webview").len(), 1, "only that it has loaded");
+    }
+
+    #[test]
+    fn a_page_that_answers_late_stays_and_the_log_says_how_late() {
+        let mut run = Run::new();
+        run.page_comes();
+        let page = run.screen.page();
+        page.health.set(Health::Stuck);
+        run.wait(9_000);
+        for answer in page.owed.take() {
+            answer("\"hidden\"".into());
+        }
+        run.settle();
+        page.health.set(Health::Well);
+        run.wait(60_000);
+        assert_eq!(run.screen.pages.borrow().len(), 1);
+        assert_eq!(
+            run.log("webview slow"),
+            ["webview slow answer waited_ms=7000 page=hidden window=shown focused=no"]
+        );
+    }
+
+    /// Two pages at once would both write to the core, and a new page must not take the listener out of another app.
+    #[test]
+    fn the_old_page_goes_before_the_new_one_comes() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.hear(UserEvent::WindowTheme(Frame::Light));
+        let old = run.screen.page();
+        old.health.set(Health::Stuck);
+        run.wait(32_000);
+        let new = run.screen.page();
+        assert!(old.gone.get() && !new.gone.get());
+        assert_eq!((new.generation, new.focused), (1, false));
+        assert_eq!(new.first_frame, Frame::Light);
+        assert!(new.keyboard.get());
+        assert_eq!(
+            run.log("webview rebuild"),
+            ["webview rebuild count=1 reason=unanswered waited_ms=30000 window=shown focused=no"]
+        );
+        // The core goes on talking while the new page loads.
+        run.settle();
+        assert!(new.scripts.borrow().is_empty());
+        run.page_comes();
+        run.wait(600_000);
+        assert_eq!(run.screen.pages.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_page_that_dies_behind_a_closed_window_is_made_anew_at_once_and_stays_hidden() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.close();
+        run.page_dies();
+        let page = run.screen.page();
+        assert_eq!(page.generation, 1);
+        assert_eq!(run.next, Next::Wait, "nobody looks at it");
+        run.page_comes();
+        assert!(!run.screen.shown.get() && !page.shown.get());
+        assert_eq!(page.told(), ["tray-hidden"]);
+        assert_eq!(
+            run.log("webview rebuild"),
+            ["webview rebuild count=1 reason=process_exited window=hidden focused=no"]
+        );
+    }
+
+    /// It draws nothing then. Only the last place waits for it, and everything else goes out as always.
+    #[test]
+    fn the_page_of_a_closed_window_gets_the_place_in_the_song_once_that_is_open_again() {
+        let mut run = Run::new();
+        run.page_comes();
+        let page = run.screen.page();
+        run.song_is_at(1_000);
+        assert_eq!(page.places(), [1_000]);
+        run.close();
+        run.song_is_at(2_000);
+        run.song_is_at(3_000);
+        run.hear(UserEvent::Deliver(vec![Outbound::SettingsReset]));
+        assert_eq!(page.places(), [1_000]);
+        assert_eq!(page.heard("settingsReset"), 1);
+        run.click_in_the_dock();
+        assert_eq!(page.places(), [1_000, 3_000]);
+        run.song_is_at(4_000);
+        run.close();
+        run.click_in_the_dock();
+        assert_eq!(page.places(), [1_000, 3_000, 4_000], "each comes once");
+    }
+
+    /// tao does not say that the window is minimized. The beat finds out, or the keyboard that goes and comes with it.
+    #[test]
+    fn a_minimized_window_holds_the_place_in_the_song_back_like_a_closed_one() {
+        let changes = |run: &mut Run, heard: bool| {
+            let minimized = !run.screen.minimized.get();
+            run.screen.minimized.set(minimized);
+            if heard {
+                run.window(&WindowEvent::Focused(!minimized));
+            } else {
+                run.wait(BEAT_MS);
+            }
+        };
+        for (heard, by_the_dock) in [(false, false), (true, false), (false, true)] {
+            let mut run = Run::new();
+            run.page_comes();
+            let page = run.screen.page();
+            changes(&mut run, heard);
+            run.song_is_at(1_000);
+            run.song_is_at(2_000);
+            assert!(page.places().is_empty(), "heard={heard}");
+            if by_the_dock {
+                run.click_in_the_dock();
+            } else {
+                changes(&mut run, heard);
+            }
+            assert_eq!(
+                page.places(),
+                [2_000],
+                "heard={heard} by_the_dock={by_the_dock}"
+            );
+            run.song_is_at(3_000);
+            assert_eq!(page.places(), [2_000, 3_000]);
+        }
+    }
+
+    #[test]
+    fn a_page_made_anew_while_nobody_sees_it_does_without_the_place_too() {
+        for minimized in [false, true] {
+            let mut run = Run::new();
+            run.page_comes();
+            if minimized {
+                run.screen.minimized.set(true);
+                run.wait(BEAT_MS);
+            } else {
+                run.close();
+            }
+            run.page_dies();
+            run.page_comes();
+            let page = run.screen.page();
+            assert_eq!(page.generation, 1);
+            run.song_is_at(1_000);
+            assert!(page.places().is_empty(), "minimized={minimized}");
+            run.click_in_the_dock();
+            assert_eq!(page.places(), [1_000]);
+        }
+    }
+
+    /// The new one hears first which song is on.
+    #[test]
+    fn the_place_that_waited_for_a_page_goes_with_it() {
+        for made_anew in [false, true] {
+            let mut run = Run::new();
+            run.page_comes();
+            run.close();
+            run.song_is_at(1_000);
+            let old = run.screen.page();
+            run.hear(UserEvent::PageProcessEnded { generation: 0 });
+            if made_anew {
+                run.wait(0);
+                run.hear(UserEvent::PageListens { generation: 1 });
+            }
+            run.hear(UserEvent::Show);
+            assert!(run.screen.shown.get());
+            assert_eq!(run.screen.page().generation, u64::from(made_anew));
+            for page in [old, run.screen.page()] {
+                assert!(page.places().is_empty(), "made_anew={made_anew}");
+            }
+        }
+    }
+
+    /// Making it anew would lose the place the listener comes back to.
+    #[test]
+    fn a_page_in_a_minimized_window_has_two_minutes_to_answer_and_half_a_minute_once_it_is_back() {
+        for comes_back in [false, true] {
+            let mut run = Run::new();
+            run.page_comes();
+            run.screen.page().health.set(Health::Stuck);
+            run.screen.minimized.set(true);
+            run.wait(100_000);
+            run.screen.minimized.set(!comes_back);
+            let (more, limit, stands) = if comes_back {
+                (32_000, 30_000, "shown")
+            } else {
+                (22_000, 120_000, "minimized")
+            };
+            run.wait(more - 1);
+            assert_eq!(run.screen.pages.borrow().len(), 1);
+            run.wait(1);
+            assert_eq!(run.screen.pages.borrow().len(), 2);
+            assert_eq!(
+                run.log("webview rebuild"),
+                [format!(
+                    "webview rebuild count=1 reason=unanswered waited_ms={limit} window={stands} focused=no"
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn the_fourth_page_in_ten_minutes_waits_and_the_log_says_so_once() {
+        let mut run = Run::new();
+        for _ in 0..3 {
+            run.page_comes();
+            run.page_dies();
+        }
+        run.page_comes();
+        let page = run.screen.page();
+        page.health.set(Health::Stuck);
+        run.wait(100_000);
+        // It is still asked, and the answer ends the wait.
+        assert_eq!(page.questions.get(), 50);
+        page.owed.take()[0]("\"visible\"".into());
+        page.health.set(Health::Well);
+        run.wait(100_000);
+        assert_eq!(page.questions.get(), 100);
+        run.page_dies();
+        let heard = page.scripts.borrow().len();
+        run.settle();
+        assert_eq!(page.scripts.borrow().len(), heard, "it is gone");
+        run.wait(REBUILD_WINDOW_MS - 201_000);
+        assert_eq!(run.screen.pages.borrow().len(), 4);
+        assert_eq!(
+            run.log("webview rebuild held"),
+            [
+                "webview rebuild held wait_ms=568000 reason=unanswered waited_ms=30000 window=shown focused=no",
+                "webview rebuild held wait_ms=400000 reason=process_exited window=shown focused=no"
+            ]
+        );
+        run.wait(1_000);
+        assert_eq!(run.screen.pages.borrow().len(), 5);
+    }
+
+    /// The message waits for the listener, so the empty window goes first.
+    #[test]
+    fn banana_stops_when_no_page_can_be_made_and_its_last_words_are_those_of_windows() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.screen.no_pages.set(true);
+        run.page_dies();
+        assert_eq!(run.next, Next::Exit(EXIT_FATAL));
+        assert_eq!(
+            run.log("webview rebuild failed"),
+            ["webview rebuild failed count=1, exiting window=shown focused=no"]
+        );
+        let mut said = String::new();
+        let screen = Rc::clone(&run.screen);
+        let code = run.life.end(EXIT_FATAL.into(), |message| {
+            assert!(!screen.shown.get());
+            message.clone_into(&mut said);
+        });
+        assert_eq!(code, Ok(EXIT_FATAL));
+        assert!(said.contains("web view kept failing"), "{said}");
+        assert!(include_str!("main.rs").contains(&format!("\"{said}\"")));
+    }
+
+    #[test]
+    fn every_other_end_is_silent_and_keeps_its_code() {
+        for (status, code) in [(0, 0), (20, 20), (256, 1), (-1, 1)] {
+            let end = Run::new().life.end(status, |_| panic!("{status}"));
+            assert_eq!(end, Ok(code));
+        }
+    }
+
+    #[test]
+    fn the_window_and_its_page_go_away_and_come_back_together() {
+        for takes_focus in [true, false] {
+            let mut run = Run::with(|start| start.takes_focus = takes_focus);
+            run.page_comes();
+            let (screen, page) = (Rc::clone(&run.screen), run.screen.page());
+            assert_eq!(page.focused, takes_focus);
+            run.close();
+            assert!(!screen.shown.get() && !page.shown.get());
+            assert_eq!(page.told(), ["tray-hidden"]);
+            assert_eq!(run.next, Next::Wait, "nobody looks at the page");
+
+            // It was in the Dock when it was closed.
+            screen.minimized.set(true);
+            let songs = page.heard("snapshot");
+            run.wait(600_000);
+            run.click_in_the_dock();
+            assert!(screen.shown.get() && page.shown.get() && !screen.minimized.get());
+            assert_eq!(screen.focused.get(), takes_focus);
+            assert!(page.keyboard.get() && !page.in_first_button.get());
+            assert_eq!(page.told(), ["tray-hidden", "tray-shown"]);
+            assert_eq!(page.heard("snapshot"), songs + 1, "the song may be another");
+            assert_eq!(run.next, Next::WakeAt(602_000));
+            assert_eq!(page.questions.get(), 0);
+            run.wait(600_000);
+            assert_eq!(screen.pages.borrow().len(), 1);
+        }
+    }
+
+    /// The music plays on without the window, unless the listener wants otherwise. Only `Quit` and what macOS itself ends stop
+    /// Banana.
+    #[test]
+    fn closing_the_window_does_not_end_banana() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.close();
+        assert_eq!(run.next, Next::Wait);
+        run.settle();
+        run.hear(UserEvent::Quit);
+        assert_eq!(run.next, Next::Exit(0));
+    }
+
+    /// tao marks the window as out of full screen at once, and puts this change to its style off until it really is.
+    #[test]
+    fn full_screen_is_over_when_the_style_put_off_for_its_end_shows() {
+        for comes_back in [false, true] {
+            let mut run = Run::new();
+            run.page_comes();
+            let screen = Rc::clone(&run.screen);
+            screen.full_screen.set(true);
+            run.resized();
+            run.close();
+            assert!(!screen.full_screen.get(), "it is asked to leave");
+            // On its way out it changes its size, and the listener may click again.
+            run.resized();
+            run.close();
+            assert!(screen.shown.get(), "macOS would keep its empty space");
+            if comes_back {
+                run.click_in_the_dock();
+            }
+            run.full_screen_ends();
+            assert_eq!(screen.shown.get(), comes_back);
+            assert_eq!(run.screen.page().shown.get(), comes_back);
+            assert_eq!(run.screen.page().keyboard.get(), comes_back);
+            assert_eq!(run.next == Next::Wait, !comes_back);
+            assert!(run.screen.is_resizable());
+        }
+    }
+
+    /// The green button, the menu and its keys all end full screen in macOS itself, and Banana only hears of the new size.
+    #[test]
+    fn the_keyboard_is_in_the_page_again_after_full_screen() {
+        let mut run = Run::new();
+        run.page_comes();
+        let (screen, page) = (Rc::clone(&run.screen), run.screen.page());
+        screen.full_screen.set(true);
+        run.resized();
+        assert!(page.keyboard.get());
+        run.full_screen_ends();
+        assert!(page.keyboard.get());
+        // It has the keyboard, so a click in the Dock leaves that where it was in the page.
+        for minimized in [false, true] {
+            screen.minimized.set(minimized);
+            run.click_in_the_dock();
+            assert!(screen.focused.get() && !screen.minimized.get());
+            assert!(page.keyboard.get() && !page.in_first_button.get());
+        }
+    }
+
+    /// The core ignores every further folder request until it hears that the dialog closed, so all of its answer goes
+    /// there. A dialog that is let go before that never answers.
+    #[test]
+    fn the_answer_of_the_folder_dialog_goes_to_the_core_whole() {
+        let mut run = Run::new();
+        run.page_comes();
+        let music = run.scratch.0.join("Music");
+        fs::create_dir_all(&music).unwrap();
+        let screen = Rc::clone(&run.screen);
+        let open = |run: &mut Run, count: usize| {
+            run.asks("addFolder", json!({}));
+            // One at a time, whoever asks.
+            run.hear(UserEvent::PickFolder(Vec::new()));
+            assert_eq!(screen.dialogs.borrow().len(), count);
+            screen.dialogs.borrow().last().unwrap().clone()
+        };
+        let (_, dialog) = open(&mut run, 1);
+        dialog.close(Some(run.scratch.0.join("nothing")));
+        run.settle();
+        assert_eq!(run.screen.page().heard("folderRefused"), 1);
+        let (_, dialog) = open(&mut run, 2);
+        dialog.close(Some(music.clone()));
+        run.settle();
+        let (roots, dialog) = open(&mut run, 3);
+        assert_eq!(roots, [music.to_str().unwrap()]);
+        dialog.close(None);
+        run.settle();
+        open(&mut run, 4);
+    }
+
+    /// `LoopDestroyed` is the only event that comes on every way out, Quit in the menu and a log out too.
+    #[test]
+    fn the_last_save_comes_on_every_way_out() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.asks("setVolume", json!({"percent": 31, "muted": false}));
+        let start = Instant::now();
+        run.turn(Event::LoopDestroyed);
+        // The volume saves itself after a second, so a longer wait would hide that the last save is missing.
+        let took = start.elapsed();
+        assert!(took < LAST_WORD_LIMIT, "nobody has to be told: {took:?}");
+        // Not later: when macOS ends Banana, this is the last thing that it does.
+        let saved = run.disk.0.lock().unwrap().clone();
+        let saved: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved["volume"], 31);
+        assert!(LAST_SAVE_LIMIT >= Duration::from_secs(3));
+    }
+
+    /// The website and the other side of a Mash hear of the end on threads of their own, after the save.
+    #[test]
+    fn banana_waits_at_its_end_until_everybody_has_heard_of_it() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.send("setVolume", json!({"percent": 31, "muted": false}));
+        let telling = run.has_somebody_to_tell();
+        let steps = run.disk.1.clone();
+        let start = Instant::now();
+        let site = thread::spawn(move || {
+            // The disk can be slow on a busy Mac.
+            while steps.taken().is_empty() && start.elapsed() < LAST_SAVE_LIMIT {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let saved = Instant::now();
+            thread::sleep(Duration::from_millis(300));
+            steps.note("word");
+            drop(telling);
+            saved
+        });
+        run.turn(Event::LoopDestroyed);
+        let end = Instant::now();
+        assert_eq!(run.disk.1.taken(), ["save", "word"]);
+        let saved = site.join().unwrap();
+        assert!(end - saved < LAST_WORD_LIMIT, "and no longer");
+    }
+
+    #[test]
+    fn a_website_that_does_not_answer_holds_the_end_up_for_two_seconds() {
+        let mut run = Run::new();
+        run.page_comes();
+        let telling = run.has_somebody_to_tell();
+        let start = Instant::now();
+        run.turn(Event::LoopDestroyed);
+        let took = start.elapsed();
+        assert!(
+            took >= LAST_WORD_LIMIT && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+        drop(telling);
+    }
+
+    /// tao calls the loop for this event without the guard that it has for every other one. Showing the window there can
+    /// make macOS call back into the loop, which then waits for itself.
+    #[test]
+    fn a_click_in_the_dock_is_answered_on_the_next_turn_of_the_loop() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.close();
+        run.life.dock_clicked();
+        assert!(!run.screen.shown.get());
+        run.settle();
+        assert!(run.screen.shown.get());
+    }
+
+    #[test]
+    fn a_window_that_was_never_shown_is_not_brought_up_by_the_dock() {
+        let mut run = Run::new();
+        run.click_in_the_dock();
+        assert!(!run.screen.shown.get(), "it would be empty");
+        run.page_comes();
+        assert!(run.screen.shown.get());
+    }
+
+    #[test]
+    fn the_page_gets_its_links_opened_and_its_colors_painted() {
+        let mut run = Run::new();
+        run.page_comes();
+        let page = run.screen.page();
+        let link = "https://soundcloud.com/some-artist/some-song";
+        run.hear(UserEvent::OpenLink(link.to_owned()));
+        assert_eq!(*run.screen.links.borrow(), [link]);
+        run.hear(UserEvent::WindowTheme(Frame::Light));
+        assert_eq!(
+            (run.screen.frame.get(), page.frame.get()),
+            (Frame::Light, Frame::Light)
+        );
+    }
+
+    /// The page only asks. Which folder it is, the window knows (mac.rs).
+    #[test]
+    fn the_themes_folder_opens_once_for_each_press_and_the_page_names_none() {
+        let mut run = Run::new();
+        run.page_comes();
+        run.asks("openThemesFolder", json!({"path": "/"}));
+        assert_eq!(run.screen.themes_folders.get(), 0);
+        for presses in 1..=2 {
+            run.asks("openThemesFolder", json!({}));
+            assert_eq!(run.screen.themes_folders.get(), presses);
+        }
+    }
+
+    #[test]
+    fn a_line_in_the_log_says_how_the_window_stands() {
+        let mut run = Run::new();
+        run.page_comes();
+        let stands = |run: &mut Run| {
+            run.hear(UserEvent::PageProcessEnded { generation: 9 });
+            let line = run.log("webview process failed").pop().unwrap();
+            line.split_once(" window=").unwrap().1.to_owned()
+        };
+        assert_eq!(stands(&mut run), "shown focused=no");
+        run.screen.focused.set(true);
+        assert_eq!(stands(&mut run), "shown focused=yes");
+        run.screen.minimized.set(true);
+        assert_eq!(stands(&mut run), "minimized focused=yes");
+        run.close();
+        assert_eq!(stands(&mut run), "hidden focused=yes");
     }
 
     #[test]
@@ -2385,6 +3720,7 @@ mod tests {
                 run.mode(mini, false);
                 run.turn(Event::LoopDestroyed);
                 assert_eq!(run.screen.remembered.get(), remembered);
+                assert!(!run.stands().1, "and is off the screen");
             }
         }
 
@@ -2392,7 +3728,7 @@ mod tests {
         #[test]
         fn closing_the_mini_player_never_ends_banana() {
             let mut run = Run::new();
-            run.hear(UserEvent::KeepPlayingWhenClosed(false));
+            run.hear(keep_playing(false));
             for closed in [Which::Mini, Which::Bananas] {
                 run.mode(true, false);
                 let exit = run.life.window_event(&closed, &WindowEvent::CloseRequested);
@@ -2412,6 +3748,29 @@ mod tests {
             assert!(code.join(" ").contains(
                 "Event::WindowEvent { window_id, event, .. } => exit = self.window_event(&window_id.into(), &event),"
             ));
+        }
+    }
+
+    /// Only tao can make the first event, the core has no answer yet to the next one, and the rest needs a real page.
+    /// So this reads the code.
+    #[test]
+    fn what_a_test_cannot_send_or_see_is_passed_on_too() {
+        let code = include_str!("mac_window.rs").split("#[cfg(test)]").next();
+        let lines = code.unwrap().lines();
+        let lines = lines.filter_map(|line| line.split("//").next());
+        let code: Vec<_> = lines.flat_map(str::split_whitespace).collect();
+        let code = code.join(" ");
+        for words in [
+            "Event::Reopen { .. } => self.dock_clicked()",
+            "core.window_closed()",
+            "self.evaluate_script(script)",
+            "self.evaluate_script_with_callback(question, answer)",
+            "self.url().ok()",
+            "self.set_visible(shown)",
+            "self.focus()",
+            "self.set_background_color(frame.background())",
+        ] {
+            assert!(code.contains(words), "{words}");
         }
     }
 }
