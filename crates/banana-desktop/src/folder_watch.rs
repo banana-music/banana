@@ -5,6 +5,9 @@
 //! starts the scan through the usual scan path. A lost notification (overflow, or a folder that went away and came
 //! back) raises the same flag: a scan reads the whole tree again and only re-reads the files that changed.
 
+#[cfg(target_os = "macos")]
+use crate::mac_folder_watch::{Changes, DirectoryWatch};
+#[cfg(windows)]
 use banana_win32::directory_changes::{Changes, DirectoryWatch};
 use std::{
     collections::BTreeMap,

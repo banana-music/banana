@@ -56,6 +56,18 @@ pub fn read_names(path: &Path) -> Option<SongNames> {
     .unwrap_or_default()
 }
 
+/// Whether the song at `path` or the `.lrc` file beside it is only in the cloud. Its lyrics can't be read in full then.
+pub fn lyrics_in_cloud(path: &Path) -> bool {
+    crate::is_in_cloud(path) || crate::is_in_cloud(&path.with_extension("lrc"))
+}
+
+/// Opens a file for its lyrics or tags. Not one in the cloud: macOS would download it.
+pub(crate) fn open(path: &Path) -> Option<File> {
+    (!crate::is_in_cloud(path))
+        .then(|| media::open_media(path).ok())
+        .flatten()
+}
+
 /// Whether the song's own title tag says the same as its file name. None when the file cannot be read just now. Reads the
 /// disk, for a song whose saved record does not say it: see [`crate::PathIndex::tag_names_file`].
 pub fn read_tag_names_file(path: &Path) -> Option<bool> {
@@ -74,7 +86,7 @@ fn sidecar(path: &Path) -> Option<LyricsText> {
     if !fs::symlink_metadata(&beside).ok()?.is_file() {
         return None;
     }
-    let file = media::open_media(&beside).ok()?;
+    let file = open(&beside)?;
     let mut bytes = Vec::new();
     file.take(MAX_LYRICS_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -88,7 +100,7 @@ fn sidecar(path: &Path) -> Option<LyricsText> {
 /// The song's tags, read with the same limits and leniency as the scan that listed it.
 fn probe(path: &Path) -> Option<(File, TaggedFile, ParseOptions)> {
     media::configure_tags();
-    let mut file = media::open_media(path).ok()?;
+    let mut file = open(path)?;
     media::check_id3_size(&mut file).ok()?;
     let options = ParseOptions::new()
         .read_properties(false)

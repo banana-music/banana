@@ -486,27 +486,29 @@ test('the mini player and full screen exclude each other; without the desktop sh
  assert.match(mini.winHtml(), /data-act="closeMini" aria-label="Back to the full window"/);
 });
 
-test('a Mac has no mini player yet: its two buttons are locked and say so, and nothing else opens it', () => {
+test('on a Mac the same buttons open the mini player, and the app hears of it and of the pin', () => {
  const buttons = () => { renderNP(); return [env.el('#np').innerHTML, fs.toolsHtml()].map(html => html.match(/<button[^>]*data-act="openMini"[^>]*>/g)); };
- const button = state => ['<button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + state + '>'];
+ const asked = () => env.take().filter(([op]) => op === 'windowMode').map(([, mode]) => mode);
  playing(0);
- env.take();
+ asked();
  onMac(() => {
-  assert.deepEqual(buttons(), [button(' disabled title="Not available on Mac yet."'), button(' disabled title="Not available on Mac yet."')], 'the panel and full screen');
-  fs.openFullscreen({ from: fsBtn });
-  assert.equal(mini.enterMini(), false);
-  assert.equal(fs.fsOpen(), true, 'full screen stays as it was');
-  fs.closeFullscreen();
-  // The menu bar and the app's own window can ask too.
-  shellEvents.dispatchEvent(new Event('banana:open-mini'));
+  const button = ['<button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">'];
+  assert.deepEqual(buttons(), [button, button], 'the panel and full screen');
+  assert.equal(mini.enterMini(), true);
+  assert.deepEqual(asked(), [{ mini: true, onTop: true }]);
+  assert.match(mini.winHtml(), /data-act="miniPin" aria-pressed="true" aria-label="Keep on top" title="Keep on top of other windows"/);
+  mini.setMiniPinned(false); mini.setMiniPinned(true);
+  assert.deepEqual(asked(), [{ mini: true, onTop: false }, { mini: true, onTop: true }]);
+  mini.exitMini();
+  assert.deepEqual(asked(), [{ mini: false, onTop: false }]);
+  // The red button of the mini window: the app has moved the page already.
+  mini.enterMini(); asked();
+  shellEvents.dispatchEvent(new Event('banana:close-mini'));
   assert.equal(mini.miniActive(), false);
+  assert.deepEqual(asked(), []);
  });
  assert.equal(miniEl.hidden, true);
  assert.equal(env.classes.has('mini-mode'), false);
- assert.deepEqual(env.take().filter(([op]) => op === 'windowMode'), [], 'the app is asked for no window');
- assert.deepEqual(buttons(), [button(' title="Mini player"'), button(' title="Mini player"')], 'Windows keeps both');
- // A locked one is faint and does not light up under the pointer.
- assert.match(read('ui/styles/nowplaying-views.css'), /\.iconbtn\[data-act="openMini"\]:disabled\{opacity:\.4;background:none\}/);
 });
 
 // The column scrolls in a short window, and WebKit pulls it up when its parts are replaced (ui/holdHeight.js).

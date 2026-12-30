@@ -46,7 +46,7 @@ test('a web view without anchor() never sees the rules that place the toast and 
     for (const [, text, brace] of css.matchAll(/([^{}]*)([{}])/g)) {
       if (brace === '{') { around.push(text.trim()); continue; }
       const rule = around.join(' '); around.pop();
-      // The mini player's window is on Windows only.
+      // The mini player has a place for it without anchor() too, below.
       if (!/\banchor\(/.test(text) || rule.startsWith('html.mini-mode ')) continue;
       assert.match(rule, /^@supports \(bottom:anchor\(top\)\) /, file + ': ' + rule);
       guarded += 1;
@@ -55,6 +55,8 @@ test('a web view without anchor() never sees the rules that place the toast and 
   assert.equal(guarded, 3, 'the toast on the card, both on the selection bar, and the toast there in a narrow window');
   // What is left there: the places every web view knows.
   assert.match(readFileSync(new URL('artist.css', styles), 'utf8'), /\n\.toast\{position:fixed;[^}]*;bottom:calc\(var\(--bar\) \+ 20px\);/);
+  const mini = readFileSync(new URL('nowplaying-views.css', styles), 'utf8');
+  assert.match(mini, /\n@supports \(font:-apple-system-body\)\{@supports not \(bottom:anchor\(top\)\)\{html\.mini-mode #toast\{top:calc\(50% - 7px\);left:14px;right:14px;height:26px\}\}\}/);
   const selection = readFileSync(new URL('selection.css', styles), 'utf8');
   for (const above of ['toast', 'updnote']) assert.ok(selection.includes('\n.app:has(>.selbar:not([hidden])) ~ .' + above + '{bottom:calc(var(--bar) + 78px)}'), above);
 });
