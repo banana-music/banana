@@ -13,7 +13,7 @@ pub use art::{ArtFile, ArtIndex, SmallCovers, small_cover_path};
 use banana_ipc::LibId;
 pub use banana_ipc::{LocalLibrary, Skipped};
 pub use cache::{CacheError, ScanCache};
-pub use lyrics::{read_lyrics, read_names, read_tag_names_file};
+pub use lyrics::{lyrics_in_cloud, read_lyrics, read_names, read_tag_names_file};
 pub use lyrics_search::{LyricStamp, LyricWords, MAX_SHOWN_CHARS, fold_words, lyric_stamp};
 
 /// What one scan is asked to do beyond reading the files.
@@ -32,6 +32,8 @@ impl Default for ScanOptions {
     }
 }
 
+#[cfg(target_os = "macos")]
+use banana_core::cloud::only_in_cloud;
 use banana_core::ids::LocalId;
 use cache::Records;
 use serde::{Deserialize, Serialize};
@@ -220,7 +222,7 @@ pub fn scan_with(
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    Failure::Unreadable.count(&mut cache.skipped);
+                    count_unreachable(os_code(&error), &mut cache.skipped);
                     if let Some(path) = error.path()
                         && error
                             .io_error()
@@ -256,7 +258,8 @@ pub fn scan_with(
                     continue;
                 }
             };
-            // The chosen folder is taken even when Windows marks it hidden, as it marks the top of a drive.
+            // The chosen folder is taken even when it is one that is left out below another: Windows marks the top of
+            // every drive as hidden.
             if (entry.depth() > 0 && hidden(entry.path(), &metadata))
                 || metadata.file_type().is_symlink()
             {
@@ -278,6 +281,19 @@ pub fn scan_with(
             let path = entry.into_path();
             if path.to_str().is_none() {
                 Failure::Unreadable.count(&mut cache.skipped);
+                continue;
+            }
+            // Reading it would make macOS download it, or fail. A song an earlier scan read stays as it was; its old size and
+            // date make the first scan after a download read a changed one again.
+            if in_cloud(&path, &metadata) {
+                match previous.records.get(&path) {
+                    Some(record) if record.track.is_ok() => {
+                        tracks += 1;
+                        records.insert(path, record.clone());
+                        progress(tracks);
+                    }
+                    _ => cache.skipped.in_cloud += 1,
+                }
                 continue;
             }
             let stamp = cache::Stamp::from_metadata(&metadata);
@@ -348,6 +364,17 @@ pub fn scan_with(
                             .entry(parent.to_path_buf())
                             .or_insert_with(|| art_store.sidecar(parent))
                             .clone();
+                        // The picture itself may have moved to the cloud. The copy Banana made of it is still here.
+                        if folder_art.is_none()
+                            && let Some(route) = previous
+                                .records
+                                .get(&path)
+                                .and_then(|record| record.folder_art.as_deref())
+                            && old_art.get(route).is_some()
+                            && art::sidecar_in_cloud(parent)
+                        {
+                            folder_art = Some(route.to_owned());
+                        }
                     }
                     progress(tracks);
                 }
@@ -398,6 +425,28 @@ pub fn scan_with(
         cache,
         busy,
         cancelled,
+    }
+}
+
+fn os_code(error: &walkdir::Error) -> Option<i32> {
+    // Only macOS itself refuses a folder with its own code, so a test names the folder.
+    #[cfg(all(test, target_os = "macos"))]
+    if let Some(path) = error.path()
+        && tests::DENIED.with_borrow(|folders| folders.iter().any(|folder| path.ends_with(folder)))
+    {
+        return Some(1);
+    }
+    error.io_error()?.raw_os_error()
+}
+
+/// Counts a folder that could not be listed. macOS answers a folder the listener has not allowed with `EPERM`, and one that
+/// ordinary permissions close with `EACCES`.
+fn count_unreachable(code: Option<i32>, skipped: &mut Skipped) {
+    const EPERM: i32 = 1;
+    if cfg!(target_os = "macos") && code == Some(EPERM) {
+        skipped.denied += 1;
+    } else {
+        Failure::Unreadable.count(skipped);
     }
 }
 
@@ -459,7 +508,10 @@ fn outermost(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     roots.sort_by_cached_key(|path| path.components().count());
     let mut unique: Vec<PathBuf> = Vec::new();
     for root in roots {
-        if !unique.iter().any(|parent| root.starts_with(parent)) {
+        if !unique
+            .iter()
+            .any(|parent| root.starts_with(parent) && !left_out(parent, &root))
+        {
             unique.push(root);
         }
     }
@@ -480,6 +532,12 @@ pub fn is_library_file(path: &Path) -> bool {
         })
 }
 
+/// [`in_cloud`] for a file that has not been looked at yet.
+fn is_in_cloud(path: &Path) -> bool {
+    cfg!(target_os = "macos")
+        && fs::symlink_metadata(path).is_ok_and(|metadata| in_cloud(path, &metadata))
+}
+
 fn allowed_extension(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "flac", "m4a", "mp4", "alac", "aac", "mp3", "wav", "aif", "aiff", "ogg", "oga", "opus",
@@ -493,6 +551,23 @@ fn allowed_extension(path: &Path) -> bool {
         })
 }
 
+/// Whether the content of a file is only in the cloud, see [`only_in_cloud`]. The system does not let a program set that
+/// mark, so tests name the files that have it.
+#[cfg(target_os = "macos")]
+fn in_cloud(path: &Path, metadata: &Metadata) -> bool {
+    #[cfg(test)]
+    if tests::IN_CLOUD.with_borrow(|files| files.iter().any(|file| path.ends_with(file))) {
+        return true;
+    }
+    let _ = path;
+    only_in_cloud(metadata)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_cloud(_path: &Path, _metadata: &Metadata) -> bool {
+    false
+}
+
 #[cfg(windows)]
 fn hidden(_path: &Path, metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -500,11 +575,56 @@ fn hidden(_path: &Path, metadata: &Metadata) -> bool {
     metadata.file_attributes() & HIDDEN_OR_SYSTEM != 0
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn hidden(path: &Path, _metadata: &Metadata) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with('.'))
+}
+
+/// What the Finder does not show, the Trash of a Windows PC on a shared drive, the system's own folder, and folders the
+/// Finder shows as one file. Below a home folder that is mostly the sounds of other apps, and macOS asks the listener
+/// before it lets Banana look into some of them.
+#[cfg(target_os = "macos")]
+fn hidden(path: &Path, metadata: &Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    /// `UF_HIDDEN` in `sys/stat.h`.
+    const HIDDEN: u32 = 0x8000;
+    const PACKAGES: &[&str] = &[
+        "app",           // the sounds an app plays
+        "band",          // the recordings of a GarageBand project
+        "logicx",        // the recordings of a Logic Pro project
+        "photoslibrary", // the videos in Photos
+        "imovielibrary", // the clips and voice-overs of iMovie
+        "fcpbundle",     // the same of Final Cut Pro
+    ];
+    metadata.st_flags() & HIDDEN != 0
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with('.') || name.eq_ignore_ascii_case("$RECYCLE.BIN"))
+        || metadata.is_dir()
+            && (path == Path::new("/System")
+                || path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    // An album folder may end in ".Band" by chance; the apps write their endings in lower case.
+                    .is_some_and(|ext| PACKAGES.contains(&ext)))
+}
+
+/// Whether the walk of `parent` stops before it reaches `folder`, because `folder` or a folder on the way is left out. A
+/// listener who chose both, such as the home folder and one inside its hidden Library, gets both.
+#[cfg(target_os = "macos")]
+fn left_out(parent: &Path, folder: &Path) -> bool {
+    folder
+        .ancestors()
+        .take_while(|step| *step != parent)
+        .any(|step| fs::symlink_metadata(step).is_ok_and(|metadata| hidden(step, &metadata)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn left_out(_parent: &Path, _folder: &Path) -> bool {
+    false
 }
 
 /// Whether `title` is the name of the file `path`, whatever the case, spaces and marks.

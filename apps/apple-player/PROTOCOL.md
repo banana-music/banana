@@ -166,7 +166,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
-| `time` | `{s, durationS?}`, at most 4 per second. `s` is to the millisecond, from the element that plays the song, while it is within a second of MusicKit's whole seconds |
+| `time` | `{s, durationS?}`, at most 4 per second. `s` is to the millisecond, from the element that plays the song, while it is within a second of MusicKit's whole seconds. A song that MusicKit runs into by itself goes on in the same element, so where it began there is taken off |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |
@@ -241,4 +241,4 @@ The web player's token is read in a second session, `apple-token`. It is in memo
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` and `speaker-selection` (listing output devices and playing on one; not the microphone), and only for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.
-- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the Windows media keys from Banana.
+- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the media keys from Banana, on Windows or on a Mac.

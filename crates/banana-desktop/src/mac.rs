@@ -1,38 +1,51 @@
 //! Banana's window on macOS: its own event loop, the window, the page in it and the core behind them. The page gets its
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
-//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist, the
-//! media keys, Listen together, opening at sign-in, the update check and the theme gallery.
+//! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
+//! The add-ons run as on Windows, each in a sandbox. The Apple Music helper starts only in builds that include it. What a Mac
+//! does not have yet stays off because nothing here starts it: SoundCloud, the sign-in window of its add-on, Soloist and
+//! Listen together.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
-    art::{ArtReader, ArtSources, MemoryArt},
-    bridge::{IpcBridge, LocalFrame, is_delivery_url},
+    addons::{Addons, EventSink, covers::Covers, mac_launch::SandboxLauncher},
+    art::{self, ArtReader, ArtSources, MemoryArt},
+    bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
-    core_thread::{CoreEvent, CoreHandle, CoreMsg},
+    core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
     diag_log::DiagLog,
     library_worker::{
         ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine, saved_roots,
     },
     listener::{self, ListenerData},
     mac_alert,
+    mac_app_icon::DockIcon,
+    mac_dock_menu::DockMenu,
     mac_folder::FolderPicker,
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
+    mac_login::LoginItem,
     mac_menu,
+    mac_mini::MiniWindow,
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
+    media::SystemMediaControls,
     responses::PageFiles,
-    shell::StartupError,
+    shell::{MediaPipeline, StartupError, TrayRoute, route_tray},
     start_watch::{StartLog, StartWatch},
+    theme_gallery,
     themes::{self, InstalledThemes},
+    tray::Tray,
+    update_check,
 };
 use banana_host::HostMode;
-use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName};
+use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, Outbound, PROTOCOL_VERSION, Sender};
 use banana_library::ScanOptions;
-use banana_os::Frame;
+use banana_os::{Frame, MediaControls, OsError, TrayAction};
 use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
+use objc2_quartz_core::CATransaction;
 use serde::Deserialize;
+use serde_json::json;
 use std::{
     cell::Cell,
     fmt::Display,
@@ -46,12 +59,13 @@ use std::{
 use tao::event_loop::ControlFlow;
 use tao::{
     dpi::LogicalSize,
+    event::{Event, StartCause},
     event_loop::{EventLoopBuilder, EventLoopProxy},
     platform::{
         macos::{EventLoopExtMacOS, WindowBuilderExtMacOS},
         run_return::EventLoopExtRunReturn,
     },
-    window::{Window, WindowBuilder},
+    window::{Window, WindowBuilder, WindowId},
 };
 use wry::{
     BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, WebView, WebViewBuilder,
@@ -101,16 +115,25 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
-        // Closing always keeps the music on here, so `keep_in_tray` changes nothing.
-        CoreEvent::Settings { .. }
-        | CoreEvent::SoundCloud(_)
+        // The listener pressed Open link, or the signed add-on for Last.fm has its own page to show.
+        CoreEvent::OpenSignIn(address) => Some(UserEvent::OpenSignIn(address)),
+        CoreEvent::OpenReleasePage(version) => {
+            update_check::release_page(&version).map(UserEvent::OpenLink)
+        }
+        CoreEvent::Settings {
+            keep_in_tray,
+            media_keys,
+        } => Some(UserEvent::Settings {
+            keep_playing_when_closed: keep_in_tray,
+            media_keys,
+        }),
+        CoreEvent::SoundCloud(_)
         | CoreEvent::SoundCloudFade(_)
         | CoreEvent::SoundCloudOutput(_)
         | CoreEvent::SoundCloudList(_)
         | CoreEvent::SoundCloudSignIn(_)
+        // The page has the address and Open link, and Windows shows this one only for Spotify.
         | CoreEvent::SignInWindow(_)
-        | CoreEvent::OpenSignIn(_)
-        | CoreEvent::OpenReleasePage(_)
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
@@ -128,7 +151,89 @@ fn to_window(event: CoreEvent, send: impl FnOnce(UserEvent) -> bool) -> bool {
 fn from_page(frame: LocalFrame) -> Option<UserEvent> {
     match frame {
         LocalFrame::Theme(frame) => Some(UserEvent::WindowTheme(frame)),
-        LocalFrame::Window(mode) => mode.mini.then_some(UserEvent::CloseMini),
+        LocalFrame::Window(mode) => Some(UserEvent::WindowMode(mode)),
+    }
+}
+
+/// Whether this copy has an icon in the menu bar. A test run's would stand beside the listener's own, and a click on it would
+/// reach the wrong Banana. `asked` is `BANANA_TEST_MENU_BAR_ICON`, for the test that is about the icon.
+fn takes_menu_bar_icon(test_run: bool, asked: bool) -> bool {
+    !test_run || asked
+}
+
+/// The icon in the menu bar. Banana goes on without it when macOS does not give one, as on Windows.
+fn menu_bar_icon(
+    frame: Frame,
+    core: CoreHandle,
+    proxy: EventLoopProxy<UserEvent>,
+    log: impl FnOnce(&str),
+) -> Option<Tray> {
+    let tray = Tray::new(
+        move |action| {
+            if let Some(event) = from_tray(action, &core) {
+                let _ = proxy.send_event(event);
+            }
+        },
+        frame == Frame::Christmas,
+    );
+    tray.map_err(|error| log(&format!("tray unavailable: {error}")))
+        .ok()
+}
+
+/// Banana's lines in the menu of the Dock. It goes on without them when that menu cannot be had.
+fn dock_menu(log: impl FnOnce(&str)) -> Option<DockMenu> {
+    DockMenu::new()
+        .map_err(|error| log(&format!("dock menu unavailable: {error}")))
+        .ok()
+}
+
+/// Shuffle and Repeat in the Dock show what is on.
+fn follow_in_dock_menu(menu: &DockMenu, event: &UserEvent) {
+    let UserEvent::Deliver(messages) = event else {
+        return;
+    };
+    for message in messages {
+        if let Outbound::Snapshot(snapshot) = message {
+            menu.on_snapshot(snapshot);
+        }
+    }
+}
+
+/// Hands the core what was picked in the menu of that icon or of the Dock. What the window has to do for it comes back.
+fn from_tray(action: TrayAction, core: &CoreHandle) -> Option<UserEvent> {
+    match route_tray(action) {
+        TrayRoute::ShowWindow => Some(UserEvent::Show),
+        // The core saves and then ends Banana. Without a core nobody would.
+        TrayRoute::Quit => core.quit().is_err().then_some(UserEvent::Quit),
+        TrayRoute::Core(action) => {
+            let _ = core.tray_action(action);
+            None
+        }
+    }
+}
+
+/// Shows the theme of the page in the Dock.
+fn follow_in_dock(icon: &mut DockIcon, frame: Frame) {
+    if let Err(error) = icon.follow(frame) {
+        log(&format!("dock icon error {error}"));
+    }
+}
+
+/// Shows in the menu bar what plays, and the theme of the page. The errors are fixed names, never the song's.
+fn follow_in_menu_bar(tray: &mut Tray, event: &UserEvent) {
+    let failed = |error: &str| log(&format!("tray error {error}"));
+    match event {
+        UserEvent::Deliver(messages) => {
+            for message in messages {
+                if let Outbound::Snapshot(snapshot) = message {
+                    tray.on_snapshot(snapshot).unwrap_or_else(failed);
+                }
+            }
+        }
+        UserEvent::WindowTheme(frame) => tray
+            .set_christmas(*frame == Frame::Christmas)
+            .unwrap_or_else(failed),
+        _ => {}
     }
 }
 
@@ -173,6 +278,110 @@ fn page_load(generation: u64, event: &PageLoadEvent, url: &str) -> Option<UserEv
     })
 }
 
+/// The add-ons, with their covers in `art`, where the page's pictures are read. `None` when none can start here: Banana opens
+/// all the same, without them.
+fn addons(
+    data_dir: &Path,
+    launcher: io::Result<SandboxLauncher>,
+    sink: EventSink,
+    art: Arc<MemoryArt>,
+    log: impl FnOnce(&str),
+) -> Option<Box<Addons>> {
+    match launcher {
+        Ok(launcher) => Some(Box::new(
+            Addons::new(data_dir, Box::new(launcher), sink)
+                .with_covers(Covers::new(art))
+                // The switch for automatic checks is about Banana itself here.
+                .without_auto_checks(),
+        )),
+        Err(error) => {
+            log(&format!("add-ons are off: {error}"));
+            None
+        }
+    }
+}
+
+/// Whether this run takes the media keys. A test run opens beside whatever the person at this Mac listens to, and the keys
+/// are for that. `asked` is `BANANA_TEST_MEDIA_KEYS`, for the test that is about the keys.
+fn takes_media_keys(test_run: bool, asked: bool) -> bool {
+    !test_run || asked
+}
+
+/// The song in Control Center and the media keys, which come as events. When macOS does not give them, the log says so and
+/// Banana goes on without them.
+fn attach_media<C: MediaControls>(
+    controls: Result<C, OsError>,
+    keys_enabled: bool,
+    send: impl Fn(UserEvent) + Send + 'static,
+    log: impl FnOnce(&str),
+) -> Option<MediaPipeline<C>> {
+    let attached = controls.and_then(|controls| {
+        // Demo until the core says otherwise, which comes with its settings.
+        MediaPipeline::attach(
+            controls,
+            true,
+            Box::new(move |key| send(UserEvent::MediaKey(key))),
+        )
+    });
+    match attached {
+        Ok(mut media) => {
+            media.set_keys_enabled(keys_enabled);
+            Some(media)
+        }
+        Err(error) => {
+            log(&format!("media unavailable error={error:?}"));
+            None
+        }
+    }
+}
+
+/// What the page sends when the listener moves the bar under the song. It is the one way to tell the core of a new place.
+fn seek_message(position_ms: u32) -> String {
+    let message = json!({
+        "v": PROTOCOL_VERSION,
+        "id": 1,
+        "sender": Sender::Ui,
+        "op": OpName::SeekCommit,
+        "payload": {"position_ms": position_ms}
+    });
+    message.to_string()
+}
+
+/// Shows the core's song in Control Center, and hands the core the media keys and the place that the bar there is moved to.
+fn follow_media<C: MediaControls>(
+    media: &mut MediaPipeline<C>,
+    event: &UserEvent,
+    core: &CoreHandle,
+    ipc: &IpcBridge,
+    now_ms: u64,
+) {
+    match event {
+        UserEvent::Deliver(messages) => {
+            for message in messages {
+                if let Some(error) = media.on_message(message, now_ms) {
+                    log(&format!("media error {error:?}"));
+                }
+            }
+        }
+        UserEvent::Settings { media_keys, .. } => media.set_keys_enabled(*media_keys),
+        UserEvent::MediaKey(key) => {
+            if let Some(TrayRoute::Core(action)) = media.on_key(*key, now_ms).map(route_tray) {
+                let _ = core.tray_action(action);
+            }
+        }
+        // Either way the core answers with the song, and Control Center puts its bar where that is.
+        UserEvent::MediaSeek(position_ms) => match media.on_seek(*position_ms) {
+            Some(position_ms) => {
+                ipc.receive(config::INITIAL_URL, &seek_message(position_ms), core);
+            }
+            None => {
+                let _ = core.activate();
+            }
+        },
+        _ => {}
+    }
+}
+
 /// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
 #[cfg(any(test, feature = "cdp-test"))]
 fn earlier(watch: ControlFlow, script: ControlFlow) -> ControlFlow {
@@ -192,7 +401,18 @@ pub fn run() -> Result<u8, StartupError> {
         std::env::var_os("BANANA_DATA_DIR").as_deref(),
         cfg!(feature = "cdp-test"),
     );
-    alone(&data_dir, |copy| run_in(&data_dir, copy))
+    alone(&data_dir, |copy| {
+        run_in(&data_dir, apple_base(&application_support, &data_dir), copy)
+    })
+}
+
+/// Test builds with a separate data directory keep the helper profile there too.
+fn apple_base<'a>(support: &'a Path, data_dir: &'a Path) -> &'a Path {
+    if data_dir == config::app_data_directory(support, None, false) {
+        support
+    } else {
+        data_dir
+    }
 }
 
 /// Calls `run` with the hold on the data folder, which lasts until that is over. When another copy has the folder, this one
@@ -214,6 +434,16 @@ fn alone(
     }
 }
 
+/// The home folder where Banana may ask macOS to open it at login. A test run gets the one in `BANANA_TEST_HOME` or none, so it
+/// never changes what opens for the person at this Mac.
+fn login_home(
+    test_run: bool,
+    asked: Option<PathBuf>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if test_run { asked } else { home() }
+}
+
 /// Opens the log. Whether an earlier run left anything in the folder is looked up first, because the log is one of those
 /// things. The page has no profile on disk here.
 fn open_log(data_dir: &Path) -> DiagLog {
@@ -225,9 +455,11 @@ fn open_log(data_dir: &Path) -> DiagLog {
 
 /// Banana from its first file to its last. It asks for the hold on the folder because nothing in there may be read or
 /// written without it, the log too.
-fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
+fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let diag = open_log(data_dir);
     let start = StartLog::new(diag.clone());
+    let proxy_log = diag.clone();
+    banana_api::log_proxy_to(move |line| log_both(&proxy_log, line));
     let failed = |step: &'static str, error: &dyn Display| {
         log(&format!("{step} failed: {error}"));
         start.failed(step, "");
@@ -241,6 +473,7 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
 
     start.step("settings");
     let (prefs_store, prefs, settings_reset) = saved_settings(data_dir);
+    let keep_playing_when_closed = prefs.close_to_tray;
     let (library, folders_reset) = saved_library(data_dir, &prefs);
     // One table of the library's files: the scan fills it, and the covers are read through it.
     let indexes = Arc::clone(&library.indexes);
@@ -292,17 +525,40 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
             StartupError::Setup("window")
         })?;
 
+    start.step("media controls");
+    // Before the core, so they are there for its first song.
+    let mut media = None;
+    if takes_media_keys(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_MEDIA_KEYS").is_some(),
+    ) {
+        let (key_proxy, seek_proxy) = (proxy.clone(), proxy.clone());
+        media = attach_media(
+            SystemMediaControls::new(
+                move |position_ms| {
+                    let _ = seek_proxy.send_event(UserEvent::MediaSeek(position_ms));
+                },
+                |line| log_both(&diag, line),
+            ),
+            prefs.media_keys,
+            move |event| {
+                let _ = key_proxy.send_event(event);
+            },
+            |line| log_both(&diag, line),
+        );
+    }
+
     start.step("core");
     let memory_art = Arc::new(MemoryArt::default());
     let core_proxy = proxy.clone();
+    let apple = banana_desktop::core_thread::apple_side(apple_base, Arc::clone(&memory_art));
     let (core, worker) = CoreHandle::spawn_desktop_with_apple(
         HostMode::Demo,
         prefs,
         Box::new(prefs_store),
         Some(library),
         Some(Arc::clone(&memory_art)),
-        // No Apple Music.
-        None,
+        apple,
         move |event| to_window(event, |event| core_proxy.send_event(event).is_ok()),
         |_| {},
     )
@@ -313,33 +569,70 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     // Sent before the page exists, so its first document finds the file ready.
     let saved = listener.page();
     let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+    // Without it the switch for opening Banana at login stays locked.
+    if let Some(item) = LoginItem::for_current_exe(login_home(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_HOME").map(PathBuf::from),
+        std::env::home_dir,
+    )) {
+        let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(item))));
+    }
 
+    let addons = addons(
+        data_dir,
+        SandboxLauncher::new(data_dir),
+        core.addon_sink(),
+        Arc::clone(&memory_art),
+        |line| log_both(&diag, line),
+    );
     let sources = ArtSources::new(indexes, memory_art);
-    let art = ArtReader::spawn_without_copies(Arc::new(sources)).map_err(|error| {
+    let art = ArtReader::spawn(Arc::new(sources), |cover| {
+        banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)
+    })
+    .map_err(|error| {
         failed("art reader", &error);
         StartupError::Setup("art reader")
     })?;
-    // No theme gallery.
-    let themes = InstalledThemes::new(&themes::read(data_dir), false);
+    // The gallery asks for nothing until the listener opens it.
+    let gallery = theme_gallery::source(&diag)
+        .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok());
+    let themes = InstalledThemes::new(&themes::read(data_dir), gallery);
+    if let Some(releases) = update_check::source(&diag) {
+        let _ = core.enable_update_check(releases);
+    }
     let files = PageFiles::new(saved, themes, art);
 
+    let ipc = Rc::new(IpcBridge::default());
     let screen = Screen {
         window,
+        mini: MiniWindow::new(data_dir),
         links: LinkOpener::default(),
         data_dir: data_dir.to_owned(),
         files: Arc::new(files),
-        ipc: Rc::new(IpcBridge::default()),
+        ipc: Rc::clone(&ipc),
         core: core.clone(),
         proxy: proxy.clone(),
     };
+    // What the icon in the menu bar and the menu of the Dock need, once the loop runs.
+    let mut for_tray = takes_menu_bar_icon(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_MENU_BAR_ICON").is_some(),
+    )
+    .then(|| (core.clone(), proxy.clone(), diag.clone()));
+    let mut tray = None;
+    let mut dock_icon = DockIcon::default();
+    let mut in_dock = None;
     let clock = Instant::now();
     let mut life = Lifecycle::new(Start {
         window: screen,
         frame: start_frame,
+        keep_playing_when_closed,
         takes_focus: TAKES_FOCUS,
         settings_reset,
         folders_reset,
-        core,
+        core: core.clone(),
+        worker: Some(worker),
+        addons,
         diag,
         start_log: start,
         late,
@@ -348,7 +641,42 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         }),
         now_ms: Box::new(move || elapsed_ms(clock)),
     });
-    let status = event_loop.run_return(|event, _, control_flow| {
+    let status = event_loop.run_return(|event, target, control_flow| {
+        // Before the window, which waits for the last save and more then: Control Center would show a song that no longer plays,
+        // and nobody can pick anything in a menu of a Banana that ends.
+        if matches!(event, Event::LoopDestroyed) {
+            drop(media.take());
+            drop(tray.take());
+            drop(in_dock.take());
+        }
+        // Not before the loop's first turn: tray-icon says that an icon made earlier has trouble beside full-screen apps.
+        if matches!(event, Event::NewEvents(StartCause::Init))
+            && let Some((core, proxy, diag)) = for_tray.take()
+        {
+            tray = menu_bar_icon(start_frame, core, proxy, |line| log_both(&diag, line));
+            // After the icon, which sets the handler for every menu.
+            in_dock = dock_menu(|line| log_both(&diag, line));
+        }
+        // Apart from the icon above, which a test run may not have.
+        if matches!(event, Event::NewEvents(StartCause::Init)) {
+            follow_in_dock(&mut dock_icon, start_frame);
+        }
+        // Whatever the page and the window do: the music goes on while the page loads and while the window is closed.
+        if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) {
+            follow_media(media, event, &core, &ipc, elapsed_ms(clock));
+        }
+        if let (Some(tray), Event::UserEvent(event)) = (&mut tray, &event) {
+            follow_in_menu_bar(tray, event);
+        }
+        if let Event::UserEvent(UserEvent::WindowTheme(frame)) = &event {
+            follow_in_dock(&mut dock_icon, *frame);
+        }
+        if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) {
+            follow_in_dock_menu(menu, event);
+        }
+        if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
+            life.window_mut().mini.ensure(target);
+        }
         *control_flow = life.turn(event).control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
@@ -360,9 +688,6 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
             *control_flow = earlier(watch, *control_flow);
         }
     });
-    if worker.join().is_err() {
-        log("the core thread ended with an error");
-    }
     life.end(status, mac_alert::show)
 }
 
@@ -403,6 +728,8 @@ fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
 /// The window on the screen, and what a page in it is made from.
 struct Screen {
     window: Window,
+    /// The other window, which has the page while its mini player is open.
+    mini: MiniWindow,
     links: LinkOpener,
     /// Banana's own folder, where the themes folder is.
     data_dir: PathBuf,
@@ -412,8 +739,38 @@ struct Screen {
     proxy: EventLoopProxy<UserEvent>,
 }
 
+impl Screen {
+    /// The window that has the page.
+    fn active(&self) -> &Window {
+        self.mini.active_window(&self.window)
+    }
+}
+
 impl mac_window::Window for Screen {
     type Page = WebView;
+    type Id = WindowId;
+
+    fn id(&self) -> WindowId {
+        self.window.id()
+    }
+
+    fn mini_id(&self) -> Option<WindowId> {
+        self.mini.window().map(Window::id)
+    }
+
+    fn is_mini(&self) -> bool {
+        self.mini.is_active()
+    }
+
+    fn apply(&mut self, page: &WebView, mode: WindowMode, shown: bool) -> Result<(), &'static str> {
+        self.mini.apply(&self.window, page, mode, shown)
+    }
+
+    fn remember_place(&mut self) {
+        if self.mini.is_active() {
+            self.mini.remember();
+        }
+    }
 
     fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<WebView> {
         let (files, ipc, core) = (
@@ -424,7 +781,7 @@ impl mac_window::Window for Screen {
         let (load_proxy, end_proxy) = (self.proxy.clone(), self.proxy.clone());
         let (link_proxy, proxy) = (self.proxy.clone(), self.proxy.clone());
         let (arrived, listens) = (Cell::new(false), Cell::new(false));
-        // The page is the window's whole content. As a view beside others in it, it would miss the Command keys.
+        // The page is the main window's whole content. As a view beside others in it, it would miss the Command keys.
         WebViewBuilder::new()
             .with_background_color(frame.background())
             .with_focused(focused)
@@ -467,27 +824,34 @@ impl mac_window::Window for Screen {
     }
 
     fn show(&self, shown: bool) {
-        self.window.set_visible(shown);
+        self.active().set_visible(shown);
+    }
+
+    fn leave(&self) {
+        self.active().set_visible(false);
+        // By itself macOS does it at the end of this turn of the loop, and Banana is gone by then.
+        CATransaction::flush();
     }
 
     fn restore(&self) {
-        self.window.set_minimized(false);
+        self.active().set_minimized(false);
     }
 
     fn focus(&self) {
-        self.window.set_focus();
+        self.active().set_focus();
     }
 
     fn paint(&self, frame: Frame) {
         self.window.set_background_color(Some(frame.background()));
+        self.mini.paint(frame);
     }
 
     fn is_minimized(&self) -> bool {
-        self.window.is_minimized()
+        self.active().is_minimized()
     }
 
     fn is_focused(&self) -> bool {
-        self.window.is_focused()
+        self.active().is_focused()
     }
 
     fn is_full_screen(&self) -> bool {
@@ -511,7 +875,7 @@ impl mac_window::Window for Screen {
         roots: Vec<String>,
         closed: impl Fn() + Send + Sync + 'static,
     ) -> FolderPicker {
-        FolderPicker::open(&self.window, roots, closed)
+        FolderPicker::open(self.active(), roots, closed)
     }
 
     fn open_link(&mut self, link: &str) -> io::Result<()> {
@@ -520,6 +884,10 @@ impl mac_window::Window for Screen {
 
     fn open_themes_folder(&mut self) -> io::Result<()> {
         self.links.open_themes_folder(&self.data_dir)
+    }
+
+    fn open_sign_in(&mut self, address: &str) -> io::Result<()> {
+        self.links.open_sign_in(address)
     }
 }
 
@@ -530,12 +898,21 @@ fn elapsed_ms(clock: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use banana_desktop::{addons::SignInWindowCommand, bridge::WindowMode};
+    use banana_core::session::QueueSnapshot;
+    use banana_desktop::{addons::SignInWindowCommand, core_thread::SignInWindowInfo};
     use banana_host::ListRequest;
-    use banana_ipc::{Outbound, SoloistPage};
+    use banana_ipc::SoloistPage;
+    use banana_os::{MediaKey, MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
     use banana_store::{MemoryPrefsBackend, PrefsBackend};
-    use std::{cell::RefCell, fs, sync::mpsc, time::Duration};
+    use serde_json::Value;
+    use std::{
+        cell::RefCell,
+        fs,
+        sync::{Mutex, MutexGuard, mpsc},
+        thread::JoinHandle,
+        time::Duration,
+    };
 
     /// How long a test waits for another thread, which can be slow on a busy Mac.
     const PATIENCE: Duration = Duration::from_secs(60);
@@ -604,10 +981,6 @@ mod tests {
         )
         .unwrap();
         for event in [
-            CoreEvent::Settings {
-                keep_in_tray: true,
-                media_keys: true,
-            },
             CoreEvent::SoundCloud(Vec::new()),
             CoreEvent::SoundCloudFade(Vec::new()),
             CoreEvent::SoundCloudOutput(WebOutput {
@@ -617,14 +990,73 @@ mod tests {
             CoreEvent::SoundCloudList(ListRequest { id: 1, permalink }),
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
-            CoreEvent::OpenSignIn("https://example.com/".into()),
-            CoreEvent::OpenReleasePage("0.2.0".into()),
+            // The waiting address and code. Nothing opens for them by itself.
+            CoreEvent::SignInWindow(Some(SignInWindowInfo {
+                url: "https://example.com/".into(),
+                code: Some("ABCD-1234".into()),
+            })),
+            CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
             CoreEvent::PickSoloist,
             CoreEvent::OpenSoloistPage(SoloistPage::Key),
         ] {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
         }
+        let pressed = CoreEvent::OpenSignIn("https://example.com/".into());
+        assert!(matches!(
+            from_core(pressed),
+            Some(UserEvent::OpenSignIn(address)) if address == "https://example.com/"
+        ));
+    }
+
+    #[test]
+    fn the_core_passes_both_close_choices_to_the_window() {
+        for (keep_in_tray, keys) in [(false, true), (true, false)] {
+            assert!(matches!(
+                from_core(CoreEvent::Settings { keep_in_tray, media_keys: keys }),
+                Some(UserEvent::Settings { keep_playing_when_closed: keep, media_keys })
+                    if (keep, media_keys) == (keep_in_tray, keys)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_release_from_the_core_opens_in_the_browser() {
+        let life = include_str!("mac_window.rs");
+        assert!(life.contains("Event::UserEvent(event) => exit = self.hear(event)"));
+        assert!(life.contains("if let Err(error) = self.window.open_link(&link)"));
+
+        assert!(matches!(
+            from_core(CoreEvent::OpenReleasePage("0.2.0".into())),
+            Some(UserEvent::OpenLink(page))
+                if page == "https://github.com/banana-music/banana/releases/tag/v0.2.0"
+        ));
+        assert!(matches!(
+            destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
+            Destination::Nowhere
+        ));
+    }
+
+    #[test]
+    fn the_window_gets_apple_music_status_from_the_core() {
+        let initial = Outbound::AppleStatus {
+            state: banana_ipc::AppleState::SignedOut,
+            reason: None,
+            click: Some(1),
+            storefront: None,
+        };
+        let mut received = None;
+        assert!(to_window(CoreEvent::Deliver(vec![initial]), |event| {
+            received = Some(event);
+            true
+        }));
+        assert!(matches!(
+            received,
+            Some(UserEvent::Deliver(messages))
+                if matches!(&messages[..], [Outbound::AppleStatus {
+                    state: banana_ipc::AppleState::SignedOut, click: Some(1), ..
+                }])
+        ));
     }
 
     #[test]
@@ -636,12 +1068,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_sent_back_from_a_mini_player_that_has_no_window() {
-        let asked = |mini, on_top| from_page(LocalFrame::Window(WindowMode { mini, on_top }));
-        assert!(matches!(asked(true, true), Some(UserEvent::CloseMini)));
-        assert!(matches!(asked(true, false), Some(UserEvent::CloseMini)));
-        // It is back already.
-        assert!(asked(false, false).is_none());
+    fn what_the_page_asks_of_the_window_goes_there_as_it_is() {
+        for (mini, on_top) in [(true, true), (true, false), (false, false)] {
+            let mode = WindowMode { mini, on_top };
+            let asked = from_page(LocalFrame::Window(mode));
+            assert!(matches!(asked, Some(UserEvent::WindowMode(asked)) if asked == mode));
+        }
         assert!(matches!(
             from_page(LocalFrame::Theme(Frame::Light)),
             Some(UserEvent::WindowTheme(Frame::Light))
@@ -767,6 +1199,521 @@ mod tests {
         assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
     }
 
+    /// The sign-in to SoundCloud waits for a window that a Mac does not have yet, so no part of it is here, and no part of
+    /// Soloist.
+    #[test]
+    fn the_add_ons_are_there_without_a_sign_in_window_or_banana_opens_without_them() {
+        let scratch = Scratch::new("add-ons");
+        let start = |launcher| {
+            let mut lines = Vec::new();
+            let log = |line: &str| lines.push(line.to_owned());
+            let art = Arc::new(MemoryArt::default());
+            let there = addons(&scratch.0, launcher, Arc::new(|_| true), art, log);
+            (there, lines)
+        };
+        let (there, lines) = start(SandboxLauncher::new(&scratch.0));
+        assert!(there.unwrap().take_spotify_route().is_none());
+        assert!(lines.is_empty());
+        for later in ["with_sessions(", "with_spotify_route("] {
+            assert!(!source().contains(later), "{later}");
+        }
+
+        let (there, lines) = start(Err(io::Error::other("no program")));
+        assert!(there.is_none());
+        assert_eq!(lines, ["add-ons are off: no program"]);
+    }
+
+    #[test]
+    fn a_test_run_leaves_the_media_keys_alone_unless_it_asks_for_them() {
+        assert!(takes_media_keys(false, false));
+        assert!(takes_media_keys(false, true));
+        assert!(!takes_media_keys(true, false));
+        assert!(takes_media_keys(true, true));
+    }
+
+    type KeyHandler = Box<dyn FnMut(MediaKey) + Send>;
+
+    /// Control Center and the media keys, as far as a test needs them.
+    #[derive(Clone, Default)]
+    struct Panel(Arc<Mutex<Shown>>);
+
+    #[derive(Default)]
+    struct Shown {
+        song: Option<String>,
+        playback: Option<MediaPlayback>,
+        press: Option<KeyHandler>,
+    }
+
+    impl Panel {
+        fn shown(&self) -> MutexGuard<'_, Shown> {
+            self.0.lock().unwrap()
+        }
+
+        fn is_playing(&self) -> bool {
+            matches!(self.shown().playback, Some(MediaPlayback::Playing { .. }))
+        }
+
+        fn is_paused(&self) -> bool {
+            matches!(self.shown().playback, Some(MediaPlayback::Paused { .. }))
+        }
+    }
+
+    impl MediaControls for Panel {
+        fn attach(&mut self, press: KeyHandler) -> Result<(), OsError> {
+            self.shown().press = Some(press);
+            Ok(())
+        }
+        fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
+            self.shown().song = meta.map(|meta| meta.title.as_str().to_owned());
+            Ok(())
+        }
+        fn set_playback(&mut self, playback: MediaPlayback) -> Result<(), OsError> {
+            self.shown().playback = Some(playback);
+            Ok(())
+        }
+        fn detach(&mut self) {}
+    }
+
+    /// The core and Control Center with what is between them in `run`. There is no page and no window, so nothing here
+    /// waits for one.
+    struct Music {
+        core: CoreHandle,
+        worker: JoinHandle<()>,
+        events: mpsc::Receiver<UserEvent>,
+        media: MediaPipeline<Panel>,
+        panel: Panel,
+        ipc: IpcBridge,
+        now_ms: u64,
+        last_id: u32,
+        /// Where the core said last that the song is.
+        place_ms: Option<u32>,
+    }
+
+    impl Music {
+        /// Two songs, the first one playing. `keys_enabled` is the saved setting.
+        fn new(keys_enabled: bool) -> Self {
+            let (send, events) = mpsc::channel();
+            let keys = send.clone();
+            let (core, worker) = CoreHandle::spawn(
+                HostMode::Demo,
+                move |event| to_window(event, |event| send.send(event).is_ok()),
+                |_| {},
+            )
+            .unwrap();
+            let panel = Panel::default();
+            let media = attach_media(
+                Ok(panel.clone()),
+                keys_enabled,
+                move |event| keys.send(event).unwrap(),
+                |line| panic!("{line}"),
+            );
+            let mut music = Self {
+                core,
+                worker,
+                events,
+                media: media.unwrap(),
+                panel,
+                ipc: IpcBridge::new(),
+                now_ms: 0,
+                last_id: 0,
+                place_ms: None,
+            };
+            music.page("playNow", json!({"track": track(1), "origin": "pick"}));
+            music.page("playNext", json!({"track": track(2)}));
+            music.settle();
+            music
+        }
+
+        /// A request that the page made while it was there.
+        fn page(&mut self, op: &str, payload: Value) {
+            self.last_id += 1;
+            let body =
+                json!({"v": 1, "id": self.last_id, "sender": "ui", "op": op, "payload": payload});
+            self.ipc
+                .receive(config::INITIAL_URL, &body.to_string(), &self.core);
+        }
+
+        /// One press, a second after the one before it, and all that comes of it.
+        fn press(&mut self, key: MediaKey) {
+            self.now_ms += 1_000;
+            self.press_again(key);
+            self.settle();
+        }
+
+        /// A press that comes together with the one before it.
+        fn press_again(&mut self, key: MediaKey) {
+            let mut shown = self.panel.shown();
+            shown.press.as_mut().unwrap()(key);
+        }
+
+        /// One turn of the loop.
+        fn turn(&mut self, event: &UserEvent) {
+            if let UserEvent::Deliver(messages) = event {
+                for message in messages {
+                    if let Outbound::Snapshot(QueueSnapshot::Open { position_ms, .. }) = message {
+                        self.place_ms = Some(*position_ms);
+                    }
+                }
+            }
+            follow_media(&mut self.media, event, &self.core, &self.ipc, self.now_ms);
+        }
+
+        /// The bar in Control Center goes to `position_ms`, and the song may follow. Returns where the panel is told that
+        /// the song is.
+        fn move_bar(&mut self, position_ms: u32) -> Option<MediaPlayback> {
+            self.panel.shown().playback = None;
+            self.turn(&UserEvent::MediaSeek(position_ms));
+            self.settle();
+            self.panel.shown().playback
+        }
+
+        /// Where the song itself is. The core also shows places that the listener only looks at, as with a hand on the
+        /// page's bar. They are gone once that is cancelled.
+        fn place(&mut self) -> u32 {
+            self.page("seekCancel", json!({}));
+            self.core.activate().unwrap();
+            self.settle();
+            self.place_ms.unwrap()
+        }
+
+        /// Runs the loop until the core has answered everything.
+        fn settle(&mut self) {
+            for event in self.events.try_iter().collect::<Vec<_>>() {
+                self.turn(&event);
+            }
+            // The core works through its messages in order, so the answer to this one is the last.
+            self.page("search", json!({"query": "x"}));
+            loop {
+                let event = self.events.recv_timeout(PATIENCE).unwrap();
+                self.turn(&event);
+                let answer = |message: &Outbound| matches!(message, Outbound::SearchResults { query_id, .. } if *query_id == self.last_id);
+                if matches!(&event, UserEvent::Deliver(messages) if messages.iter().any(answer)) {
+                    return;
+                }
+            }
+        }
+
+        fn song(&self) -> Option<String> {
+            self.panel.shown().song.clone()
+        }
+
+        fn end(self) {
+            assert!(self.core.save_and_stop(PATIENCE));
+            self.worker.join().unwrap();
+        }
+    }
+
+    fn track(number: u32) -> Value {
+        json!({
+            "identity": {"catalog": format!("c00{number}")},
+            "title": format!("Song {number}"),
+            "artist": "North Hall",
+            "album": "Shoreline",
+            "durationMs": 200_000
+        })
+    }
+
+    #[test]
+    fn the_song_goes_to_macos_without_a_page_and_with_the_window_closed() {
+        let mut music = Music::new(true);
+        assert_eq!(music.song().as_deref(), Some("Song 1"));
+        assert!(music.panel.is_playing());
+        music.core.window_closed().unwrap();
+        for (key, song) in [(MediaKey::Next, "Song 2"), (MediaKey::Previous, "Song 1")] {
+            music.press(key);
+            assert_eq!(music.song().as_deref(), Some(song));
+            assert!(music.panel.is_playing());
+        }
+        music.end();
+    }
+
+    /// The key on the keyboard is `Toggle`. Control Center has a button for `Play` and one for `Pause`.
+    #[test]
+    fn one_press_of_a_media_key_does_one_thing() {
+        let mut music = Music::new(true);
+        for _ in 0..2 {
+            music.press(MediaKey::Toggle);
+            assert!(music.panel.is_paused());
+            music.press(MediaKey::Pause);
+            assert!(music.panel.is_paused(), "it is paused already");
+            music.press(MediaKey::Play);
+            assert!(music.panel.is_playing());
+            music.press(MediaKey::Play);
+            assert!(music.panel.is_playing(), "it plays already");
+        }
+        // macOS sends the same press twice, or as two keys.
+        for keys in [
+            [MediaKey::Toggle, MediaKey::Toggle],
+            [MediaKey::Toggle, MediaKey::Pause],
+            [MediaKey::Pause, MediaKey::Toggle],
+        ] {
+            assert!(music.panel.is_playing());
+            music.now_ms += 1_000;
+            for key in keys {
+                music.press_again(key);
+            }
+            music.settle();
+            assert!(music.panel.is_paused(), "{keys:?}");
+            music.press(MediaKey::Toggle);
+        }
+        music.end();
+    }
+
+    /// The key, a line in a menu and Space in the page each come by a way of their own. None of them may count twice.
+    #[test]
+    fn a_media_key_a_menu_and_the_page_each_do_one_thing() {
+        let mut music = Music::new(true);
+        let mut paused = false;
+        for way in ["key", "menu", "page", "key", "page", "menu"] {
+            match way {
+                "key" => music.press(MediaKey::Toggle),
+                "menu" => {
+                    let event = from_tray(TrayAction::PlayPause, &music.core);
+                    assert!(event.is_none());
+                    music.settle();
+                }
+                _ => {
+                    music.page("togglePlay", json!({}));
+                    music.settle();
+                }
+            }
+            paused = !paused;
+            let shown = (music.panel.is_paused(), music.panel.is_playing());
+            assert_eq!(shown, (paused, !paused), "{way}");
+        }
+        music.end();
+    }
+
+    /// macOS would give a key to a menu that names it, and to Control Center or the page too. A menu cannot be asked for the
+    /// keys of its lines, so this reads the code: the last argument of each line is its key.
+    #[test]
+    fn no_line_of_a_menu_has_a_key_that_plays() {
+        for code in [include_str!("mac_dock_menu.rs"), include_str!("tray.rs")] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            assert!(!code.contains("set_accelerator"));
+            let lines = code.split("MenuItem::with_id(").skip(1);
+            assert_eq!(
+                lines.clone().count(),
+                code.matches("MenuItem::").count() - code.matches("PredefinedMenuItem::").count()
+            );
+            for line in lines {
+                let line = line.split(')').next().unwrap();
+                assert!(
+                    line.trim_end_matches([',', ' ', '\n']).ends_with(", None"),
+                    "{line}"
+                );
+            }
+        }
+        // In the menu bar every line is an action of macOS itself, which has none for a song.
+        let bar = include_str!("mac_menu.rs");
+        let bar = bar.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(
+            bar.matches("MenuItem::").count(),
+            bar.matches("PredefinedMenuItem::").count()
+        );
+    }
+
+    #[test]
+    fn the_media_keys_follow_their_setting_from_the_start_and_at_once() {
+        let mut music = Music::new(false);
+        let set = |music: &mut Music, on: bool| {
+            music.page("setSetting", json!({"key": "mediaKeys", "value": on}));
+            music.settle();
+        };
+        let keys = [MediaKey::Toggle, MediaKey::Pause, MediaKey::Next];
+        for key in keys {
+            music.press(key);
+            assert!(music.panel.is_playing(), "{key:?}");
+            assert_eq!(music.song().as_deref(), Some("Song 1"), "{key:?}");
+        }
+        // The host's own setting starts as on, so it changes only when it goes off first.
+        set(&mut music, false);
+        set(&mut music, true);
+        music.press(MediaKey::Toggle);
+        assert!(music.panel.is_paused());
+        set(&mut music, false);
+        music.press(MediaKey::Play);
+        assert!(music.panel.is_paused());
+        assert_eq!(music.song().as_deref(), Some("Song 1"), "it still shows");
+        music.end();
+    }
+
+    #[test]
+    fn the_song_follows_the_bar_in_control_center() {
+        let mut music = Music::new(true);
+        // The song goes on for a moment before the answer.
+        let around = |place: u32| place..place + 1_500;
+        let Some(MediaPlayback::Playing { position_ms }) = music.move_bar(90_000) else {
+            panic!("the panel is told nothing");
+        };
+        assert!(around(90_000).contains(&position_ms), "{position_ms}");
+        let place = music.place();
+        assert!(around(90_000).contains(&place), "{place}");
+        // Past the end it is the end.
+        music.press(MediaKey::Toggle);
+        for (moved, place) in [(30_000, 30_000), (0, 0), (u32::MAX, 200_000)] {
+            assert_eq!(
+                music.move_bar(moved),
+                Some(MediaPlayback::Paused { position_ms: place })
+            );
+            assert_eq!(music.place(), place);
+        }
+        // While the keys are off the song stays, and the bar goes back to it.
+        assert!(music.move_bar(30_000).is_some());
+        music.media.set_keys_enabled(false);
+        assert_eq!(
+            music.move_bar(90_000),
+            Some(MediaPlayback::Paused {
+                position_ms: 30_000
+            })
+        );
+        assert_eq!(music.place(), 30_000);
+        music.end();
+    }
+
+    #[test]
+    fn banana_goes_on_without_media_controls_and_the_log_says_so() {
+        for error in [OsError::Unavailable, OsError::DuplicateHandler] {
+            let mut lines = Vec::new();
+            let media = attach_media(
+                Err::<Panel, _>(error),
+                true,
+                |_| {},
+                |line| lines.push(line.to_owned()),
+            );
+            assert!(media.is_none());
+            assert_eq!(lines, [format!("media unavailable error={error:?}")]);
+        }
+    }
+
+    #[test]
+    fn a_test_run_has_no_icon_in_the_menu_bar_unless_it_asks_for_one() {
+        assert!(takes_menu_bar_icon(false, false));
+        assert!(takes_menu_bar_icon(false, true));
+        assert!(!takes_menu_bar_icon(true, false));
+        assert!(takes_menu_bar_icon(true, true));
+    }
+
+    /// What is picked in a menu of Banana's outside its window.
+    mod in_the_menus {
+        use super::*;
+        use banana_core::{queue::RepeatMode, session::QueueSnapshot};
+        use serde_json::json;
+        use std::thread::JoinHandle;
+
+        /// The core with two songs, the first one playing, and what the window hears of it.
+        struct Songs {
+            core: CoreHandle,
+            worker: JoinHandle<()>,
+            events: mpsc::Receiver<UserEvent>,
+        }
+
+        impl Songs {
+            fn new() -> Self {
+                let (send, events) = mpsc::channel();
+                let (core, worker) = CoreHandle::spawn(
+                    HostMode::Demo,
+                    move |event| to_window(event, |event| send.send(event).is_ok()),
+                    |_| {},
+                )
+                .unwrap();
+                let song = |number: u32| {
+                    json!({
+                        "identity": {"catalog": format!("c00{number}")},
+                        "title": format!("Song {number}"),
+                        "artist": "North Hall",
+                        "album": "Shoreline",
+                        "durationMs": 200_000
+                    })
+                };
+                let ipc = IpcBridge::new();
+                for (id, op, payload) in [
+                    (1, "playNow", json!({"track": song(1), "origin": "pick"})),
+                    (2, "playNext", json!({"track": song(2)})),
+                ] {
+                    let body =
+                        json!({"v": 1, "id": id, "sender": "ui", "op": op, "payload": payload});
+                    ipc.receive(config::INITIAL_URL, &body.to_string(), &core);
+                }
+                let songs = Self {
+                    core,
+                    worker,
+                    events,
+                };
+                songs.wait_for(|queue| {
+                    matches!(queue, QueueSnapshot::Open { picks, playing: true, .. } if !picks.is_empty())
+                });
+                songs
+            }
+
+            /// Waits until the core shows a queue that `is_wanted`.
+            fn wait_for(&self, is_wanted: impl Fn(&QueueSnapshot) -> bool) {
+                let is_wanted = |message: &Outbound| matches!(message, Outbound::Snapshot(queue) if is_wanted(queue));
+                let end = Instant::now() + PATIENCE;
+                loop {
+                    let left = end.saturating_duration_since(Instant::now());
+                    let event = self.events.recv_timeout(left).unwrap();
+                    if matches!(&event, UserEvent::Deliver(messages) if messages.iter().any(is_wanted))
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_menu_in_the_menu_bar_works_without_a_page_and_with_the_window_closed() {
+            let songs = Songs::new();
+            songs.core.window_closed().unwrap();
+            for (action, song, plays) in [
+                (TrayAction::PlayPause, "Song 1", false),
+                (TrayAction::PlayPause, "Song 1", true),
+                (TrayAction::Next, "Song 2", true),
+                (TrayAction::Previous, "Song 1", true),
+            ] {
+                assert!(from_tray(action, &songs.core).is_none(), "{action:?}");
+                songs.wait_for(|queue| {
+                    matches!(queue, QueueSnapshot::Open { current: Some(current), playing, .. }
+                        if current.entry.track.title.as_str() == song && *playing == plays)
+                });
+            }
+            assert!(matches!(
+                from_tray(TrayAction::ShowWindow, &songs.core),
+                Some(UserEvent::Show)
+            ));
+
+            // The core saves first and ends Banana then. Once it is gone the window ends by itself.
+            let quit = |core: &CoreHandle| from_tray(TrayAction::Quit, core);
+            assert!(quit(&songs.core).is_none());
+            while !matches!(
+                songs.events.recv_timeout(PATIENCE).unwrap(),
+                UserEvent::Quit
+            ) {}
+            songs.worker.join().unwrap();
+            assert!(matches!(quit(&songs.core), Some(UserEvent::Quit)));
+        }
+
+        #[test]
+        fn shuffle_and_repeat_in_the_dock_reach_the_core_and_come_back() {
+            let songs = Songs::new();
+            for (action, shuffled, repeated) in [
+                (TrayAction::ToggleShuffle, true, RepeatMode::Off),
+                (TrayAction::CycleRepeat, true, RepeatMode::All),
+                (TrayAction::CycleRepeat, true, RepeatMode::One),
+                (TrayAction::ToggleShuffle, false, RepeatMode::One),
+                (TrayAction::CycleRepeat, false, RepeatMode::Off),
+            ] {
+                assert!(from_tray(action, &songs.core).is_none(), "{action:?}");
+                songs.wait_for(|queue| {
+                    matches!(queue, QueueSnapshot::Open { shuffle, repeat, .. }
+                        if (*shuffle, *repeat) == (shuffled, repeated))
+                });
+            }
+            assert!(songs.core.save_and_stop(PATIENCE));
+            songs.worker.join().unwrap();
+        }
+    }
+
     /// The signal is worth something only as long as the page asks after it listens.
     #[test]
     fn the_page_listens_before_it_asks_for_its_data() {
@@ -821,6 +1768,18 @@ mod tests {
         let (_, _, module) = page.serve("GET", listener::SAVED_URL).unwrap();
         let module = String::from_utf8_lossy(&module);
         assert!(module.contains("earlier: false"), "{module}");
+    }
+
+    #[test]
+    fn the_close_choice_is_on_by_default_and_can_be_read_when_off() {
+        let scratch = Scratch::new("close-setting");
+        assert!(saved_settings(&scratch.0).1.close_to_tray);
+        fs::write(
+            scratch.0.join("prefs.json"),
+            r#"{"schema":1,"closeToTray":false}"#,
+        )
+        .unwrap();
+        assert!(!saved_settings(&scratch.0).1.close_to_tray);
     }
 
     #[test]
@@ -930,6 +1889,29 @@ mod tests {
         assert_eq!(earlier(soon, ControlFlow::Exit), ControlFlow::Exit);
     }
 
+    /// A test run that pressed the switch would open a test Banana at the next login of the person at this Mac.
+    #[test]
+    fn a_test_run_never_uses_the_real_home_folder_for_the_login() {
+        let (theirs, ours) = (PathBuf::from("/Users/x"), PathBuf::from("/tmp/home"));
+        let home = || Some(theirs.clone());
+        assert_eq!(login_home(false, None, home), Some(theirs.clone()));
+        assert_eq!(
+            login_home(false, Some(ours.clone()), home),
+            Some(theirs.clone())
+        );
+        let never = || panic!("the real home folder");
+        assert_eq!(login_home(true, None, never), None);
+        assert_eq!(login_home(true, Some(ours.clone()), never), Some(ours));
+    }
+
+    #[test]
+    fn a_test_run_keeps_the_apple_profile_in_its_own_folder() {
+        let support = Path::new("/Users/x/Library/Application Support");
+        assert_eq!(apple_base(support, &support.join("Banana")), support);
+        let own = Path::new("/tmp/banana-test");
+        assert_eq!(apple_base(support, own), own);
+    }
+
     /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
     /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
     fn source() -> String {
@@ -948,16 +1930,64 @@ mod tests {
         let source = source();
         for (what, code) in [
             (
+                "a test run leaves the media keys to the listener's own music",
+                "if takes_media_keys( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_MEDIA_KEYS\").is_some(), ) {",
+            ),
+            (
+                "the media keys do what their saved setting says",
+                "prefs.media_keys, move |event| {",
+            ),
+            (
+                "what macOS does not take of the song is in the log",
+                "if let Some(error) = media.on_message(message, now_ms) { \
+                 log(&format!(\"media error {error:?}\")); }",
+            ),
+            (
                 "the core has the saved settings, the library and its covers",
-                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)),",
+                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)), apple,",
+            ),
+            (
+                "Apple Music uses the test profile and the page's cover store",
+                concat!(
+                    "let apple = banana_desktop::core_thread::apple_side",
+                    "(apple_base, Arc::clone(&memory_art));"
+                ),
+            ),
+            (
+                "the profile base depends on this run's data directory",
+                "run_in(&data_dir, apple_base(&application_support, &data_dir), copy)",
             ),
             (
                 "and the likes and playlists",
                 "core.send(CoreMsg::Listener(Box::new(listener)))",
             ),
             (
+                "test builds register login launch only with a test home",
+                "LoginItem::for_current_exe(login_home( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_HOME\").map(PathBuf::from), std::env::home_dir, )) {",
+            ),
+            (
+                "the core gets the login setting before the page",
+                "core.send(CoreMsg::Startup(StartupControl(Box::new(item))))",
+            ),
+            (
                 "which the page starts with",
                 "PageFiles::new(saved, themes, art)",
+            ),
+            (
+                "the page offers the gallery only when the core has it",
+                "let gallery = theme_gallery::source(&diag) \
+                 .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok()); \
+                 let themes = InstalledThemes::new(&themes::read(data_dir), gallery);",
+            ),
+            (
+                "the Mac core gets the release checker",
+                "if let Some(releases) = update_check::source(&diag) { let _ = core.enable_update_check(releases); }",
+            ),
+            (
+                "the event loop hands each release link to the window",
+                "*control_flow = life.turn(event).control_flow(clock);",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (
@@ -970,20 +2000,145 @@ mod tests {
                 "takes_focus: TAKES_FOCUS, settings_reset, folders_reset,",
             ),
             (
+                "closing the window does what the listener last chose",
+                "let keep_playing_when_closed = prefs.close_to_tray;",
+            ),
+            (
+                "and the window has that choice from the start",
+                "frame: start_frame, keep_playing_when_closed,",
+            ),
+            (
                 "what happens later comes back to the loop, on one clock",
                 "late, send: Arc::new(move |event| { let _ = proxy.send_event(event); }), \
                  now_ms: Box::new(move || elapsed_ms(clock)),",
             ),
             (
+                "the add-ons start in their sandbox, and tell the core what they find",
+                "addons( data_dir, SandboxLauncher::new(data_dir), core.addon_sink(), Arc::clone(&memory_art),",
+            ),
+            (
+                "they keep their covers with Banana's, and only the button looks for a newer one",
+                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) .without_auto_checks(),",
+            ),
+            (
+                "they go to the core with the first page, and Banana waits for the core at its end",
+                "worker: Some(worker), addons, diag,",
+            ),
+            (
+                "there is a mini window before the page is moved into it",
+                "if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event \
+                 { life.window_mut().mini.ensure(target); } *control_flow = life.turn(event)",
+            ),
+            (
                 "the window hears of everything and says how the loop goes on",
                 ".turn(event).control_flow(clock);",
+            ),
+            (
+                "and the song to macOS, whatever the page and the window do",
+                "if let (Some(media), Event::UserEvent(event)) = (&mut media, &event) { \
+                 follow_media(media, event, &core, &ipc, elapsed_ms(clock)); }",
+            ),
+            (
+                "a test run puts no second icon beside the one of the listener's own Banana",
+                "let mut for_tray = takes_menu_bar_icon( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_MENU_BAR_ICON\").is_some(), )",
+            ),
+            (
+                "the icon in the menu bar waits for the loop to run",
+                "if matches!(event, Event::NewEvents(StartCause::Init)) \
+                 && let Some((core, proxy, diag)) = for_tray.take() {",
+            ),
+            (
+                "and has the theme of the page from the start on",
+                "tray = menu_bar_icon(start_frame, core, proxy, |line| log_both(&diag, line));",
+            ),
+            (
+                "also when it changes",
+                "UserEvent::WindowTheme(frame) => tray .set_christmas(*frame == Frame::Christmas)",
+            ),
+            (
+                "the icon in the Dock has it from the start on too",
+                "if matches!(event, Event::NewEvents(StartCause::Init)) { \
+                 follow_in_dock(&mut dock_icon, start_frame); }",
+            ),
+            (
+                "also when it changes",
+                "if let Event::UserEvent(UserEvent::WindowTheme(frame)) = &event { \
+                 follow_in_dock(&mut dock_icon, *frame); }",
+            ),
+            (
+                "the icon in the menu bar shows what plays",
+                "if let (Some(tray), Event::UserEvent(event)) = (&mut tray, &event) { \
+                 follow_in_menu_bar(tray, event); }",
+            ),
+            (
+                "that is what the core says last",
+                "if let Outbound::Snapshot(snapshot) = message { \
+                 tray.on_snapshot(snapshot).unwrap_or_else(failed); }",
+            ),
+            (
+                "the menu of the Dock comes after that icon, whose handler it needs",
+                "|line| log_both(&diag, line)); in_dock = dock_menu(",
+            ),
+            (
+                "its Shuffle and Repeat follow the core",
+                "if let (Some(menu), Event::UserEvent(event)) = (&in_dock, &event) { \
+                 follow_in_dock_menu(menu, event); }",
+            ),
+            (
+                "and show what it says last",
+                "if let Outbound::Snapshot(snapshot) = message { menu.on_snapshot(snapshot); }",
             ),
         ] {
             assert!(source.contains(code), "{what}: {code}");
         }
-        // The late start, the core, the window itself, and four from the page: a link, its messages, that it has loaded and
-        // that it is gone.
-        assert!(source.matches(".send_event(").count() >= 7);
+        // What the media controls, the add-ons, the icon in the menu bar and the menu of the Dock miss is in the log.
+        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 5);
+        // The late start, the bar, the media keys, the menu bar, the core, the window itself, and four from the page: a link, its
+        // messages, that it has loaded and that it is gone.
+        assert!(source.matches(".send_event(").count() >= 10);
+    }
+
+    /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the
+    /// website and for the listener who reads its last message.
+    #[test]
+    fn the_media_controls_come_before_the_first_song_and_go_before_the_last_message() {
+        let source = source();
+        let at = |code: &str| {
+            assert_eq!(source.matches(code).count(), 1, "{code}");
+            source.find(code)
+        };
+        let steps = [
+            "WindowBuilder::new()",
+            "SystemMediaControls::new(",
+            "CoreHandle::spawn_desktop_with_apple(",
+            "event_loop.run_return(",
+            "if matches!(event, Event::LoopDestroyed) { drop(media.take());",
+            "life.turn(event)",
+            "mac_alert::show",
+        ]
+        .map(at);
+        assert!(steps.is_sorted(), "{steps:?}");
+    }
+
+    /// The window waits for the last save at the end. The icon and the menu of the Dock are gone by then, and not made before
+    /// the loop runs.
+    #[test]
+    fn the_menus_outside_the_window_go_before_it_ends() {
+        let source = source();
+        let mut from = 0;
+        for step in [
+            "event_loop.run_return(",
+            "if matches!(event, Event::LoopDestroyed) { drop(media.take()); drop(tray.take()); drop(in_dock.take()); }",
+            "tray = menu_bar_icon(",
+            "in_dock = dock_menu(",
+            "follow_in_menu_bar(tray, event);",
+            "follow_in_dock_menu(menu, event);",
+            "life.turn(event)",
+        ] {
+            let found = source[from..].find(step);
+            from += found.unwrap_or_else(|| panic!("not in its place: {step}")) + step.len();
+        }
     }
 
     /// A second copy ends before it touches a file of the first. What does so is only reached with the hold on the folder.
@@ -1002,6 +2157,7 @@ mod tests {
             "SavedCache::load(",
             "ListenerData::open(",
             "themes::read(",
+            "MiniWindow::new(",
         ] {
             assert!(lock < source.find(later), "{later}");
         }
@@ -1015,8 +2171,8 @@ mod tests {
         assert!(source.contains("let indexes = Arc::clone(&library.indexes);"));
         assert_eq!(source.matches("MemoryArt::default()").count(), 1);
         assert!(source.contains("ArtSources::new(indexes, memory_art)"));
-        // The other way writes an empty file beside every cover that gets no small copy, which here is every cover.
-        assert!(source.contains("ArtReader::spawn_without_copies("));
+        assert!(source.contains("ArtReader::spawn(Arc::new(sources),"));
+        assert!(source.contains("banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)"));
     }
 
     /// macOS sends the Command keys through the menus. They can only be made once the event loop is there, and they are
@@ -1034,18 +2190,25 @@ mod tests {
     fn the_window_on_the_screen_does_what_it_is_asked_for() {
         let source = source();
         for call in [
-            "self.window.set_visible(shown)",
-            "self.window.set_minimized(false)",
-            "self.window.set_focus()",
-            "self.window.set_background_color(Some(frame.background()))",
-            "self.window.is_minimized()",
-            "self.window.is_focused()",
+            "self.window.id()",
+            "self.mini.active_window(&self.window)",
+            "self.mini.window().map(Window::id)",
+            "self.mini.apply(&self.window, page, mode, shown)",
+            "if self.mini.is_active() { self.mini.remember(); }",
+            "self.active().set_visible(shown)",
+            "self.active().set_visible(false); CATransaction::flush();",
+            "self.active().set_minimized(false)",
+            "self.active().set_focus()",
+            "self.window.set_background_color(Some(frame.background())); self.mini.paint(frame);",
+            "self.active().is_minimized()",
+            "self.active().is_focused()",
             "self.window.fullscreen().is_some()",
             "self.window.set_fullscreen(None)",
             "self.window.is_resizable()",
             "self.window.set_resizable(resizable)",
-            "FolderPicker::open(&self.window, roots, closed)",
+            "FolderPicker::open(self.active(), roots, closed)",
             "self.links.open(link)",
+            "self.links.open_sign_in(address)",
             "self.links.open_themes_folder(&self.data_dir)",
         ] {
             assert!(source.contains(call), "{call}");

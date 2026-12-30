@@ -1,6 +1,7 @@
-//! Opens the page's links in the listener's browser on macOS, and the themes folder in the Finder.
+//! Opens the page's links and the sign-in address of an add-on in the listener's browser on macOS, and the themes folder in
+//! the Finder.
 
-use crate::{config, themes};
+use crate::{config, themes, update_check};
 use std::{
     ffi::OsStr,
     io,
@@ -27,8 +28,8 @@ pub struct LinkOpener {
 
 impl LinkOpener {
     /// Opens `uri` in the default browser, never in a Banana window, and does not wait for it. An address that
-    /// [`config::external_link`] does not list opens nothing, and neither does a second link within a second. Neither is
-    /// an error.
+    /// [`config::external_link`] does not list opens only if it is a release page built by Banana. A second link
+    /// within a second opens nothing.
     pub fn open(&mut self, uri: &str) -> io::Result<()> {
         self.open_with(Path::new(OPEN), uri, Instant::now())
             .map(drop)
@@ -54,6 +55,13 @@ impl LinkOpener {
         start(program, folder.as_os_str()).map(Some)
     }
 
+    /// [`open`](Self::open) for the address where the listener signs in to an add-on. The add-on chose it, so it is on no list. It has
+    /// to pass [`banana_addon::is_sign_in_url`], as on Windows: HTTPS, a normal host name and plain characters only.
+    pub fn open_sign_in(&mut self, uri: &str) -> io::Result<()> {
+        self.open_sign_in_with(Path::new(OPEN), uri, Instant::now())
+            .map(drop)
+    }
+
     /// [`open`](Self::open) with the program and the time given, so a test never opens a browser. `None` means that
     /// nothing was started. An address that is not listed leaves the turn to the next link.
     fn open_with(
@@ -62,7 +70,27 @@ impl LinkOpener {
         uri: &str,
         now: Instant,
     ) -> io::Result<Option<Waiting>> {
-        match config::external_link(uri) {
+        let release = update_check::is_release_page(uri).then_some(uri);
+        self.open_checked(program, config::external_link(uri).or(release), now)
+    }
+
+    fn open_sign_in_with(
+        &mut self,
+        program: &Path,
+        uri: &str,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        let address = banana_addon::is_sign_in_url(uri).then_some(uri);
+        self.open_checked(program, address, now)
+    }
+
+    fn open_checked(
+        &mut self,
+        program: &Path,
+        link: Option<&str>,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        match link {
             Some(link) if self.takes_turn(now) => start(program, link.as_ref()).map(Some),
             _ => Ok(None),
         }
@@ -163,6 +191,8 @@ mod tests {
             "-a",
             "http://soundcloud.com/some-artist/some-song",
             "https://example.com/",
+            "https://github.com/banana-music/banana/releases/tag/v0.2.0?x=1",
+            "https://github.com/someone/banana/releases/tag/v0.2.0",
             "https://soundcloud.com/some-artist/some-song -a Calculator",
             "file:///System/Applications/Calculator.app",
             "/System/Applications/Calculator.app",
@@ -176,13 +206,64 @@ mod tests {
         assert_eq!(fake.calls(), format!("1\n{SONG}\n"));
     }
 
+    #[test]
+    fn the_page_of_a_release_opens_and_the_page_cannot_ask_for_it() {
+        let page = update_check::release_page("0.2.0").unwrap();
+        let fake = FakeOpen::new("release");
+        let started = LinkOpener::default().open_with(&fake.program(), &page, Instant::now());
+        assert!(ran(started.unwrap()));
+        assert_eq!(fake.calls(), format!("1\n{page}\n"));
+        assert_eq!(config::external_link(&page), None);
+    }
+
     /// Through `open` itself, with the real program. No app opens this address, and its NUL keeps the program from even
     /// starting, so nothing shows up when this test fails.
     #[test]
     fn open_asks_the_list_before_it_starts_anything() {
         let mut links = LinkOpener::default();
         links.open("nothing-opens-this:\0").unwrap();
+        links.open_sign_in("nothing-opens-this:\0").unwrap();
         assert!(links.last.is_none());
+    }
+
+    #[test]
+    fn a_sign_in_opens_the_address_of_an_add_on_and_the_list_of_links_stays_as_it_is() {
+        const SIGN_IN: &str = "https://sign-in.example.com/pair?code=ABCD-1234";
+        let fake = FakeOpen::new("sign-in");
+        let mut links = LinkOpener::default();
+        let now = Instant::now();
+        for uri in [
+            "",
+            "-a",
+            "http://sign-in.example.com/pair",
+            "https://localhost/pair",
+            "https://someone@sign-in.example.com/pair",
+            "https://sign-in.example.com/pair -a Calculator",
+            "https://sign-in.example.com/pair\n",
+            "file:///System/Applications/Calculator.app",
+            "/System/Applications/Calculator.app",
+        ] {
+            let started = links.open_sign_in_with(&fake.program(), uri, now).unwrap();
+            assert!(started.is_none(), "{uri:?}");
+        }
+        // A link of the page does not get there.
+        let as_link = links.open_with(&fake.program(), SIGN_IN, now).unwrap();
+        assert!(as_link.is_none());
+        assert_eq!(fake.calls(), "");
+
+        let mut sign_in = |millis| {
+            let now = now + Duration::from_millis(millis);
+            links
+                .open_sign_in_with(&fake.program(), SIGN_IN, now)
+                .unwrap()
+        };
+        assert!(ran(sign_in(0)));
+        assert!(sign_in(999).is_none());
+        assert!(ran(sign_in(1000)));
+        // Both kinds take turns: one second counts for all that opens.
+        let link = links.open_with(&fake.program(), SONG, now + Duration::from_millis(1500));
+        assert!(link.unwrap().is_none());
+        assert_eq!(fake.calls(), format!("1\n{SIGN_IN}\n").repeat(2));
     }
 
     #[test]

@@ -161,8 +161,11 @@ pub(crate) fn is_version(version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
 }
 
-fn executable(value: &str) -> Option<PathBuf> {
-    if value.len() > 200 || !value.to_ascii_lowercase().ends_with(".exe") || value.contains(':') {
+/// Where the program is in the add-on's folder. On Windows its name ends in `.exe`. On a Mac it never does, so an add-on
+/// made for Windows is refused there before anything tries to open it.
+pub(crate) fn executable(mac: bool, value: &str) -> Option<PathBuf> {
+    let for_windows = value.to_ascii_lowercase().ends_with(".exe");
+    if value.len() > 200 || for_windows == mac || value.contains(':') {
         return None;
     }
     let path = Path::new(value);
@@ -243,7 +246,7 @@ pub fn parse_manifest(bytes: &[u8], folder_name: &str) -> Result<Manifest, Manif
         homepage,
         provider: Provider {
             source: provider.source,
-            executable: executable(&provider.executable).ok_or(bad)?,
+            executable: executable(cfg!(target_os = "macos"), &provider.executable).ok_or(bad)?,
             capabilities,
         },
     })

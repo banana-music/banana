@@ -339,23 +339,25 @@ export function onBridge(m) {
 /* What Banana for Mac does not do yet. The bridge is the same on both systems and offers all of it there too, so on a Mac the
    page takes these for missing, and hides or locks whatever needs them. A name leaves the list when the Mac app can do it. */
 const NOT_ON_MAC = new Set([
- // Apple Music
- 'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
- 'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss',
  // SoundCloud links
  'addSoundCloudLink', 'soundCloudCover',
- // Add-ons, and what they bring from Spotify and SoundCloud
- 'setAddonEnabled', 'installAddon', 'uninstallAddon', 'addonAccount', 'openAddonSignIn', 'checkAddonUpdates', 'providerSearch',
- 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated', 'providerLibrary', 'providerHome',
- 'providerLookup',
+ // What the add-ons for Spotify and SoundCloud bring (addons.js says which add-ons a Mac is offered)
+ 'providerSearch', 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated',
+ 'providerLibrary', 'providerHome', 'providerLookup',
  // Apple Music's art on the pages of their artists
  'artistLook', 'artistLookMotion',
  // Soloist
  'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
- // The mini player's window, the update check and the theme gallery
- 'windowMode', 'checkForUpdate', 'dismissUpdate', 'openReleasePage', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
+ // Banana can't install its own update there
+ 'installUpdate'
 ]);
-export const hasOp = op => live && typeof window.banana[op] === 'function' && !(NOT_ON_MAC.has(op) && isMacPlatform());
+/* A Mac app without the helper does not send an Apple Music status. */
+const APPLE_OPS = new Set([
+ 'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
+ 'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss'
+]);
+const missingOnMac = op => NOT_ON_MAC.has(op) || (APPLE_OPS.has(op) && !appleOn());
+export const hasOp = op => live && typeof window.banana[op] === 'function' && !(isMacPlatform() && missingOnMac(op));
 // Host messages reach the page through here only.
 export function connectHost() {
  if (hasOp('requestPlaylistGenre') && hasOp('setPlaylistGenre')) useHostPlaylistGenres();

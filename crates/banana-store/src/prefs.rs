@@ -52,7 +52,7 @@ pub struct Preferences {
     pub prefer_embedded_art: bool,
     /// Scan the library again when files change in a saved music folder. Off until the user turns it on.
     pub watch_folders: bool,
-    /// Show the current song in Discord via the local RPC named pipe. Off until the user turns it on.
+    /// Show the current song in Discord via its local RPC pipe, or its socket on a Mac. Off until the user turns it on.
     pub discord: bool,
     /// What the Discord card shows. Files written before this field existed load with the card's defaults, and so does a
     /// value this build does not know, without touching the rest of the file.

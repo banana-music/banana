@@ -27,7 +27,7 @@ pub enum SettingKey {
     PreferEmbedded,
     /// Scan the library again when files change in a saved music folder.
     WatchFolders,
-    /// Show the current song in Discord via the local RPC named pipe.
+    /// Show the current song in Discord via its local RPC pipe, or its socket on a Mac.
     Discord,
     /// Look up lyrics on LRCLIB for a song that has none of its own, and at Apple Music for its songs LRCLIB does not have.
     OnlineLyrics,
@@ -70,6 +70,17 @@ pub struct Skipped {
     pub unsupported: u32,
     pub unreadable: u32,
     pub over_cap: u32,
+    /// Folders macOS did not let Banana look into, because the listener has not allowed it. Left out when there are none,
+    /// so always on other systems.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub denied: u32,
+    /// Songs whose content macOS keeps only in the cloud and that no scan has read yet. Left out in the same way.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub in_cloud: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// Folder scan state. Internally tagged: `{"state":"idle",...}`.
@@ -160,7 +171,7 @@ pub struct SettingsSnapshot {
     pub prefer_embedded: bool,
     /// Scan the library again when files change in a saved music folder.
     pub watch_folders: bool,
-    /// Show the current song in Discord via the local RPC named pipe.
+    /// Show the current song in Discord via its local RPC pipe, or its socket on a Mac.
     pub discord: bool,
     /// What the Discord card shows, whether or not it is on.
     pub discord_card: DiscordCard,

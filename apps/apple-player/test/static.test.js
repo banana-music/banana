@@ -73,6 +73,25 @@ test('the sign in popup wears the 32 px yellow Banana icon, falls back cleanly, 
   assert.ok(!code.slice(code.indexOf('function createPlayerWindow')).match(/icon\s*:/), 'the player window has no icon option');
 });
 
+test('on a Mac the helper starts out of the Dock, stays out of the Keychain and gives no window an icon, and Windows sees none of it', () => {
+  const main = read('main.js');
+  const block = /if \(process\.platform === 'darwin'\) \{[^]*?\n\}\n/.exec(main)[0];
+  assert.ok(main.indexOf(block) < main.indexOf('app.whenReady()'), 'before the app is ready');
+  const icon = /const POPUP_ICON = \(\(\) => \{[^]*?\n\}\)\(\);/.exec(main)[0];
+  const runOn = (platform) => {
+    const calls = [];
+    const picture = { isEmpty: () => false };
+    const popupIcon = vm.runInNewContext(`${block}${icon}\nPOPUP_ICON;`, {
+      process: { platform }, path, fs: { existsSync: () => true }, __dirname: root, nativeImage: { createFromPath: () => picture },
+      app: { setActivationPolicy: (policy) => calls.push(policy), commandLine: { appendSwitch: (...args) => calls.push(args.join('=')) } },
+    });
+    return [calls, popupIcon === picture];
+  };
+  assert.deepEqual(runOn('darwin'), [['accessory', 'use-mock-keychain'], false]);
+  assert.deepEqual(runOn('win32'), [[], true]);
+  assert.equal((main.match(/process\.platform/g) || []).length, 3, 'the block, the icon and the sign-in window depend on the system, and nothing else');
+});
+
 // ---------- the sign in popup preload ----------
 const vm = require('node:vm');
 const POPUP_PRELOAD = read('popup-preload.js');
@@ -166,6 +185,15 @@ test('main process wires every guard', () => {
   assert.ok(!/require\(['"]child_process['"]\)|require\(['"]node:child_process['"]\)/.test(main));
   assert.ok(!/console\.(log|info|warn|error)/.test(main), 'stdout is protocol only; use slog');
   assert.ok(!/@electron\/remote|enableRemoteModule/.test(main), 'no remote module');
+});
+
+test('only on a Mac the sign-in window changes the Dock and the menu, and a second Sign in brings it back', () => {
+  const main = read('main.js').replace(/\/\/.*$/gm, '');
+  assert.match(main, /if \(process\.platform === 'darwin'\) macSignIn = guard\.macSignIn\(\{ app, Menu, powerMonitor \}\);/);
+  assert.equal(main.match(/macSignIn = /g).length, 2, 'null everywhere else');
+  assert.match(main, /if \(macSignIn\) macSignIn\.opened\(child\);[^]*guard\.bringToFront\(child\)/);
+  assert.match(main, /child\.on\('closed', \(\) => \{[^}]*if \(macSignIn\) macSignIn\.closed\(\);/);
+  assert.match(main, /if \(cmd\.op === 'authorize' && macSignIn\) macSignIn\.back\(\);/);
 });
 
 test('a rate limited command is refused with its own id, read without parsing the line', () => {
@@ -377,8 +405,54 @@ test('the pinned manifest agrees with the pins', () => {
   assert.ok('resources/default_app.asar' in manifest.files, 'the stock dist is what is pinned');
 });
 
-test('an installed dist matches the pinned manifest (skipped when Electron is not installed)', { skip: !fs.existsSync(path.join(root, 'node_modules', 'electron', 'dist', 'electron.exe')) }, () => {
-  const r = distManifest.verifyDist(path.join(root, 'node_modules', 'electron', 'dist'), JSON.parse(read('lib', 'dist-manifest.json')));
+test('a Mac with Apple silicon has its own pinned manifest, and any other machine keeps the Windows one', () => {
+  const windows = { zipName: pins.zipName, zipSha256: pins.zipSha256, distTreeSha256: pins.distTreeSha256, manifest: 'dist-manifest.json' };
+  for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['linux', 'arm64']]) assert.deepEqual(distManifest.pinnedBuild(platform, arch), windows);
+  const build = distManifest.pinnedBuild('darwin', 'arm64');
+  assert.equal(build.zipName, `electron-${pins.ecsTag}-darwin-arm64.zip`);
+  const manifest = JSON.parse(read('lib', build.manifest));
+  assert.deepEqual([manifest.platform, manifest.ecsTag, manifest.zipSha256, manifest.treeSha256], ['darwin-arm64', pins.ecsTag, build.zipSha256, build.distTreeSha256]);
+  assert.equal(distManifest.treeDigest(manifest.files, manifest.links), build.distTreeSha256, 'digest recomputed from the files and links');
+  assert.ok(read('README.md').includes(build.zipSha256));
+  // Every link leads to something pinned in the same framework.
+  assert.equal(Object.keys(manifest.links).length, 14);
+  const follow = (rel) => {
+    const link = Object.keys(manifest.links).find((at) => rel === at || rel.startsWith(`${at}/`));
+    return link ? follow(path.posix.join(path.posix.dirname(link), manifest.links[link]) + rel.slice(link.length)) : rel;
+  };
+  for (const link of Object.keys(manifest.links)) {
+    const [framework] = /^Electron\.app\/Contents\/Frameworks\/[^/]+\.framework\//.exec(link);
+    const end = follow(link);
+    assert.ok(end.startsWith(framework) && Object.keys(manifest.files).some((file) => file === end || file.startsWith(`${end}/`)), link);
+  }
+});
+
+test('links pass only where the manifest names them, with the same target', { skip: process.platform === 'win32' && 'Windows refuses links on an ordinary account' }, () => {
+  const dir = fakeDist({ 'F.framework/Versions/A/F': 'code', 'F.framework/Versions/B/F': 'other' });
+  const at = (...parts) => path.join(dir, 'F.framework', ...parts);
+  const plain = distManifest.buildManifest(dir);
+  assert.deepEqual(Object.keys(plain), ['files', 'treeSha256'], 'a Windows manifest has no links');
+  fs.symlinkSync('A', at('Versions', 'Current'));
+  fs.symlinkSync('Versions/Current/F', at('F'));
+  assert.deepEqual(distManifest.verifyDist(dir, plain).symlinks, ['F.framework/F', 'F.framework/Versions/Current'], 'and refuses every link');
+  assert.throws(() => distManifest.buildManifest(dir), /contains symbolic links/);
+  const manifest = distManifest.buildManifest(dir, { withLinks: true });
+  assert.deepEqual(manifest.links, { 'F.framework/F': 'Versions/Current/F', 'F.framework/Versions/Current': 'A' });
+  assert.equal(distManifest.verifyDist(dir, manifest).ok, true);
+  assert.match(distManifest.verifyDist(dir, { ...manifest, links: { ...manifest.links, 'F.framework/F': '/tmp/F' } }).error, /tree digest/);
+  fs.rmSync(at('Versions', 'Current'));
+  fs.symlinkSync('B', at('Versions', 'Current'));
+  fs.rmSync(at('F'));
+  fs.symlinkSync('A', at('planted'));
+  const bad = distManifest.verifyDist(dir, manifest);
+  assert.deepEqual([bad.ok, bad.symlinks, bad.missing], [false, ['F.framework/Versions/Current', 'F.framework/planted'], ['F.framework/F']]);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const installed = path.join(root, 'node_modules', 'electron', 'dist');
+const installedProgram = process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron.exe';
+test('an installed dist matches the pinned manifest (skipped when Electron is not installed)', { skip: !fs.existsSync(path.join(installed, installedProgram)) }, () => {
+  const r = distManifest.verifyDist(installed, JSON.parse(read('lib', distManifest.pinnedBuild().manifest)));
   assert.deepEqual([r.ok, r.missing, r.extra, r.mismatched], [true, [], [], []]);
 });
 

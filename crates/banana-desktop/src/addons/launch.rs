@@ -53,7 +53,7 @@ pub fn environment(
 }
 
 impl Launcher for SandboxLauncher {
-    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched> {
+    fn launch(&mut self, found: &Discovered, exe: &Path, _sound: bool) -> io::Result<Launched> {
         let sandbox = Sandbox::open(
             &(container_name(&found.id) + self.name_suffix),
             &format!("Banana add-on {}", found.id),

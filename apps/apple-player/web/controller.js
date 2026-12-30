@@ -466,13 +466,21 @@
       }
       send('queue', { index: Math.min(300, currentIndex()), items: out });
     }
+    // Where the song starts in the time of its element. A song that MusicKit runs into by itself goes on in the same element,
+    // whose time counts on from the song before, and only MusicKit's own buffer knows where the new one began. Without that
+    // private field the time below is MusicKit's whole second, as for any element that does not agree with it.
+    function songStart() {
+      var player = music._mediaItemPlayback && music._mediaItemPlayback._currentPlayer;
+      var buffer = player && player._buffer;
+      return Math.max(0, num(buffer && buffer.currentTimestampOffset, 0));
+    }
     // MusicKit counts whole seconds. The element that plays the song has the time to the millisecond, which Listen together
-    // needs to keep two players in step. It counts only while it agrees with MusicKit's second, so an element that still
-    // holds another song's time is never taken.
+    // needs to keep two players in step, and a crossfade to start the next song without a second of silence. It counts only
+    // while it agrees with MusicKit's second, so an element that still holds another song's time is never taken.
     function playbackTime() {
       var whole = Math.max(0, num(music.currentPlaybackTime, 0));
       var media = typeof deps.findTimeMedia === 'function' ? deps.findTimeMedia() : null;
-      var fine = media ? num(media.currentTime, -1) : -1;
+      var fine = media ? num(media.currentTime, -1) - songStart() : -1;
       return fine >= 0 && Math.abs(fine - whole) < 1.05 ? fine : whole;
     }
     function sendTime(force) {

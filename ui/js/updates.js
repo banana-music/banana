@@ -7,7 +7,7 @@ import {$, esc} from './ui/dom.js';
 import {refreshSettings} from './views/settings.js';
 import {flashDone} from './views/settingsKit.js';
 
-const STATES = ['idle', 'checking', 'current', 'available', 'noRelease', 'failed', 'downloading', 'installing', 'updateFailed'];
+const STATES = ['idle', 'checking', 'current', 'available', 'notForMac', 'noRelease', 'failed', 'downloading', 'installing', 'updateFailed'];
 const REASONS = {offline: 'No connection.', notSigned: 'This release can\'t be installed from Banana.', badSignature: 'The download didn\'t pass the check.', refused: 'The download didn\'t pass the check.', download: 'The download broke off.', disk: 'Not enough room on the disk.', start: 'Windows didn\'t start the update.'};
 const VERSION = /^\d{1,9}(\.\d{1,9}){1,3}$/;
 export const UPDATE = {state: 'idle', version: '', dismissed: false, percent: 0, reason: ''};
@@ -73,6 +73,7 @@ export function updateLine() {
   case 'checking': return 'Checking…';
   case 'current': return 'Banana is up to date.';
   case 'available': return 'Banana ' + UPDATE.version + ' is out.';
+  case 'notForMac': return 'The newest Banana isn\'t out for Mac yet.';
   case 'noRelease': return 'No public release yet.';
   case 'failed': return 'Couldn\'t check just now. Try again later.';
   case 'downloading': return 'Downloading Banana ' + UPDATE.version + '… ' + UPDATE.percent + '%';

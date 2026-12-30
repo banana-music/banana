@@ -40,7 +40,8 @@ pub(crate) enum Plan {
     Status(AppleState, Option<AppleReason>),
 }
 
-/// The startup decision. `None` while either gate is off: then nothing about Apple Music exists this run.
+/// The startup decision. `None` while either gate is off, and in a build that has no helper on purpose: then nothing about
+/// Apple Music exists this run.
 pub(crate) fn plan(
     route_ready: bool,
     host_enabled: bool,
@@ -50,6 +51,7 @@ pub(crate) fn plan(
         return None;
     }
     Some(match helper {
+        Err(LocateError::NotInThisBuild) => return None,
         Err(LocateError::HelperMissing) => Plan::Status(AppleState::NotInstalled, None),
         Err(LocateError::Unverifiable) => {
             Plan::Status(AppleState::Unavailable, Some(AppleReason::ConfigureFailed))
@@ -203,7 +205,7 @@ fn status(core: &Sender<CoreMsg>, state: AppleState, reason: Option<AppleReason>
     let _ = core.send(CoreMsg::Apple(AppleEvent::Status { state, reason }));
 }
 
-/// The Apple side's builder, or `None` while either gate is off. `local_app_data` is the folder of
+/// The Apple side's builder, or `None` as in [`plan`]. `local_app_data` is the folder of
 /// [`config::base_data_directory`]; `art` is the desktop's in-memory art store, served on the `/art/` route.
 pub(crate) fn starter(local_app_data: PathBuf, art: Arc<MemoryArt>) -> Option<AppleStart> {
     starter_with(
@@ -522,10 +524,12 @@ mod tests {
     fn the_default_build_turns_both_gates_on() {
         assert!(std::hint::black_box(APPLE_ROUTE_READY));
         assert!(std::hint::black_box(banana_apple::APPLE_HOST_ENABLED));
-        // With both gates on, startup builds the Apple side even when no helper is installed; the plan then shows a status.
+        // With both gates on, startup builds the Apple side even when no helper is installed; the plan then shows a status. On a
+        // Mac a build that nobody packed a helper with has no Apple side.
         let started = starter(std::env::temp_dir(), Arc::new(MemoryArt::default()));
-        assert!(
+        assert_eq!(
             started.is_some(),
+            cfg!(not(target_os = "macos")) || cfg!(feature = "apple-dev"),
             "the route gate is on, so startup builds the Apple side"
         );
         // Even with a helper, a gate that is off means no plan, so `supervisor::start` is never reached.
@@ -569,6 +573,7 @@ mod tests {
             shown(Err(LocateError::HelperMissing)),
             Some((S::NotInstalled, None))
         );
+        assert!(plan(true, true, Err(LocateError::NotInThisBuild)).is_none());
         assert_eq!(
             shown(Err(LocateError::Unverifiable)),
             Some((S::Unavailable, Some(R::ConfigureFailed)))

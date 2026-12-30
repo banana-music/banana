@@ -47,4 +47,61 @@ function bringToFront(win) {
   if (typeof win.isFocused === 'function' && win.isFocused()) win.flashFrame(false);
 }
 
-module.exports = { lockNavigation, lockdownContents, denyDownloads, bringToFront, NAVIGATION_EVENTS };
+/**
+ * On a Mac the helper is no app of its own in the Dock, except while the sign-in window is open: then it has an icon and a menu
+ * bar, as the window has a button on the taskbar on Windows. Without them, nothing leads back to a hidden or minimized window.
+ */
+function macSignIn({ app, Menu, powerMonitor }) {
+  let win = null;
+  let quits = false; // the next request to quit ends the helper, also with the window open
+  const open = () => !!win && !win.isDestroyed();
+  const back = () => {
+    if (!open()) return;
+    app.show(); // after Command+H
+    if (win.isMinimized()) win.restore();
+    bringToFront(win);
+  };
+  // Electron's own menu would end the helper with Command+Q. Edit has to stay: the keys to paste a password work through it.
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Banana Music Player', submenu: [
+      { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' },
+      { label: 'Cancel Sign-in', accelerator: 'Command+Q', click: () => { if (open()) win.close(); } },
+    ] },
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    // Electron's View menu, without the developer tools.
+    { label: 'View', submenu: [
+      { role: 'reload' }, { role: 'forceReload' }, { type: 'separator' },
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
+    ] },
+    { role: 'windowMenu' },
+  ]));
+  app.on('activate', back); // a click on the icon in the Dock
+  // Quit in the Dock's menu closes the window, as the taskbar does on Windows. macOS asks the same way when the Mac shuts down or
+  // the user logs out, but it says so first, and then nothing may hold it up. Banana ends the helper another way (startStdin).
+  powerMonitor.on('shutdown', () => (quits = true));
+  app.on('before-quit', (event) => {
+    if (!open()) return;
+    if (quits) {
+      win.destroy(); // unlike close(), no page can refuse it
+      return;
+    }
+    quits = true;
+    event.preventDefault();
+    win.close();
+  });
+  return {
+    opened(popup) {
+      win = popup;
+      quits = false;
+      app.setActivationPolicy('regular');
+    },
+    closed() {
+      win = null;
+      app.setActivationPolicy('accessory');
+    },
+    back,
+  };
+}
+
+module.exports = { lockNavigation, lockdownContents, denyDownloads, bringToFront, macSignIn, NAVIGATION_EVENTS };

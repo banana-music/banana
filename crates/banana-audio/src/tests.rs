@@ -2,9 +2,10 @@ use super::*;
 use banana_core::ids::{CatalogId, EntryId, TrackIdentity};
 use banana_core::player::{PlayerWindow, UnavailableReason, WindowRev, WindowSlot};
 use banana_core::track::{PlainText, TrackMeta};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
@@ -17,6 +18,8 @@ const RATE: u32 = 48_000;
 /// far longer than a slow computer needs. A test that proves speed has its own limit.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
+/// Files the decoder takes for ones whose content is only in the cloud, by their full path.
+pub(crate) static IN_CLOUD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 struct Fixtures(PathBuf);
 
@@ -410,6 +413,49 @@ fn probes_all_slots_and_reports_precise_rejection_reasons() {
             rev: WindowRev(3),
             entry: slot(7).entry,
             reason: UnsupportedFormat,
+        })
+    });
+}
+
+#[test]
+fn a_song_only_in_the_cloud_is_refused_unopened_and_plays_once_it_is_here() {
+    let files = Fixtures::new();
+    let song = |name: &str| files.write(name, &wav(RATE, RATE, |_| 8192));
+    let (away, here, also) = (song("away.wav"), song("here.wav"), song("also away.wav"));
+    // Good files: one that is opened after all is accepted.
+    let in_cloud = [away.clone(), also.clone()];
+    IN_CLOUD.lock().unwrap().extend(in_cloud.clone());
+    assert!(crate::loudness::measure_file(&away, &|| false).is_none());
+    let mut harness = Harness::new([(1, away.clone()), (2, here), (3, also)]);
+    harness.load(1, slot(1), [Some(slot(2)), Some(slot(3))], true);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Accepted {
+            rev: WindowRev(1),
+            entry: slot(2).entry,
+        }) && [1, 3].into_iter().all(|n| {
+            reports.contains(&PlayerReport::Rejected {
+                rev: WindowRev(1),
+                entry: slot(n).entry,
+                reason: UnavailableReason::OnlyInCloud,
+            })
+        })
+    });
+    // Downloaded in the Finder: the same file, with no new scan.
+    IN_CLOUD
+        .lock()
+        .unwrap()
+        .retain(|path| !in_cloud.contains(path));
+    harness.load(2, slot(1), [None, None], true);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Accepted {
+            rev: WindowRev(2),
+            entry: slot(1).entry,
+        })
+    });
+    harness.advance(100);
+    harness.until(|reports| {
+        reports.contains(&PlayerReport::Started {
+            entry: slot(1).entry,
         })
     });
 }

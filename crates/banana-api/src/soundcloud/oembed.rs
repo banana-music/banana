@@ -31,7 +31,7 @@ impl HttpOEmbed {
                 .timeout_global(Some(TIMEOUT))
                 .https_only(true)
                 .tls_config(crate::windows_roots())
-                .proxy(crate::system_proxy())
+                .proxy(crate::agent_proxy())
                 .max_redirects(0)
                 .max_response_header_size(16 * 1024)
                 .input_buffer_size(crate::HTTP_INPUT_BUFFER)
@@ -60,9 +60,7 @@ impl OEmbedFetcher for HttpOEmbed {
         {
             return Err(ApiError::Decode);
         }
-        let response = self
-            .0
-            .get(url.as_str())
+        let response = crate::through_system_proxy(self.0.get(url.as_str()))
             .call()
             .map_err(|_| ApiError::Offline)?;
         match response.status().as_u16() {
@@ -135,9 +133,7 @@ impl ArtworkFetcher for HttpOEmbed {
 impl HttpOEmbed {
     /// One picture of at most [`MAX_ARTWORK_BYTES`]. The caller has checked the host.
     pub(crate) fn download(&self, url: &Url) -> Result<Vec<u8>, ApiError> {
-        let response = self
-            .0
-            .get(url.as_str())
+        let response = crate::through_system_proxy(self.0.get(url.as_str()))
             .call()
             .map_err(|_| ApiError::Offline)?;
         if response.status().as_u16() != 200 {

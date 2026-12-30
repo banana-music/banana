@@ -319,7 +319,7 @@ fn art_agent(timeout: Duration) -> ureq::Agent {
             .timeout_global(Some(timeout))
             .https_only(true)
             .tls_config(banana_api::windows_roots())
-            .proxy(banana_api::system_proxy())
+            .proxy(banana_api::agent_proxy())
             .max_redirects(0)
             .max_response_header_size(16 * 1024)
             .input_buffer_size(banana_api::HTTP_INPUT_BUFFER)
@@ -392,9 +392,7 @@ impl ArtFetcher for HttpFetcher {
         cap: u64,
         wanted: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, ArtError> {
-        let response = self
-            .motion
-            .get(url.as_str())
+        let response = banana_api::through_system_proxy(self.motion.get(url.as_str()))
             .call()
             .map_err(|_| ArtError::Fetch)?;
         if response.status().as_u16() != 200 {

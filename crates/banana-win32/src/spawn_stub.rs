@@ -1,4 +1,4 @@
-//! Non-Windows placeholder for the spawn that starts a helper inside a job.
+//! Placeholder for the spawn that starts a helper inside a job, on a system other than Windows and macOS.
 
 use std::ffi::OsString;
 use std::fs::File;

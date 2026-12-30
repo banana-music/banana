@@ -67,15 +67,10 @@ pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
     SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
 }
 
-/// Discord is reached through a Windows pipe, so on another system its switch stays locked even in a build that has an
-/// application ID.
+/// Banana knows where Discord listens on Windows and on a Mac. The switch stays locked on another system, and in a build
+/// without an application ID.
 const fn discord_available(application_id: bool) -> bool {
-    discord_available_on(cfg!(windows), application_id)
-}
-
-/// [`discord_available`] for a named system: `windows` is true on Windows.
-const fn discord_available_on(windows: bool, application_id: bool) -> bool {
-    windows && application_id
+    cfg!(any(windows, target_os = "macos")) && application_id
 }
 
 /// The Apple Music route: the router's Apple route, the Settings card, the search section and Apple queue rows. It flips
@@ -83,7 +78,7 @@ const fn discord_available_on(windows: bool, application_id: bool) -> bool {
 pub(crate) const APPLE_ROUTE_READY: bool = true;
 
 /// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
-/// Apple Music is read or started). `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
+/// Apple Music is read or started) and on a Mac in a build without the helper. `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
 /// the store served on the art route.
 pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
     crate::apple::wiring::starter(local_app_data.to_path_buf(), art)
@@ -1104,7 +1099,7 @@ fn soloist_requests(
 
 /// Passes the router's add-on player commands to the supervisor and the supervisor's reports back to the router, until
 /// both are quiet. Spotify songs go through `route`, which picks the add-on or Soloist. False when the sink is gone.
-fn pump_addons(
+pub(crate) fn pump_addons(
     router: &mut Router,
     supervisor: &mut Addons,
     mut route: Option<&mut SpotifyRoute>,
@@ -1126,6 +1121,9 @@ fn pump_addons(
         if let Some(route) = route.as_deref_mut() {
             reports = route.from_addons(reports, supervisor.take_spotify_news(), now);
             reports.extend(route.take_reports());
+        } else {
+            // Only the route reads them. Without it, as on a Mac, there would be one more with every song.
+            supervisor.take_spotify_news();
         }
         if commands.is_empty() && reports.is_empty() {
             break;
@@ -1975,7 +1973,7 @@ fn run(
         let now = Instant::now();
         let ticked = now >= beat.next;
         if ticked {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(runtime) = library.as_mut()
                 && runtime.watch_for_changes(router.preferences().watch_folders, now)
                 && !deliver(&mut sink, library_host::scan_progress(&mut router, 0))
@@ -2690,13 +2688,26 @@ mod discord_tests {
     };
 
     #[test]
-    fn discord_needs_windows_and_an_application_id() {
-        assert!(discord_available_on(true, true));
-        assert!(!discord_available_on(true, false));
-        assert!(!discord_available_on(false, true));
-        assert!(!discord_available_on(false, false));
-        // The system asked about is the one this build is for.
-        assert_eq!(discord_available(true), cfg!(windows));
+    fn discord_needs_windows_or_a_mac_and_an_application_id() {
+        assert_eq!(
+            discord_available(true),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert!(!discord_available(false));
+    }
+
+    /// A test build has no application ID, so nothing here can watch the start. Its lines are read instead.
+    #[test]
+    fn a_build_with_an_application_id_starts_the_card() {
+        let source = include_str!("core_thread.rs")
+            .split("mod discord_tests")
+            .next()
+            .unwrap();
+        let words: Vec<_> = source.split_whitespace().collect();
+        assert!(words.join(" ").contains(
+            "if discord_available(crate::discord_rpc::configured_client_id().is_some()) { \
+             router.enable_discord(); Some(DiscordPresence::start()) }"
+        ));
     }
 
     #[test]

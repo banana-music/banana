@@ -1,4 +1,5 @@
-//! `banana-musickit-token`: stores the Apple Music developer token in Windows Credential Manager, or removes it.
+//! `banana-musickit-token`: stores the Apple Music developer token in Windows Credential Manager, or on a Mac in
+//! Banana's data folder, or removes it.
 //!
 //!   <mint script> | banana-musickit-token        reads one token from stdin, checks it, stores it
 //!   banana-musickit-token --remove               deletes the stored token
@@ -37,7 +38,10 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(_) => {
-                complain("Windows Credential Manager refused to remove the token");
+                complain(&format!(
+                    "{} refused to remove the token",
+                    token::TOKEN_KEEPER
+                ));
                 ExitCode::from(3)
             }
         },

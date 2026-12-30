@@ -2,7 +2,7 @@
 
 ## Overview
 
-Banana is one process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
+Banana is one process. Its main window shows a web page served from memory. Opening the mini player moves the same page into a compact native window. Closing that window brings the main window back; on Windows a close request for the hidden main window, which only another program can send, ends Banana. Everything else is Rust: a router that owns the play queue, an audio engine for local files, a library scanner and the Windows integration (tray, taskbar, media keys, start at sign in).
 
 The page never touches files, the network or the audio device. It sends small JSON commands to the app and redraws from what the app sends back.
 
@@ -55,7 +55,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 
 | Crate | Role |
 |---|---|
-| `banana-desktop` | The `banana` binary: window, event loop, the core thread, tray, taskbar, media controls, the local library runtime and the Apple side |
+| `banana-desktop` | The `banana` binary: window, event loop, the core thread, tray, taskbar, media controls, the local library runtime, the theme gallery on Windows and macOS, and the Apple side |
 | `banana-host` | The `Router`. It decodes page messages, owns the session and returns outbound messages. It does no I/O, so tests drive it directly |
 | `banana-ipc` | The message types shared by the page and the app, their size limits and the script injected into the page |
 | `banana-core` | The session: queue, history, shuffle, repeat, undo, player commands and reports, sound settings |
@@ -68,7 +68,7 @@ The chart leaves out smaller edges, such as the crates that use `banana-core` di
 | `banana-auth` | Keeps developer and user tokens apart, credential storage |
 | `banana-store` | Preferences, resume state and the in-memory search index |
 | `banana-os` | Contracts for media controls, single instance and the tray, the window themes and redacted diagnostics |
-| `banana-win32` | Windows calls that need `unsafe`, each with a safety comment |
+| `banana-win32` | Windows and macOS calls that need `unsafe`, each with a safety comment |
 
 `crates/banana-core/src/ids.rs`, `track.rs`, `account.rs` and `secret.rs` are marked `FROZEN SHARED CONTRACT`. Every crate builds on them, so they change only in a pull request of their own.
 
@@ -90,7 +90,7 @@ The window thread also checks every two seconds that the page still answers (`Pr
 
 While the window is minimized or in the tray, nobody sees the page and it draws nothing. Banana then asks WebView2 to use less memory and holds back every `position` (`UnseenPage` in `crates/banana-desktop/src/bridge.rs`). The page gets the last one, with its age, as soon as the window is back. All other messages go out as always.
 
-On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. Closing the window only hides it: the music plays on, the page isn't asked while the window is closed, and a click on Banana in the Dock brings the window back. The log is in `~/Library/Application Support/Banana/logs`. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the Apple Music helper, the SoundCloud window and the add-ons.
+On macOS, `crates/banana-desktop/src/mac.rs` has the event loop instead of `main.rs`, and the page runs in a WKWebView. The page itself, the router, the core thread and the audio engine are the same. The same `Probe` watches the page, and a new one is made for the same three reasons. When the page is late at the start, the window shows without it instead of asking. With **Keep playing when closed** on, closing the window hides it, skips page checks while it is hidden, and lets the music play on. A click on Banana in the Dock brings the window back. With the setting off, closing the window takes the same shutdown path as Cmd+Q. `tray.rs` puts the menu of the Windows tray behind an icon in the menu bar, and `mac_dock_menu.rs` puts the buttons of the Windows taskbar in the menu of the Dock. The log is in `~/Library/Application Support/Banana/logs`. The mini player's window is in `mac_mini.rs`. For opening at login, `mac_login.rs` supplies the core's startup control before the page opens. The choice is recorded in a per-user LaunchAgent. On a Mac the release checker asks GitHub whether a newer release also has a Mac disk image, before showing a notice. `mac.rs` starts nothing of what [a Mac doesn't have yet](../FEATURES.md#not-on-a-mac-yet), such as the SoundCloud window. It starts the Apple Music helper when the Mac app is built with it.
 
 The router has two modes. Demo mode plays fixed demo songs through the fake engine. Local mode plays the scanned library through the native engine. With no music folders, Banana starts in Demo mode.
 
@@ -98,13 +98,13 @@ Messages between the page and the app are JSON envelopes with a version, an id, 
 
 ## Add-ons
 
-Optional providers that Banana does not ship, such as an unofficial SoundCloud search, can be installed as add-ons: a folder under `%LOCALAPPDATA%\Banana\addons\`. The official ones can be installed from Settings, which downloads a signed release on a thread of its own (`addons/install.rs`); this is the only time Banana fetches add-on files, and only when the user asks. Each add-on is off until the user turns it on, and runs as its own process in an AppContainer that can reach the internet but not the user's files. The supervisor in `crates/banana-desktop/src/addons.rs` runs on the core thread and talks to each process over a small framed protocol. With no add-on installed nothing starts. See [addons.md](addons.md).
+Optional providers that Banana does not ship, such as an unofficial SoundCloud search, can be installed as add-ons: a folder under `%LOCALAPPDATA%\Banana\addons\`. The official ones can be installed from Settings, which downloads a signed release on a thread of its own (`addons/install.rs`); this is the only time Banana fetches add-on files, and only when the user asks. Each add-on is off until the user turns it on, and runs as its own process in an AppContainer, or on a Mac in a sandbox of macOS, that can reach the internet but not the user's files. The supervisor in `crates/banana-desktop/src/addons.rs` runs on the core thread and talks to each process over a small framed protocol. With no add-on installed nothing starts. See [addons.md](addons.md).
 
 ## The Apple Music helper
 
 `apps/apple-player/` is a hidden castLabs Electron app that runs Apple's MusicKit JS, because Apple Music playback needs Widevine in a browser engine. Banana would start it as a child process and talk to it in newline-delimited JSON over stdin and stdout. `banana-apple` supervises the process, and `crates/banana-desktop/src/apple/` holds the worker that turns router requests into helper commands.
 
-When both gates are on and the helper is found next to Banana's program, it starts at startup if somebody may be signed in to Apple Music, and otherwise at the first Sign in. See [apple-music.md](apple-music.md).
+When both gates are on and the helper is found next to Banana's program on Windows or in `Contents/Helpers` on a Mac, it starts at startup if somebody may be signed in to Apple Music, and otherwise at the first Sign in. See [apple-music.md](apple-music.md).
 
 ## How a command flows
 

@@ -37,7 +37,9 @@ mod tests;
 pub use editorial::editorial_to_plain;
 pub use loader::{LibraryLoader, LoaderAction, LoaderState};
 pub use mock::MockAppleCatalog;
-pub use proxy::{AddonProxy, addon_proxy, system_proxy};
+#[cfg(target_os = "macos")]
+pub use proxy::log_proxy_to;
+pub use proxy::{AddonProxy, addon_proxy, agent_proxy, system_proxy, through_system_proxy};
 pub use resolve::http_agent;
 pub use storefront::{StorefrontChange, StorefrontTracker};
 

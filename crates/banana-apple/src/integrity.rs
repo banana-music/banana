@@ -8,8 +8,17 @@
 //! The bytes are read once. From then on the files stay open, and Windows lets nothing change them, so a restart of the helper
 //! only looks for added files.
 //!
+//! On a Mac the list also has a line `link <path><tab><target>` for each symbolic link, because the frameworks in the helper need
+//! some. A link has to be there with exactly that target, and any other link is refused. The Finder's `.DS_Store` files don't
+//! count there, or a look into the app with the Finder would stop the helper for good.
+//!
+//! macOS has nothing like the lock of Windows: an open file can still be changed. So every start reads all bytes again, and two
+//! gaps stay open. Between the check and the start, a file can change unseen. And what Electron only reads later, such as the page
+//! of the sign-in window or the program of a new renderer, can change while the helper runs, until the next start finds it.
+//!
 //! The check finds a damaged install, a half finished update and a swapped helper. It cannot stop a program that already runs as
-//! the same Windows user, because such a program can replace Banana itself. That needs a code signature.
+//! the same user, because such a program can replace Banana itself. That needs a code signature. The two gaps on a Mac are open
+//! only to such a program too.
 
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -18,11 +27,39 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// The packaged helper's program, which every list must name. `apps/apple-player/scripts/stage.mjs` gives it this name.
+#[cfg(not(target_os = "macos"))]
 pub const PROGRAM: &str = "BananaMusicPlayer.exe";
+/// The same on a Mac, where the whole helper is one app.
+#[cfg(target_os = "macos")]
+pub const PROGRAM: &str = "BananaMusicPlayer.app/Contents/MacOS/BananaMusicPlayer";
 
-/// Every file of the packaged helper with its SHA-256, by path relative to the helper folder, `/` separated.
+/// The file with most of the bytes: Electron itself, which is the program on Windows and a library beside it on a Mac.
+#[cfg(not(target_os = "macos"))]
+const LARGEST: &str = PROGRAM;
+#[cfg(target_os = "macos")]
+const LARGEST: &str = "BananaMusicPlayer.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework";
+
+/// How many files are open at once. On Windows it is all of them, because an open file is a locked one. Elsewhere it is few: macOS
+/// lets a program it opens have only 256 open files at first, and the helper has more.
+const OPEN_AT_ONCE: usize = if cfg!(windows) { usize::MAX } else { 16 };
+
+/// The Finder writes this file into folders that somebody opens with it. Nothing in the helper reads it.
+const FINDER_FILE: &str = ".DS_Store";
+
+/// Every file of the packaged helper with its SHA-256, and every link with its target, by path relative to the helper folder, `/`
+/// separated.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HelperFiles(BTreeMap<String, [u8; 32]>);
+pub struct HelperFiles {
+    files: BTreeMap<String, [u8; 32]>,
+    links: BTreeMap<String, String>,
+}
+
+/// The folder that the list is about, by the path of the program in it.
+pub(crate) fn folder_of(program: &Path) -> Option<&Path> {
+    program
+        .ancestors()
+        .nth(Path::new(PROGRAM).components().count())
+}
 
 /// Why the helper folder was refused. The path is relative to the helper folder, so it is safe for the local log.
 #[derive(Debug, thiserror::Error)]
@@ -40,7 +77,7 @@ pub enum IntegrityError {
 }
 
 /// The checked files, held open. While this lives, Windows lets no program change, replace or delete them, nor rename a folder
-/// above them.
+/// above them. Elsewhere it holds none.
 #[derive(Debug, Default)]
 pub struct HeldFiles {
     /// Where they were checked.
@@ -63,17 +100,30 @@ impl HelperFiles {
     /// Reads the list packaging wrote. `None` for an empty or malformed one: a list that cannot be trusted checks nothing.
     pub fn parse(text: &str) -> Option<Self> {
         let mut files = BTreeMap::new();
+        let mut links = BTreeMap::new();
         for line in text.lines() {
             let (hash, path) = line.split_once(' ')?;
+            if cfg!(target_os = "macos") && hash == "link" {
+                let (path, target) = path.split_once('\t')?;
+                // A target without `..` stays inside the folder: the check refuses every folder on the way that is a link.
+                if !is_plain_relative(path)
+                    || !is_plain_relative(target)
+                    || links.insert(path.to_owned(), target.to_owned()).is_some()
+                {
+                    return None;
+                }
+                continue;
+            }
             if !is_plain_relative(path) || files.insert(path.to_owned(), digest(hash)?).is_some() {
                 return None;
             }
         }
-        files.contains_key(PROGRAM).then_some(Self(files))
+        files.contains_key(PROGRAM).then_some(Self { files, links })
     }
 
-    /// Checks `folder` against the list and returns the open files. Every file is opened first, without sharing write or delete
-    /// access, so nothing can swap it between the check and the start. A file added after the check is found at the next start.
+    /// Checks `folder` against the list and returns the open files. On Windows every file is opened first, without sharing write or
+    /// delete access, so nothing can swap it between the check and the start. A file added after the check is found at the next
+    /// start.
     ///
     /// `held` is what the check before this one returned. If those files are open still, their bytes are not read again. A
     /// refused folder is let go, so that it can be repaired.
@@ -86,36 +136,44 @@ impl HelperFiles {
                 files: self.open_and_compare(folder)?,
             }
         };
+        self.compare_links(folder)?;
         self.refuse_extras(folder, "")?;
         Ok(held)
     }
 
     fn open_and_compare(&self, folder: &Path) -> Result<Vec<File>, IntegrityError> {
-        let mut files = Vec::with_capacity(self.0.len());
-        for path in self.0.keys() {
-            let file = open_locked(&folder.join(path)).map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => IntegrityError::Missing(path.clone()),
-                kind => IntegrityError::Unreadable(path.clone(), kind),
-            })?;
-            files.push(file);
+        let listed: Vec<_> = self.files.iter().collect();
+        let mut held = Vec::new();
+        for some in listed.chunks(OPEN_AT_ONCE) {
+            let mut files = Vec::with_capacity(some.len());
+            for (path, _) in some {
+                let file = open_locked(&folder.join(path)).map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound => IntegrityError::Missing(path.to_string()),
+                    kind => IntegrityError::Unreadable(path.to_string(), kind),
+                })?;
+                files.push(file);
+            }
+            Self::compare_all(some, &files)?;
+            if cfg!(windows) {
+                held = files;
+            }
         }
-        self.compare_all(&files)?;
-        Ok(files)
+        Ok(held)
     }
 
-    /// Reads the open files, which are in the order of the list. The program alone is two thirds of all bytes, so the others are
+    /// Reads the open files of `listed`, which are in the same order. One of them alone is most of the bytes, so the others are
     /// read on a second thread meanwhile.
-    fn compare_all(&self, files: &[File]) -> Result<(), IntegrityError> {
-        let (program, others): (Vec<_>, Vec<_>) = self
-            .0
+    fn compare_all(listed: &[(&String, &[u8; 32])], files: &[File]) -> Result<(), IntegrityError> {
+        let (largest, others): (Vec<_>, Vec<_>) = listed
             .iter()
+            .copied()
             .zip(files)
-            .partition(|((path, _), _)| *path == PROGRAM);
+            .partition(|((path, _), _)| *path == LARGEST);
         std::thread::scope(|scope| {
             let second = std::thread::Builder::new()
                 .name("apple-files".into())
                 .spawn_scoped(scope, || compare(&others));
-            let program = compare(&program);
+            let largest = compare(&largest);
             let others = match second {
                 Ok(thread) => thread
                     .join()
@@ -123,8 +181,25 @@ impl HelperFiles {
                 // No second thread to be had: this one reads them all.
                 Err(_) => compare(&others),
             };
-            program.and(others)
+            largest.and(others)
         })
+    }
+
+    fn compare_links(&self, folder: &Path) -> Result<(), IntegrityError> {
+        for (path, target) in &self.links {
+            match fs::read_link(folder.join(path)) {
+                Ok(found) if found == Path::new(target) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(IntegrityError::Missing(path.clone()));
+                }
+                // A file or a folder in the place of a link gives `InvalidInput`.
+                Err(error) if error.kind() != io::ErrorKind::InvalidInput => {
+                    return Err(IntegrityError::Unreadable(path.clone(), error.kind()));
+                }
+                _ => return Err(IntegrityError::Changed(path.clone())),
+            }
+        }
+        Ok(())
     }
 
     fn refuse_extras(&self, folder: &Path, prefix: &str) -> Result<(), IntegrityError> {
@@ -133,11 +208,21 @@ impl HelperFiles {
         for entry in fs::read_dir(folder.join(prefix)).map_err(unreadable)? {
             let entry = entry.map_err(unreadable)?;
             let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            // A link counts as neither a file nor a folder here, so it is refused and never followed.
+            // A link counts as neither a file nor a folder here, so it is never followed, and refused unless it is on the list.
             let kind = entry.file_type().map_err(unreadable)?;
             if kind.is_dir() {
                 self.refuse_extras(folder, &format!("{path}/"))?;
-            } else if !kind.is_file() || !self.0.contains_key(&path) {
+                continue;
+            }
+            if cfg!(target_os = "macos") && kind.is_file() && entry.file_name() == FINDER_FILE {
+                continue;
+            }
+            let listed = if kind.is_symlink() {
+                self.links.contains_key(&path)
+            } else {
+                kind.is_file() && self.files.contains_key(&path)
+            };
+            if !listed {
                 return Err(IntegrityError::Unexpected(path));
             }
         }
@@ -372,7 +457,7 @@ pub(crate) mod tests {
 
         // A handle that no longer answers, as after its drive was pulled out: the null device has no file information.
         let mut held = check(&files, &first.0).expect("verified");
-        let main = files.0.keys().position(|path| path == "app/main.js");
+        let main = files.files.keys().position(|path| path == "app/main.js");
         held.files[main.expect("listed")] = File::open("NUL").expect("the null device");
         fs::write(first.0.join("app/main.js"), b"mail").expect("nothing holds it");
         assert_eq!(refused(files.verify(&first.0, held)), changed);
@@ -398,6 +483,188 @@ pub(crate) mod tests {
             format!("{exe}{hash} C:/a.dll\n"),
         ] {
             assert!(HelperFiles::parse(&bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn without_a_lock_every_start_reads_all_files_again_and_holds_none() {
+        let names: Vec<String> = (0..=OPEN_AT_ONCE).map(|n| format!("app/{n:02}")).collect();
+        let mut wanted: Vec<(&str, &[u8])> = vec![(PROGRAM, b"exe")];
+        wanted.extend(names.iter().map(|name| (name.as_str(), &b"a"[..])));
+        let paths: Vec<&str> = wanted.iter().map(|(path, _)| *path).collect();
+        let folder = Folder::new(&wanted);
+        let files = HelperFiles::parse(&folder.list(&paths)).expect("list");
+        let mut held = check(&files, &folder.0).expect("verified");
+        assert!(held.files.is_empty());
+        // The first and the last, which are not open at the same time.
+        for name in [&names[0], &names[OPEN_AT_ONCE]] {
+            fs::write(folder.0.join(name), b"b").expect("nothing locks it");
+            assert!(
+                matches!(files.verify(&folder.0, held), Err(IntegrityError::Changed(p)) if p == *name)
+            );
+            fs::write(folder.0.join(name), b"a").expect("repair");
+            held = files
+                .verify(&folder.0, HeldFiles::default())
+                .expect("repaired");
+        }
+    }
+
+    #[test]
+    fn the_folder_of_the_list_is_found_from_the_program() {
+        let folder = Path::new("Banana").join("apple-player");
+        assert_eq!(folder_of(&folder.join(PROGRAM)), Some(folder.as_path()));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_a_list_for_a_mac_names_links() {
+        let list = format!("{} {PROGRAM}\n", "ab".repeat(32));
+        assert!(HelperFiles::parse(&format!("{list}link a\tb\n")).is_none());
+    }
+
+    #[test]
+    fn only_on_a_mac_the_finders_file_is_not_an_added_one() {
+        let (folder, files) = folder();
+        for path in [".DS_Store", "app/.DS_Store"] {
+            fs::write(folder.0.join(path), b"Bud1").expect("plant");
+            let found = check(&files, &folder.0)
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            let expected = if cfg!(target_os = "macos") {
+                Ok(())
+            } else {
+                Err(format!("{path} does not belong there"))
+            };
+            assert_eq!(found, expected);
+            fs::remove_file(folder.0.join(path)).expect("clean");
+        }
+        for path in [".ds_store", ".DS_Store2", "._.DS_Store", "app/DS_Store"] {
+            fs::write(folder.0.join(path), b"Bud1").expect("plant");
+            let error = check(&files, &folder.0).expect_err("another name");
+            assert_eq!(error.to_string(), format!("{path} does not belong there"));
+            fs::remove_file(folder.0.join(path)).expect("clean");
+        }
+        // A folder with that name hides nothing either.
+        fs::create_dir(folder.0.join(".DS_Store")).expect("folder");
+        fs::write(folder.0.join(".DS_Store/a.js"), b"x").expect("plant");
+        let error = check(&files, &folder.0).expect_err("a file in it");
+        assert_eq!(error.to_string(), ".DS_Store/a.js does not belong there");
+    }
+
+    #[cfg(target_os = "macos")]
+    mod links {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        const CODE: &str = "F.framework/Versions/A/F";
+        const CURRENT: &str = "F.framework/Versions/Current";
+        const SHORT: &str = "F.framework/F";
+
+        /// A helper with a framework laid out as Apple's tools do it.
+        fn framework() -> (Folder, HelperFiles) {
+            let folder = Folder::new(&[(PROGRAM, b"exe"), (CODE, b"code"), ("app/main.js", b"a")]);
+            symlink("A", folder.0.join(CURRENT)).expect("link");
+            symlink("Versions/Current/F", folder.0.join(SHORT)).expect("link");
+            let list = folder.list(&[CODE, PROGRAM, "app/main.js"])
+                + &format!("link {SHORT}\tVersions/Current/F\nlink {CURRENT}\tA\n");
+            let files = HelperFiles::parse(&list).expect("list");
+            (folder, files)
+        }
+
+        fn refused(files: &HelperFiles, folder: &Folder) -> String {
+            check(files, &folder.0).expect_err("refused").to_string()
+        }
+
+        #[test]
+        fn the_listed_links_pass_and_no_other() {
+            let (folder, files) = framework();
+            assert!(check(&files, &folder.0).is_ok());
+            for target in ["A", "Versions", "/tmp", "nowhere"] {
+                symlink(target, folder.0.join("F.framework/G")).expect("plant");
+                assert_eq!(
+                    refused(&files, &folder),
+                    "F.framework/G does not belong there",
+                    "{target}"
+                );
+                fs::remove_file(folder.0.join("F.framework/G")).expect("clean");
+            }
+        }
+
+        #[test]
+        fn a_link_with_the_name_of_the_finders_file_is_refused() {
+            let (folder, files) = framework();
+            for target in ["app/main.js", "app", "/tmp", "nowhere"] {
+                symlink(target, folder.0.join(".DS_Store")).expect("plant");
+                assert_eq!(
+                    refused(&files, &folder),
+                    ".DS_Store does not belong there",
+                    "{target}"
+                );
+                fs::remove_file(folder.0.join(".DS_Store")).expect("clean");
+            }
+        }
+
+        #[test]
+        fn a_link_that_is_gone_or_leads_elsewhere_is_refused() {
+            let (folder, files) = framework();
+            let short = folder.0.join(SHORT);
+            let outside = Folder::new(&[("F", b"code")]);
+            let changed = format!("{SHORT} is not the file Banana was built with");
+            // The same bytes at the end of the link don't help: inside, outside, or with a longer way to the same file.
+            for target in [
+                Path::new("Versions/A/F"),
+                Path::new("../F.framework/Versions/Current/F"),
+                &outside.0.join("F"),
+            ] {
+                fs::remove_file(&short).expect("the old link");
+                symlink(target, &short).expect("another target");
+                assert_eq!(refused(&files, &folder), changed, "{}", target.display());
+            }
+            fs::remove_file(&short).expect("the link");
+            assert_eq!(refused(&files, &folder), format!("{SHORT} is missing"));
+            fs::write(&short, b"code").expect("a file in its place");
+            assert_eq!(refused(&files, &folder), changed);
+            fs::remove_file(&short).expect("the file");
+            symlink("Versions/Current/F", &short).expect("repair");
+            assert!(check(&files, &folder.0).is_ok(), "a repaired folder passes");
+        }
+
+        #[test]
+        fn a_file_or_folder_replaced_by_a_link_to_the_same_bytes_is_refused() {
+            for (moved, name) in [("app/main.js", "main.js"), ("app", "app"), (CODE, "F")] {
+                let (folder, files) = framework();
+                let outside = Folder::new(&[("keep", b"")]);
+                fs::rename(folder.0.join(moved), outside.0.join(name)).expect("move out");
+                symlink(outside.0.join(name), folder.0.join(moved)).expect("link back");
+                assert_eq!(
+                    refused(&files, &folder),
+                    format!("{moved} does not belong there")
+                );
+            }
+        }
+
+        #[test]
+        fn a_list_whose_links_are_malformed_or_leave_the_folder_is_no_list() {
+            let list = format!("{} {PROGRAM}\n", "ab".repeat(32));
+            assert!(HelperFiles::parse(&format!("{list}link a\tb/c\n")).is_some());
+            for bad in [
+                "link a",
+                "link a b",
+                "link \tb",
+                "link a\t",
+                "link a\t/b",
+                "link a\t../b",
+                "link a\tb/../../c",
+                "link ../a\tb",
+                "link /a\tb",
+                "link a\tb\nlink a\tc",
+            ] {
+                assert!(
+                    HelperFiles::parse(&format!("{list}{bad}\n")).is_none(),
+                    "{bad:?}"
+                );
+            }
         }
     }
 }

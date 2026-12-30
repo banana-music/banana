@@ -4241,6 +4241,44 @@ fn a_newer_release_is_asked_for_once_and_a_dismissed_one_stays_away() {
 }
 
 #[test]
+fn with_the_switch_off_nothing_asks_at_launch_or_later() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_update_check();
+    let off = r#"{"key":"autoUpdate","value":false}"#;
+    router.handle(Sender::Ui, &wire("ui", 1, "setSetting", off));
+    assert!(!router.take_update_check());
+    router.queue_quiet_update_check();
+    assert!(!router.take_update_check());
+    router.relay(Inbound::CheckForUpdate);
+    assert!(router.take_update_check());
+}
+
+#[test]
+fn a_release_without_a_file_for_a_mac_has_no_version_to_open_or_put_away() {
+    let mut router = Router::new(HostMode::Demo);
+    router.enable_update_check();
+    assert!(router.take_update_check());
+    router.finish_update_check(UpdateOutcome::Newer("9.0.0".into()));
+    router.queue_quiet_update_check();
+    assert!(router.take_update_check());
+    let shown = router.finish_update_check(UpdateOutcome::NotForMac);
+    assert!(matches!(
+        shown[..],
+        [Outbound::UpdateStatus {
+            state: UpdateState::NotForMac,
+            version: None,
+            dismissed: false,
+            percent: None,
+            reason: None,
+        }]
+    ));
+    router.relay(Inbound::OpenReleasePage);
+    router.relay(Inbound::DismissUpdate);
+    assert_eq!(router.take_release_page(), None);
+    assert!(router.take_prefs_to_save().is_none());
+}
+
+#[test]
 fn a_failed_update_can_be_put_away_and_tried_again() {
     let shown = |messages: Vec<Outbound>| format!("{messages:?}");
     let status = |state, dismissed, reason: Option<&str>| {

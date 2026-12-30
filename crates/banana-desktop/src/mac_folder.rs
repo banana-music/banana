@@ -63,7 +63,7 @@ impl FolderPicker {
         Self::watch(async { dialog.await.map(PathBuf::from) }, roots, notify)
     }
 
-    fn watch(
+    pub(crate) fn watch(
         dialog: impl Future<Output = Answer> + 'static,
         roots: Vec<String>,
         notify: impl Fn() + Send + Sync + 'static,
@@ -120,7 +120,7 @@ fn messages(roots: &[String], picked: Option<&Path>) -> Vec<CoreMsg> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::roots::RootError;
     use std::{
@@ -156,7 +156,7 @@ mod tests {
     /// Stands in for rfd's dialog and keeps its habits: it learns whom to wake only when it is read, it wakes them while
     /// its own lock is held, and it gives the answer once.
     #[derive(Clone, Default)]
-    struct FakeDialog(Arc<Mutex<FakeState>>);
+    pub(crate) struct FakeDialog(Arc<Mutex<FakeState>>);
 
     #[derive(Default)]
     struct FakeState {
@@ -165,7 +165,7 @@ mod tests {
     }
 
     impl FakeDialog {
-        fn close(&self, answer: Answer) {
+        pub(crate) fn close(&self, answer: Answer) {
             let mut state = self.0.lock().unwrap();
             state.answer = Some(answer);
             if let Some(waker) = state.waker.take() {

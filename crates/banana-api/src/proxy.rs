@@ -3,23 +3,56 @@
 //! ureq has a `win-system-proxy` feature for this. It is not used: it reads `https=host:port` or `http://host:port`
 //! as the name of a computer, and then no request gets through.
 
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::log_proxy_to;
+
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
-use ureq::{Proxy, ProxyProtocol};
+use ureq::{Proxy, ProxyProtocol, RequestBuilder};
 
 /// Where Windows keeps the proxy of Settings, Network & internet, Proxy, under the current user.
 #[cfg(windows)]
 const WINDOWS_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 /// The proxy for Banana's own requests: the one named by `HTTPS_PROXY` and its relatives, and else the one set in
-/// Windows, which a browser uses too. A setup script and automatic detection are not followed. Read again on every
-/// call.
+/// Windows or macOS, which a browser uses too. A setup script and automatic detection are not followed. Read again on
+/// every call.
 pub fn system_proxy() -> Option<Proxy> {
-    Proxy::try_from_env().or_else(windows_proxy)
+    Proxy::try_from_env().or_else(os_proxy)
+}
+
+/// The proxy an agent is made with. On Windows it is [`system_proxy`]. On a Mac it is none: that question starts a program,
+/// and the core makes agents before it answers the page. There each request asks, see [`through_system_proxy`].
+#[cfg(not(target_os = "macos"))]
+pub fn agent_proxy() -> Option<Proxy> {
+    system_proxy()
+}
+
+#[cfg(target_os = "macos")]
+pub fn agent_proxy() -> Option<Proxy> {
+    None
+}
+
+/// `request` through the proxy set right now on a Mac. Elsewhere it keeps the proxy its agent was made with.
+#[cfg(not(target_os = "macos"))]
+pub fn through_system_proxy<B>(request: RequestBuilder<B>) -> RequestBuilder<B> {
+    request
+}
+
+#[cfg(target_os = "macos")]
+pub fn through_system_proxy<B>(request: RequestBuilder<B>) -> RequestBuilder<B> {
+    request.config().proxy(system_proxy()).build()
 }
 
 #[cfg(windows)]
-fn windows_proxy() -> Option<Proxy> {
+fn os_proxy() -> Option<Proxy> {
     settings_proxy(WINDOWS_SETTINGS)
+}
+
+#[cfg(target_os = "macos")]
+fn os_proxy() -> Option<Proxy> {
+    mac::proxy(&mac::settings()?)
 }
 
 /// The proxy an add-on is told about, as `HTTPS_PROXY`. The bypass list is not passed on: on a work PC it names
@@ -41,7 +74,7 @@ pub fn addon_proxy() -> Option<AddonProxy> {
     };
     match env_addon_proxy(|name| std::env::var(name).ok(), this_pc) {
         Some(found) => found,
-        None => windows_addon_proxy(this_pc),
+        None => os_addon_proxy(this_pc),
     }
 }
 
@@ -95,7 +128,7 @@ fn env_addon_proxy(
 }
 
 #[cfg(windows)]
-fn windows_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+fn os_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     let settings = RegKey::predef(HKEY_CURRENT_USER)
@@ -109,8 +142,13 @@ fn windows_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     for_addon(&from_windows(&server, &bypass)?, bypass.split(';'), this_pc)
 }
 
-#[cfg(not(windows))]
-fn windows_addon_proxy(_this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+#[cfg(target_os = "macos")]
+fn os_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+    mac::addon_proxy(&mac::settings()?, this_pc)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_addon_proxy(_this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     None
 }
 
@@ -167,8 +205,8 @@ fn on_this_pc(host: &str, this_pc: ThisPc<'_>) -> bool {
     })
 }
 
-#[cfg(not(windows))]
-fn windows_proxy() -> Option<Proxy> {
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_proxy() -> Option<Proxy> {
     None
 }
 
@@ -202,6 +240,13 @@ fn from_windows(server: &str, bypass: &str) -> Option<Proxy> {
     } else {
         server
     };
+    proxy_at(address, bypass.split(';'))
+}
+
+/// The proxy at `address`, which is `host`, `host:port` or either after `http://` or `https://`. Hosts on the `bypass`
+/// list are reached directly.
+#[cfg(any(windows, target_os = "macos", test))]
+fn proxy_at<'a>(address: &str, bypass: impl Iterator<Item = &'a str>) -> Option<Proxy> {
     let (protocol, address) = match address.split_once("://") {
         None => (ProxyProtocol::Http, address),
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (ProxyProtocol::Http, rest),
@@ -227,11 +272,7 @@ fn from_windows(server: &str, bypass: &str) -> Option<Proxy> {
     if let Some(port) = port {
         proxy = proxy.port(port);
     }
-    for entry in bypass
-        .split(';')
-        .map(str::trim)
-        .filter(|one| !one.is_empty())
-    {
+    for entry in bypass.map(str::trim).filter(|one| !one.is_empty()) {
         proxy = proxy.no_proxy(entry);
     }
     proxy.build().ok()
