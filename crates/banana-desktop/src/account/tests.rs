@@ -3402,6 +3402,8 @@ mod on_a_mac {
         folder.vault().write(KEY_TARGET, "", &long_key(9)).unwrap();
         open_to_all(&folder.key());
         drop(folder.open());
+        // Without its file, the tenth key is only in the list.
+        fs::remove_file(folder.key()).unwrap();
         let expected: Vec<String> = (0..10).map(long_key).collect();
         for open in [false, true] {
             if open {
