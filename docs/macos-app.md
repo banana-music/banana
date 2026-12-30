@@ -140,3 +140,5 @@ A Banana started with `cargo run` is not in an app, so macOS uses the program's 
 
 - The parts that [aren't on a Mac yet](../FEATURES.md#not-on-a-mac-yet), or a decision to release without them.
 - A try on other Macs. So far the app has run on one Mac only, with macOS 27. Download the disk image, install Banana and allow it, on macOS 15 and on the latest macOS. macOS may block the unsigned image too.
+- Someone who confirms that Apple's terms allow this use of Apple Music. Without that, the first release for Mac can't have the helper.
+- A decision on who keeps the castLabs account that signs [the helper](#the-apple-music-helper) for Mac. The first release with Apple Music needs that signature.
