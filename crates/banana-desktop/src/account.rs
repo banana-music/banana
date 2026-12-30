@@ -1160,7 +1160,9 @@ impl Account {
         }
         self.problem = Some(Problem::KeyStays);
         if let Some(check) = check {
-            let _ = self.vault.write(&self.signed_out_target, "", check);
+            let _ = self
+                .vault
+                .write_for_sign_out(&self.signed_out_target, "", check);
         }
     }
 
