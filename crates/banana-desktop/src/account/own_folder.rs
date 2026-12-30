@@ -312,6 +312,24 @@ esac"#;
     }
 
     #[test]
+    fn a_sign_out_closes_a_folder_that_others_could_open() {
+        let scratch = Scratch::new("sign-out");
+        let folder = scratch.folder();
+        fs::create_dir(scratch.place()).unwrap();
+        fs::set_permissions(scratch.place(), Permissions::from_mode(0o755)).unwrap();
+        change(
+            "/bin/chmod",
+            &["+a", "everyone allow list"],
+            &scratch.place(),
+        );
+        assert!(has_list(&scratch.place()));
+        assert_eq!(folder.for_sign_out().unwrap(), scratch.place());
+        assert_eq!(mode(&scratch.place()), 0o700);
+        assert!(!has_list(&scratch.place()));
+        settle(&folder);
+    }
+
+    #[test]
     fn it_is_made_closed_to_others_and_left_out_of_time_machine() {
         let scratch = Scratch::new("made");
         let folder = scratch.folder();
