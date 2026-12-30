@@ -2698,6 +2698,36 @@ mod on_a_mac {
         }
     }
 
+    /// The site turns the key down with a 401, and it waits there too.
+    #[test]
+    fn a_key_that_the_site_turned_down_waits_in_a_folder_that_cannot_be_closed() {
+        let elsewhere = Folder::new();
+        for chmod in broken_chmods(&elsewhere) {
+            let folder = Folder::new();
+            let (mut account, _jobs) = folder.open();
+            sign_in(&mut account);
+            use_chmod(&mut account, &folder, chmod.clone());
+            answer(&mut account, &mut router(), Kind::State, 401, "");
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert_eq!(folder.names(), [REVOKE_TARGET], "{chmod:?}");
+            let kept = folder.keys().join(REVOKE_TARGET);
+            assert_eq!(fs::metadata(kept).unwrap().mode() & 0o7777, 0o600);
+            // Another 401 is no receipt.
+            answer(&mut account, &mut router(), Kind::Revoke, 401, "");
+            assert!(sign_out_pending(&mut account));
+            drop(account);
+
+            let (mut again, _jobs) = folder.open();
+            assert_eq!(again.phase, Phase::SignedOut);
+            assert!(again.leaving.waits(KEY));
+            assert!(sign_out_pending(&mut again));
+            again.leaving.cancelled(KEY);
+            answer(&mut again, &mut router(), Kind::Revoke, 200, REVOKED);
+            assert!(!sign_out_pending(&mut again));
+            assert!(folder.names().is_empty());
+        }
+    }
+
     #[test]
     fn a_sign_out_is_noted_and_a_new_key_only_waits_in_a_folder_that_cannot_be_closed() {
         let elsewhere = Folder::new();
