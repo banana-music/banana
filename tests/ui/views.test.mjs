@@ -1124,7 +1124,7 @@ test('a switch the host cannot offer says so in words that fit the computer', ()
   for (const [key, section] of [['openAtStartup', 'system'], ['discord', 'integrations'], ['watchFolders', 'library']]) {
     assert.deepEqual(lockOf(key), { value: false, note: 'Not available on this PC.' }, key);
     onMac(() => {
-      assert.deepEqual(lockOf(key), { value: false, note: 'Not available on Mac yet.' }, key);
+      assert.deepEqual(lockOf(key), { value: false, note: key === 'openAtStartup' ? 'Move Banana to your Applications folder first.' : 'Not available on Mac yet.' }, key);
       assert.doesNotMatch(sectionHtml(section), /Not available on this PC/, section);
     });
   }
