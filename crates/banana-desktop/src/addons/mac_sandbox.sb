@@ -53,10 +53,10 @@
 ; Over IPv4 to any address but this Mac's own. IPv6 is closed as a whole: an IPv4 address of this Mac written as an IPv6 one,
 ; such as `::ffff:0.0.0.0`, is not `localhost` to these rules, and they cannot name it. They can name no other address either,
 ; so the home network is open too, and macOS itself asks the user about that.
+; The kind of the socket keeps IPv6 out here, not the filter `tcp4`: with that one, macOS 15 let calls to this Mac through.
 ; mDNSResponder, which the link /var leads to, finds the addresses, and trustd checks the certificates.
-(allow network-outbound (remote tcp4 "*:*"))
+(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "*:*")))
 (deny network-outbound (remote ip "localhost:*"))
-(deny network-outbound (remote tcp4 "localhost:*"))
 (allow network-outbound (literal "/private/var/run/mDNSResponder"))
 (allow file-read-metadata (literal "/var"))
 (allow-read (literal "/var/run/mDNSResponder") (literal "/private/var/run/mDNSResponder"))
