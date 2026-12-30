@@ -757,6 +757,46 @@ fn notes_are_read_as_they_were_written() {
     assert!(notes.read().is_empty());
 }
 
+/// The note is of a device that no Mac has, so nothing is done to a real one.
+#[test]
+fn the_start_drops_a_file_that_a_crash_left_unfinished_and_keeps_the_notes() {
+    struct Nothing;
+    impl crate::PathResolver for Nothing {
+        fn resolve(&self, _: &banana_core::ids::LocalId) -> Option<PathBuf> {
+            None
+        }
+    }
+    let scratch = Scratch::new();
+    let (path, unfinished) = (scratch.notes(), scratch.0.join("output-format.new"));
+    let note = Note {
+        device: "banana-test:no such device".into(),
+        original: physical(48_000, 32, 24, false),
+        given: vec![physical(44_100, 16, 16, false)],
+    };
+    assert!(Notes(&path).put(&note.device, Some(note.clone())));
+    let kept = fs::read(&path).unwrap();
+    // The second start finds nothing left over.
+    for left_over in [true, false] {
+        if left_over {
+            fs::write(&unfinished, note.line()).unwrap();
+        }
+        let engine = crate::NativeEngine::with_notes(
+            Arc::new(Nothing),
+            crate::SinkFactory::Cpal,
+            path.clone(),
+        );
+        let since = Instant::now();
+        while unfinished.exists() && since.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        // It waits for the engine's thread, which is done with the notes then.
+        engine.controls.mac.took.store(true, Ordering::Release);
+        drop(engine);
+        assert!(!unfinished.exists());
+        assert_eq!(fs::read(&path).unwrap(), kept);
+    }
+}
+
 #[test]
 fn only_a_format_of_the_same_layout_and_channels_is_taken() {
     let wanted = |container_bits, valid_bits, float| Candidate {

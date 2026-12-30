@@ -298,6 +298,17 @@ impl Notes<'_> {
         text.lines().filter_map(Note::parse).collect()
     }
 
+    /// Where the file is written before it is moved to its place.
+    fn unfinished(self) -> PathBuf {
+        self.0.with_extension("new")
+    }
+
+    /// Deletes what a crash while writing left behind. It has the ID of a device in it and is never read.
+    fn drop_unfinished(self) {
+        let _writing = lock(&NOTES);
+        let _ = fs::remove_file(self.unfinished());
+    }
+
     /// Changes the note of `device`; None removes it. False when the file could not be written.
     fn put(self, device: &str, note: Option<Note>) -> bool {
         let _writing = lock(&NOTES);
@@ -312,7 +323,7 @@ impl Notes<'_> {
         }
         let text: String = notes.iter().map(Note::line).collect();
         // Written beside the file and moved over it, so a crash leaves the old notes or the new ones.
-        let beside = self.0.with_extension("new");
+        let beside = self.unfinished();
         let write = || {
             let mut file = fs::File::create(&beside)?;
             file.write_all(text.as_bytes())?;
@@ -396,6 +407,14 @@ fn put_back(hal: &dyn Hal, notes: Notes<'_>, stuck: &mut Vec<String>) {
             stuck.push(note.device);
         }
     }
+}
+
+/// What Banana does about the notes when it starts: it drops an unfinished file and puts back what a crash left.
+pub(crate) fn at_start(controls: &Controls) {
+    if let Some(path) = controls.mac.notes.get() {
+        Notes(path).drop_unfinished();
+    }
+    repair(controls);
 }
 
 /// [`put_back`] for the real devices, when none is being opened.

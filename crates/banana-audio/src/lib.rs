@@ -185,7 +185,7 @@ impl NativeEngine {
                 let _running = running;
                 #[cfg(target_os = "macos")]
                 if decoder_settings.is_some() {
-                    mac_output::repair(&decoder_controls);
+                    mac_output::at_start(&decoder_controls);
                 }
                 worker::run(
                     resolver,
