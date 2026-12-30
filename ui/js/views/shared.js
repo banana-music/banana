@@ -2,7 +2,9 @@ import {parseColor, rgba} from '../logic/color.js';
 import {serviceName} from '../logic/playlists.js';
 import {normalizeListValue} from '../logic/listTools.js';
 import {LONG, holdRows} from '../logic/rowWindow.js';
+import {MAC_APPLE_SONG_NOTE} from '../logic/settingsModel.js';
 import {fmt, fmtTotal, plural} from '../logic/util.js';
+import {appleNotHere} from '../providers.js';
 import {S, addonSong, albumTitle, artistName, isCurrentSong, isLocal, likeSlot, song, store, totalMs} from '../state.js';
 import {artHtml, avatarSrc, fileCover, songCover} from '../ui/art.js';
 import {$, esc} from '../ui/dom.js';
@@ -19,8 +21,10 @@ export const likeableSong = s => !!s && (!!likeSlot(s) || (!s.sc && !s.apple && 
 /* What the heart of a streamed song does, for screen readers. A like stays on this PC, and a like or
    unlike of an Apple song also goes to Apple Music while it is connected. */
 export const streamedLikeLabel = (s, on) => (on ? 'Unlike ' : 'Like ') + (s.title || '') + ((on ? unlikesGoToApple : likesGoToApple)(s) ? ' in Banana and on Apple Music' : ' in Banana');
-/* A local file the scanner lists but the engine cannot play. */
-export const unplayableNote = s => s && s.unplayable === 'opusSurround' ? 'Surround Opus files can\'t play yet' : '';
+/* Why a song in a list cannot play: a local file the scanner lists but the engine cannot play, or Apple Music on a Mac. */
+export const unplayableNote = s => s && s.unplayable === 'opusSurround' ? 'Surround Opus files can\'t play yet' : appleNotHere(s) ? MAC_APPLE_SONG_NOTE : '';
+/* Whether a list has a song for Play all and Shuffle: one with only Apple Music songs has none on a Mac. */
+export const playsHere = ids => ids.some(id => !appleNotHere(song(id)));
 export const heartLabel = (s, on) => isFavoriteOnly(s.id) ? 'Remove ' + (s.title || '') + ' from your Apple Music favorites' : streamedLikeLabel(s, on);
 export function heartBtn(id, extra = '') {
  const s = song(id);
@@ -140,7 +144,7 @@ export function setTint(color, mode) {
 export function listPage(title, ids, ctxKey, src, emptyText, emptyButton = '') {
  setTint(null);
  const total = totalMs(ids), meta = plural(ids.length, 'song', 'songs') + (total ? ' · ' + fmtTotal(total) : '');
- return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (ids.length ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
+ return '<div class="pagehead"><div><h1>' + esc(title) + '</h1><div class="meta">' + meta + '</div></div>' + (playsHere(ids) ? '<div class="acts"><button class="btn primary" data-act="playCtx" data-ctx="' + ctxKey + '">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="' + ctxKey + '">' + icon('shuffle') + 'Shuffle</button></div>' : '') + '</div>' +
   (ids.length ? trackTable(ids, {key: ctxKey, ids, src}, {label: title, counted: true}) : '<div class="empty"><p>' + esc(emptyText) + '</p>' + (emptyButton ? '<p>' + emptyButton + '</p>' : '') + '</div>');
 }
 /* Puts the cursor in the search field. */

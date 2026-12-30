@@ -311,7 +311,7 @@ export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
  if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
- const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
+ const names = audio.webFallback.filter(k => k !== 'appleMusic' || !isMacPlatform() || hasOp('appleSearch')).map(k => WEB_PLAYERS[k]);
  if (!names.length) return '';
  return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
 }

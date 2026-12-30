@@ -63,7 +63,8 @@ async function useJoined(out) {
 if (process.env.BANANA_JOINED_TESTS) await useJoined(process.env.BANANA_JOINED_TESTS);
 else {
   const [esbuild, ...chosen] = process.argv.slice(2);
-  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'banana-joined-tests-'));
+  // The real path: on a Mac the temporary folder is behind a link, and Node names a loaded file by its real path.
+  const out = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'banana-joined-tests-')));
   try {
     joinForTests(path.resolve(esbuild), out);
     const tests = path.join(root, 'tests', 'ui');

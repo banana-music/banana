@@ -384,6 +384,23 @@ mod tests {
             let asks = count("::system_proxy()") + count("::through_system_proxy(");
             assert_eq!(asks, requests, "{file}");
         }
+        // The account's requests ask through one function, so each of them has to go through it.
+        let account = |file| {
+            let folder = crates.join("banana-desktop/src/account");
+            fs::read_to_string(folder.join(file)).unwrap()
+        };
+        let net = account("net.rs");
+        assert_eq!(net.matches("::agent_proxy()").count(), 1);
+        assert_eq!(net.matches("::through_system_proxy(").count(), 1);
+        assert_eq!(net.matches("proxied(agent, site, request).").count(), 2);
+        let pictures = account("pictures.rs");
+        assert_eq!(
+            pictures
+                .matches("net::proxied(agent, site, request).")
+                .count(),
+            1
+        );
+        assert_eq!(pictures.matches(".call()").count(), 1);
     }
 
     /// Only that macOS answers in the form that is read here. The settings of this Mac stay out of what a failure prints.

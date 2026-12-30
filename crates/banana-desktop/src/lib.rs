@@ -7,7 +7,7 @@ compile_error!("the apple-dev feature is only allowed in debug builds");
 // The Apple module is reached only through `core_thread::apple_side` (and the token importer binary). Some of its parts are
 // used only by tests or later work, so keep dead-code warnings quiet here.
 /// The Banana account, only in builds with the `accounts` feature.
-#[cfg(all(feature = "accounts", windows))]
+#[cfg(feature = "accounts")]
 pub mod account;
 #[allow(dead_code)]
 pub mod apple;
@@ -53,6 +53,8 @@ pub mod mac_menu;
 pub mod mac_mini;
 #[cfg(any(test, all(target_os = "macos", feature = "cdp-test")))]
 pub mod mac_script;
+#[cfg(target_os = "macos")]
+mod mac_secret;
 #[cfg(target_os = "macos")]
 mod mac_tray_icon;
 #[cfg(target_os = "macos")]

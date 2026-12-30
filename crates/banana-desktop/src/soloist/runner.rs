@@ -874,6 +874,28 @@ impl Drop for Soloist {
     }
 }
 
+#[cfg(all(feature = "accounts", not(target_os = "macos")))]
+pub(crate) fn write_new(to: &Path, bytes: &[u8], _mode: u32) -> io::Result<()> {
+    fs::write(to, bytes)
+}
+
+/// Writes a new file with the permissions `mode`, which nobody else can have open. What had its name goes first, and of a
+/// link only the link.
+#[cfg(all(feature = "accounts", target_os = "macos"))]
+pub(crate) fn write_new(to: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match fs::remove_file(to) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(to)?
+        .write_all(bytes)
+}
+
 /// Deletes `dir`, trying again for a moment: a program that just ended, or a virus scanner, can still hold a file.
 fn delete(dir: &Path) -> io::Result<()> {
     let mut tries = 0;
