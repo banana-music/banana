@@ -2185,7 +2185,8 @@ fn a_helper_that_never_says_ready_is_replaced_then_given_up_on() {
     ignore = "no Apple Music helper here"
 )]
 fn a_crashing_helper_is_restarted_after_backoff_and_configured_again() {
-    let sb = Sandbox::new("crash-exit 1");
+    // Not `crash-exit`: that run can be over before its `ready` is read, and then nothing configures it.
+    let sb = Sandbox::new("crash-on-configure 1");
     let tokens = Tokens::ok();
     let minted = Arc::clone(&tokens.minted);
     let handle = start_unchecked(sb.config(quick()), tokens).expect("start");
