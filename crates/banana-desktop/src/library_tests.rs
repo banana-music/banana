@@ -1447,10 +1447,24 @@ fn the_desktop_builds_the_apple_side_when_the_gates_are_on() {
         &std::env::temp_dir(),
         Arc::new(crate::art::MemoryArt::default()),
     );
-    assert!(
+    // A Mac build that no helper was packed with has none.
+    assert_eq!(
         side.is_some(),
+        cfg!(not(target_os = "macos")) || cfg!(feature = "apple-dev"),
         "the route gate is on, so startup hands the core thread the Apple side"
     );
+}
+
+/// The helper ends when the last hold on it goes, and Banana waits for the core thread before it ends itself.
+#[test]
+fn the_core_lets_go_of_the_apple_side_before_it_ends() {
+    let scratch = Scratch::new("apple-end");
+    let (core, worker, _events, requests) = start_core_with_apple(&scratch, true);
+    requests.recv_timeout(WAIT).unwrap();
+    assert!(core.save_and_stop(WAIT));
+    worker.join().unwrap();
+    while requests.try_recv().is_ok() {}
+    assert_eq!(requests.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
 #[test]

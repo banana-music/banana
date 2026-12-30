@@ -1,6 +1,7 @@
 // What Banana for Mac does not do yet (NOT_ON_MAC in ui/js/host.js). On a Mac a control that needs it is gone or says "Not
 // available on Mac yet.", nothing is sent for it, and no sentence is about Windows. Windows keeps every control and every word.
-// The add-on for Spotify is not offered yet. Once it is installed it has its account and Soloist, as on Windows.
+// SoundCloud is there from a link, as on Windows. Its search and its account come with the add-on, which is not. The add-on for
+// Spotify is not offered yet. Once it is installed it has its account and Soloist, as on Windows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ const { sourceTabsHtml } = await import('../../ui/js/views/appleLibrary.js');
 const { searchAction, searchSource, viewSearch } = await import('../../ui/js/views/search.js');
 const { SECTIONS, lockOf, sectionHtml, settingControl } = await import('../../ui/js/views/settings.js');
 const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
-const { SC, addLink, resetLink } = await import('../../ui/js/soundcloud.js');
+const { LOOKUP_TIMEOUT_MS, PLAYLIST_TIMEOUT_MS, SC, addLink, resetLink } = await import('../../ui/js/soundcloud.js');
 const { galleryButton, galleryHtml, openGallery, installTheme, removeTheme, onThemeGallery } = await import('../../ui/js/themeGallery.js');
 const { openThemesFolder } = await import('../../ui/js/themes.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
@@ -62,7 +63,7 @@ const pickSource = id => {
   env.el('#menu')._onPick(id);
 };
 /** The controls that only work with something a Mac does not have yet. */
-const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|installUpdate)["|]/;
+const MISSING = /data-a(?:ct|sk)="(apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|installUpdate)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
 const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -99,7 +100,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^apple|soundCloud|SoundCloud|^(providerHome|installUpdate)$/;
+  const missing = /^apple|^(providerHome|installUpdate)$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   // An add-on is installed, turned on and signed in on both; Last.fm's is the one a Mac is offered.
@@ -365,56 +366,94 @@ test('an installed add-on for Spotify is searched on a Mac, and one for SoundClo
   }
 });
 
-test('a pasted SoundCloud link is answered at once on a Mac, and nothing is sent', () => {
-  const timers = [];
+test('a pasted SoundCloud link asks the app on a Mac as on Windows, in the same words', () => {
+  // The button, and the sentence under it.
+  const panel = (link, invalid) => {
+    const html = viewSearch(link);
+    if (invalid) assert.match(html, /class="scmsg warn" role="status">/, link);
+    return /data-act="scAdd"([^>]*)>([^<]*)<\/button><\/div><p class="scmsg[^"]*" role="status">([^<]*)<\/p>/.exec(html).slice(1);
+  };
   const real = globalThis.setTimeout;
-  resetLink();
-  env.take();
-  // What is wrong with a link comes second there: a better one would not play either.
-  for (const link of [TRACK, PLAYLIST, 'https://on.soundcloud.com/AbCd', 'https://soundcloud.com/artist/track/s-AbC123', 'https://soundcloud.com/artist']) {
-    onMac(() => {
-      setRoute({ name: 'search', q: link });
-      assert.match(viewSearch(link), /data-act="scAdd" disabled>Add to queue<\/button><\/div><p class="scmsg warn" role="status">Not available on Mac yet\.<\/p>/, link);
-      globalThis.setTimeout = (fn, ms) => { timers.push(ms); return 0; };
-      try { addLink(link); } finally { globalThis.setTimeout = real; }
-      assert.equal(SC.state, 'failed', link);
-      assert.match(viewSearch(link), /role="status">Not available on Mac yet\.<\/p>/, link);
-    });
+  const paste = (link, invalid) => {
+    const waits = [];
     resetLink();
+    env.take();
+    setRoute({ name: 'search', q: link });
+    const shown = [panel(link, invalid)];
+    globalThis.setTimeout = (fn, ms) => { waits.push(ms); return 0; };
+    try { addLink(link); } finally { globalThis.setTimeout = real; }
+    if (invalid) assert.equal(SC.state, 'failed', link);
+    shown.push(panel(link, invalid));
+    const sent = env.take();
+    if (SC.state === 'adding') onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+    shown.push(panel(link, invalid));
+    return { sent, waits, shown };
+  };
+  const ready = ['', 'Add to queue', ''], adding = [' disabled aria-busy="true"', 'Adding'];
+  const failed = ['', 'Add to queue', 'Couldn&#39;t open that link. Check that it is public, then try again.'];
+  const wrong = why => Array(3).fill([' disabled', 'Add to queue', why]);
+  for (const [link, sent, waits, shown] of [
+    [TRACK, [['addSoundCloudLink', { permalink: TRACK }]], [LOOKUP_TIMEOUT_MS], [ready, [...adding, 'Getting the details from SoundCloud.'], failed]],
+    [PLAYLIST, [['addSoundCloudLink', { permalink: PLAYLIST }]], [PLAYLIST_TIMEOUT_MS], [ready, [...adding, 'Reading the playlist from SoundCloud. A long one takes a moment.'], failed]],
+    ['https://on.soundcloud.com/AbCd', [], [], wrong('Short links don&#39;t work here. Open the link in your browser, then copy the full address.')],
+    ['https://soundcloud.com/artist/track/s-AbC123', [], [], wrong('Private links can&#39;t play here. Use a public track or playlist.')],
+    ['https://soundcloud.com/artist', [], [], wrong('That isn&#39;t a SoundCloud track or playlist link. Open it on SoundCloud and copy its address.')]
+  ]) {
+    const invalid = sent.length === 0;
+    assert.deepEqual(onMac(() => paste(link, invalid)), { sent, waits, shown }, link + ' on a Mac');
+    assert.deepEqual(paste(link, invalid), { sent, waits, shown }, link + ' on Windows');
   }
-  assert.deepEqual(env.take(), []);
-  assert.deepEqual(timers, [], 'nothing waits for an answer');
-  assert.match(viewSearch(TRACK), /data-act="scAdd">Add to queue<\/button><\/div><p class="scmsg" role="status"><\/p>/);
-  addLink(TRACK);
-  assert.deepEqual(env.take(), [['addSoundCloudLink', { permalink: TRACK }]], 'Windows asks the app');
-  onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
   resetLink();
   setRoute({ name: 'home' });
 });
 
-test('a SoundCloud song played or added from its row on a Mac gets the same answer, and nothing is sent', () => {
+test('a SoundCloud song played or added from its row on a Mac is asked for as on Windows, and a failure is said', () => {
   const id = 'sc.row';
   Lib.songs.set(id, { id, transient: true, title: 'Song', artistName: 'Artist', albumName: '', durationMs: 0, sc: { link: TRACK } });
   // The search field holds no link, so no panel shows the answer and a toast does.
   env.el('#q').value = '';
   document.getElementById = wanted => env.el('#' + wanted);
-  const asks = { doubleClick: () => A.playSong(id), next: () => runSongPick(id, 'next'), queue: () => runSongPick(id, 'queue') };
   resetLink();
   env.take();
-  for (const [name, ask] of Object.entries(asks)) {
-    env.el('#toast').innerHTML = '';
-    onMac(ask);
-    assert.equal(toast(), '<span>' + NOTE + '</span>', name);
-    assert.deepEqual(env.take(), [], name);
+  for (const [name, ask, placement] of [
+    ['double click', () => A.playSong(id), { placement: 'now' }],
+    ['Play next', () => runSongPick(id, 'next'), {}],
+    ['Add to queue', () => runSongPick(id, 'queue'), { placement: 'end' }]
+  ]) {
+    for (const [system, on] of [['a Mac', onMac], ['Windows', fn => fn()]]) {
+      env.el('#toast').innerHTML = '';
+      on(() => {
+        ask();
+        assert.deepEqual(env.take(), [['addSoundCloudLink', { permalink: TRACK, ...placement }]], name + ' on ' + system);
+        assert.equal(toast(), '', name + ' on ' + system);
+        onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
+        assert.match(toast(), /^<span>Couldn(&#39;|')t get that song from SoundCloud\. It may be private or removed\.<\/span>$/, name + ' on ' + system);
+      });
+    }
   }
-  for (const [name, ask] of Object.entries(asks)) {
-    ask();
-    assert.deepEqual(env.take().map(([op, p]) => [op, p.permalink]), [['addSoundCloudLink', TRACK]], name + ' on Windows');
-    onBridge({ op: 'error', payload: { code: 'soundCloudLookupFailed' } });
-  }
+  clearTimeout(toaster.toastTimer);
   resetLink();
   Lib.songs.delete(id);
   delete document.getElementById;
+});
+
+test('while a SoundCloud song plays a Mac shows what Windows shows, but for the words about Windows', () => {
+  // With a chosen output, which SoundCloud's player cannot use on a Mac, every note about SoundCloud is there.
+  const quality = { exclusive: false, sampleRate: 'source', bitDepth: 'source', resampler: 'balanced' };
+  settings({ ...MAC_APP, audioOutput: { selected: 'usb', devices: [{ id: 'usb', name: 'USB' }], webFallback: ['soundcloud'], quality } });
+  const track = { identity: { soundCloud: TRACK }, title: 'Song', artist: 'Uploader', album: null, durationMs: 180000 };
+  onBridge({ op: 'snapshot', payload: { state: 'open', rev: 1, current: { entry: { id: 1, track, origin: { soundCloud: {} } }, availability: { state: 'confirmed' } }, picks: [], lane: [], playing: true, positionMs: 0, shuffle: false, repeat: 'off', canNext: false, hasHistory: false } });
+  const player = () => {
+    renderNP();
+    return env.el('#np').innerHTML + headHtml(curSong()) + toolsHtml() + slotsHtml(curSong());
+  };
+  assert.match(player(), new RegExp('href="' + TRACK + '"'), 'with the link to the song that SoundCloud asks for');
+  assert.equal(onMac(player), player());
+  for (const [name, html] of Object.entries(onMac(everySection))) assert.doesNotMatch(html, ABOUT_WINDOWS, name);
+  assert.match(onMac(() => sectionHtml('audio')), />SoundCloud plays only on the system default on a Mac\.</);
+  onBridge({ op: 'snapshot', payload: { state: 'closed' } });
+  H.settings = null;
+  env.take();
 });
 
 test('a search source a Mac does not have yet says so when it is picked, and the source stays', () => {
@@ -620,7 +659,11 @@ test('the sentences about the computer fit the one Banana runs on', () => {
     assert.deepEqual(env.take(), [['openThemesFolder', undefined]]);
   }
   both({ selected: 'gone' }, 'audio', 'so Banana plays on the Windows default.', 'so Banana plays on the system default.');
-  both({ selected: 'usb', webFallback: ['appleMusic'] }, 'audio', 'and plays on the Windows default. Another program may be holding it.', 'and plays on the system default. Another program may be holding it.');
+  both({ selected: 'usb', webFallback: ['soundcloud'] }, 'audio', '>SoundCloud cannot use this device and plays on the Windows default. Another program may be holding it.<', '>SoundCloud plays only on the system default on a Mac.<');
+  const fallback = { selected: 'usb', webFallback: ['appleMusic'] };
+  audio(fallback);
+  assert.match(sectionHtml('audio'), /plays on the Windows default/);
+  assert.doesNotMatch(onMac(() => sectionHtml('audio')), /Apple Music cannot use this device/);
 });
 
 test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothing else in it changes', () => {
@@ -628,7 +671,8 @@ test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothi
   settings(MAC_APP);
   onBridge({ op: 'addons', payload: { addons: ADDONS } });
   const accounts = '<button class="btn ghost" data-act="appleSettings" data-fk="set">Open Accounts</button>';
-  // Second in each line: the words that offer the music services. Only Windows has them, as a Mac has no service to connect yet.
+  // Second in each line: the words that offer the music services. Only Windows has them here: this Mac
+  // app has no Apple Music helper, and a Mac is not offered an add-on for the other two yet.
   for (const [draw, services, ...sentences] of [
     [viewHome, [connectMusicHtml()], '>Genres on this PC<'],
     [emptyHome, [', or install an add-on for Spotify or SoundCloud', accounts], '<p>Choose a folder on this PC'],
@@ -735,7 +779,7 @@ test('no screen on a Mac speaks of Windows or has a working control for what is 
   }
   // The same page on Windows has them, so the lists above look at the right things.
   const windows = Object.entries(screens()).flatMap(([name, html]) => working(html).length ? [name] : []);
-  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'link', 'settings accounts']);
+  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'settings accounts']);
   store.likes.delete(localId(1));
   H.settings = null;
   env.take();

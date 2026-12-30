@@ -16,6 +16,8 @@ mod mash;
 #[path = "account/mash_off.rs"]
 mod mash;
 mod net;
+#[cfg(target_os = "macos")]
+mod own_folder;
 mod pictures;
 mod random;
 #[cfg(test)]
@@ -695,6 +697,7 @@ impl Account {
 
     /// Signs in with the key of an earlier run, if one is kept.
     fn restore(&mut self) {
+        self.vault.check();
         self.leaving.read();
         let signed_out = self.signed_out_key();
         // A key in a file that others can open signs nobody in. It waits to be cancelled on the site, and until then
@@ -749,12 +752,13 @@ impl Account {
         data_dir: Option<&Path>,
     ) -> Self {
         let suffix = credential_suffix(cfg!(test));
+        let vault = Vault::new(data_dir);
         Self {
             jobs,
             site,
-            vault: Vault::new(data_dir),
+            vault: vault.clone(),
             key_target: format!("{KEY_TARGET}{suffix}"),
-            leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}"), Vault::new(data_dir)),
+            leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}"), vault),
             signed_out_target: format!("{SIGNED_OUT_TARGET}{suffix}"),
             file: data_dir.map(|dir| dir.join(STATE_FILE)),
             phase: Phase::SignedOut,
@@ -906,6 +910,8 @@ impl Account {
                     // The file may be free by now. If it isn't, the page says so again should nobody sign in.
                     self.forget_key(None);
                 }
+                // While the browser is open there is time for what the key waits for later.
+                self.vault.prepare();
                 self.phase = Phase::Waiting;
                 self.attempts = self.attempts.wrapping_add(1);
                 let cancel = Arc::new(AtomicBool::new(false));

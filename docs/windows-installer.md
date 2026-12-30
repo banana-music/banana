@@ -66,6 +66,8 @@ The page tests read the files in `ui/`. Before a release, run them on the joined
 node tools\windows\test-joined-ui.mjs target\package\esbuild\package\esbuild.exe
 ```
 
+[The Mac app](macos-app.md#what-goes-into-the-app) has the page in one file too, joined by the same script.
+
 ## The Apple helper
 
 The installer puts the helper in `apple-player\` beside `BananaMusic.exe`. `scripts/stage.mjs` copies the Electron build, compares it with the pinned manifest and adds only the files the helper loads. It refuses anything named like MusicKit JS or the Widevine component, because the helper gets those from Apple and Google while it runs.

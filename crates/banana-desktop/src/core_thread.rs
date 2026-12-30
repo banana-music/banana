@@ -61,10 +61,14 @@ use crate::{
 // either off alone fails them.
 pub(crate) const SOUNDCLOUD_ATTRIBUTION_READY: bool = true;
 
-/// SoundCloud links resolve only behind the attribution gate, on Windows (the
-/// widget transport), and with the desktop art store for their artwork.
+/// SoundCloud links resolve only behind the attribution gate, on Windows and
+/// on a Mac (the widget transport), and with the desktop art store for their
+/// artwork.
 pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
-    SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
+    SOUNDCLOUD_ATTRIBUTION_READY
+        && cfg!(any(windows, target_os = "macos"))
+        && has_library
+        && has_art
 }
 
 /// Banana knows where Discord listens on Windows and on a Mac. The switch stays locked on another system, and in a build
@@ -78,7 +82,7 @@ const fn discord_available(application_id: bool) -> bool {
 pub(crate) const APPLE_ROUTE_READY: bool = true;
 
 /// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
-/// Apple Music is read or started). `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
+/// Apple Music is read or started) and on a Mac in a build without the helper. `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
 /// the store served on the art route.
 pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
     crate::apple::wiring::starter(local_app_data.to_path_buf(), art)

@@ -336,6 +336,7 @@ impl Router {
             | PlayerReport::Started { entry }
             | PlayerReport::Loading { entry }
             | PlayerReport::Paused { entry, .. }
+            | PlayerReport::PausedElsewhere { entry, .. }
             | PlayerReport::Duration { entry, .. }
             | PlayerReport::Sound { entry, .. }
             | PlayerReport::Position { entry, .. }
@@ -1206,6 +1207,7 @@ mod handoff_tests {
     use crate::HostMode;
     use banana_core::{
         ids::CatalogId,
+        player::{Availability, UnavailableReason},
         queue::Origin,
         session::{QueueSnapshot, SoundCloudPlacement},
     };
@@ -1289,6 +1291,54 @@ mod handoff_tests {
         at(&mut router, 42_210);
         assert_eq!(shown(&router), (true, false, false, 42_210));
         assert_eq!(router.playhead().map(|head| head.position_ms), Some(42_210));
+    }
+
+    /// WebKit on a Mac may refuse to start the sound. The next song would fare no better, so the queue stays where it is.
+    #[test]
+    fn a_song_that_may_not_start_stays_with_its_error_and_the_next_one_waits() {
+        let (mut router, _) = playing_a_link();
+        queue_link(&mut router, SoundCloudPlacement::End);
+        queue_link(&mut router, SoundCloudPlacement::End);
+        // A song whose turn came by itself, which a failure alone would pass over.
+        router.relay(Inbound::Command(Command::Next));
+        router.take_soundcloud_commands();
+        let entry = router.soundcloud.active.expect("the next link plays");
+        router.report_soundcloud(PlayerReport::Started { entry });
+        router.report_soundcloud(PlayerReport::PausedElsewhere {
+            entry,
+            position_ms: 0,
+        });
+        let shown = |router: &Router| match router.snapshot() {
+            QueueSnapshot::Open {
+                current: Some(current),
+                playing,
+                play_pending,
+                ..
+            } => (current.entry.id, playing || play_pending),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&router), (entry, false));
+        router.report_soundcloud(PlayerReport::Failed {
+            entry,
+            reason: UnavailableReason::SoundCloudUnavailable,
+        });
+        assert_eq!(shown(&router), (entry, false));
+        let QueueSnapshot::Open { current, .. } = router.snapshot() else {
+            panic!("an open queue");
+        };
+        assert_eq!(
+            current.unwrap().availability,
+            Availability::Unavailable {
+                reason: UnavailableReason::SoundCloudUnavailable
+            }
+        );
+        // Play tries it again.
+        router.take_soundcloud_commands();
+        router.relay(Inbound::Command(Command::TogglePlay));
+        assert!(matches!(
+            router.take_soundcloud_commands()[..],
+            [PlayerCommand::LoadWindow(_), ..]
+        ));
     }
 
     fn length(entry: EntryId) -> PlayerReport {

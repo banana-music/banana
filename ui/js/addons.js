@@ -502,7 +502,8 @@ const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.sour
 export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
 export const canInstallAddons = () => hasOp('installAddon');
 /* The services whose add-on Banana for Mac does not offer to a listener who does not have it: Spotify's has no release for a Mac
-   yet, and SoundCloud's could do nothing there (`worksHere`). This is the one place to change. */
+   yet, and SoundCloud's could do nothing there (`worksHere`). A SoundCloud link plays without the add-on. This is the one place
+   to change. */
 const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
 const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
 /* Whether there is an add-on for `source` on this system: one that Banana offers, or one that is installed and works here. */

@@ -1,9 +1,11 @@
 //! Where the device key of a Banana account is kept, and the one that waits to be cancelled on the site. This is the only
-//! place that knows: Windows Credential Manager, or on a Mac one file for each in Banana's data folder. On a Mac it also
+//! place that knows: Windows Credential Manager, or on a Mac one file for each in a folder of their own. On a Mac it also
 //! keeps, without the key itself, which key was signed out while its file could not be deleted.
 //!
-//! `mac_secret.rs` says who can open such a file, and why it is not in the Keychain.
+//! `own_folder.rs` has the folder. `mac_secret.rs` says who can open such a file, and why it is not in the Keychain.
 
+#[cfg(target_os = "macos")]
+use super::own_folder::OwnFolder;
 #[cfg(all(test, target_os = "macos"))]
 pub(super) use crate::mac_secret::is_private;
 #[cfg(target_os = "macos")]
@@ -15,7 +17,6 @@ use std::{
     fs::OpenOptions,
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
 };
 use std::{io, path::Path};
 use zeroize::Zeroizing;
@@ -23,21 +24,28 @@ use zeroize::Zeroizing;
 /// The keys of one Banana.
 #[derive(Clone, Debug)]
 pub struct Vault {
-    /// Banana's data folder. Without one there is nowhere to keep a key, so nobody can sign in.
+    /// The folder of its files. Without one there is nowhere to keep a key, so nobody can sign in.
     #[cfg(target_os = "macos")]
-    folder: Option<PathBuf>,
+    folder: Option<OwnFolder>,
 }
 
 impl Vault {
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn folder(&self) -> Option<&Path> {
-        self.folder.as_deref()
+        self.folder.as_ref().map(OwnFolder::data_dir)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn with_tmutil(data_dir: &Path, tmutil: std::path::PathBuf) -> Self {
+        Self {
+            folder: Some(OwnFolder::new(data_dir).with_tmutil(tmutil)),
+        }
     }
 
     #[cfg(target_os = "macos")]
     pub fn new(data_dir: Option<&Path>) -> Self {
         Self {
-            folder: data_dir.map(Path::to_owned),
+            folder: data_dir.map(OwnFolder::new),
         }
     }
 
@@ -46,9 +54,33 @@ impl Vault {
         Self {}
     }
 
+    /// Sees to where the keys are kept, when Banana opens. Credential Manager needs nothing.
+    pub(super) fn check(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = &self.folder {
+            folder.check();
+        }
+    }
+
+    /// Gets the place for a key ready before there is one. When that fails, [`Self::write`] says so.
+    pub(super) fn prepare(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = &self.folder {
+            let _ = folder.ready();
+        }
+    }
+
+    /// The same for a key that is about to come, with the wait for Time Machine. Not for the core.
+    pub(super) fn prepare_and_wait(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(folder) = &self.folder {
+            folder.ask_time_machine_first();
+        }
+    }
+
     pub(super) fn read_bytes(&self, target: &str) -> Option<Zeroizing<Vec<u8>>> {
         #[cfg(target_os = "macos")]
-        let bytes = read(&self.folder.as_ref()?.join(target)).ok()??;
+        let bytes = read(&self.folder.as_ref()?.path().ok()?.join(target)).ok()??;
         #[cfg(not(target_os = "macos"))]
         let bytes = banana_win32::read_generic_credential(target).ok()??;
         Some(bytes)
@@ -58,7 +90,7 @@ impl Vault {
     /// Somebody else may have changed it, so a key in there is good for cancelling it on the site and nothing else.
     pub(super) fn read_open(&self, target: &str) -> Option<Zeroizing<Vec<u8>>> {
         #[cfg(target_os = "macos")]
-        return open_to_others(&self.folder.as_ref()?.join(target));
+        return open_to_others(&self.folder.as_ref()?.path().ok()?.join(target));
         // Credential Manager has no such state.
         #[cfg(not(target_os = "macos"))]
         {
@@ -81,7 +113,7 @@ impl Vault {
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write(&folder.join(target), key.as_bytes())
+            write(&folder.ready()?.join(target), key.as_bytes())
         }
         // Unit tests don't reach Credential Manager, so they leave nothing behind.
         #[cfg(not(target_os = "macos"))]
@@ -95,10 +127,19 @@ impl Vault {
     /// Deletes the key kept as `target`. After an error it may still be there.
     pub fn delete(&self, target: &str) -> io::Result<()> {
         #[cfg(target_os = "macos")]
-        return self
-            .folder
-            .as_ref()
-            .map_or(Ok(()), |folder| delete(&folder.join(target)));
+        {
+            let Some(own) = &self.folder else {
+                return Ok(());
+            };
+            match own.path() {
+                Ok(folder) => {
+                    own.unlock(&folder);
+                    delete(&folder.join(target))
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
         #[cfg(not(target_os = "macos"))]
         if cfg!(test) {
             Ok(())

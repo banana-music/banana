@@ -16,7 +16,7 @@ import {icon} from '../ui/icons.js';
 import {appleListActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, likedListHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
 import {appendAppleRows} from './appleBrowse.js';
 import {scLibraryBody, scLibraryMeta, scLikesActs, scLikesBody, scLikesMeta, scSourceShown} from './scLibrary.js';
-import {SEARCH_BUTTON, listPage, setTint, trackTable} from './shared.js';
+import {SEARCH_BUTTON, listPage, playsHere, setTint, trackTable} from './shared.js';
 
 export function libraryIds() {
  if (isLocal()) return localLibraryIds(Lib);
@@ -146,7 +146,7 @@ export function viewLiked(r) {
  if (withApple && !inLibrary) ensureLiked(filter);
  const metaFor = n => plural(n, 'song', 'songs') + (n ? ' · ' + fmtTotal(totalMs(local)) : '');
  const localTable = (label) => trackTable(local, {key: 'liked:pc', ids: local, src: {kind: 'liked', id: 'liked', title: 'Liked songs'}}, {label, counted: filter === 'pc'});
- const localActs = (group) => group
+ const localActs = (group) => !playsHere(local) ? '' : group
   ? '<button class="linkbtn" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:g:pc:play">Play all</button><button class="linkbtn" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:g:pc:shuffle">Shuffle</button>'
   : '<button class="btn primary" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:top:play">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:top:shuffle">' + icon('shuffle') + 'Shuffle</button>';
  let meta = '', acts = '', body = '', lists = '';

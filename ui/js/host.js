@@ -339,11 +339,6 @@ export function onBridge(m) {
 /* What Banana for Mac does not do yet. The bridge is the same on both systems and offers all of it there too, so on a Mac the
    page takes these for missing, and hides or locks whatever needs them. A name leaves the list when the Mac app can do it. */
 const NOT_ON_MAC = new Set([
- // Apple Music
- 'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
- 'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss',
- // SoundCloud links
- 'addSoundCloudLink', 'soundCloudCover',
  // SoundCloud's shelves on Home
  'providerHome',
  // Apple Music's art on the pages of their artists
@@ -351,9 +346,15 @@ const NOT_ON_MAC = new Set([
  // Banana can't install its own update there
  'installUpdate'
 ]);
-export const hasOp = op => live && typeof window.banana[op] === 'function' && !(NOT_ON_MAC.has(op) && isMacPlatform());
-/* Whether an add-on for `source` can do its work on this system. On a Mac no song of SoundCloud plays yet, and its sign-in needs a
-   window of Banana's own that is not there, so an add-on for it that somebody copied in is just installed. */
+/* A Mac app without the helper does not send an Apple Music status. */
+const APPLE_OPS = new Set([
+ 'appleSignIn', 'appleSignOut', 'appleRetry', 'appleSearch', 'appleArtist', 'appleArtistPlay', 'appleArtistMotion', 'appleMix',
+ 'appleStation', 'appleFavorite', 'appleLibraryWrite', 'appleBrowse', 'appleHiResArt', 'appleArtDemand', 'appleArtMiss'
+]);
+const missingOnMac = op => NOT_ON_MAC.has(op) || (APPLE_OPS.has(op) && !appleOn());
+export const hasOp = op => live && typeof window.banana[op] === 'function' && !(isMacPlatform() && missingOnMac(op));
+/* Whether an add-on for `source` can do its work on this system. On a Mac a SoundCloud link plays without the add-on. Its sign-in
+   needs a window of Banana's own that is not there, so an add-on for it that somebody copied in is just installed. */
 export const worksHere = source => !(source === 'soundcloud' && isMacPlatform());
 /* `hasOp` for what goes to the add-on of `source`. */
 export const hasServiceOp = (op, source) => hasOp(op) && worksHere(source);

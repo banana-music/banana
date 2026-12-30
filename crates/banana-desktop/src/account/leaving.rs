@@ -45,6 +45,11 @@ impl Leaving {
         }
     }
 
+    /// Gets the place for a new key ready, which can take seconds on a Mac.
+    pub fn prepare_and_wait(&self) {
+        self.vault.prepare_and_wait();
+    }
+
     pub fn add(&self, key: Zeroizing<String>) {
         let mut keys = self.lock();
         // With the tenth place taken, the sign-outs still have their nine.

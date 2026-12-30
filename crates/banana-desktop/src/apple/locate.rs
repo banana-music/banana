@@ -8,9 +8,39 @@ use std::path::{Component, Path, PathBuf};
 /// is empty in every other build.
 const HELPER_FILES: &str = include_str!(concat!(env!("OUT_DIR"), "/apple_helper_files.txt"));
 
+/// Where a packaged helper is. On Windows it is the folder `apple-player` beside Banana's program. On a Mac Banana's program is in
+/// `Contents/MacOS` of its app, and macOS wants other programs in `Contents/Helpers`.
+struct Layout {
+    /// From Banana's program up to the folder that the other paths start at.
+    up: usize,
+    folder: &'static str,
+    /// The helper's own code, inside `folder`. `apps/apple-player/scripts/stage.mjs` puts it there.
+    app: &'static str,
+    /// The program that `npm run setup` downloads, inside `apps/apple-player/node_modules/electron/dist`.
+    downloaded: &'static str,
+}
+
+const LAYOUT: Layout = if cfg!(target_os = "macos") {
+    Layout {
+        up: 2,
+        folder: "Helpers/apple-player",
+        app: "BananaMusicPlayer.app/Contents/Resources/app",
+        downloaded: "Electron.app/Contents/MacOS/Electron",
+    }
+} else {
+    Layout {
+        up: 1,
+        folder: "apple-player",
+        app: "app",
+        downloaded: "electron.exe",
+    }
+};
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LocateError {
     HelperMissing,
+    /// Nobody packed a helper with this Banana, and none is there.
+    NotInThisBuild,
     /// A helper lies next to Banana, but this build has no list to check it with, so it must not start.
     Unverifiable,
     UnsafePath,
@@ -25,11 +55,25 @@ pub(crate) fn locate(local_app_data: &Path) -> Result<SpawnSpec, LocateError> {
     )?;
     if cfg!(feature = "apple-dev") {
         let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/apple-player");
-        let electron = app.join("node_modules/electron/dist/electron.exe");
+        let electron = app
+            .join("node_modules/electron/dist")
+            .join(LAYOUT.downloaded);
         return resolve_helper(&electron, &app, data_dir, None);
     }
     let executable = std::env::current_exe().map_err(|error| LocateError::Io(error.kind()))?;
     bundled_helper(&executable, data_dir, HELPER_FILES)
+        .map_err(|error| on_this_system(error, HELPER_FILES))
+}
+
+/// On a Mac only some builds have the helper. One without it says nothing about Apple Music, where the Windows app says that
+/// Banana has to be installed again.
+fn on_this_system(error: LocateError, files: &str) -> LocateError {
+    match error {
+        LocateError::HelperMissing if cfg!(target_os = "macos") && files.is_empty() => {
+            LocateError::NotInThisBuild
+        }
+        error => error,
+    }
 }
 
 fn bundled_helper(
@@ -37,12 +81,15 @@ fn bundled_helper(
     data_dir: PathBuf,
     files: &str,
 ) -> Result<SpawnSpec, LocateError> {
-    let directory = executable.parent().ok_or(LocateError::UnsafePath)?;
+    let directory = executable
+        .ancestors()
+        .nth(LAYOUT.up)
+        .ok_or(LocateError::UnsafePath)?;
     let directory = canonical(directory)?;
-    let bundle = directory.join("apple-player");
+    let bundle = directory.join(LAYOUT.folder);
     let mut spec = resolve_helper(
         &bundle.join(PROGRAM),
-        &bundle.join("app"),
+        &bundle.join(LAYOUT.app),
         data_dir,
         Some(&directory),
     )?;
@@ -219,6 +266,25 @@ mod tests {
         without_verbatim_prefix(canonical(path).unwrap())
     }
 
+    /// Banana's program and the helper folder of an install in `root`.
+    fn install(root: &Path) -> (PathBuf, PathBuf) {
+        if cfg!(target_os = "macos") {
+            let contents = root.join("Contents");
+            (
+                contents.join("MacOS/Banana"),
+                contents.join("Helpers/apple-player"),
+            )
+        } else {
+            (root.join("banana.exe"), root.join("apple-player"))
+        }
+    }
+
+    fn write_program(bundle: &Path) {
+        let program = bundle.join(PROGRAM);
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(program, []).unwrap();
+    }
+
     fn list() -> String {
         format!("{} {PROGRAM}\n", "ab".repeat(32))
     }
@@ -226,16 +292,15 @@ mod tests {
     #[test]
     fn a_found_helper_needs_a_list_of_its_files() {
         let scratch = Scratch::new("list", 200);
-        let bundle = scratch.path().join("apple-player");
-        let executable = scratch.path().join("banana.exe");
+        let (executable, bundle) = install(scratch.path());
         let data = scratch.path().join("profile");
         // With no helper at all the answer stays "not installed", list or not.
         assert_eq!(
             bundled_helper(&executable, data.clone(), "").unwrap_err(),
             LocateError::HelperMissing
         );
-        fs::create_dir_all(bundle.join("app")).unwrap();
-        fs::write(bundle.join(PROGRAM), []).unwrap();
+        fs::create_dir_all(bundle.join(LAYOUT.app)).unwrap();
+        write_program(&bundle);
         for unusable in ["", "not a list"] {
             assert_eq!(
                 bundled_helper(&executable, data.clone(), unusable).unwrap_err(),
@@ -244,6 +309,25 @@ mod tests {
         }
         let spec = bundled_helper(&executable, data, &list()).unwrap();
         assert!(spec.files.is_some(), "the supervisor checks the files");
+    }
+
+    #[test]
+    fn a_mac_without_a_packed_helper_misses_nothing() {
+        let without = if cfg!(target_os = "macos") {
+            LocateError::NotInThisBuild
+        } else {
+            LocateError::HelperMissing
+        };
+        assert_eq!(on_this_system(LocateError::HelperMissing, ""), without);
+        // Packed and gone: Banana has to be installed again, on every system.
+        assert_eq!(
+            on_this_system(LocateError::HelperMissing, &list()),
+            LocateError::HelperMissing
+        );
+        assert_eq!(
+            on_this_system(LocateError::Unverifiable, ""),
+            LocateError::Unverifiable
+        );
     }
 
     #[test]
@@ -270,17 +354,16 @@ mod tests {
     fn bundled_helper_reports_missing_and_checks_resolved_paths() {
         let scratch = Scratch::new("bundle", 200);
         let root = scratch.path().join("install");
-        let executable = root.join("banana.exe");
-        let bundle = root.join("apple-player");
+        let (executable, bundle) = install(&root);
         let electron = bundle.join(PROGRAM);
-        let app = bundle.join("app");
+        let app = bundle.join(LAYOUT.app);
         let data = scratch.path().join("profile");
         fs::create_dir_all(&app).unwrap();
         assert_eq!(
             bundled_helper(&executable, data.clone(), &list()).unwrap_err(),
             LocateError::HelperMissing
         );
-        fs::write(&electron, []).unwrap();
+        write_program(&bundle);
         let spec = bundled_helper(&executable, data.clone(), &list()).unwrap();
         assert_eq!(spec.electron_exe, launcher_path(&electron));
         assert_eq!(spec.app_dir, launcher_path(&app));
@@ -299,6 +382,31 @@ mod tests {
             );
         }
         assert!(resolve_helper(&electron, &modules, data, None).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_that_is_a_link_out_of_the_app_is_refused() {
+        let scratch = Scratch::new("link", 200);
+        let (executable, bundle) = install(&scratch.path().join("Banana.app"));
+        let (_, elsewhere) = install(&scratch.path().join("Other.app"));
+        let app = Path::new("BananaMusicPlayer.app");
+        fs::create_dir_all(elsewhere.join(LAYOUT.app)).unwrap();
+        write_program(&elsewhere);
+        fs::create_dir_all(&bundle).unwrap();
+        let data = scratch.path().join("profile");
+        std::os::unix::fs::symlink(elsewhere.join(app), bundle.join(app)).unwrap();
+        assert_eq!(
+            bundled_helper(&executable, data.clone(), &list()).unwrap_err(),
+            LocateError::UnsafePath
+        );
+        fs::remove_file(bundle.join(app)).unwrap();
+        fs::remove_dir(&bundle).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &bundle).unwrap();
+        assert_eq!(
+            bundled_helper(&executable, data, &list()).unwrap_err(),
+            LocateError::UnsafePath
+        );
     }
 
     #[test]
