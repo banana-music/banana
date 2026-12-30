@@ -9,7 +9,7 @@ import {createGtaMode, isGtaTrack} from '../gtaMode.js';
 import {SONIC_TIMING, createSonicMode, isSonicTrack} from '../sonicMode.js';
 import {curFixButtons, renderBar} from './bar.js';
 import {renderFullscreen} from './fullscreen.js';
-import {openMiniState, renderMini} from './mini.js';
+import {renderMini} from './mini.js';
 import {fillMashPics, mashQueueHtml, mashQueueKey} from './mashQueue.js';
 import {panelLyrics, syncLyrics} from './lyrics.js';
 import {bigCoverArt, coverInSidebar, flyCover, foldPanelCover, rectOf, rememberCover, renderSideCover, slideBar} from './cover.js';
@@ -260,7 +260,7 @@ export function renderNP() {
  const np = $('#np'), s = curSong(), side = coverInSidebar(), lyrics = npLyricsOn();
 // The mini player and Lyrics. Friends (account.js) comes before them, and the panel's arrow (#npBtn) sits after them.
  const lyricsLabel = lyrics ? 'Hide lyrics' : 'Show lyrics';
- const head = '<div class="nphead"><h2>' + (lyrics ? 'Lyrics' : 'Now playing') + '</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player"' + openMiniState() + '>' + icon('mini', 2) + '</button>'
+ const head = '<div class="nphead"><h2>' + (lyrics ? 'Lyrics' : 'Now playing') + '</h2><span class="nphbtns"><button class="iconbtn" data-act="openMini" aria-label="Open the mini player" title="Mini player">' + icon('mini', 2) + '</button>'
   + '<button class="iconbtn" data-act="lyrics" aria-pressed="' + lyrics + '" aria-label="' + lyricsLabel + '" title="' + lyricsLabel + '">' + icon('lyrics', 2) + '</button></span></div>';
  // Rebuilding the header drops a focused button in it; focus goes back to the same one.
  const active = typeof document !== 'undefined' ? document.activeElement : null;

@@ -79,6 +79,10 @@ A shelf can carry `artist`, a catalog artist card with its `catalogId`, when App
 
 The settings snapshot may list `missing`: the entries of `folders` the last scan could not reach, such as a folder on an unplugged drive. Their songs stay as that folder was last seen. Removing the folder removes them. The field is omitted when every folder is there.
 
+## Folders macOS did not allow, and songs in the cloud
+
+On a Mac, the `skipped` counts of an idle `scan` may carry `denied`: how many folders macOS did not let Banana look into. The page then says where to allow them. Songs an earlier scan read there stay in the library. They may also carry `inCloud`: how many songs were left out because macOS keeps their content only in iCloud Drive or another cloud. A song that an earlier scan read is in the library and not in this count. Each field is omitted when it is zero, so always on other systems.
+
 ## A settings file that can't be used
 
 When `prefs.json` is there but can't be read or parsed, the host starts with the defaults, with online lyrics off and the update check off if the file still says so. It copies the file to `prefs.json.damaged` before the next change saves over it, and sends `settingsReset` (no payload) once, when the page has loaded. The page owns the wording.

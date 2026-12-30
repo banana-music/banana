@@ -4,6 +4,7 @@
 //! kill-on-close job object that keeps a helper process from outliving Banana, the spawn that puts the helper in that job
 //! from its first instruction, one generic Credential Manager entry per name for local secrets, and a recursive folder-change watch
 //! that is polled, never waited on, the names of the helpers in the Volume mixer, and the hook for WebView2's report of a failed process.
+//! On a Mac it also gives the icon in the Dock its menu, through the Objective-C runtime.
 //!
 //! This crate is the only workspace member allowed to call Win32 functions
 //! directly. Every `unsafe` block sits behind a function-level
@@ -31,6 +32,8 @@ mod credential;
 mod credential_tests;
 #[cfg(windows)]
 pub mod directory_changes;
+#[cfg(target_os = "macos")]
+pub mod dock_menu;
 #[cfg(windows)]
 pub mod exclusive_audio;
 #[cfg(windows)]
@@ -52,7 +55,10 @@ pub mod sandbox;
 mod sandbox_tests;
 #[cfg(windows)]
 mod small_picture;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "small_picture_mac.rs"]
+mod small_picture;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "small_picture_stub.rs"]
 mod small_picture;
 #[cfg(windows)]

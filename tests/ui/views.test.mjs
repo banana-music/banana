@@ -569,10 +569,12 @@ test('every settings section renders labelled, inline-style-free controls', () =
  assert.match(shortcuts, /Move between list rows[^]*?aria-label="Up arrow or Down arrow"/);
  assert.match(shortcuts, /<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">F<\/kbd>[^]*<kbd class="kkey">Alt<\/kbd><kbd class="kkey">Shift<\/kbd><kbd class="kkey">R<\/kbd>[^]*<kbd class="kkey">Ctrl<\/kbd><kbd class="kkey">,<\/kbd>/);
  assert.doesNotMatch(shortcuts, /\sstyle=|\son[a-z]+=/i, 'shortcut rows use classes only');
- // The same rows on a Mac name its own keys.
- const macShortcuts = onMac(() => LISTS.map(id => { setListOpen('keys-' + id, true, true); return sectionHtml('shortcuts'); }).join(''));
+ // The same rows on a Mac name its own keys, and a screen reader hears their names.
+ const macKeys = onMac(() => LISTS.map(id => { setListOpen('keys-' + id, true, true); return sectionHtml('shortcuts'); }).join(''));
  setListOpen('keys-playback', true, true);
- assert.match(macShortcuts, /<kbd class="kkey">⌘<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">⌥<\/kbd><kbd class="kkey">⇧<\/kbd><kbd class="kkey">R<\/kbd>/);
+ assert.match(macKeys, /<kbd class="kkey">⌘<\/kbd><kbd class="kkey">K<\/kbd>[^]*<kbd class="kkey">⌥<\/kbd><kbd class="kkey">⇧<\/kbd><kbd class="kkey">R<\/kbd>/);
+ assert.match(macKeys, /aria-label="Command plus K[^]*aria-label="Option plus Shift plus R"/);
+ assert.doesNotMatch(macKeys, /Ctrl|>Alt</);
 });
 
 test('reduced motion follows the app setting or the OS preference, live', () => {
@@ -951,20 +953,17 @@ test('folder watching needs a host that sends the saved choice', () => {
   assert.equal(isLocked('watchFolders'), true);
 });
 
-test('folder watching stays off on a Mac, whatever the host saved', () => {
+test('folder watching is the saved choice on a Mac as on Windows', () => {
   const press = () => settingControl({ dataset: { set: 'watchFolders' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  for (const watchFolders of [undefined, false, true]) {
+  for (const watchFolders of [false, true]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, watchFolders } });
     env.take();
     onMac(() => {
-      assert.deepEqual(lockOf('watchFolders'), { value: false, note: 'Not available on Mac yet.' });
-      assert.match(sectionHtml('library'), /data-set="watchFolders" aria-checked="false"[^>]* disabled data-locked="true">/);
-      assert.deepEqual(settingRow(sectionHtml('library'), 'watchFolders').marks, ['Not available on Mac yet.']);
+      assert.equal(lockOf('watchFolders'), null);
+      assert.match(sectionHtml('library'), new RegExp('data-set="watchFolders" aria-checked="' + watchFolders + '"(?![^>]*disabled)[^>]*>'));
       press();
-      assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
+      assert.deepEqual(env.take(), [['setSetting', { key: 'watchFolders', value: !watchFolders }]]);
     });
-    // The same host message on Windows: a saved choice can still be changed.
-    assert.equal(isLocked('watchFolders'), watchFolders === undefined);
   }
 });
 
@@ -988,37 +987,24 @@ test('media keys are the saved choice on a Mac as on Windows', () => {
   }
 });
 
-test('on a Mac closing always keeps the music on, and it is the saved choice on Windows', () => {
-  const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  const rows = [
-    ['keepInTray', 'system', 'Keep playing in the tray when closed', { label: 'Keep playing when closed', value: true, note: 'Banana stays in the Dock.' }]
-  ];
+test('closing uses the saved Keep playing switch on a Mac as on Windows', () => {
+  const key = 'keepInTray';
   for (const saved of [true, false]) {
     onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: saved, mediaKeys: saved, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} } } });
     env.take();
-    for (const [key, section, label, mac] of rows) {
-      onMac(() => {
-        assert.deepEqual(lockOf(key), { value: mac.value, note: mac.note }, key);
-        const html = sectionHtml(section), row = settingRow(html, key);
-        assert.equal(row.name, mac.label);
-        assert.deepEqual([row.marks, row.said], [[mac.note], mac.note], key);
-        // It can never change there, so it has the lock of such a row and no switch.
-        assert.match(row.html, /class="klock" role="img" tabindex="0" aria-label="Always on" data-tip>/, key);
-        assert.deepEqual(controls(html, key), [], key);
-        assert.equal(valueOf(key), mac.value);
-        press(key);
-        assert.deepEqual(env.take(), [], 'a locked row sends nothing');
-      });
-      // Windows has the same row as before, with no note.
-      const row = settingRow(sectionHtml(section), key);
-      assert.deepEqual([row.name, row.marks, row.said], [label, [], ''], key);
-      assert.doesNotMatch(row.html, /klock/, key);
-      const [found] = controls(sectionHtml(section), key);
-      assert.ok(found.includes('aria-checked="' + saved + '"'), key);
-      assert.doesNotMatch(found, / disabled|data-locked/, key);
-      press(key);
+    const check = label => {
+      const html = sectionHtml('system'), row = settingRow(html, key), [found] = controls(html, key);
+      assert.deepEqual([row.name, row.marks, row.said], [label, [], '']);
+      assert.equal(lockOf(key), null);
+      assert.equal(valueOf(key), saved);
+      assert.match(found, /role="switch"/);
+      assert.ok(found.includes('aria-checked="' + saved + '"'));
+      assert.doesNotMatch(found, / disabled|data-locked/);
+      settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
       assert.deepEqual(env.take(), [['setSetting', { key, value: !saved }]]);
-    }
+    };
+    onMac(() => check('Keep playing when closed'));
+    check('Keep playing in the tray when closed');
   }
 });
 

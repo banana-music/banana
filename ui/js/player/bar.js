@@ -50,11 +50,13 @@ function drawPanelArrow(open) {
  b.setAttribute('aria-expanded', String(!!open));
  b.setAttribute('title', open ? 'Hide Now playing panel' : 'Show Now playing panel');
 }
+/* SoundCloud's player says that it plays up to a second before its sound moves. Until then the song still starts. */
+const starts = s => S.playPending || !!s.sc && S.playing && S.held;
 const drawNow = s => keepFocus($('#bar'), () => { $('#barNow').outerHTML = nowHtml(s); }, '#playBtn');
 export function renderBar() {
  if (!$('#playBtn')) buildBar();
  const s = curSong(), dur = s ? s.durationMs || 0 : 0, nowArt = s && s.apple ? artKey(s.art) : '';
- setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, appleCreditKey(s)].join('|') + '|' : '') + spotifyCreditKey(s) + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (S.playPending ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { barCache.nowArt = nowArt; drawNow(s); });
+ setOnce('now', s ? s.id + '|' + (s.sc ? [s.title, s.artistName, s.sc.sound, s.art].join('|') + '|' : '') + (s.apple ? [s.title, s.artistName, appleCreditKey(s)].join('|') + '|' : '') + spotifyCreditKey(s) + (S.cur && S.cur.key) + '|' + (S.cur && S.cur.unavailable || '') + '|' + (S.cur && S.cur.unavailable ? S.canNext : '') + '|' + (starts(s) ? '1' : '') + '|' + (coverInSidebar() ? 'side' : 'bar') : '', () => { barCache.nowArt = nowArt; drawNow(s); });
  setOnce('nowArt', nowArt, () => { if (!coverInSidebar() && !patchCover($('#barNow .barcover .art:not(.song-ghost)'), coverArt(s))) drawNow(s); });
  setOnce('shuffle', S.shuffle, v => $('#shufBtn').setAttribute('aria-pressed', v));
  setOnce('prev', !s, v => { $('#prevBtn').disabled = v; });
@@ -105,7 +107,7 @@ export function nowHtml(s) {
  const by = s.sc ? artistLinkHtml(s) + (un ? ' · ' + reason : '') : un ? reason : artistLinkHtml(s);
  const liked = song(currentLikeId(s)) || s;
  const heart = likeableSong(liked) ? heartBtn(liked.id) : '';
- const starting = S.playPending ? '<span class="starting" role="status">Starting...</span>' : '';
+ const starting = starts(s) ? '<span class="starting" role="status">Starting...</span>' : '';
  const sub = starting ? starting + (by ? ' · ' : '') + by : by;
  const text = '<div class="ellipsis' + (s.sc ? ' sctext' : '') + '"><div class="tl ellipsis" tabindex="0">' + esc(s.title) + '</div><div class="ar ellipsis">' + sub + '</div>' + (s.sc ? scLogoStatic('SoundCloud', 'sclogo-bar') : '') + '</div>';
  if (!un) return '<div class="now' + (side ? ' no-cover' : '') + '" id="barNow">' + art + text + heart + '</div>';

@@ -77,7 +77,7 @@ The script can't tell which crates are in a program that comes with `--binary`. 
 
 ## Removing the app
 
-1. Quit Banana. Closing the window isn't enough: Banana stays in the Dock and the music plays on.
+1. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
 2. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
 3. Drag `Banana.app` to the Trash.
 

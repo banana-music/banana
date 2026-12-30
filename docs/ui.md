@@ -20,7 +20,7 @@ Views draw by building HTML strings and replacing the view's content. Clicks and
 
 ## Selecting songs
 
-Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
+Ctrl or Cmd plus a click toggles one row. Shift plus a click selects a range. From the keyboard, use Ctrl+Space (Shift+Space on a Mac) to toggle a row, Shift+Up or Shift+Down to extend the range, and Tab to reach the actions. Ctrl+A selects the current list, including rows that Up next has yet to draw. Escape clears the selection.
 
 `selection.js` keeps one selection at a time. A local playlist uses the stored slot and song ID so removing one copy leaves the others alone. Up next uses the entry key from the host. Both queue views share those keys. For playback, `batch.js` passes the songs in display order to the player. Likes and local playlist additions use each eligible song once. Apple Favorites stay read-only. Liked songs reads them when you open it, at most once a minute, and lists a favorite that is also a Banana like only once under All.
 
@@ -66,7 +66,7 @@ A color theme from the listener's PC ([themes.md](themes.md)) is a set of values
 
 Blackout is built in: `ui/js/logic/blackout.js` holds its colors in the format of a theme file, and a Rust test puts them through the same checks. Its id, `banana:blackout`, can't be a folder name. It alone puts the class `blackout` on `<html>`, for the rules at the end of `themes.css`, and sends `black` with `windowTheme` for a black window frame.
 
-Christmas works the same way from `ui/js/logic/christmas.js`, with the id `banana:christmas`. It puts the class `christmas` on `<html>` for `styles/christmas.css` and sends `christmas` with `windowTheme`. The desktop then paints the frame night blue and swaps the window, taskbar and tray icons for icon 3 in `banana.rc` (`assets/brand/seasonal/christmas-ice`). `ui/js/christmas.js` swaps the sidebar mark for the pack's medium cut and adds the snow layers behind the main area and full screen. The snow is three tiles moved by CSS transforms. It stops with reduced motion and while the page is hidden. When `listener.json` has Christmas saved, the window starts with its frame and icons before the page loads. The exe, Start menu and shortcut icons stay yellow.
+Christmas works the same way from `ui/js/logic/christmas.js`, with the id `banana:christmas`. It puts the class `christmas` on `<html>` for `styles/christmas.css` and sends `christmas` with `windowTheme`. The desktop then paints the frame night blue and swaps the window, taskbar and tray icons for icon 3 in `banana.rc` (`assets/brand/seasonal/christmas-ice`). `ui/js/christmas.js` swaps the sidebar mark for the pack's medium cut and adds the snow layers behind the main area and full screen. The snow is three tiles moved by CSS transforms. It stops with reduced motion and while the page is hidden. When `listener.json` has Christmas saved, the window starts with its frame and icons before the page loads. The exe, Start menu and shortcut icons stay yellow. On a Mac `mac_tray_icon.rs` and `mac_app_icon.rs` do the same for the menu bar and the Dock, and the app's own icon stays yellow.
 
 ## Styles and the CSP
 
