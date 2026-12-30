@@ -18,11 +18,15 @@ export function isMacPlatform(nav) {
 }
 /* What a sentence calls the computer: "on this Mac" there, "on this PC" anywhere else. */
 export const pcOrMac = () => isMacPlatform() ? 'Mac' : 'PC';
+/* The key that selects a song. macOS takes Ctrl+Space for the keyboard language and Cmd+Space for Spotlight. */
+export const selectKey = (mac = isMacPlatform()) => (mac ? 'Shift' : 'Ctrl') + '+Space';
 
 const TOKENS = {
  Mod: (mac, spoken) => mac ? (spoken ? 'Command' : '⌘') : (spoken ? 'Ctrl' : 'Ctrl'),
  Alt: (mac, spoken) => mac ? (spoken ? 'Option' : '⌥') : (spoken ? 'Alt' : 'Alt'),
  Shift: (mac, spoken) => mac ? (spoken ? 'Shift' : '⇧') : 'Shift',
+ Ctrl: (mac, spoken) => mac ? (spoken ? 'Control' : '⌃') : 'Ctrl',
+ Enter: mac => mac ? 'Return' : 'Enter',
  Space: () => 'Space',
  Esc: () => 'Esc',
  Menu: () => 'Menu',
@@ -53,7 +57,7 @@ const CATALOG = [
  {title: 'Songs and selection', items: [
   {id: 'select', label: 'Select or deselect a song', keys: [['Mod', 'Click']]},
   {id: 'selectRange', label: 'Select a range of songs', keys: [['Shift', 'Click']]},
-  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: 'Ctrl+Space toggles a song. Shift+Up or Shift+Down selects a range.'},
+  {id: 'selectAll', label: 'Select all songs in the list or Up next', keys: [['Mod', 'A']], desc: mac => selectKey(mac) + ' toggles a song. Shift+Up or Shift+Down selects a range.'},
   {id: 'clearSelection', label: 'Clear the selection', keys: [['Esc']]},
   {id: 'placeSongs', label: 'Choose a playlist or a position in Up next', keys: [['Mod', 'Shift', 'Enter']], desc: 'On a song, selection, album or playlist card.'},
   {id: 'reorder', label: 'Move a song in Up next, a playlist or the sidebar, or a row while you edit Home', keys: [['Alt', '↑'], ['Alt', '↓']]}
@@ -67,7 +71,7 @@ const CATALOG = [
   {id: 'escape', label: 'Close a menu, dialog or search', keys: [['Esc']]},
   {id: 'back', label: 'Go back', keys: [['Alt', '←']]},
   {id: 'fwd', label: 'Go forward', keys: [['Alt', '→']]},
-  {id: 'context', label: 'Open the menu for the focused song or playlist', keys: [['Menu'], ['Shift', 'F10']]}
+  {id: 'context', label: 'Open the menu for the focused song or playlist', keys: mac => mac ? [['Ctrl', 'Enter']] : [['Menu'], ['Shift', 'F10']]}
  ]}
 ];
 
@@ -83,8 +87,8 @@ export function shortcutGroups(mac = isMacPlatform()) {
   items: group.items.map(it => ({
    id: it.id,
    label: it.label,
-   desc: it.desc || '',
-   keys: localizeKeys(it.keys, !!mac)
+   desc: typeof it.desc === 'function' ? it.desc(!!mac) : it.desc || '',
+   keys: localizeKeys(typeof it.keys === 'function' ? it.keys(!!mac) : it.keys, !!mac)
   }))
  }));
 }
@@ -143,6 +147,8 @@ export function resolveShortcut(e, ctx = {}) {
  const code = typeof e.code === 'string' ? e.code : '';
  const mod = !!(e.ctrlKey || e.metaKey), alt = !!e.altKey, shift = !!e.shiftKey;
  const letter = (l, useCode) => low === l || (useCode && code === 'Key' + l.toUpperCase());
+ // With both it is a key of the menus: Control+Command+F is the full screen of macOS.
+ if (e.ctrlKey && e.metaKey && isMacPlatform()) return null;
  if (alt && !mod) {
   if (key === 'ArrowLeft') return 'back';
   if (key === 'ArrowRight') return 'fwd';

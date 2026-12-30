@@ -311,6 +311,59 @@ test('on a Mac a click with Control is the right button and only the menu acts; 
  resetDemo();
 });
 
+test('on a Mac Control+Return opens the menu of what has focus and plays nothing; on Windows Ctrl+Enter still plays', () => {
+ resetDemo();
+ menu.offsetWidth = 208; menu.offsetHeight = 180;
+ const row = fakeRow('d101'), other = fakeRow('d102'), realActive = Object.getOwnPropertyDescriptor(document, 'activeElement');
+ const realContains = document.body.contains;
+ // macOS sends a contextmenu event at the corner of the row, where round corners leave the table under the point. With its own
+ // shortcut turned off, the page gets the key.
+ const event = () => fire('contextmenu', { target: { closest: () => null }, clientX: 100, clientY: 239 });
+ const key = (extra = {}) => fire('keydown', { target: document.activeElement, key: 'Enter', ctrlKey: true, ...extra });
+ const item = { dataset: { mi: 'play' }, closest: s => s.startsWith('#menu') ? item : null, click() { fire('click', { target: item }); }, getBoundingClientRect: () => ({ left: 130, bottom: 280 }) };
+ try {
+  document.body.contains = () => true;
+  document.activeElement = row;
+  env.take();
+  event();
+  assert.equal(menu.hidden, true);
+  key();
+  assert.deepEqual([menu.hidden, env.take().length], [true, 1]);
+  onMac(() => {
+   for (const press of [event, key]) {
+    document.activeElement = row;
+    assert.equal(press().prevented, true);
+    assert.deepEqual([menu.hidden, menu.style.left, menu.style.top], [false, '124px', '240px'], 'the same place as Shift+F10');
+    // The key held down, or pressed again, neither closes the menu nor picks from it.
+    document.activeElement = item;
+    fire('contextmenu', { target: menu, clientX: 130, clientY: 279 });
+    key();
+    assert.deepEqual([menu.hidden, env.take()], [false, []]);
+    const before = row.focused;
+    fire('keydown', { target: item, key: 'Escape' });
+    assert.deepEqual([menu.hidden, row.focused], [true, before + 1], 'Escape goes back to the row');
+   }
+   document.activeElement = row;
+   // The right button is still about the row under the pointer, and Return alone still plays.
+   fire('contextmenu', { target: other, clientX: 300, clientY: 239 });
+   fire('keydown', { target: other, key: 'Escape' });
+   assert.equal(other.focused, 1);
+   // A row scrolled out of the window still gets a menu that can be seen: 900 is the height of the window.
+   document.activeElement = fakeRow('d101', { rect: { left: 100, bottom: 2000 } });
+   key();
+   assert.equal(menu.style.top, 900 - 180 + 'px');
+   closeMenu();
+   document.activeElement = row;
+   key({ ctrlKey: false });
+   assert.deepEqual([menu.hidden, env.take().length], [true, 1]);
+  });
+ } finally {
+  document.body.contains = realContains;
+  if (realActive) Object.defineProperty(document, 'activeElement', realActive); else document.activeElement = null;
+  resetDemo();
+ }
+});
+
 test('context menu keyboard navigation selects with Enter, closes with Esc, and Shift+F10 opens at the row', () => {
  resetDemo();
  menu.offsetWidth = 208; menu.offsetHeight = 180;
