@@ -2634,6 +2634,8 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         assert!(!folder.key().exists());
         let tried = fs::read_to_string(tmutil.with_added_extension("done")).unwrap_or_default();
         account.done(done, &mut router);
+        // The core has asked again, and the program goes away with its folder.
+        account.vault.prepare_and_wait();
         (account, tried)
     }
 
@@ -2994,6 +2996,19 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         again.leaving.cancelled(KEY);
         again.answer(Kind::Revoke, 200, "", None, &mut router(), now);
         assert!(folder.names().is_empty());
+    }
+
+    #[test]
+    fn a_sign_out_deletes_the_key_also_when_the_folder_was_made_read_only() {
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        fs::set_permissions(folder.keys(), Permissions::from_mode(0o500)).unwrap();
+        // The site made it, so no key is saved that would put the folder right first.
+        account.sign_out(&mut router(), false);
+        assert!(!folder.key().exists(), "not only emptied");
+        assert_eq!(account.problem, None);
+        folder.opens_signed_out_and_clean();
     }
 
     #[test]

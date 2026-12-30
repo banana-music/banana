@@ -425,11 +425,16 @@ esac"#;
     #[test]
     fn nobody_waits_for_time_machine_and_it_is_asked_once_at_a_time() {
         let scratch = Scratch::new("slow");
-        let script = r#"echo x >> "$0.asked"; exec /bin/sleep 3"#;
+        // It ends when it is let go, or by itself after some seconds.
+        let script = r#"echo x >> "$0.asked"
+turn=0
+while [ ! -e "$0.go" ] && [ $turn -lt 100 ]; do /bin/sleep 0.05; turn=$((turn + 1)); done"#;
+        // The usual program is written first: this one takes its place.
+        let usual = scratch.folder();
         let folder = OwnFolder {
             tmutil: scratch.program("tmutil", script),
             log: |_| {},
-            ..scratch.folder()
+            ..usual
         };
         let started = Instant::now();
         for _ in 0..5 {
@@ -437,7 +442,17 @@ esac"#;
         }
         assert!(folder.asking.load(Ordering::SeqCst), "it still runs");
         assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(scratch.asked().len() <= 1);
+        let until = Instant::now() + Duration::from_secs(30);
+        while scratch.asked().is_empty() {
+            assert!(Instant::now() < until, "tmutil was never asked");
+            thread::sleep(Duration::from_millis(2));
+        }
+        // Time for the others, if there were any.
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(scratch.asked(), ["x"]);
+        // The program stays there until macOS and the folder are done with it.
+        fs::write(scratch.0.join("tmutil.go"), "").unwrap();
+        settle(&folder);
     }
 
     /// The real one, on a folder that a backup would have. It takes an empty folder on the Mac's own disk, outside the
