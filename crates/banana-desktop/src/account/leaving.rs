@@ -8,9 +8,9 @@ use zeroize::Zeroizing;
 /// can open has a tenth place of its own.
 const MOST: usize = 9;
 
-/// Keys the site still has to cancel, the oldest first. They wait in the vault too, so a quit loses none. The
-/// account's own thread shares them and takes a key out as soon as the site has cancelled it. So that counts also while
-/// Banana ends, when nobody else hears the answer.
+/// Keys the site still has to cancel, the oldest first. They wait in the vault too, so a quit loses none, also when
+/// their folder on a Mac can't be closed. The account's own thread shares them and takes a key out as soon as the site has
+/// cancelled it. So that counts also while Banana ends, when nobody else hears the answer.
 #[derive(Clone)]
 pub struct Leaving {
     vault: Vault,
@@ -118,7 +118,7 @@ impl Leaving {
             self.vault.delete(&self.target)
         } else {
             self.vault
-                .write(&self.target, "Banana account sign-out", &text_of(keys))
+                .write_for_sign_out(&self.target, "Banana account sign-out", &text_of(keys))
         };
     }
 }
