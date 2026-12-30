@@ -2632,6 +2632,9 @@ mod on_a_mac {
             sign_in(&mut account);
             use_chmod(&mut account, &folder, chmod.clone());
             account.sign_out(&mut router(), true);
+            // The site can't be reached, and Settings says so.
+            answer(&mut account, &mut router(), Kind::Revoke, 0, "");
+            assert!(sign_out_pending(&mut account));
             assert_eq!(folder.names(), [REVOKE_TARGET], "{chmod:?}");
             let kept = folder.keys().join(REVOKE_TARGET);
             assert_eq!(fs::metadata(kept).unwrap().mode() & 0o7777, 0o600);
@@ -2650,7 +2653,9 @@ mod on_a_mac {
             account.jobs = net::start(site, back, account.leaving.clone());
             account.restore();
             assert_eq!(account.phase, Phase::SignedOut);
+            assert!(sign_out_pending(&mut account));
             one_call(&mut account, &answers);
+            assert!(account.sign_out_pending);
             assert!(account.leaving.waits(KEY));
             assert_eq!(folder.names(), [REVOKE_TARGET]);
             drop(account);
@@ -2661,6 +2666,7 @@ mod on_a_mac {
             one_call(&mut account, &answers);
             assert_eq!(server.join().unwrap(), [(KEY.to_owned(), true)]);
             assert!(account.leaving.is_empty() && folder.names().is_empty());
+            assert!(!sign_out_pending(&mut account));
         }
     }
 
