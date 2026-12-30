@@ -80,6 +80,8 @@ pub mod soundcloud_pictures;
 #[cfg(windows)]
 pub mod soundcloud_signin;
 #[cfg(windows)]
+mod soundcloud_signin_rules;
+#[cfg(windows)]
 pub mod spotify_signin;
 pub mod start_watch;
 #[cfg(windows)]
