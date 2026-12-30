@@ -4,7 +4,7 @@
 //! nothing. The call behind it, `SCDynamicStoreCopyProxies`, would need `unsafe` code, which this crate forbids. The names
 //! are those of `SCSchemaDefinitions.h`.
 
-use super::proxy_at;
+use super::{AddonProxy, ThisPc, for_addon, proxy_at};
 use std::{
     io::Read as _,
     net::Ipv6Addr,
@@ -150,6 +150,11 @@ pub(super) fn proxy(settings: &str) -> Option<Proxy> {
     proxy_at(&address, exceptions(settings))
 }
 
+/// The same proxy for an add-on, by the rules for every add-on.
+pub(super) fn addon_proxy(settings: &str, this_mac: ThisPc<'_>) -> Option<AddonProxy> {
+    for_addon(&proxy(settings)?, exceptions(settings), this_mac)
+}
+
 /// The value of `name` in the outermost dictionary, whose lines are indented by two spaces. macOS adds one for each network
 /// further in, which only counts for a program that chose that network.
 fn value<'a>(settings: &'a str, name: &str) -> Option<&'a str> {
@@ -221,6 +226,22 @@ mod tests {
             https("proxy.corp", "8080").replace("  FTPPassive", "  HTTPSUser : nate\n  FTPPassive");
         let signed = proxy(&signed).unwrap();
         assert_eq!((signed.host(), signed.username()), ("proxy.corp", None));
+    }
+
+    #[test]
+    fn an_add_on_hears_of_the_proxy_of_macos_only_when_it_can_reach_it() {
+        let this_mac = ThisPc {
+            name: None,
+            has_address: &|address| address.to_string() == "192.168.1.20",
+        };
+        let told = |settings: &str| addon_proxy(settings, this_mac).map(|proxy| proxy.https_proxy);
+        let elsewhere = https("proxy.corp", "8080");
+        assert_eq!(told(&elsewhere).as_deref(), Some("http://proxy.corp:8080"));
+        for host in ["127.0.0.1", "localhost", "192.168.1.20"] {
+            assert_eq!(told(&https(host, "3128")), None, "{host}");
+        }
+        assert_eq!(told(&elsewhere.replace("*.local", "*")), None);
+        assert_eq!(told(&printed(&["HTTPSEnable : 0"])), None);
     }
 
     #[test]

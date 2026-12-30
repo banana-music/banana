@@ -53,7 +53,7 @@ fn the_card_keeps_the_right_spotify_cover_for_each_browse_route_after_eviction()
     let mut harness = Harness::new("spotify-discord-covers", &[(ID, "spotify", fake)]);
     let manifest = json!({"schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-        "provider": {"source": "spotify", "executable": "bin/addon.exe", "capabilities": ["search", "resolve", "browse", "browseTracks", "account", "play", "library", "related"]}});
+        "provider": {"source": "spotify", "executable": format!("bin/{PROGRAM}"), "capabilities": ["search", "resolve", "browse", "browseTracks", "account", "play", "library", "related"]}});
     std::fs::write(
         harness.folder(ID).join(MANIFEST_FILE),
         serde_json::to_vec(&manifest).unwrap(),

@@ -1,4 +1,4 @@
-use crate::catalog::{is_signed_by, parse_index};
+use crate::catalog::{is_signed_by, list_assets, parse_index};
 use crate::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -70,7 +70,16 @@ fn the_real_soundcloud_release_verifies_and_matches_its_manifest() {
         .collect();
     assert_eq!(listed.sha256, hash);
 
-    let manifest = parse_manifest(REAL_MANIFEST, ID).expect("a valid manifest");
+    // It is a release for Windows. A Mac refuses it for the program's name, the one thing in which a Mac's manifest differs.
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(parse_manifest(REAL_MANIFEST, ID).is_err(), mac);
+    let text = String::from_utf8(REAL_MANIFEST.to_vec()).unwrap();
+    let text = if mac {
+        text.replace("banana-soundcloud.exe", "banana-soundcloud")
+    } else {
+        text
+    };
+    let manifest = parse_manifest(text.as_bytes(), ID).expect("a valid manifest");
     let card = official(ID).unwrap();
     assert_eq!(manifest.version, index.version);
     assert_eq!(manifest.provider.source, card.source);
@@ -195,6 +204,34 @@ fn a_signed_list_still_has_every_field_checked() {
     }
 }
 
+/// Each system's names, tested on both.
+#[test]
+fn each_system_has_a_list_of_its_own_and_no_file_is_called_like_any() {
+    let windows = ["banana-addon.json", "banana-addon.json.sig"];
+    let mac = ["banana-addon-macos.json", "banana-addon-macos.json.sig"];
+    assert_eq!((list_assets(false), list_assets(true)), (windows, mac));
+    let own = if cfg!(target_os = "macos") {
+        mac
+    } else {
+        windows
+    };
+    assert_eq!([INDEX_ASSET, SIGNATURE_ASSET], own);
+
+    let named = |asset| {
+        read(&index_with(vec![
+            file("addon.json", "addon.json", 1),
+            file("a.json", asset, 1),
+        ]))
+    };
+    for asset in windows.into_iter().chain(mac) {
+        assert_eq!(named(asset), None, "{asset}");
+    }
+    // The Mac's manifest and program travel under names of their own.
+    for asset in ["addon-macos.json", "banana-soundcloud-macos"] {
+        assert!(named(asset).is_some(), "{asset}");
+    }
+}
+
 #[test]
 fn a_path_that_leaves_the_folder_or_means_something_else_to_windows_is_refused() {
     let long = "a/".repeat(100) + "b";
@@ -259,7 +296,9 @@ fn download_addresses_are_built_from_the_fixed_repository_and_stay_on_github() {
     }
     assert_eq!(
         asset_url(repo, "v0.1.0", INDEX_ASSET).unwrap(),
-        "https://github.com/banana-music/banana-soundcloud/releases/download/v0.1.0/banana-addon.json"
+        format!(
+            "https://github.com/banana-music/banana-soundcloud/releases/download/v0.1.0/{INDEX_ASSET}"
+        )
     );
     for (tag, asset) in [
         ("..", "a"),

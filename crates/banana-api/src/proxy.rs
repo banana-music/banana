@@ -74,7 +74,7 @@ pub fn addon_proxy() -> Option<AddonProxy> {
     };
     match env_addon_proxy(|name| std::env::var(name).ok(), this_pc) {
         Some(found) => found,
-        None => windows_addon_proxy(this_pc),
+        None => os_addon_proxy(this_pc),
     }
 }
 
@@ -128,7 +128,7 @@ fn env_addon_proxy(
 }
 
 #[cfg(windows)]
-fn windows_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+fn os_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
     let settings = RegKey::predef(HKEY_CURRENT_USER)
@@ -142,8 +142,13 @@ fn windows_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     for_addon(&from_windows(&server, &bypass)?, bypass.split(';'), this_pc)
 }
 
-#[cfg(not(windows))]
-fn windows_addon_proxy(_this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+#[cfg(target_os = "macos")]
+fn os_addon_proxy(this_pc: ThisPc<'_>) -> Option<AddonProxy> {
+    mac::addon_proxy(&mac::settings()?, this_pc)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn os_addon_proxy(_this_pc: ThisPc<'_>) -> Option<AddonProxy> {
     None
 }
 

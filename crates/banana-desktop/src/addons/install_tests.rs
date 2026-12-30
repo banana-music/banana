@@ -9,7 +9,34 @@ const ID: &str = "soundcloud-web";
 const REPO: &str = "banana-music/banana-soundcloud";
 const LATEST: &str = "https://github.com/banana-music/banana-soundcloud/releases/latest";
 const RELEASES: &str = "https://github.com/banana-music/banana-soundcloud/releases";
-const EXE: &str = "banana-soundcloud.exe";
+
+/// What a release calls its files for one system, and the program's name in the add-on's folder.
+struct Names {
+    list: &'static str,
+    signature: &'static str,
+    manifest: &'static str,
+    program: &'static str,
+    exe: &'static str,
+}
+
+const FOR_WINDOWS: Names = Names {
+    list: "banana-addon.json",
+    signature: "banana-addon.json.sig",
+    manifest: "addon.json",
+    program: "banana-soundcloud.exe",
+    exe: "banana-soundcloud.exe",
+};
+const FOR_MAC: Names = Names {
+    list: "banana-addon-macos.json",
+    signature: "banana-addon-macos.json.sig",
+    manifest: "addon-macos.json",
+    program: "banana-soundcloud-macos",
+    exe: "banana-soundcloud",
+};
+/// The files of this system, and those of the other one, which Banana never asks for.
+const OWN: Names = if MAC { FOR_MAC } else { FOR_WINDOWS };
+const OTHER: Names = if MAC { FOR_WINDOWS } else { FOR_MAC };
+const EXE: &str = OWN.exe;
 
 /// Stands in for the release signature: the list's hash, twice, to have a signature's length.
 fn stand_in(message: &[u8]) -> Vec<u8> {
@@ -77,35 +104,54 @@ impl Releases for FakeGitHub {
     }
 }
 
-/// A release as the add-on repository builds it.
+/// The files of a release for one system, as the add-on repository builds them.
 struct Release {
     tag: String,
+    names: Names,
     manifest: Value,
     exe: Vec<u8>,
+    /// Files beside the program and the manifest: each one's asset, path and content.
+    more: Vec<(&'static str, String, Vec<u8>)>,
 }
 
 impl Release {
     fn new(version: &str, exe: &[u8]) -> Self {
+        Self::with_names(OWN, version, exe)
+    }
+
+    fn for_the_other_system(version: &str, exe: &[u8]) -> Self {
+        Self::with_names(OTHER, version, exe)
+    }
+
+    fn with_names(names: Names, version: &str, exe: &[u8]) -> Self {
         Self {
             tag: format!("v{version}"),
             manifest: json!({
                 "schema": 1, "id": ID, "name": "SoundCloud (unofficial)", "version": version, "kind": "provider",
                 "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-                "provider": {"source": "soundcloud", "executable": format!("bin/{EXE}"), "capabilities": ["search"]}
+                "provider": {"source": "soundcloud", "executable": format!("bin/{}", names.exe), "capabilities": ["search"]}
             }),
+            names,
             exe: exe.to_vec(),
+            more: Vec::new(),
         }
     }
 
-    fn files(&self) -> [(&'static str, String, Vec<u8>); 2] {
-        [
-            (EXE, format!("bin/{EXE}"), self.exe.clone()),
+    fn files(&self) -> Vec<(&'static str, String, Vec<u8>)> {
+        let mut files = vec![
             (
-                "addon.json",
+                self.names.program,
+                format!("bin/{}", self.names.exe),
+                self.exe.clone(),
+            ),
+            (
+                self.names.manifest,
                 "addon.json".into(),
                 serde_json::to_vec(&self.manifest).unwrap(),
             ),
-        ]
+        ];
+        files.extend(self.more.iter().cloned());
+        files
     }
 
     fn index(&self) -> Vec<u8> {
@@ -130,11 +176,12 @@ impl Release {
     fn publish(&self, github: &FakeGitHub) {
         let index = self.index();
         let mut served = vec![
-            ("banana-addon.json".to_owned(), index.clone()),
-            ("banana-addon.json.sig".to_owned(), stand_in(&index)),
+            (self.names.list.to_owned(), index.clone()),
+            (self.names.signature.to_owned(), stand_in(&index)),
         ];
         served.extend(
             self.files()
+                .into_iter()
                 .map(|(name, _, bytes)| (name.to_owned(), bytes)),
         );
         let mut answers = github.answers.lock().unwrap();
@@ -245,10 +292,10 @@ fn installing_an_official_add_on_turns_it_on() {
         *github.asked.lock().unwrap(),
         [
             LATEST.to_owned(),
-            asset("v0.2.0", "banana-addon.json"),
-            asset("v0.2.0", "banana-addon.json.sig"),
-            asset("v0.2.0", EXE),
-            asset("v0.2.0", "addon.json"),
+            asset("v0.2.0", OWN.list),
+            asset("v0.2.0", OWN.signature),
+            asset("v0.2.0", OWN.program),
+            asset("v0.2.0", OWN.manifest),
         ]
     );
 
@@ -256,6 +303,100 @@ fn installing_an_official_add_on_turns_it_on() {
     harness.switch(ID, false);
     harness.switch(ID, true);
     harness.until(has_state(ID, AddonState::On));
+}
+
+#[test]
+fn a_release_for_both_systems_gives_each_only_its_own_files() {
+    let github = FakeGitHub::default();
+    Release::for_the_other_system("0.2.0", b"the other program").publish(&github);
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("both-systems", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+    let others = [OTHER.list, OTHER.signature, OTHER.manifest, OTHER.program]
+        .map(|name| asset("v0.2.0", name));
+    let asked = github.asked.lock().unwrap();
+    assert!(asked.iter().all(|url| !others.contains(url)), "{asked:?}");
+}
+
+/// An add-on can be out for Windows and not for a Mac yet.
+#[test]
+fn a_release_without_files_for_this_system_installs_nothing_and_is_no_news() {
+    use super::super::install::{Failure, no_list};
+    assert_eq!(no_list(false), Failure::Package);
+    assert_eq!(no_list(true), Failure::NotForMac);
+    let told = no_list(MAC).code();
+    let github = FakeGitHub::default();
+    Release::for_the_other_system("0.2.0", b"the other program").publish(&github);
+    let mut harness = harness("other-system", &github);
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::Available, Some(told)))
+    );
+    assert!(harness.entries().is_empty());
+    assert_eq!(
+        *github.asked.lock().unwrap(),
+        check_asks("v0.2.0")[..2],
+        "nothing after its own list"
+    );
+
+    // The one that is installed keeps working when the next release has no files for it. A check Banana makes on its own
+    // says nothing and does not try again early; only the button tells.
+    Release::new("0.2.0", b"the program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    Release::for_the_other_system("0.3.0", b"the other program").publish(&github);
+    let out = harness.check(false);
+    assert!(list(&out).is_none(), "{out:?}");
+    let views = harness.addons.views();
+    assert_eq!(state_of(&views, ID), Some((AddonState::On, None)));
+    harness.now += RETRY_AFTER + RETRY_SPREAD;
+    harness.addons.tick(harness.now);
+    assert!(!harness.addons.checking);
+    let out = harness.check(true);
+    assert_eq!(state_of(&out, ID), Some((AddonState::On, Some(told))));
+    assert!(!view_of(&out, ID).update);
+    assert_eq!(harness.exe().as_deref(), Some(&b"the program"[..]));
+}
+
+/// A download is plain data, and a Mac runs no file that may not be opened.
+#[cfg(unix)]
+#[test]
+fn only_the_program_of_a_checked_release_may_be_opened() {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    let github = FakeGitHub::default();
+    let mut release = Release::new("0.2.0", b"the program");
+    let helper = ("helper", "bin/helper".into(), b"another program".to_vec());
+    release.more.push(helper);
+    release.publish(&github);
+    let mut harness = harness("may-open", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let folder = harness.folder(ID);
+    let program = folder.join("bin").join(EXE);
+    let opens = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o111;
+    let take_away = || std::fs::set_permissions(&program, Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(opens(&program), 0o100, "the user alone");
+    assert_eq!(opens(&folder.join("bin/helper")), 0);
+    assert_eq!(opens(&folder.join("addon.json")), 0);
+
+    // A copy can lose it. The files are still the release's, so Reinstall gives it back and downloads nothing.
+    take_away();
+    let downloads = exe_downloads(&github);
+    let out = harness.installed(ID);
+    assert_eq!(view_of(&out, ID).notice, Some("upToDate"));
+    assert_eq!(opens(&program), 0o100);
+    assert_eq!(exe_downloads(&github), downloads);
+
+    // A folder that is not the release gets nothing, even when its program is the right one.
+    take_away();
+    std::fs::write(folder.join("planted"), b"x").unwrap();
+    set(&github, &asset("v0.2.0", OWN.program), Answer::Offline);
+    let out = harness.installed(ID);
+    assert_eq!(view_of(&out, ID).problem, Some("unreachable"));
+    assert_eq!(opens(&program), 0);
 }
 
 #[test]
@@ -340,7 +481,11 @@ fn files_changed_any_other_way_than_an_install_are_still_found_and_stay_stopped(
     // The next launch finds the program different from the one that was checked: nothing starts it.
     let mut again = Harness::new("changed-by-hand-2", &[(ID, "soundcloud", hello_only)]);
     again.store.write_atomic(&saved).unwrap();
-    std::fs::write(again.folder(ID).join("bin/addon.exe"), b"edited by hand").unwrap();
+    std::fs::write(
+        again.folder(ID).join("bin").join(PROGRAM),
+        b"edited by hand",
+    )
+    .unwrap();
     let out = again.addons.start(again.now);
     assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
     assert_eq!(again.spy.launches.load(Ordering::SeqCst), 0);
@@ -478,7 +623,7 @@ fn an_old_install_from_before_the_floor_keeps_working_and_updates_to_an_allowed_
 #[test]
 fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
     let good = || Release::new("0.2.0", b"the program");
-    let exe = asset("v0.2.0", EXE);
+    let exe = asset("v0.2.0", OWN.program);
     type Break = Box<dyn Fn(&FakeGitHub)>;
     let cases: Vec<(&str, &str, Break)> = vec![
         (
@@ -529,10 +674,19 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
         ),
         (
             "no file list",
+            // On a Mac that is an add-on without files for one yet, not a damaged release.
+            if MAC { "notForMac" } else { "badPackage" },
+            Box::new(|github| {
+                let list = asset("v0.2.0", OWN.list);
+                set(github, &list, Answer::Body(404, Vec::new()));
+            }),
+        ),
+        (
+            "no signature",
             "badPackage",
             Box::new(|github| {
-                let list = asset("v0.2.0", "banana-addon.json");
-                set(github, &list, Answer::Body(404, Vec::new()));
+                let signature = asset("v0.2.0", OWN.signature);
+                set(github, &signature, Answer::Body(404, Vec::new()));
             }),
         ),
         (
@@ -541,7 +695,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.2.0", "banana-addon.json.sig"),
+                    &asset("v0.2.0", OWN.signature),
                     Answer::Body(200, vec![1; 64]),
                 );
             }),
@@ -552,7 +706,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.2.0", "banana-addon.json.sig"),
+                    &asset("v0.2.0", OWN.signature),
                     Answer::Body(200, vec![1; 65]),
                 );
             }),
@@ -562,11 +716,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             "badSignature",
             Box::new(|github| {
                 let other = Release::new("0.2.0", b"something else").index();
-                set(
-                    github,
-                    &asset("v0.2.0", "banana-addon.json"),
-                    Answer::Body(200, other),
-                );
+                set(github, &asset("v0.2.0", OWN.list), Answer::Body(200, other));
             }),
         ),
         (
@@ -575,7 +725,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
             Box::new(|github| {
                 set(
                     github,
-                    &asset("v0.2.0", "banana-addon.json"),
+                    &asset("v0.2.0", OWN.list),
                     Answer::Body(200, vec![b' '; 70_000]),
                 );
             }),
@@ -691,7 +841,7 @@ fn every_way_a_release_can_be_wrong_installs_nothing_and_says_which_kind() {
 }
 
 fn exe_again() -> String {
-    asset("v0.2.0", EXE)
+    asset("v0.2.0", OWN.program)
 }
 
 #[test]
@@ -701,7 +851,7 @@ fn a_redirect_to_a_github_download_host_is_followed() {
     let stored = "https://release-assets.githubusercontent.com/file?token=abc%2F1";
     set(
         &github,
-        &asset("v0.2.0", EXE),
+        &asset("v0.2.0", OWN.program),
         Answer::Redirect(stored.into()),
     );
     set(&github, stored, Answer::Body(200, b"the program".to_vec()));
@@ -739,12 +889,12 @@ fn a_release_whose_manifest_is_not_the_listed_add_on_is_refused() {
         let index = serde_json::to_vec(&index).unwrap();
         set(
             &github,
-            &asset("v0.2.0", "banana-addon.json.sig"),
+            &asset("v0.2.0", OWN.signature),
             Answer::Body(200, stand_in(&index)),
         );
         set(
             &github,
-            &asset("v0.2.0", "banana-addon.json"),
+            &asset("v0.2.0", OWN.list),
             Answer::Body(200, index),
         );
         let mut harness = harness(&format!("manifest-{}", what.replace(' ', "-")), &github);
@@ -936,7 +1086,7 @@ fn a_failed_or_refused_release_records_nothing() {
     // The program on offer is not the one the signed list names.
     set(
         &github,
-        &asset("v0.2.0", EXE),
+        &asset("v0.2.0", OWN.program),
         Answer::Body(200, b"a different program".to_vec()),
     );
     let mut harness = harness("verified-refused", &github);
@@ -961,7 +1111,11 @@ fn files_changed_by_hand_after_an_install_never_count_as_official() {
 
     let mut again = Harness::new("verified-edited-2", &[(ID, "soundcloud", hello_only)]);
     again.store.write_atomic(&saved).unwrap();
-    std::fs::write(again.folder(ID).join("bin/addon.exe"), b"edited by hand").unwrap();
+    std::fs::write(
+        again.folder(ID).join("bin").join(PROGRAM),
+        b"edited by hand",
+    )
+    .unwrap();
     let out = again.addons.start(again.now);
     assert_eq!(state_of(&out, ID), Some((AddonState::Changed, None)));
     // The user may still turn it on, as with any add-on. It runs, but not as the signed release.
@@ -1078,6 +1232,35 @@ fn files_changed_beside_the_program_after_an_install_stop_it_counting_as_officia
     assert!(harness.addons.is_verified(ID));
 }
 
+/// Opening the add-on's folder in the Finder leaves a file in it.
+#[test]
+fn a_folder_someone_opened_in_the_finder_is_still_the_release_on_a_mac() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"the program").publish(&github);
+    let mut harness = harness("finder", &github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let folder = harness.folder(ID);
+    for inside in [folder.clone(), folder.join("bin")] {
+        std::fs::write(inside.join(".DS_Store"), b"Bud1").unwrap();
+    }
+    harness.switch(ID, false);
+    harness.settled();
+    harness.switch(ID, true);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.addons.is_verified(ID), MAC);
+    assert_eq!(view_of(&harness.addons.views(), ID).unverified, !MAC);
+
+    // Reinstall has nothing to do on a Mac. On Windows it puts the release back, as with any other file.
+    let downloads = exe_downloads(&github);
+    let out = harness.installed(ID);
+    if !has_state(ID, AddonState::On)(&out) {
+        harness.until(has_state(ID, AddonState::On));
+    }
+    assert!(harness.addons.is_verified(ID));
+    assert_eq!(exe_downloads(&github), downloads + usize::from(!MAC));
+}
+
 /// An add-on as an earlier Banana left it: the release's files are installed and on, with no record.
 fn installed_before_the_record(tag: &str, github: &FakeGitHub) -> Harness {
     Release::new("0.2.0", b"the program").publish(github);
@@ -1099,7 +1282,10 @@ fn installed_before_the_record(tag: &str, github: &FakeGitHub) -> Harness {
 
 fn exe_downloads(github: &FakeGitHub) -> usize {
     let asked = github.asked.lock().unwrap();
-    asked.iter().filter(|url| url.ends_with(EXE)).count()
+    asked
+        .iter()
+        .filter(|url| url.ends_with(OWN.program))
+        .count()
 }
 
 #[test]
@@ -1170,6 +1356,100 @@ fn folders_left_by_an_interrupted_install_are_removed_at_start() {
     }
     harness.addons.start(harness.now);
     assert_eq!(harness.entries(), [".keep", "mine"]);
+}
+
+/// A link in the place of the add-ons folder on a Mac.
+#[cfg(target_os = "macos")]
+mod mac_link {
+    use super::super::super::install::{Failure, remove_folder, remove_staged, swap_in};
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+
+    /// Everything in `folder`, with its permissions and what each file holds.
+    fn all_of(folder: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+        let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode();
+        let mut all = vec![(folder.to_owned(), mode(folder), Vec::new())];
+        let mut inside: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        inside.sort();
+        for path in inside {
+            if path.is_dir() {
+                all.extend(all_of(&path));
+            } else {
+                let holds = fs::read(&path).unwrap();
+                all.push((path.clone(), mode(&path), holds));
+            }
+        }
+        all
+    }
+
+    /// Moves the add-ons folder to one of somebody else, with a file of theirs and names that only Banana gives, and puts a
+    /// link to it in its place.
+    fn linked(addons_dir: &Path, tag: &str) -> Scratch {
+        let theirs = Scratch::new(tag);
+        fs::rename(addons_dir, &theirs.0).unwrap();
+        fs::write(theirs.0.join("theirs.txt"), "theirs").unwrap();
+        for name in [".install-example", ".old-gone-1-a-0", ".removed-example"] {
+            let folder = theirs.0.join(name);
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(MANIFEST_FILE), "theirs").unwrap();
+        }
+        symlink(&theirs.0, addons_dir).unwrap();
+        theirs
+    }
+
+    #[test]
+    fn a_start_clears_nothing_away_behind_it() {
+        let mut harness = Harness::new("link-start", &[]);
+        let theirs = linked(&harness._scratch.0, "link-start-theirs");
+        let before = all_of(&theirs.0);
+        harness.addons.start(harness.now);
+        assert_eq!(all_of(&theirs.0), before);
+    }
+
+    #[test]
+    fn an_install_is_refused_before_it_asks_for_anything() {
+        let github = FakeGitHub::default();
+        Release::new("0.2.0", b"the program").publish(&github);
+        let mut harness = harness("link-install", &github);
+        let theirs = linked(&harness._scratch.0, "link-install-theirs");
+        let before = all_of(&theirs.0);
+        let out = harness.installed(ID);
+        let refused = (AddonState::Available, Some(Failure::Download.code()));
+        assert_eq!(state_of(&out, ID), Some(refused));
+        assert_eq!(all_of(&theirs.0), before);
+        assert!(github.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_staged_folder_behind_it_is_neither_moved_in_nor_deleted() {
+        let scratch = Scratch::new("link-swap");
+        scratch.addon("mine", "soundcloud");
+        let theirs = linked(&scratch.0, "link-swap-theirs");
+        let before = all_of(&theirs.0);
+        let staged = scratch.0.join(".install-example");
+        assert!(swap_in(&scratch.0, "mine", &staged).is_err());
+        assert_eq!(all_of(&theirs.0), before);
+        remove_staged(&scratch.0, &staged);
+        assert_eq!(all_of(&theirs.0), before);
+    }
+
+    #[test]
+    fn an_uninstall_leaves_the_add_on_behind_it_and_says_so() {
+        let mut harness = Harness::new("link-remove", &[("mine", "soundcloud", hello_only)]);
+        harness.addons.start(harness.now);
+        let theirs = linked(&harness._scratch.0, "link-remove-theirs");
+        let before = all_of(&theirs.0);
+        let out = harness.uninstall("mine");
+        assert_eq!(state_of(&out, "mine").unwrap().1, Some("notRemoved"));
+        assert!(remove_folder(&harness._scratch.0, "mine").is_err());
+        assert_eq!(all_of(&theirs.0), before);
+    }
 }
 
 #[test]
@@ -1266,9 +1546,9 @@ impl Harness {
 fn check_asks(tag: &str) -> Vec<String> {
     vec![
         LATEST.to_owned(),
-        asset(tag, "banana-addon.json"),
-        asset(tag, "banana-addon.json.sig"),
-        asset(tag, "addon.json"),
+        asset(tag, OWN.list),
+        asset(tag, OWN.signature),
+        asset(tag, OWN.manifest),
     ]
 }
 
@@ -1559,6 +1839,30 @@ fn with_automatic_checks_off_only_the_button_asks() {
     assert_eq!(looked_up(&github), before + 2);
 }
 
+/// The switch shows as off there, and the core still passes on the saved choice, which says on.
+#[test]
+fn a_banana_without_automatic_checks_makes_none_whatever_the_saved_choice_says() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("check-locked", &github);
+    harness.addons = harness.addons.without_auto_checks();
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    let before = looked_up(&github);
+
+    harness.addons.allow_auto_checks(true);
+    harness.addons.start(harness.now);
+    harness.now += CHECK_EVERY + CHECK_SPREAD;
+    harness.addons.tick(harness.now);
+    harness.request(AddonRequest::Refresh);
+    assert!(!harness.addons.checking);
+    assert_eq!(looked_up(&github), before);
+
+    harness.request(AddonRequest::CheckUpdates);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 1);
+}
+
 #[test]
 fn the_button_pressed_during_another_check_still_answers() {
     let github = FakeGitHub::default();
@@ -1647,22 +1951,30 @@ fn an_update_waits_for_a_stubborn_add_on_without_holding_up_anything() {
     Release::new("0.3.0", b"second program").publish(&github);
     harness.install(ID);
     let mut longest = Duration::ZERO;
+    let mut waited = 0;
     let give_up = Instant::now() + PATIENCE;
     let mut out = Vec::new();
     while !has_state(ID, AddonState::On)(&out) {
         assert!(Instant::now() < give_up, "timed out; got {out:?}");
+        // The old program stays in place for as long as it runs. Windows would refuse to move it; a Mac would not, so
+        // there only the wait keeps it.
+        if harness.spy.launches.load(Ordering::SeqCst) == 1
+            && harness.spy.live.load(Ordering::SeqCst) == 1
+        {
+            assert_eq!(harness.exe().as_deref(), Some(&b"first program"[..]));
+            waited += usize::from(!harness.addons.stopping.is_empty());
+        }
         let Ok(event) = harness.events.recv_timeout(Duration::from_millis(50)) else {
             continue;
         };
-        // The old program stays in place for as long as it runs.
-        if harness.spy.live.load(Ordering::SeqCst) == 1 && !harness.addons.stopping.is_empty() {
-            assert!(harness.exe().is_some());
-        }
         let started = Instant::now();
         out.extend(harness.addons.event(event, harness.now));
         longest = longest.max(started.elapsed());
+        // Both at once would mean that the new program took the place of one still running.
+        assert!(harness.spy.live.load(Ordering::SeqCst) < 2);
     }
     assert!(longest < BRIEF, "{longest:?}");
+    assert!(waited > 0, "the old program was never seen ending");
     assert_eq!(harness.exe().unwrap(), b"second program");
     assert!(harness.addons.is_verified(ID));
 }
@@ -1732,7 +2044,9 @@ fn a_program_changed_while_the_old_one_still_ends_is_not_turned_on() {
 
 #[test]
 fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
-    let mut harness = Harness::new("spotify-gone", &[("mine", "spotify", hello_only)]);
+    // Banana's data folder with the add-ons in it, because the request for Soloist goes beside them.
+    let mut harness = Harness::new("spotify-gone/addons", &[("mine", "spotify", hello_only)]);
+    let data_dir = harness._scratch.0.parent().unwrap().to_owned();
     harness.addons.start(harness.now);
     harness.addons.take_spotify_news();
     harness.uninstall("mine");
@@ -1740,6 +2054,16 @@ fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
         harness.addons.take_spotify_news(),
         [SpotifyNews::Uninstalled]
     );
+    // A Mac has no Soloist to remove, so the request for it must not stay there for good.
+    let asked = data_dir.join(crate::soloist::route::REMOVAL_FILE).exists();
+    assert_eq!(asked, !MAC);
+    std::fs::remove_dir_all(data_dir).unwrap();
+    // Without Soloist's route nobody reads what the add-on says, so nothing of it is kept.
+    harness.addons.spotify_news.push(SpotifyNews::Played);
+    let mut router = banana_host::Router::new(banana_host::HostMode::Local);
+    let now = harness.now;
+    crate::core_thread::pump_addons(&mut router, &mut harness.addons, None, &mut |_| true, now);
+    assert_eq!(harness.addons.take_spotify_news(), []);
     // Another source's add-on leaves Soloist alone.
     let mut harness = Harness::new("other-gone", &[("mine", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);

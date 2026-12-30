@@ -19,6 +19,10 @@ use std::{
     },
 };
 
+const MAC: bool = cfg!(target_os = "macos");
+/// The program of a test add-on, named as this system wants it.
+const PROGRAM: &str = if MAC { "addon" } else { "addon.exe" };
+
 /// How a fake add-on answers one frame from Banana.
 type Behavior = fn(&Value) -> Vec<Value>;
 
@@ -103,6 +107,8 @@ fn twice(message: &Value) -> Vec<Value> {
 #[derive(Default)]
 struct Spy {
     launches: AtomicUsize,
+    /// For each launch, whether the add-on may play sound.
+    sound: Mutex<Vec<bool>>,
     live: AtomicUsize,
     /// The ids of the ones that still run.
     alive: Mutex<Vec<String>>,
@@ -176,7 +182,7 @@ fn write_frame(output: &mut impl Write, value: &Value) -> bool {
 }
 
 impl Launcher for FakeLauncher {
-    fn launch(&mut self, found: &Discovered, exe: &Path) -> io::Result<Launched> {
+    fn launch(&mut self, found: &Discovered, exe: &Path, sound: bool) -> io::Result<Launched> {
         assert!(exe.starts_with(std::fs::canonicalize(&found.folder).unwrap()));
         let behavior = *self
             .behaviors
@@ -225,6 +231,7 @@ impl Launcher for FakeLauncher {
             done.store(true, Ordering::SeqCst);
         });
         self.spy.launches.fetch_add(1, Ordering::SeqCst);
+        self.spy.sound.lock().unwrap().push(sound);
         self.spy.live.fetch_add(1, Ordering::SeqCst);
         self.spy.alive.lock().unwrap().push(found.id.clone());
         Ok(Launched {
@@ -270,14 +277,14 @@ impl Scratch {
         let manifest = json!({
             "schema": 1, "id": id, "name": format!("Add-on {id}"), "version": "0.1.0", "kind": "provider",
             "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-            "provider": {"source": source, "executable": "bin/addon.exe", "capabilities": ["search", "browse", "browseTracks", "account", "play", "library"]}
+            "provider": {"source": source, "executable": format!("bin/{PROGRAM}"), "capabilities": ["search", "browse", "browseTracks", "account", "play", "library"]}
         });
         std::fs::write(
             folder.join(MANIFEST_FILE),
             serde_json::to_vec(&manifest).unwrap(),
         )
         .unwrap();
-        std::fs::write(folder.join("bin").join("addon.exe"), id.as_bytes()).unwrap();
+        std::fs::write(folder.join("bin").join(PROGRAM), id.as_bytes()).unwrap();
     }
 }
 
@@ -369,7 +376,7 @@ impl Harness {
     /// Records the folder of `id` as the signed release Banana installed, as the installer does after its checks.
     fn record_release(&mut self, id: &str) {
         let folder = self.folder(id);
-        let executable = banana_addon::hash_file(&folder.join("bin").join("addon.exe")).unwrap();
+        let executable = banana_addon::hash_file(&folder.join("bin").join(PROGRAM)).unwrap();
         let package = banana_addon::folder_digest(&folder).unwrap();
         self.addons.enabled.mark_verified(
             id,
@@ -504,7 +511,7 @@ fn a_new_add_on_is_off_and_turning_it_on_pins_its_hash_starts_it_and_searches() 
     assert_eq!(
         pinned["enabled"]["soundcloud-web"],
         json!(
-            banana_addon::hash_file(&harness.folder("soundcloud-web").join("bin/addon.exe"))
+            banana_addon::hash_file(&harness.folder("soundcloud-web").join("bin").join(PROGRAM))
                 .unwrap()
         )
     );
@@ -1050,7 +1057,7 @@ fn an_add_on_that_was_on_starts_with_banana_and_a_changed_one_does_not() {
     let mut changed = Harness::new("restart3", &[("soundcloud-web", "soundcloud", hello_only)]);
     changed.store.write_atomic(&saved).unwrap();
     std::fs::write(
-        changed.folder("soundcloud-web").join("bin/addon.exe"),
+        changed.folder("soundcloud-web").join("bin").join(PROGRAM),
         b"another build",
     )
     .unwrap();
@@ -1338,7 +1345,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     std::fs::copy(
         system.join("cmd.exe"),
-        scratch.0.join(&id).join("bin/addon.exe"),
+        scratch.0.join(&id).join("bin").join(PROGRAM),
     )
     .unwrap();
     let found = discover(&scratch.0)
@@ -1348,7 +1355,7 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     let exe = executable_path(&found.folder, found.manifest.as_ref().unwrap()).unwrap();
 
     let mut launched = SandboxLauncher::default()
-        .launch(&found, &exe)
+        .launch(&found, &exe, false)
         .expect("launch");
     launched
         .stdin
@@ -1377,6 +1384,49 @@ fn the_sandbox_launcher_gives_the_add_on_its_container_and_a_clean_environment()
     assert!(out.contains("[%USERNAME%]"), "{out}");
     assert!(out.contains("Packages"), "{out}");
     assert!(out.contains("written"), "{out}");
+}
+
+/// Says in its `hello` that it plays, whatever its manifest says.
+fn hello_play(message: &Value) -> Vec<Value> {
+    match message["type"].as_str() {
+        Some("hello") => {
+            vec![json!({"type": "hello", "protocol": 1, "capabilities": ["search", "play"]})]
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn only_a_verified_add_on_whose_manifest_says_that_it_plays_may_play_sound() {
+    const ID: &str = "soundcloud-web";
+    let mut harness = Harness::new("sound", &[(ID, "soundcloud", hello_play)]);
+    let starts_with_sound = |harness: &mut Harness| {
+        harness.switch(ID, true);
+        let sound = harness.spy.sound.lock().unwrap().pop();
+        harness.switch(ID, false);
+        harness.settled();
+        assert!(harness.spy.sound.lock().unwrap().is_empty());
+        sound.expect("it started")
+    };
+    assert!(!starts_with_sound(&mut harness), "a folder copied by hand");
+    harness.record_release(ID);
+    assert!(starts_with_sound(&mut harness), "the signed release");
+    let added = harness.folder(ID).join("bin/added");
+    std::fs::write(&added, "something").unwrap();
+    assert!(!starts_with_sound(&mut harness), "a changed folder");
+    std::fs::remove_file(added).unwrap();
+    assert!(starts_with_sound(&mut harness), "as it was signed again");
+
+    let manifest = harness.folder(ID).join(MANIFEST_FILE);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains(r#""play","#));
+    std::fs::write(&manifest, text.replace(r#""play","#, "")).unwrap();
+    harness.record_release(ID);
+    harness.request(AddonRequest::Refresh);
+    assert!(
+        !starts_with_sound(&mut harness),
+        "a signed release that does not say it"
+    );
 }
 
 /// How long the core thread may be kept by one request. The waits it must not make are a second long.
@@ -1475,7 +1525,7 @@ fn a_sandbox_that_is_in_use_stays_on_the_saved_list_until_it_can_be_removed() {
 fn an_uninstall_that_cannot_move_the_folder_says_so_and_can_be_tried_again() {
     let mut harness = Harness::new("uninstall-in-use", &[("a", "soundcloud", hello_only)]);
     harness.addons.start(harness.now);
-    let open = std::fs::File::open(harness.folder("a").join("bin").join("addon.exe")).unwrap();
+    let open = std::fs::File::open(harness.folder("a").join("bin").join(PROGRAM)).unwrap();
     let out = harness.uninstall("a");
     assert_eq!(
         state_of(&out, "a"),
@@ -1502,7 +1552,7 @@ fn an_uninstall_that_cannot_move_the_folder_keeps_the_add_on_from_banana() {
             .map(|view| view.unverified)
     };
     let open =
-        std::fs::File::open(harness.folder(SPOTIFY_ADDON).join("bin").join("addon.exe")).unwrap();
+        std::fs::File::open(harness.folder(SPOTIFY_ADDON).join("bin").join(PROGRAM)).unwrap();
     let out = harness.uninstall(SPOTIFY_ADDON);
     assert_eq!(
         state_of(&out, SPOTIFY_ADDON),
@@ -2099,10 +2149,7 @@ fn a_hand_copied_spotify_folder_says_so_before_it_is_on_and_never_opens_the_wind
     let out = installed.request(AddonRequest::Refresh);
     assert!(!unverified(&out));
     // Files swapped while it is off show at once, before it could be turned on.
-    let exe = installed
-        .folder(SPOTIFY_ADDON)
-        .join("bin")
-        .join("addon.exe");
+    let exe = installed.folder(SPOTIFY_ADDON).join("bin").join(PROGRAM);
     std::fs::write(exe, b"someone else's program").unwrap();
     let out = installed.request(AddonRequest::Refresh);
     assert!(unverified(&out));
@@ -3850,7 +3897,7 @@ fn only_a_signed_and_connected_add_on_hears_what_plays() {
             serde_json::to_vec(&json!({
                 "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
                 "disclaimer": "Sends what you play to Last.fm.",
-                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+                "provider": {"source": "lastfm", "executable": format!("bin/{PROGRAM}"), "capabilities": ["account", "listen"]}
             }))
             .unwrap(),
         )
@@ -3957,7 +4004,7 @@ fn only_the_signed_last_fm_add_on_opens_last_fm_s_own_page_without_a_click() {
             serde_json::to_vec(&json!({
                 "schema": 1, "id": "lastfm", "name": "Last.fm", "version": "0.1.0", "kind": "provider",
                 "disclaimer": "Sends what you play to Last.fm.",
-                "provider": {"source": "lastfm", "executable": "bin/addon.exe", "capabilities": ["account", "listen"]}
+                "provider": {"source": "lastfm", "executable": format!("bin/{PROGRAM}"), "capabilities": ["account", "listen"]}
             }))
             .unwrap(),
         )

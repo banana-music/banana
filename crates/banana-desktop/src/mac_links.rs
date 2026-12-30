@@ -1,5 +1,5 @@
-//! Opens the page's links and the account's pages on Banana's website in the listener's browser on macOS, and the themes folder
-//! in the Finder.
+//! Opens the page's links, the account's pages on Banana's website and the sign-in address of an add-on in the listener's
+//! browser on macOS, and the themes folder in the Finder.
 
 use crate::{config, themes, update_check};
 use std::{
@@ -90,6 +90,13 @@ impl LinkOpener {
         start(program, folder.as_os_str()).map(Some)
     }
 
+    /// [`open`](Self::open) for the address where the listener signs in to an add-on. The add-on chose it, so it is on no list. It has
+    /// to pass [`banana_addon::is_sign_in_url`], as on Windows: HTTPS, a normal host name and plain characters only.
+    pub fn open_sign_in(&mut self, uri: &str) -> io::Result<()> {
+        self.open_sign_in_with(Path::new(OPEN), uri, Instant::now())
+            .map(drop)
+    }
+
     /// [`open`](Self::open) with the program and the time given, so a test never opens a browser. `None` means that
     /// nothing was started. An address that is not listed leaves the turn to the next link.
     fn open_with(
@@ -99,7 +106,26 @@ impl LinkOpener {
         now: Instant,
     ) -> io::Result<Option<Waiting>> {
         let release = update_check::is_release_page(uri).then_some(uri);
-        match config::external_link(uri).or(release) {
+        self.open_checked(program, config::external_link(uri).or(release), now)
+    }
+
+    fn open_sign_in_with(
+        &mut self,
+        program: &Path,
+        uri: &str,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        let address = banana_addon::is_sign_in_url(uri).then_some(uri);
+        self.open_checked(program, address, now)
+    }
+
+    fn open_checked(
+        &mut self,
+        program: &Path,
+        link: Option<&str>,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        match link {
             Some(link) if self.takes_turn(now) => start(program, link.as_ref()).map(Some),
             _ => Ok(None),
         }
@@ -256,6 +282,7 @@ pub(crate) mod tests {
     fn open_asks_the_list_before_it_starts_anything() {
         let mut links = LinkOpener::default();
         links.open("nothing-opens-this:\0").unwrap();
+        links.open_sign_in("nothing-opens-this:\0").unwrap();
         assert!(links.last.is_none());
     }
 
@@ -313,6 +340,46 @@ pub(crate) mod tests {
         assert_eq!(fake.asked(), format!("1\n{page}\n"));
         assert!(opened);
         assert!(!links.open_site(SITE, page).unwrap());
+    }
+
+    #[test]
+    fn a_sign_in_opens_the_address_of_an_add_on_and_the_list_of_links_stays_as_it_is() {
+        const SIGN_IN: &str = "https://sign-in.example.com/pair?code=ABCD-1234";
+        let fake = FakeOpen::new("sign-in");
+        let mut links = LinkOpener::default();
+        let now = Instant::now();
+        for uri in [
+            "",
+            "-a",
+            "http://sign-in.example.com/pair",
+            "https://localhost/pair",
+            "https://someone@sign-in.example.com/pair",
+            "https://sign-in.example.com/pair -a Calculator",
+            "https://sign-in.example.com/pair\n",
+            "file:///System/Applications/Calculator.app",
+            "/System/Applications/Calculator.app",
+        ] {
+            let started = links.open_sign_in_with(&fake.program(), uri, now).unwrap();
+            assert!(started.is_none(), "{uri:?}");
+        }
+        // A link of the page does not get there.
+        let as_link = links.open_with(&fake.program(), SIGN_IN, now).unwrap();
+        assert!(as_link.is_none());
+        assert_eq!(fake.calls(), "");
+
+        let mut sign_in = |millis| {
+            let now = now + Duration::from_millis(millis);
+            links
+                .open_sign_in_with(&fake.program(), SIGN_IN, now)
+                .unwrap()
+        };
+        assert!(ran(sign_in(0)));
+        assert!(sign_in(999).is_none());
+        assert!(ran(sign_in(1000)));
+        // Both kinds take turns: one second counts for all that opens.
+        let link = links.open_with(&fake.program(), SONG, now + Duration::from_millis(1500));
+        assert!(link.unwrap().is_none());
+        assert_eq!(fake.calls(), format!("1\n{SIGN_IN}\n").repeat(2));
     }
 
     #[test]

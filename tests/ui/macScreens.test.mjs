@@ -89,9 +89,11 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^installUpdate$/;
+  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|Soloist|^installUpdate$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
+  // An add-on is installed, turned on and signed in on both; Last.fm's is the one a Mac is offered.
+  for (const op of ['installAddon', 'uninstallAddon', 'setAddonEnabled', 'addonAccount', 'openAddonSignIn', 'checkAddonUpdates']) assert.equal(onMac(() => hasOp(op)), true, op);
   for (const op of ops) {
     assert.equal(hasOp(op), true, op + ' on Windows');
     assert.equal(onMac(() => hasOp(op)), !missing.test(op) && !op.startsWith('artistLook'), op + ' on a Mac');
@@ -100,15 +102,25 @@ test('on a Mac the page takes what the app does not do yet for missing, and on W
 
 test('Accounts on a Mac say Spotify and SoundCloud are not there yet, with nothing to press and no risk text', () => {
   settings(MAC_APP);
-  // Even an app that sends its add-ons changes nothing there.
-  for (const addons of [[], ADDONS, ADDONS.map(a => ({ ...a, state: 'on' }))]) {
+  // Even an app that lists those two changes nothing there. The check for updates is for the add-ons a Mac does have.
+  const updates = ['Add-on updates', '', [], [], ['Check for add-on updates']];
+  for (const addons of [[], ADDONS]) {
     onBridge({ op: 'addons', payload: { addons, can_check_updates: true } });
     env.take();
     const html = onMac(() => sectionHtml('accounts'));
-    assert.deepEqual(rowsOf(html).map(({ name, tile, marks, lines, buttons }) => [name, tile, marks, lines, buttons]), [['Spotify', '', [], [NOTE], []], ['SoundCloud', '', [], [NOTE], []]], 'two rows: no Apple Music, no Soloist and nothing to play from');
+    assert.deepEqual(rowsOf(html).map(({ name, tile, marks, lines, buttons }) => [name, tile, marks, lines, buttons]), [['Spotify', '', [], [NOTE], []], ['SoundCloud', '', [], [NOTE], []], updates], 'no Apple Music, no Soloist and nothing to play from');
     assert.doesNotMatch(html, /Unofficial|nstall|onnect|<a /);
     assert.deepEqual(env.take(), []);
   }
+  // Copied in by hand, one can be turned off and removed. It still gets no sign-in and is no service to play from.
+  onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, official: false, state: 'on', account: { state: 'signedOut' } })), can_check_updates: true } });
+  const copied = onMac(() => sectionHtml('accounts'));
+  assert.deepEqual(rowsOf(copied).map(({ id, lines, buttons }) => [id, lines, buttons]), [
+    ['spotify-librespot', [NOTE], []], ['soundcloud-web', [NOTE], []],
+    ['spotify-librespot', ['Installed'], ['More for Spotify (unofficial)']], ['soundcloud-web', ['Installed'], ['More for SoundCloud (unofficial)']], ['', [], ['Check for add-on updates']]
+  ]);
+  assert.doesNotMatch(copied, /onnect|Play songs from/);
+  onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, state: 'on' })), can_check_updates: true } });
   const windows = sectionHtml('accounts');
   assert.match(windows, /Unofficial\. Needs Premium\./);
   assert.match(windows, /Play songs from/);
@@ -195,17 +207,14 @@ test('a search source a Mac does not have yet says so when it is picked, and the
 });
 
 test('what the Mac app cannot do yet stays locked with one sentence, with no button beside it', () => {
-  const SENDS = 'Sends your Spotify songs, and the one playing now.';
   const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
   settings(MAC_APP);
   env.take();
   onMac(() => {
     const system = sectionHtml('system'), integrations = sectionHtml('integrations');
-    const [login, updates, discord, lastfm] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status'), rowNamed(integrations, 'Last.fm')].map(([row]) => row);
+    const [login, updates, discord] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status')].map(([row]) => row);
     // Banana for a Mac can show the card, so a build without Discord's number says that it is the build.
     assert.deepEqual([login.marks, updates.marks, discord.marks], [['Move Banana to your Applications folder first.'], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', 'Not available in this build.']]);
-    assert.deepEqual(lastfm.marks, [SENDS, NOTE]);
-    assert.match(lastfm.html, /data-act="lastfmSwitch" aria-checked="false"[^>]* disabled>/);
     for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
     assert.doesNotMatch(system, /Check now|checkForUpdate/);
     assert.doesNotMatch(integrations, /igoptions/, 'no choices for a card that cannot show');
@@ -214,7 +223,6 @@ test('what the Mac app cannot do yet stays locked with one sentence, with no but
   assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
   settings({ ...MAC_APP, locked: ['discord'] });
   assert.equal(lockOf('discord').note, 'Not available in this build.', 'Windows has the same sentence');
-  assert.deepEqual(rowNamed(sectionHtml('integrations'), 'Last.fm')[0].marks, [SENDS]);
   assert.match(sectionHtml('system'), /data-act="checkForUpdate" aria-label="Check now"/);
   env.take();
 });
