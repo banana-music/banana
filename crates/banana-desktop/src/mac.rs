@@ -290,7 +290,7 @@ fn addons(
         Ok(launcher) => Some(Box::new(
             Addons::new(data_dir, Box::new(launcher), sink)
                 .with_covers(Covers::new(art))
-                // As for Banana's own updates, which nothing looks for here.
+                // The switch for automatic checks is about Banana itself here.
                 .without_auto_checks(),
         )),
         Err(error) => {

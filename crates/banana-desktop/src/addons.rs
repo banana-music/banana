@@ -1105,8 +1105,8 @@ impl Addons {
         self.spotify_route.take()
     }
 
-    /// Banana asks for newer releases only when the button is pressed. For the Mac app, which does not look for a newer Banana
-    /// yet: the switch for both is off and locked there, and the saved choice behind it says on.
+    /// Banana asks for newer releases of add-ons only when the button is pressed. For the Mac app: the switch for automatic
+    /// checks is only about a newer Banana there.
     pub fn without_auto_checks(mut self) -> Self {
         self.only_the_button = true;
         self.auto_checks = false;
