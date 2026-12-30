@@ -18,6 +18,7 @@ import {toast} from './ui/toast.js';
 import {renderView} from './views/index.js';
 import {trackTable} from './views/shared.js';
 import {refreshSettings} from './views/settings.js';
+import {isMacPlatform} from './shortcuts.js';
 import {looksLikeSoundCloud} from './soundcloud.js';
 
 /* ---------- Apple Music in the page ----------
@@ -64,6 +65,8 @@ export function onAppleStatus(p) {
  const st = cleanStatus(p);
  if (!st) return;
  const was = AP.status && AP.status.state;
+ // On a Mac the page now has what it took for missing (hasOp in host.js), so what is on the screen is drawn again.
+ const opens = !AP.status && isMacPlatform();
  AP.status = st;
  setAppleStorefront(st.storefront);
  clearWait();
@@ -84,6 +87,7 @@ export function onAppleStatus(p) {
  // does not stay empty.
  repaintSearch();
  if (route.name === 'appleArtist') renderView({keepFocus: true});
+ else if (opens && !['home', 'appleGenres', 'library', 'liked'].includes(route.name)) renderView({keepFocus: true});
 }
 
 /* Where Apple Music stands, in words, for its row in Settings > Accounts. */

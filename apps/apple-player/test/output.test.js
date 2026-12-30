@@ -42,6 +42,23 @@ test('a device is found by its Windows name, with a USB suffix, and by its place
   assert.equal(Kit.findDevice(DEVICES, { name: 'Headphones', nth: 0, of: 1 }), null);
 });
 
+test('on a Mac the name can have how the device is connected behind it, and Windows takes only its own two', () => {
+  const mac = [out('a', 'MacBook Pro Speakers (Built-in)'), out('b', 'TV (HDMI)'), out('c', 'Desk (0abc:12de)'), out('d', 'Desk (Office)'), out('e', 'AirPods (Bluetooth)')];
+  const found = (name, isMac) => Kit.findDevice(mac, { name, nth: 0, of: 1 }, isMac);
+  assert.deepEqual(['MacBook Pro Speakers', 'TV', 'Desk', 'AirPods'].map((name) => found(name, true)), ['a', 'b', 'c', 'e']);
+  assert.deepEqual(['MacBook Pro Speakers', 'TV', 'Desk', 'AirPods'].map((name) => found(name, false)), [null, null, 'c', 'e']);
+});
+
+test('the page says which system it is on', async () => {
+  for (const [platform, sink] of [['MacIntel', 'a'], ['Win32', '']]) {
+    const win = { navigator: { platform, mediaDevices: { enumerateDevices: async () => [out('a', 'Speakers (Built-in)')], addEventListener() {} } } };
+    const output = Kit.install(win, () => {}), el = element();
+    await output.attach(el);
+    await output.set({ seq: 1, device: { name: 'Speakers', nth: 0, of: 1 } });
+    assert.deepEqual(el.sinks, [sink], platform);
+  }
+});
+
 test('nothing is touched until Banana names an output, then old and new players follow it', async () => {
   const { output, reports } = setup();
   const first = element();

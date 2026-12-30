@@ -1,4 +1,4 @@
-//! Non-Windows placeholder for the kill-on-close job.
+//! Placeholder for the kill-on-close job where there is neither the one of Windows nor the group of a Mac.
 
 use std::io;
 use std::process::Child;

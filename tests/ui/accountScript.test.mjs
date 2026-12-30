@@ -445,11 +445,14 @@ test('signed out, Settings says what went wrong, and which file to delete when t
   assert.match(p.settingsHtml(), /data-acct="signIn" aria-label="Sign in"/, 'Sign in is there whatever went wrong');
   return p.settings();
  };
- assert.match(says('keyStays'), /^Banana account Signed out, but Banana couldn't delete your sign-in from this Mac\. Delete the file Banana\.Account\.v1 in Banana's folder\. See your plays/);
+ // The folder has the name that own_folder.rs gives it.
+ const [, folder] = /const NAME: &str = "([^"]+)";/.exec(readFileSync(new URL('../../crates/banana-desktop/src/account/own_folder.rs', import.meta.url), 'utf8'));
+ const starts = (problem, start) => assert.ok(says(problem).startsWith(start), says(problem));
+ starts('keyStays', `Banana account Signed out, but Banana couldn't delete your sign-in from this Mac. Delete the file Banana.Account.v1 in the folder ${folder}, inside Banana's folder. See your plays`);
  assert.match(p.settingsHtml(), /<span class="ksm" role="status">Signed out, but Banana[^<]*folder\.<\/span>/, 'on the second line, where a person sees it');
  assert.match(says('signedOutOnSite'), /^Banana account Signed out on the website\. See your plays/);
  assert.match(says('signInFailed'), /^Banana account Couldn't sign in\. Try again\. See your plays/);
- assert.match(says('keyOpen'), /^Banana account A file with your Banana account key was open to others on this Mac\. Banana couldn't cancel the key or delete the file yet, and will try again\. If this message stays, disconnect this Mac on the Banana website and delete the files that start with Banana\.Account in Banana's folder\. See your plays/);
+ starts('keyOpen', `Banana account A file with your Banana account key was open to others on this Mac. Banana couldn't cancel the key or delete the file yet, and will try again. If this message stays, disconnect this Mac on the Banana website and delete the files that start with Banana.Account in the folder ${folder}, inside Banana's folder. See your plays`);
  // With nothing wrong there is no second line, and the mark says what an account is for.
  assert.match(says(undefined), /^Banana account See your plays and likes on the Banana website\./);
  assert.doesNotMatch(p.settingsHtml(), /class="ksm"/);

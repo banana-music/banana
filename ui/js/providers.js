@@ -2,7 +2,9 @@
    loader used in development and tests. The production page starts inactive and keeps today's single-service
    behaviour until real accounts or provider data arrive from the host. */
 import {fixtureByName} from './fixtures.js';
+import {hasOp} from './host.js';
 import {SERVICES, cleanService, orderServices, playlistServices, playlistSource} from './logic/playlists.js';
+import {isMacPlatform} from './shortcuts.js';
 import {Lib, loadLibrary, store} from './state.js';
 
 export const SYNC_RETRY_MS = 60000;
@@ -193,8 +195,10 @@ export function songServiceFor(playlist, song) {
  const source = playlistSource(playlist);
  return playlist && SERVICES.includes(source) ? source : null;
 }
+/* An Apple Music song in a Mac build without the Apple Music helper. Its like is kept like any other, and nothing there plays it. */
+export const appleNotHere = song => !!(song && song.apple) && isMacPlatform() && !hasOp('appleSearch');
 export function isSongPlayable(playlist, song) {
- if (!song || song.unplayable) return false;
+ if (!song || song.unplayable || appleNotHere(song)) return false;
  if (!P.active || song.identity?.addon) return true;
  const service = songServiceFor(playlist, song);
  return !service || isServiceConnected(service);

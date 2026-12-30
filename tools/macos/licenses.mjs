@@ -12,7 +12,10 @@ const EXTRA = [
   ...FONTS,
 ];
 
+/** They come with Electron and stay with it (apps/apple-player/scripts/stage.mjs). */
+const NOTE = 'The Apple Music helper has its own notices in Contents/Helpers/apple-player/BananaMusicPlayer.app/Contents/Resources.\n';
+
 const [input, output] = process.argv.slice(2);
 const parts = collect(JSON.parse(fs.readFileSync(input, 'utf8')), 'banana-desktop', EXTRA);
-fs.writeFileSync(output, render(parts, 'Banana.app', ''));
+fs.writeFileSync(output, render(parts, 'Banana.app', NOTE));
 console.log(`licences: ${parts.length} parts`);
