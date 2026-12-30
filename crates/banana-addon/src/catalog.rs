@@ -1,8 +1,10 @@
 //! The official add-ons Banana can install, and the checks on what their releases carry.
 //!
 //! Each release holds a file list (`banana-addon.json`), an Ed25519 signature over its exact bytes, and every listed
-//! file as its own asset. There is no archive to unpack: Banana writes only the files the signed list names, each with
-//! the size and SHA-256 it names. This module is data and parsing only; fetching and writing is the desktop's job.
+//! file as its own asset. An add-on that also runs on a Mac has a second list, with a signature of its own, for the Mac's
+//! files (`banana-addon-macos.json`). There is no archive to unpack: Banana writes only the files the signed list names,
+//! each with the size and SHA-256 it names. This module is data and parsing only; fetching and writing is the desktop's
+//! job.
 
 use crate::manifest::{MANIFEST_FILE, is_version};
 use crate::protocol::version_at_least;
@@ -73,10 +75,10 @@ pub const PUBLIC_KEY: [u8; 32] = [
     0x93, 0x20, 0xb0, 0x61, 0xdb, 0xf4, 0x06, 0x76, 0x3c, 0xef, 0x61, 0xf9, 0x0c, 0xc6, 0x06, 0x42,
 ];
 
-/// The release asset that lists the files.
-pub const INDEX_ASSET: &str = "banana-addon.json";
+/// The release asset that lists the files for this system. One system never asks for the other's.
+pub const INDEX_ASSET: &str = list_assets(cfg!(target_os = "macos"))[0];
 /// The release asset with the signature over [`INDEX_ASSET`].
-pub const SIGNATURE_ASSET: &str = "banana-addon.json.sig";
+pub const SIGNATURE_ASSET: &str = list_assets(cfg!(target_os = "macos"))[1];
 pub const SIGNATURE_BYTES: usize = 64;
 pub const MAX_INDEX_BYTES: usize = 64 * 1024;
 pub const MAX_PACKAGE_FILES: usize = 32;
@@ -85,6 +87,15 @@ pub const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ASSET_NAME_BYTES: usize = 100;
 const MAX_TAG_BYTES: usize = 40;
 pub(crate) const MAX_PATH_BYTES: usize = 200;
+
+/// The file list of a release and its signature, as each system's are called.
+pub(crate) const fn list_assets(mac: bool) -> [&'static str; 2] {
+    if mac {
+        ["banana-addon-macos.json", "banana-addon-macos.json.sig"]
+    } else {
+        ["banana-addon.json", "banana-addon.json.sig"]
+    }
+}
 
 /// Where GitHub serves a release asset from, directly or after a redirect.
 const DOWNLOAD_HOSTS: [&str; 3] = [
@@ -188,8 +199,10 @@ pub(crate) fn parse_index(id: &str, bytes: &[u8]) -> Option<PackageIndex> {
     for file in raw.files {
         total = total.checked_add(file.size)?;
         let ok = is_asset_name(&file.asset)
-            && file.asset != INDEX_ASSET
-            && file.asset != SIGNATURE_ASSET
+            // Neither system's list or signature is a file of the add-on.
+            && [false, true]
+                .into_iter()
+                .all(|mac| !list_assets(mac).contains(&file.asset.as_str()))
             && assets.insert(file.asset.clone())
             && file.size <= MAX_PACKAGE_FILE_BYTES
             && total <= MAX_PACKAGE_BYTES

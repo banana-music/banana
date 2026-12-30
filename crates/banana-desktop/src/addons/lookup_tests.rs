@@ -60,7 +60,7 @@ fn ready() -> Harness {
     let manifest = json!({
         "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-        "provider": {"source": "spotify", "executable": "bin/addon.exe",
+        "provider": {"source": "spotify", "executable": format!("bin/{PROGRAM}"),
             "capabilities": ["search", "resolve", "browse", "account", "play"]}
     });
     std::fs::write(
@@ -187,7 +187,7 @@ fn a_soundcloud_song_is_looked_up_with_nobody_signed_in_and_plays_in_bananas_own
     let manifest = json!({
         "schema": 1, "id": SC_ID, "name": "SoundCloud look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-        "provider": {"source": "soundcloud", "executable": "bin/addon.exe",
+        "provider": {"source": "soundcloud", "executable": format!("bin/{PROGRAM}"),
             "capabilities": ["search", "resolve"]}
     });
     std::fs::write(
@@ -497,7 +497,7 @@ fn a_kept_song_pressed_while_its_add_on_starts_is_no_off_add_on() {
     let manifest = json!({
         "schema": 1, "id": ID, "name": "Add-on look", "version": "0.1.0", "kind": "provider",
         "disclaimer": "Probably not allowed by the service. Use at your own risk.",
-        "provider": {"source": "spotify", "executable": "bin/addon.exe",
+        "provider": {"source": "spotify", "executable": format!("bin/{PROGRAM}"),
             "capabilities": ["search", "resolve", "browse", "account", "play"]}
     });
     std::fs::write(

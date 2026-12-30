@@ -19,6 +19,10 @@ pub const MAX_EXECUTABLE_BYTES: u64 = 64 * 1024 * 1024;
 /// path it may have (one-letter folders), none shared.
 const MAX_PACKAGE_ENTRIES: usize = MAX_PACKAGE_FILES * MAX_PATH_BYTES.div_ceil(2);
 
+/// The file the Finder writes into a folder someone opens in it, to remember how the window looked. It is data for the
+/// Finder alone: nothing that opens a program looks at it.
+const FINDER_FILE: &str = ".DS_Store";
+
 /// Why an add-on cannot be used. Fixed codes; the page turns each into a fixed sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -151,9 +155,14 @@ pub fn package_digest<'a>(files: impl IntoIterator<Item = (&'a Path, &'a str)>) 
 }
 
 /// [`package_digest`] of everything in `folder`, read now. `None` when it cannot be a release: it holds a link of any
-/// kind, or more or bigger files than a release may.
+/// kind, or more or bigger files than a release may. On a Mac the Finder's `.DS_Store` is left out, or an add-on would stop
+/// being the release once someone looked at its folder.
 pub fn folder_digest(folder: &Path) -> Option<String> {
-    digest_of(&folder_files(folder)?)
+    folder_digest_on(cfg!(target_os = "macos"), folder)
+}
+
+pub(crate) fn folder_digest_on(mac: bool, folder: &Path) -> Option<String> {
+    digest_of(&folder_files_on(mac, folder)?)
 }
 
 /// The [`package_digest`] of `files`, as [`folder_files`] read them.
@@ -165,8 +174,13 @@ pub(crate) fn digest_of(files: &[(PathBuf, String)]) -> Option<String> {
     )
 }
 
-/// Every file in `folder` with its path inside it and its hash, read now. `None` when it cannot be a release.
+/// Every file in `folder` with its path inside it and its hash, read now. `None` when it cannot be a release. Leaves out
+/// what [`folder_digest`] leaves out.
 pub(crate) fn folder_files(folder: &Path) -> Option<Vec<(PathBuf, String)>> {
+    folder_files_on(cfg!(target_os = "macos"), folder)
+}
+
+fn folder_files_on(mac: bool, folder: &Path) -> Option<Vec<(PathBuf, String)>> {
     if !fs::symlink_metadata(folder).ok()?.is_dir() {
         return None;
     }
@@ -178,6 +192,10 @@ pub(crate) fn folder_files(folder: &Path) -> Option<Vec<(PathBuf, String)>> {
             let entry = entry.ok()?;
             let path = under.join(entry.file_name());
             let kind = entry.file_type().ok()?;
+            // Only a plain file: the Finder makes no folder or link of that name.
+            if mac && kind.is_file() && entry.file_name() == FINDER_FILE {
+                continue;
+            }
             seen += 1;
             if seen > MAX_PACKAGE_ENTRIES {
                 return None;

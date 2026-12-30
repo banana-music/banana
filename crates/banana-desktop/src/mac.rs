@@ -2,12 +2,13 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
-//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist and
-//! Listen together.
+//! The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here starts it:
+//! Apple Music, SoundCloud, the sign-in window of its add-on, Soloist and Listen together.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
+    addons::{Addons, EventSink, covers::Covers, mac_launch::SandboxLauncher},
     art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
@@ -113,6 +114,8 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
+        // The listener pressed Open link, or the signed add-on for Last.fm has its own page to show.
+        CoreEvent::OpenSignIn(address) => Some(UserEvent::OpenSignIn(address)),
         CoreEvent::OpenReleasePage(version) => {
             update_check::release_page(&version).map(UserEvent::OpenLink)
         }
@@ -128,8 +131,8 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::SoundCloudOutput(_)
         | CoreEvent::SoundCloudList(_)
         | CoreEvent::SoundCloudSignIn(_)
+        // The page has the address and Open link, and Windows shows this one only for Spotify.
         | CoreEvent::SignInWindow(_)
-        | CoreEvent::OpenSignIn(_)
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
@@ -272,6 +275,29 @@ fn page_load(generation: u64, event: &PageLoadEvent, url: &str) -> Option<UserEv
         generation,
         finished: matches!(event, PageLoadEvent::Finished),
     })
+}
+
+/// The add-ons, with their covers in `art`, where the page's pictures are read. `None` when none can start here: Banana opens
+/// all the same, without them.
+fn addons(
+    data_dir: &Path,
+    launcher: io::Result<SandboxLauncher>,
+    sink: EventSink,
+    art: Arc<MemoryArt>,
+    log: impl FnOnce(&str),
+) -> Option<Box<Addons>> {
+    match launcher {
+        Ok(launcher) => Some(Box::new(
+            Addons::new(data_dir, Box::new(launcher), sink)
+                .with_covers(Covers::new(art))
+                // The switch for automatic checks is about Banana itself here.
+                .without_auto_checks(),
+        )),
+        Err(error) => {
+            log(&format!("add-ons are off: {error}"));
+            None
+        }
+    }
 }
 
 /// Whether this run takes the media keys. A test run opens beside whatever the person at this Mac listens to, and the keys
@@ -540,6 +566,13 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(item))));
     }
 
+    let addons = addons(
+        data_dir,
+        SandboxLauncher::new(data_dir),
+        core.addon_sink(),
+        Arc::clone(&memory_art),
+        |line| log_both(&diag, line),
+    );
     let sources = ArtSources::new(indexes, memory_art);
     let art = ArtReader::spawn(Arc::new(sources), |cover| {
         banana_win32::small_jpeg(cover, art::SMALL_COVER_EDGE)
@@ -586,6 +619,8 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         settings_reset,
         folders_reset,
         core: core.clone(),
+        worker: Some(worker),
+        addons,
         diag,
         start_log: start,
         late,
@@ -641,9 +676,6 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
             *control_flow = earlier(watch, *control_flow);
         }
     });
-    if worker.join().is_err() {
-        log("the core thread ended with an error");
-    }
     life.end(status, mac_alert::show)
 }
 
@@ -841,6 +873,10 @@ impl mac_window::Window for Screen {
     fn open_themes_folder(&mut self) -> io::Result<()> {
         self.links.open_themes_folder(&self.data_dir)
     }
+
+    fn open_sign_in(&mut self, address: &str) -> io::Result<()> {
+        self.links.open_sign_in(address)
+    }
 }
 
 fn elapsed_ms(clock: Instant) -> u64 {
@@ -851,7 +887,7 @@ fn elapsed_ms(clock: Instant) -> u64 {
 mod tests {
     use super::*;
     use banana_core::session::QueueSnapshot;
-    use banana_desktop::addons::SignInWindowCommand;
+    use banana_desktop::{addons::SignInWindowCommand, core_thread::SignInWindowInfo};
     use banana_host::ListRequest;
     use banana_ipc::SoloistPage;
     use banana_os::{MediaKey, MediaPlayback, NowPlayingMeta};
@@ -942,7 +978,11 @@ mod tests {
             CoreEvent::SoundCloudList(ListRequest { id: 1, permalink }),
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
-            CoreEvent::OpenSignIn("https://example.com/".into()),
+            // The waiting address and code. Nothing opens for them by itself.
+            CoreEvent::SignInWindow(Some(SignInWindowInfo {
+                url: "https://example.com/".into(),
+                code: Some("ABCD-1234".into()),
+            })),
             CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
             CoreEvent::PickSoloist,
             CoreEvent::OpenSoloistPage(SoloistPage::Key),
@@ -950,6 +990,11 @@ mod tests {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
         }
+        let pressed = CoreEvent::OpenSignIn("https://example.com/".into());
+        assert!(matches!(
+            from_core(pressed),
+            Some(UserEvent::OpenSignIn(address)) if address == "https://example.com/"
+        ));
     }
 
     #[test]
@@ -1118,6 +1163,30 @@ mod tests {
     #[test]
     fn a_test_run_stays_behind_and_banana_comes_to_the_front() {
         assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
+    }
+
+    /// The sign-in to SoundCloud waits for a window that a Mac does not have yet, so no part of it is here, and no part of
+    /// Soloist.
+    #[test]
+    fn the_add_ons_are_there_without_a_sign_in_window_or_banana_opens_without_them() {
+        let scratch = Scratch::new("add-ons");
+        let start = |launcher| {
+            let mut lines = Vec::new();
+            let log = |line: &str| lines.push(line.to_owned());
+            let art = Arc::new(MemoryArt::default());
+            let there = addons(&scratch.0, launcher, Arc::new(|_| true), art, log);
+            (there, lines)
+        };
+        let (there, lines) = start(SandboxLauncher::new(&scratch.0));
+        assert!(there.unwrap().take_spotify_route().is_none());
+        assert!(lines.is_empty());
+        for later in ["with_sessions(", "with_spotify_route("] {
+            assert!(!source().contains(later), "{later}");
+        }
+
+        let (there, lines) = start(Err(io::Error::other("no program")));
+        assert!(there.is_none());
+        assert_eq!(lines, ["add-ons are off: no program"]);
     }
 
     #[test]
@@ -1891,6 +1960,18 @@ mod tests {
                  now_ms: Box::new(move || elapsed_ms(clock)),",
             ),
             (
+                "the add-ons start in their sandbox, and tell the core what they find",
+                "addons( data_dir, SandboxLauncher::new(data_dir), core.addon_sink(), Arc::clone(&memory_art),",
+            ),
+            (
+                "they keep their covers with Banana's, and only the button looks for a newer one",
+                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) .without_auto_checks(),",
+            ),
+            (
+                "they go to the core with the first page, and Banana waits for the core at its end",
+                "worker: Some(worker), addons, diag,",
+            ),
+            (
                 "there is a mini window before the page is moved into it",
                 "if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event \
                  { life.window_mut().mini.ensure(target); } *control_flow = life.turn(event)",
@@ -1958,8 +2039,8 @@ mod tests {
         ] {
             assert!(source.contains(code), "{what}: {code}");
         }
-        // What the media controls, the icon in the menu bar and the menu of the Dock miss is in the log.
-        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 4);
+        // What the media controls, the add-ons, the icon in the menu bar and the menu of the Dock miss is in the log.
+        assert_eq!(source.matches("|line| log_both(&diag, line)").count(), 5);
         // The late start, the bar, the media keys, the menu bar, the core, the window itself, and four from the page: a link, its
         // messages, that it has loaded and that it is gone.
         assert!(source.matches(".send_event(").count() >= 10);
@@ -2074,6 +2155,7 @@ mod tests {
             "self.window.set_resizable(resizable)",
             "FolderPicker::open(self.active(), roots, closed)",
             "self.links.open(link)",
+            "self.links.open_sign_in(address)",
             "self.links.open_themes_folder(&self.data_dir)",
         ] {
             assert!(source.contains(call), "{call}");

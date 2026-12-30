@@ -3,6 +3,7 @@
 //! `mac.rs` has the real ones and passes every event of its loop to [`Lifecycle`].
 
 use crate::{
+    addons::Addons,
     bridge::{
         Probe, ProbeAction, SLOW_ANSWER_MS, UnseenPage, WindowMode, guard_delivery_script,
         is_delivery_url,
@@ -19,6 +20,7 @@ use std::{
     fmt,
     io::{self, Write},
     sync::Arc,
+    thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
 };
 use tao::{
@@ -32,6 +34,8 @@ use wry::WebView;
 const BEAT_MS: u64 = 2_000;
 /// How long the last save may hold up the end of Banana, the same as on Windows.
 const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
+/// How long the core may hold it up after that. An add-on that does not end by itself takes it one or two seconds.
+const CORE_END_LIMIT: Duration = Duration::from_secs(3);
 /// How long the website and a Mash may take after the save to hear that Banana ends, the same as on Windows.
 const LAST_WORD_LIMIT: Duration = Duration::from_secs(2);
 
@@ -71,6 +75,8 @@ pub enum UserEvent {
     OpenThemesFolder,
     /// A checked page link or the release page of a newer Banana.
     OpenLink(String),
+    /// The address where the listener signs in to an add-on. They pressed Open link for it, or it is Last.fm's own.
+    OpenSignIn(String),
     /// The keyboard, the headphones or Control Center asked for this.
     MediaKey(MediaKey),
     /// The bar in Control Center was moved to this place in the song, in milliseconds.
@@ -171,6 +177,8 @@ pub trait Window {
     ) -> FolderPicker;
     /// Opens a link in the listener's browser.
     fn open_link(&mut self, link: &str) -> io::Result<()>;
+    /// The same for the address of a sign-in, which an add-on chose and which is checked in its own way.
+    fn open_sign_in(&mut self, address: &str) -> io::Result<()>;
     /// Shows the themes folder in the Finder.
     fn open_themes_folder(&mut self) -> io::Result<()>;
 }
@@ -210,6 +218,11 @@ pub struct Start<W> {
     /// The same for the list of music folders.
     pub folders_reset: bool,
     pub core: CoreHandle,
+    /// The core's thread, which Banana waits for at its end.
+    pub worker: Option<JoinHandle<()>>,
+    /// The add-ons, for the core. They start once the window has its page and that listens, so nothing waits for them and what
+    /// they say reaches the page.
+    pub addons: Option<Box<Addons>>,
     pub diag: DiagLog,
     pub start_log: StartLog,
     /// Dropped when the page has loaded. When it is late the window shows without it, so there is something to close.
@@ -257,6 +270,9 @@ pub struct Lifecycle<W: Window> {
     takes_focus: bool,
     keep_playing_when_closed: bool,
     core: CoreHandle,
+    worker: Option<JoinHandle<()>>,
+    /// The add-ons until the core has them.
+    addons: Option<Box<Addons>>,
     diag: DiagLog,
     start_log: StartLog,
     late: Option<StartWatch>,
@@ -295,6 +311,8 @@ impl<W: Window> Lifecycle<W> {
             takes_focus: start.takes_focus,
             keep_playing_when_closed: start.keep_playing_when_closed,
             core: start.core,
+            worker: start.worker,
+            addons: start.addons,
             diag: start.diag,
             start_log: start.start_log,
             late: start.late,
@@ -329,8 +347,11 @@ impl<W: Window> Lifecycle<W> {
                 if !saved {
                     log("the last save did not finish in time");
                 }
+                let told_until = Instant::now() + LAST_WORD_LIMIT;
+                self.core_ends();
                 // No wait at all when there was nobody to tell.
-                self.core.wait_told(LAST_WORD_LIMIT);
+                self.core
+                    .wait_told(told_until.saturating_duration_since(Instant::now()));
             }
             _ => {}
         }
@@ -338,6 +359,25 @@ impl<W: Window> Lifecycle<W> {
             (Some(code), _) => Next::Exit(code),
             (None, Some(next_ms)) => Next::WakeAt(next_ms),
             (None, None) => Next::Wait,
+        }
+    }
+
+    /// Waits until the core has closed the add-ons and deleted one that was just uninstalled, which would be back at the
+    /// next start. It is not joined without a limit: whatever holds it up, Banana ends.
+    fn core_ends(&mut self) {
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let until = Instant::now() + CORE_END_LIMIT;
+        while !worker.is_finished() {
+            if Instant::now() >= until {
+                log("the core thread did not end in time");
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if worker.join().is_err() {
+            log("the core thread ended with an error");
         }
     }
 
@@ -513,6 +553,12 @@ impl<W: Window> Lifecycle<W> {
                     log(&format!("link open failed: {error}"));
                 }
             }
+            UserEvent::OpenSignIn(address) => {
+                // Without the address: it can have the code in it.
+                if let Err(error) = self.window.open_sign_in(&address) {
+                    log(&format!("sign-in link open failed: {error}"));
+                }
+            }
             UserEvent::Show => {
                 if self.place.reopen() {
                     self.bring_back();
@@ -673,6 +719,7 @@ impl<W: Window> Lifecycle<W> {
                 "webview page loaded generation={generation} load_ms={load_ms}"
             ));
         }
+        self.start_addons();
     }
 
     fn page_listens(&mut self) {
@@ -687,6 +734,17 @@ impl<W: Window> Lifecycle<W> {
         let _ = self.core.activate();
         if self.place.is_closed() {
             self.hide_page();
+        }
+        self.start_addons();
+    }
+
+    /// Hands the add-ons to the core, once in a run. The two signs of the page come in any order, so the later one does it.
+    fn start_addons(&mut self) {
+        if self.loaded
+            && self.listens
+            && let Some(addons) = self.addons.take()
+        {
+            let _ = self.core.send(CoreMsg::Addons(addons));
         }
     }
 
@@ -950,6 +1008,9 @@ pub fn log_both(diag: &DiagLog, line: &str) {
 }
 
 #[cfg(test)]
+mod addon_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -1055,6 +1116,9 @@ mod tests {
         fn open_link(&mut self, _: &str) -> io::Result<()> {
             unreachable!("this test opens no link")
         }
+        fn open_sign_in(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("the add-ons have tests of their own")
+        }
         fn open_themes_folder(&mut self) -> io::Result<()> {
             unreachable!("this test opens no folder")
         }
@@ -1114,6 +1178,8 @@ mod tests {
             settings_reset: false,
             folders_reset: false,
             core,
+            worker: None,
+            addons: None,
             start_log: StartLog::new(diag.clone()),
             diag,
             late: None,
@@ -1674,6 +1740,9 @@ mod tests {
             Ok(())
         }
 
+        fn open_sign_in(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("the add-ons have tests of their own")
+        }
         fn open_themes_folder(&mut self) -> io::Result<()> {
             self.themes_folders.set(self.themes_folders.get() + 1);
             Ok(())
@@ -1812,6 +1881,8 @@ mod tests {
                 settings_reset: false,
                 folders_reset: false,
                 core: core.clone(),
+                worker: None,
+                addons: None,
                 start_log: StartLog::new(diag.clone()),
                 diag,
                 late: None,
@@ -2927,6 +2998,9 @@ mod tests {
                 Ok(())
             }
 
+            fn open_sign_in(&mut self, _: &str) -> io::Result<()> {
+                unreachable!("the add-ons have tests of their own")
+            }
             fn open_themes_folder(&mut self) -> io::Result<()> {
                 Ok(())
             }
@@ -2972,6 +3046,8 @@ mod tests {
                     settings_reset: false,
                     folders_reset: false,
                     core: core.clone(),
+                    worker: None,
+                    addons: None,
                     start_log: StartLog::new(diag.clone()),
                     diag,
                     late: None,

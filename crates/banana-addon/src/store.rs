@@ -286,7 +286,8 @@ pub struct AddonView {
     pub enabled: bool,
     pub state: AddonState,
     /// A fixed code: `manifest`, `executable`, `tooMany`, `newerSchema`, `didNotStart`, `stopped`, `sourceTaken`,
-    /// `notPublished`, `unreachable`, `rateLimited`, `refused`, `downloadFailed`, `badSignature`, `badPackage`, `oldDataNotRemoved`.
+    /// `notPublished`, `notForMac`, `unreachable`, `rateLimited`, `refused`, `downloadFailed`, `badSignature`, `badPackage`,
+    /// `oldDataNotRemoved`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<&'static str>,
     /// A fixed code about the last request, not a fault: `upToDate`.

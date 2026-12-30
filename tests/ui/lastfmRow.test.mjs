@@ -1,7 +1,7 @@
 // Last.fm's row on Settings > Integrations: the Discord row's shape, run by its add-on. All data here is made up.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv} from './env.mjs';
+import {installEnv, onMac} from './env.mjs';
 
 const env = installEnv({retried: true});
 // The row redraws itself once a sign-in it asked for has waited long enough; that timer must not keep the test run alive.
@@ -11,6 +11,8 @@ globalThis.innerWidth = 1000;
 globalThis.innerHeight = 800;
 const {lastfmSwitch, lastfmView, openAddonMore, pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
+const {viewHome} = await import('../../ui/js/views/home.js');
+const {noServiceSearchHtml} = await import('../../ui/js/views/connectMusic.js');
 const {sectionHtml} = await import('../../ui/js/views/settings.js');
 const {closeMenu} = await import('../../ui/js/ui/menu.js');
 
@@ -246,4 +248,50 @@ test('a sign-in that Last.fm did not answer, or asked to slow down, names Last.f
   show(lastfm({account: {state: 'signedIn', display: 'made-up-listener', problem}}));
   assert.ok(row().includes(words), problem);
  }
+});
+
+test('on a Mac the switch installs, signs in and connects as on Windows', () => onMac(() => {
+ resetAddons();
+ show(lastfm({state: 'available'}));
+ env.take();
+ assert.doesNotMatch(row(), /on Mac yet|Windows|\bPC\b/);
+ assert.match(sw(), /aria-checked="false"/);
+ assert.doesNotMatch(sw(), / disabled/);
+ assert.equal(lastfmSwitch(false), false, 'a made-up click does nothing');
+ assert.equal(lastfmSwitch(true), true);
+ assert.deepEqual(sent(), [['installAddon', {id: ID}]]);
+ show(lastfm({state: 'installing'}));
+ show(signedOut());
+ assert.deepEqual(sent(), [['addonAccount', {id: ID, action: 'signIn'}]]);
+ show(lastfm({account: {state: 'signingIn', url: URL}}));
+ assert.deepEqual(sent(), [['openAddonSignIn', {id: ID, auto: true}]]);
+ show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
+ assert.equal(line(), 'Connected as made-up-listener');
+ lastfmSwitch(true);
+ assert.deepEqual(sent(), [['setAddonEnabled', {id: ID, enabled: false}]]);
+ resetAddons();
+}));
+
+test('a release with no files for a Mac says so, and the switch can be tried again', () => onMac(() => {
+ resetAddons();
+ show(lastfm({state: 'available'}));
+ lastfmSwitch(true);
+ show(lastfm({state: 'installing'}));
+ show(lastfm({state: 'available', problem: 'notForMac'}));
+ assert.equal(line(), 'Not available for Mac yet.');
+ assert.match(sw(), /aria-checked="false"/);
+ env.take();
+ assert.equal(lastfmSwitch(true), true);
+ assert.deepEqual(sent(), [['installAddon', {id: ID}]]);
+ resetAddons();
+}));
+
+test('on a Mac, Last.fm being there offers no Spotify or SoundCloud on Home or in a search', () => {
+ resetAddons();
+ show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
+ const pages = () => viewHome() + noServiceSearchHtml();
+ assert.match(pages(), /connect a service[^]*data-act="appleSettings"/, 'Windows offers a service');
+ assert.doesNotMatch(onMac(pages), /service|Spotify|SoundCloud|data-act="appleSettings"/);
+ env.take();
+ resetAddons();
 });
