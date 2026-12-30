@@ -73,7 +73,11 @@ impl Port {
 
 impl HelperPort for Port {
     fn send(&mut self, command: &Command) -> Result<u32, CommandError> {
-        self.0.lock().unwrap().push(command.op().to_owned());
+        let sent = match command {
+            Command::Quality { highest } => format!("quality {highest}"),
+            other => other.op().to_owned(),
+        };
+        self.0.lock().unwrap().push(sent);
         Ok(1)
     }
     fn set_restore_target(&mut self, _: Option<RestoreTarget>) -> Result<(), CommandError> {

@@ -3989,6 +3989,32 @@ fn volume_edits_during_configure_keep_the_newest_level() {
     not(any(windows, target_os = "macos")),
     ignore = "no Apple Music helper here"
 )]
+fn the_quality_asked_for_during_configure_is_kept_and_off_again_is_never_mentioned() {
+    for (asked, expected) in [
+        (&[true][..], &["configure", "quality true", "play"][..]),
+        (&[true, false][..], &["configure", "play"][..]),
+    ] {
+        let sb = Sandbox::new("slow-configure 500");
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        eventually(|| handle_log(&sb).iter().any(|l| l == "configure"));
+        for highest in asked {
+            handle
+                .send(&Command::Quality { highest: *highest })
+                .expect("sent");
+        }
+        wait_status(&handle, Status::Ready);
+        handle.send(&Command::Play).expect("sent");
+        eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+        assert_eq!(handle_log(&sb), expected);
+        handle.shutdown();
+    }
+}
+
+#[test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "no Apple Music helper here"
+)]
 fn page_recreation_resyncs_volume_before_the_restore_runs() {
     let sb = Sandbox::new("page-crash-playing-slow");
     let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");

@@ -462,6 +462,7 @@ fn main() {
                     id,
                 );
             }
+            "quality" => log(&dir, &format!("quality {}", payload["highest"])),
             other => log(&dir, other),
         }
     }
