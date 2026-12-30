@@ -37,10 +37,10 @@ const TROUBLE = {
  newer: 'Update Banana to see the gallery.'
 };
 const NOTES = {own: 'In your themes folder', broken: 'Can\'t be used', newer: 'Needs a newer Banana'};
-const PROBLEMS = {full: 'Your themes folder is full.', notWritten: 'Windows would not change the themes folder.'};
 
 /* One row per theme: its picture, its name, who made it, and what can be done with it. */
-export function galleryGroup(g, busy) {
+export function galleryGroup(g, busy, system = 'Windows') {
+ const problems = {full: 'Your themes folder is full.', notWritten: system + ' would not change the themes folder.'};
  const wrap = rows => '<div class="ksub kgal" role="group" aria-label="Theme gallery" tabindex="-1">' + rows + '</div>';
  const line = (name, control = '') => '<div class="krow tall gline"><span class="ktx"><span class="klb" role="status">' + esc(name) + '</span></span>' + endHtml(control) + '</div>';
  const working = (act, id, name) => btnHtml(act, name, 'download', {state: 'working', keep: true, data: {gid: id}});
@@ -54,7 +54,7 @@ export function galleryGroup(g, busy) {
    : t.state === 'update' ? install('Update', true) + remove()
    : t.state === 'installed' ? remove()
    : '';
-  const note = g.answered?.id === t.id && Object.hasOwn(PROBLEMS, g.answered.problem) ? PROBLEMS[g.answered.problem] : NOTES[t.state];
+  const note = g.answered?.id === t.id && Object.hasOwn(problems, g.answered.problem) ? problems[g.answered.problem] : NOTES[t.state];
   const under = [t.author ? 'by ' + t.author : '', note || ''].filter(Boolean).join(' · ');
   return row({k: 'theme-' + t.id, leadHtml: previewSvg(t.preview), name: t.name, line: under, tile: true, cls: 'gtheme', marks: t.state === 'installed' ? [{kind: 'ok', text: 'Installed'}] : [], control: controls});
  };

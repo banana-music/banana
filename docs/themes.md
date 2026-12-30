@@ -6,7 +6,7 @@ Two color themes come with Banana. Blackout is true black. It also turns off the
 
 ## Get themes from the gallery
 
-Open Settings > Appearance and press the shop button beside **Color theme**. **Install** a theme, then choose it under **Color theme**. When the gallery has a newer version of it, **Update** appears; nothing changes until you press it. **Remove** deletes it. Banana updates and removes only a theme it installed that you have not edited.
+On Windows or a Mac, open Settings > Appearance and press the shop button beside **Color theme**. **Install** a theme, then choose it under **Color theme**. When the gallery has a newer version of it, **Update** appears; nothing changes until you press it. **Remove** deletes it. Banana updates and removes only a theme it installed that you have not edited.
 
 The gallery's themes are in [banana-themes](https://github.com/banana-music/banana-themes). To add yours, follow the steps there.
 

@@ -245,16 +245,18 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
 
 ### Different on a Mac
+- Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
 - Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
 - Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.
+- Get a notice when a newer release is available for Mac and open its release page. You can turn off automatic checks or press **Check now** in Settings under System.
+- Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
 - Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
 - The Christmas logo shows in the window, the Dock and the menu bar while Banana is open. When Banana is closed, the Dock shows the usual icon.
 - Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
-- Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
 
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:
@@ -262,12 +264,8 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
 - Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
-- Discord.
 - Exclusive mode.
 - Mash.
 - Media keys and Control Center.
-- Notices of a newer version.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
-- Starting Banana when you log in.
-- Theme gallery. Your own themes work.

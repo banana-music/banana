@@ -21,6 +21,7 @@ You need a Mac with Apple's Command Line Tools (`xcode-select --install`). Build
 - `--out <folder>` puts `Banana.app` there instead of in `target/macos`.
 - `--dmg` also makes the [disk image](#the-disk-image), next to `Banana.app`.
 - `BANANA_SIGN_IDENTITY`, an environment variable, names the certificate to sign with. Without it the app gets a [temporary signature](#the-temporary-signature).
+- `BANANA_DISCORD_CLIENT_ID`, also an environment variable, is for a build that should offer Discord status. Without it the script gives a warning and goes on.
 
 The script refuses to build from a checkout with uncommitted changes, as on Windows, and ends with the commit and the SHA-256 of the disk image.
 
@@ -99,12 +100,28 @@ To avoid that block, the app needs a Developer ID certificate and [Apple's check
 
 The script can't tell which crates are in a program that comes with `--binary`. It warns and makes the app without this file. Don't share that app.
 
+## Opening at login
+
+**Open Banana when you log in**, in Settings under System, writes `~/Library/LaunchAgents/io.github.banana-music.banana.plist`. macOS reads that folder at every login. The file stays on this Mac and holds the full path to the app's executable, which can include your account name and folder names. Banana opens with its window, as on Windows, and only one copy of it runs.
+
+- The switch shows whether that file is there and names this app. It is locked for a program outside an app, and for an app on the disk image, on another disk or in the hidden copy macOS makes of a download that nobody moved.
+- After you move the app, the switch is off and the file still names the old path. Turn it on again, and the file gets the new path. An update in the same place changes nothing.
+- macOS can show a notice that Banana opens at login, and the listener can turn that off in System Settings, General, Login Items & Extensions. Banana doesn't see that, so its own switch stays on then. Banana may be listed there as `banana` until it is signed with a certificate.
+- Apple's newer way, [`SMAppService`](https://developer.apple.com/documentation/servicemanagement/smappservice), goes by the app's signature. With the [temporary one](#the-temporary-signature), macOS can take every build for a new app and drop the listener's choice.
+
+A test build (`cdp-test`) has the switch only when `BANANA_TEST_HOME` names a home folder for it, so it never changes what opens on your Mac.
+
+## Release notices
+
+Banana can tell you when a newer release has a disk image for Mac. **Open release page** opens that release in your browser. **Not now** dismisses that version. To stop automatic checks, turn off **Check for updates automatically** in Settings under System. You can still press **Check now** there.
+
 ## Removing the app
 
-1. If you signed in to Apple Music, sign out in Settings, under Accounts.
-2. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
-3. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
-4. Drag `Banana.app` to the Trash.
+1. Turn off **Open Banana when you log in** in Settings if it is on. If the app is gone or the switch is off after you moved it, delete `~/Library/LaunchAgents/io.github.banana-music.banana.plist`.
+2. If you signed in to Apple Music, sign out in Settings, under Accounts.
+3. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
+4. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
+5. Drag `Banana.app` to the Trash.
 
 What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
 

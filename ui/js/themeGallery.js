@@ -1,5 +1,6 @@
 import {hasOp, send} from './host.js';
 import {GALLERY} from './installedThemes.js';
+import {isMacPlatform} from './shortcuts.js';
 import {store} from './state.js';
 import {$} from './ui/dom.js';
 import {cleanGallery, galleryGroup} from './logic/themeGallery.js';
@@ -18,7 +19,7 @@ let shown = false;
 const offered = on => on && hasOp('requestThemeGallery');
 /* The button in the Color theme row, and the themes that open right under that row. */
 export const galleryButton = (on = GALLERY) => offered(on) ? btnHtml('themeGallery', 'Browse more color themes', 'store', {kind: 'bare', state: shown && gallery?.status === 'loading' ? 'working' : '', keep: true, attrs: ' aria-expanded="' + shown + '"'}) : '';
-export const galleryHtml = (on = GALLERY) => offered(on) && shown && gallery ? galleryGroup(gallery, busy) : '';
+export const galleryHtml = (on = GALLERY) => offered(on) && shown && gallery ? galleryGroup(gallery, busy, isMacPlatform() ? 'macOS' : 'Windows') : '';
 
 /* Opens the list, and asks for it again each time; closes it when it's open. */
 export function toggleGallery() {

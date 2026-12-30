@@ -552,7 +552,7 @@ cc -o '${target}/release/banana' '${dir}/library.o' '${dir}/helper.o'`, standInJ
     const build = (text, env, held, args = ['--vmp-signature', seal]) => {
       fs.writeFileSync(library, source(text, held));
       for (const asked of ['asked-build', 'asked-node']) fs.rmSync(path.join(dir, asked), { force: true });
-      return pack(['--out', out, ...args], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, BANANA_APPLE_TOKEN_SERVER: tokens, ...cargo, ...env });
+      return pack(['--out', out, ...args], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, BANANA_APPLE_TOKEN_SERVER: tokens, BANANA_DISCORD_CLIENT_ID: '24681357', ...cargo, ...env });
     };
 
     const built = build('__FILE__');
@@ -581,6 +581,14 @@ cc -o '${target}/release/banana' '${dir}/library.o' '${dir}/helper.o'`, standInJ
     assert.deepEqual(fs.readdirSync(resources).sort(), ['Banana.icns', ...legal].sort());
     assert.match(fs.readFileSync(path.join(resources, 'THIRD-PARTY-LICENSES.txt'), 'utf8'), /^Third-party software in Banana\.app\n[^]*Text of a/);
     assert.doesNotMatch(built.stderr, /Warning/);
+    assert.doesNotMatch(built.stdout + built.stderr, /24681357/);
+
+    // Without Discord's number the app is made all the same, and the script says what it lacks, as the one for the Windows installer does.
+    for (const missing of [undefined, '']) {
+      const quiet = build('__FILE__', { BANANA_DISCORD_CLIENT_ID: missing });
+      assert.equal(quiet.status, 0, quiet.stderr);
+      assert.deepEqual(quiet.stderr.match(/^Warning: .*/gm), ['Warning: BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.']);
+    }
 
     // The disk image is checked with the app on it.
     const imaged = build('__FILE__', {}, undefined, ['--vmp-signature', seal, '--dmg']);

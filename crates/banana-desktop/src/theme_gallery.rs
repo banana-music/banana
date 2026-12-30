@@ -8,7 +8,8 @@
 //! Only a theme that is exactly as the gallery wrote it is updated or removed. A theme the listener made or changed is
 //! theirs, and nothing here touches it.
 
-use crate::addons::install::{Releases, latest_tag};
+use crate::addons::install::{GitHub, Releases, latest_tag};
+use crate::diag_log::DiagLog;
 use crate::themes::{self, THEMES_DIR};
 use banana_addon::{asset_url, is_download_url, is_later_version};
 use banana_ipc::{
@@ -20,10 +21,11 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 
-/// Whether Settings offers the gallery. A test build can point it at a stand-in server instead of GitHub (see
-/// `main.rs`).
+/// Whether Settings offers the gallery. A test build can point it at a stand-in server instead of GitHub (see [`source`]).
 pub const PUBLIC: bool = true;
 /// The one repository themes come from.
 pub const REPO: &str = "banana-music/banana-themes";
@@ -39,7 +41,26 @@ const MAX_REDIRECTS: usize = 3;
 const MARK_FILE: &str = "gallery.json";
 /// What can be left of an install or a removal that stopped halfway, besides the theme.
 const LEFTOVERS: [&str; 3] = [MARK_FILE, ".gallery.json.part", ".theme.json.part"];
+/// The Finder of a Mac puts this file by itself in a folder it shows. Only there does it count as nobody's: on Windows it is a
+/// file like any other.
+const FINDER_FILE: &str = ".DS_Store";
 const MAX_MARK_BYTES: usize = 1024;
+
+/// Where the gallery's list comes from, or `None` while the gallery is off. A test build can point it at a stand-in server on
+/// this computer with `BANANA_TEST_THEME_GALLERY=http://127.0.0.1:<port>`.
+pub fn source(diag: &DiagLog) -> Option<Arc<dyn Releases>> {
+    #[cfg(feature = "cdp-test")]
+    if let Some(stand_in) = std::env::var("BANANA_TEST_THEME_GALLERY")
+        .ok()
+        .and_then(|base| StandIn::new(&base))
+    {
+        return Some(Arc::new(stand_in));
+    }
+    PUBLIC.then(|| {
+        let github = GitHub::with_timeout(Duration::from_secs(30)).logging_to(diag.clone());
+        Arc::new(github) as Arc<dyn Releases>
+    })
+}
 
 /// One theme of the downloaded list.
 #[derive(Clone, Debug)]
@@ -152,7 +173,7 @@ fn parse_index(bytes: &[u8]) -> Fetched {
 
 /// What is in the themes folder under one id.
 enum Local {
-    /// No theme, at most [`LEFTOVERS`].
+    /// No theme, at most [`LEFTOVERS`] and on a Mac the Finder's file.
     Nothing,
     /// As the gallery wrote it. `None` when this Banana refuses the file, which is still the gallery's to change or remove.
     Installed(Option<Box<Theme>>),
@@ -185,15 +206,18 @@ fn is_gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-fn only_leftovers(folder: &Path) -> bool {
+fn only_leftovers(mac: bool, folder: &Path) -> bool {
     fs::read_dir(folder).is_ok_and(|mut inside| {
         inside.all(|entry| {
-            entry.is_ok_and(|entry| LEFTOVERS.iter().any(|name| entry.file_name() == *name))
+            entry.is_ok_and(|entry| {
+                let name = entry.file_name();
+                LEFTOVERS.iter().any(|left| name == *left) || (mac && name == FINDER_FILE)
+            })
         })
     })
 }
 
-fn local(themes_dir: &Path, id: &str) -> Local {
+fn local(mac: bool, themes_dir: &Path, id: &str) -> Local {
     let folder = themes_dir.join(id);
     match fs::symlink_metadata(&folder) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Local::Nothing,
@@ -201,7 +225,7 @@ fn local(themes_dir: &Path, id: &str) -> Local {
         // A link or a file: not ours to write through.
         _ => return Local::Own,
     }
-    if only_leftovers(&folder) {
+    if only_leftovers(mac, &folder) {
         return Local::Nothing;
     }
     let mark = small_file(&folder.join(MARK_FILE), MAX_MARK_BYTES)
@@ -242,6 +266,8 @@ fn put(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// The gallery of one run of Banana. The core thread owns it; only [`fetch`] runs elsewhere.
 #[derive(Debug)]
 pub struct Gallery {
+    /// Whether this is a Mac, where the Finder's file is nobody's.
+    mac: bool,
     themes_dir: PathBuf,
     entries: Vec<Entry>,
     status: GalleryStatus,
@@ -250,12 +276,21 @@ pub struct Gallery {
 
 impl Gallery {
     pub fn new(data_dir: &Path) -> Self {
+        Self::new_on(cfg!(target_os = "macos"), data_dir)
+    }
+
+    fn new_on(mac: bool, data_dir: &Path) -> Self {
         Self {
+            mac,
             themes_dir: data_dir.join(THEMES_DIR),
             entries: Vec::new(),
             status: GalleryStatus::Ready,
             opened: false,
         }
+    }
+
+    fn local(&self, id: &str) -> Local {
+        local(self.mac, &self.themes_dir, id)
     }
 
     /// The listener opened the gallery or asked again. True when a [`fetch`] should start.
@@ -289,7 +324,7 @@ impl Gallery {
         let Ok(theme) = &entry.theme else {
             return Ok(());
         };
-        let new = match local(&self.themes_dir, id) {
+        let new = match self.local(id) {
             Local::Nothing => true,
             Local::Installed(installed) if is_update(theme, installed.as_deref()) => false,
             _ => return Ok(()),
@@ -309,18 +344,18 @@ impl Gallery {
             .and_then(|()| put(&folder, themes::THEME_FILE, &entry.bytes));
         written.map_err(|_| {
             if new {
-                delete(&folder);
+                delete(self.mac, &folder);
             }
             GalleryProblem::NotWritten
         })
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), GalleryProblem> {
-        if !themes::is_id(id) || !matches!(local(&self.themes_dir, id), Local::Installed(_)) {
+        if !themes::is_id(id) || !matches!(self.local(id), Local::Installed(_)) {
             return Ok(());
         }
         let folder = self.themes_dir.join(id);
-        delete(&folder);
+        delete(self.mac, &folder);
         if !is_gone(&folder.join(themes::THEME_FILE)) {
             return Err(GalleryProblem::NotWritten);
         }
@@ -344,7 +379,7 @@ impl Gallery {
             .entries
             .iter()
             .map(|entry| {
-                let (state, theme) = match (local(&self.themes_dir, &entry.id), &entry.theme) {
+                let (state, theme) = match (self.local(&entry.id), &entry.theme) {
                     (Local::Own, theme) => (GalleryState::Own, theme.as_ref().ok()),
                     (Local::Installed(installed), Ok(theme))
                         if is_update(theme, installed.as_deref()) =>
@@ -376,7 +411,7 @@ impl Gallery {
             .collect();
         others.sort();
         for id in others.into_iter().take(themes::MAX_THEMES) {
-            if let Local::Installed(theme) = local(&self.themes_dir, &id) {
+            if let Local::Installed(theme) = self.local(&id) {
                 let (preview, name, author) = match theme {
                     Some(theme) => (themes::preview(&theme), theme.name, theme.author),
                     None => (None, id.clone(), String::new()),
@@ -403,13 +438,22 @@ fn is_update(theme: &Theme, installed: Option<&Theme>) -> bool {
     installed.is_none_or(|installed| is_later_version(&theme.version, &installed.version))
 }
 
-/// Deletes the two files the gallery writes, and the folder when nothing else is in it.
-fn delete(folder: &Path) {
+/// Deletes the two files the gallery writes, and the folder when nothing else is in it. On a Mac the Finder's file is nothing.
+fn delete(mac: bool, folder: &Path) {
     let theme = folder.join(themes::THEME_FILE);
     let _ = fs::remove_file(&theme);
     // A theme that would not go keeps its mark, or it would pass for one of the listener's own.
     if is_gone(&theme) {
         let _ = fs::remove_file(folder.join(MARK_FILE));
+    }
+    // The Finder's file goes only when it is the last one: beside a file of the listener's it is theirs too.
+    let alone = || {
+        fs::read_dir(folder).is_ok_and(|mut inside| {
+            inside.all(|entry| entry.is_ok_and(|entry| entry.file_name() == FINDER_FILE))
+        })
+    };
+    if mac && alone() {
+        let _ = fs::remove_file(folder.join(FINDER_FILE));
     }
     let _ = fs::remove_dir(folder);
 }
@@ -435,7 +479,7 @@ impl StandIn {
                     .max_redirects(0)
                     .http_status_as_error(false)
                     .proxy(None)
-                    .timeout_global(Some(std::time::Duration::from_secs(20)))
+                    .timeout_global(Some(Duration::from_secs(20)))
                     .build(),
             ),
         })
@@ -447,6 +491,8 @@ impl Releases for StandIn {
     fn get(&self, url: &str, accept: &str) -> io::Result<crate::addons::install::Reply> {
         let path = url
             .strip_prefix("https://github.com")
+            // Where GitHub sends whoever asks for a file of a release.
+            .or_else(|| url.strip_prefix("https://release-assets.githubusercontent.com"))
             .ok_or_else(|| io::Error::other("not a GitHub address"))?;
         let response = self
             .agent

@@ -791,6 +791,8 @@ pub enum UpdateState {
     Checking,
     Current,
     Available,
+    /// The newest release is later than this Banana and has no file for a Mac.
+    NotForMac,
     NoRelease,
     Failed,
     /// The listener pressed Update: the installer is downloading.

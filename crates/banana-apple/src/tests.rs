@@ -79,6 +79,18 @@ fn apple_host_is_on_and_references_stay_confined() {
     desktop_reaches_its_apple_module_only_through_the_allowlist(&crates.join("banana-desktop"));
 }
 
+/// The agents for artwork live as long as Banana, so each request asks for the proxy of the system, which can change.
+#[test]
+fn the_artwork_agents_ask_for_the_proxy_at_each_request() {
+    let source = include_str!("art.rs");
+    let count = |code: &str| source.matches(code).count();
+    assert_eq!(count("::agent_proxy()"), 1);
+    assert_eq!(
+        count("::system_proxy()") + count("::through_system_proxy("),
+        2
+    );
+}
+
 /// Whether Rust source has the identifier `name` followed by the `as` keyword, the shape of a use alias.
 fn is_aliased(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(at, _)| {

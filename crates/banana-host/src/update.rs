@@ -9,6 +9,8 @@ use banana_ipc::{Outbound, UpdateState};
 pub enum UpdateOutcome {
     /// A later version is released. The shell has checked that this is a version number.
     Newer(String),
+    /// A later version is released, without a file for a Mac. Only a Mac finds this.
+    NotForMac,
     Current,
     NoRelease,
     /// Offline, rate limited or an answer that does not read.
@@ -88,6 +90,7 @@ impl Router {
         }
         let (state, version) = match outcome {
             UpdateOutcome::Newer(version) => (UpdateState::Available, Some(version)),
+            UpdateOutcome::NotForMac => (UpdateState::NotForMac, None),
             UpdateOutcome::Current => (UpdateState::Current, None),
             UpdateOutcome::NoRelease => (UpdateState::NoRelease, None),
             UpdateOutcome::Failed => (UpdateState::Failed, None),

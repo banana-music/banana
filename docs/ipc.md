@@ -145,7 +145,7 @@ Likes, playlists, folders, follows, play counts, page settings and layout live i
 
 ## Newer versions
 
-`checkForUpdate`, `dismissUpdate` and `openReleasePage` take no payload. The answer is `updateStatus {state, version?, dismissed}`, where `state` is `idle`, `checking`, `current`, `available`, `noRelease` or `failed`. It is also sent after `requestSettings`. Only a host that can ask GitHub sends it; otherwise `autoUpdate` stays in the `locked` list of the settings. The page never sends or receives an address: the desktop builds the release page from its fixed repository and the version.
+`checkForUpdate`, `dismissUpdate` and `openReleasePage` take no payload. The answer is `updateStatus {state, version?, dismissed}`, where `state` is `idle`, `checking`, `current`, `available`, `notForMac` (the newest release has no file for a Mac; only a Mac says so), `noRelease` or `failed`. It is also sent after `requestSettings`. Only a host that can ask GitHub sends it; otherwise `autoUpdate` stays in the `locked` list of the settings. The page never sends or receives an address: the desktop builds the release page from its fixed repository and the version.
 
 ## Color themes
 
@@ -167,7 +167,7 @@ The page asks for the themes when its window gets the focus, at most once a seco
 - `themes` holds `{id, name, author, state, preview?}`. `state` is `available`, `installed`, `update`, `own` (the themes folder has one of the listener's own with this id), `broken` or `newer`. `preview` holds the colors of the small picture: `bg`, `side`, `bar`, `card`, `text`, `text2` and `accent`.
 - `answered` comes with the answer to an install or remove: `{id, problem?}`, where `problem` is `full` or `notWritten`. A `themes` message is sent before it.
 
-The page shows the gallery only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
+The page shows the gallery on Windows and macOS only when `js/installedThemes.js` says `GALLERY` is true. The switch, the limits and the checks are in `crates/banana-desktop/src/theme_gallery.rs`.
 
 ## Listen together
 

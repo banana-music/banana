@@ -46,6 +46,8 @@ pub mod mac_links;
 #[cfg(target_os = "macos")]
 pub mod mac_lock;
 #[cfg(target_os = "macos")]
+pub mod mac_login;
+#[cfg(target_os = "macos")]
 pub mod mac_menu;
 #[cfg(target_os = "macos")]
 pub mod mac_mini;

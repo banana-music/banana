@@ -313,6 +313,9 @@ if [ -n "$built" ]; then
 else
   echo 'Warning: the app has no Apple Music helper, because Banana only starts one that it was built with.' >&2
 fi
+# Nobody can tell what a program from --binary was built with, so this is only about one that was built here.
+[ -z "$built" ] || [ -n "${BANANA_DISCORD_CLIENT_ID:-}" ] ||
+  echo 'Warning: BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.' >&2
 # The name of any home folder gives away an account. /Users/Shared belongs to everyone.
 if LC_ALL=C grep -qaF -e "$HOME/" -e "$PWD/" "$program" ||
   LC_ALL=C grep -aoE '/Users/[^/[:cntrl:]]+/' "$program" | LC_ALL=C grep -qvxF /Users/Shared/; then
