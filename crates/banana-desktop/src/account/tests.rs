@@ -2598,6 +2598,191 @@ mod on_a_mac {
         assert!(!vault::is_private(&file, me + 1));
     }
 
+    /// A site on this PC that says yes to `calls` calls, each to cancel a key. Gives each call's key, and whether `file` was
+    /// still there when the call came.
+    fn cancelling_site(
+        calls: usize,
+        file: PathBuf,
+    ) -> (Site, thread::JoinHandle<Vec<(String, bool)>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let site = Site {
+            base: format!("http://127.0.0.1:{port}"),
+            local: true,
+        };
+        let server = thread::spawn(move || {
+            (0..calls)
+                .map(|_| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = Vec::new();
+                    let mut byte = [0];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                    }
+                    let request = String::from_utf8(request).unwrap();
+                    assert!(
+                        request.starts_with("POST /api/v1/device/revoke "),
+                        "{request}"
+                    );
+                    let key = request
+                        .lines()
+                        .find_map(|line| line.split_once("Bearer ").map(|(_, key)| key.to_owned()))
+                        .unwrap();
+                    let there = file.exists();
+                    let mut body = [0; 2];
+                    stream.read_exact(&mut body).unwrap();
+                    let answer =
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
+                    stream.write_all(answer.as_bytes()).unwrap();
+                    (key, there)
+                })
+                .collect()
+        });
+        (site, server)
+    }
+
+    /// Banana opened with this folder and a thread that makes its calls to `site`.
+    fn open_online(folder: &Folder, site: Site) -> (Account, mpsc::Receiver<CoreMsg>) {
+        let (back, answers) = mpsc::channel();
+        let mut account = Account::blank(Some(site), None, Some(&folder.0));
+        account.jobs = net::start(account.site.clone().unwrap(), back, account.leaving.clone());
+        account.restore();
+        (account, answers)
+    }
+
+    /// Makes the next call that is due and takes in its answer.
+    fn one_call(account: &mut Account, answers: &mpsc::Receiver<CoreMsg>) {
+        account.step(&mut router(), Instant::now());
+        let answer = answers.recv_timeout(Duration::from_secs(30)).unwrap();
+        let CoreMsg::Account(AccountMsg::Net(done)) = answer else {
+            panic!("not an answer");
+        };
+        account.done(done, &mut router());
+    }
+
+    fn open_to_all(path: &Path) {
+        fs::set_permissions(path, Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[test]
+    fn a_key_in_a_file_that_others_can_open_is_cancelled_and_only_then_deleted() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        let (site, server) = cancelling_site(1, folder.key());
+        let (mut account, answers) = open_online(&folder, site);
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.token.is_none());
+        assert!(
+            folder.key().exists(),
+            "not before the site has cancelled it"
+        );
+        one_call(&mut account, &answers);
+        assert_eq!(server.join().unwrap(), [(KEY.to_owned(), true)]);
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.token.is_none());
+        assert_eq!(account.problem, None);
+    }
+
+    #[test]
+    fn while_the_site_cannot_be_reached_an_open_key_file_stays_and_signs_nobody_in() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        // Nothing listens there any more.
+        let gone = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = gone.local_addr().unwrap().port();
+        drop(gone);
+        let site = Site {
+            base: format!("http://127.0.0.1:{port}"),
+            local: true,
+        };
+        let (mut account, answers) = open_online(&folder, site);
+        one_call(&mut account, &answers);
+        assert!(folder.key().exists());
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert!(account.token.is_none());
+        let status = account.take_status().unwrap();
+        assert!(status.contains(r#""problem":"keyOpen""#), "{status}");
+        assert!(!status.contains(KEY));
+        // Even when the file is private again, the key stays signed out: it waits to be cancelled.
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o600)).unwrap();
+        let (again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedOut);
+        assert!(again.leaving.waits(KEY));
+    }
+
+    #[test]
+    fn an_open_key_file_is_tried_again_at_the_next_start() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        // A start that reaches nobody, then one that reaches the site.
+        drop(folder.open());
+        let (site, server) = cancelling_site(1, folder.key());
+        let (mut account, answers) = open_online(&folder, site);
+        assert_eq!(account.phase, Phase::SignedOut);
+        one_call(&mut account, &answers);
+        assert_eq!(server.join().unwrap(), [(KEY.to_owned(), true)]);
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+    }
+
+    #[test]
+    fn every_key_in_an_open_file_of_waiting_keys_is_cancelled() {
+        let folder = Folder::new();
+        folder
+            .vault()
+            .write(REVOKE_TARGET, "", "bk_one\nbk_two\nbk_three")
+            .unwrap();
+        let file = folder.0.join(REVOKE_TARGET);
+        open_to_all(&file);
+        let (site, server) = cancelling_site(3, file.clone());
+        let (mut account, answers) = open_online(&folder, site);
+        assert!(account.token.is_none());
+        for _ in 0..3 {
+            one_call(&mut account, &answers);
+        }
+        let calls = server.join().unwrap();
+        let keys: Vec<&str> = calls.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, ["bk_one", "bk_two", "bk_three"]);
+        assert!(calls[0].1, "not before the site has cancelled one");
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+        assert_eq!(account.problem, None);
+    }
+
+    #[test]
+    fn an_open_key_file_that_cannot_be_deleted_is_told_after_the_key_is_cancelled() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        fs::set_permissions(&folder.0, Permissions::from_mode(0o500)).unwrap();
+        let (site, server) = cancelling_site(1, folder.key());
+        let (mut account, answers) = open_online(&folder, site);
+        one_call(&mut account, &answers);
+        assert_eq!(server.join().unwrap(), [(KEY.to_owned(), true)]);
+        assert!(folder.key().exists());
+        assert!(account.token.is_none());
+        let status = account.take_status().unwrap();
+        assert!(status.contains(r#""problem":"keyOpen""#), "{status}");
+    }
+
+    #[test]
+    fn a_link_to_an_open_file_is_neither_used_nor_touched() {
+        let folder = Folder::new();
+        let elsewhere = Folder::new();
+        elsewhere.vault().write(KEY_TARGET, "", "planted").unwrap();
+        open_to_all(&elsewhere.key());
+        symlink(elsewhere.key(), folder.key()).unwrap();
+        let (mut account, jobs) = folder.open();
+        assert!(account.token.is_none() && account.leaving.is_empty());
+        account.step(&mut router(), Instant::now());
+        assert!(jobs.try_recv().is_err());
+        assert!(fs::symlink_metadata(folder.key()).unwrap().is_symlink());
+        assert_eq!(fs::read(elsewhere.key()).unwrap(), b"planted");
+    }
+
     #[test]
     fn something_else_in_place_of_the_key_neither_counts_nor_holds_banana_up() {
         let folder = Folder::new();

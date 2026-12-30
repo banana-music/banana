@@ -4,12 +4,19 @@
 //!
 //! `mac_secret.rs` says who can open such a file, and why it is not in the Keychain.
 
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use crate::mac_secret::is_private;
+#[cfg(target_os = "macos")]
+pub(super) use crate::mac_secret::user;
 #[cfg(target_os = "macos")]
 use crate::mac_secret::{delete, read, write};
-#[cfg(all(test, target_os = "macos"))]
-pub(super) use crate::mac_secret::{is_private, user};
 #[cfg(target_os = "macos")]
-use std::path::PathBuf;
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::PathBuf,
+};
 use std::{io, path::Path};
 use zeroize::Zeroizing;
 
@@ -45,6 +52,19 @@ impl Vault {
         #[cfg(not(target_os = "macos"))]
         let bytes = banana_win32::read_generic_credential(target).ok()??;
         Some(bytes)
+    }
+
+    /// What is kept as `target` when [`Self::read_bytes`] refuses it only because others on this Mac can open the file.
+    /// Somebody else may have changed it, so a key in there is good for cancelling it on the site and nothing else.
+    pub(super) fn read_open(&self, target: &str) -> Option<Zeroizing<Vec<u8>>> {
+        #[cfg(target_os = "macos")]
+        return open_to_others(&self.folder.as_ref()?.join(target));
+        // Credential Manager has no such state.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = target;
+            None
+        }
     }
 
     /// The key kept as `target`, or `None` when there is none that can be trusted.
@@ -86,4 +106,31 @@ impl Vault {
             banana_win32::delete_generic_credential(target).map(|_| ())
         }
     }
+}
+
+/// What is in a plain file of this user's, with this one name, that others can open. A link, a file of somebody else or one
+/// with a second name is not Banana's to delete, so it is neither read nor touched.
+#[cfg(target_os = "macos")]
+fn open_to_others(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+    // From `fcntl.h`, as in `mac_secret.rs`: a link in place of the file is an error, and a pipe there does not hold Banana up.
+    const NO_LINK: i32 = 0x0100;
+    const NO_WAIT: i32 = 0x0004;
+    /// Room for nine keys of 512 bytes, one on each line.
+    const MOST_BYTES: usize = 9 * 513;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(NO_LINK | NO_WAIT)
+        .open(path)
+        .ok()?;
+    let seen = file.metadata().ok()?;
+    if !(seen.is_file()
+        && seen.uid() == user().ok()?
+        && seen.nlink() == 1
+        && seen.mode() & 0o077 != 0)
+    {
+        return None;
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MOST_BYTES));
+    file.take(MOST_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }

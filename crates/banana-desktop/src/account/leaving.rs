@@ -15,6 +15,8 @@ pub struct Leaving {
     vault: Vault,
     pub target: String,
     keys: Arc<Mutex<Vec<Zeroizing<String>>>>,
+    /// The keys the site has cancelled in this run.
+    over: Arc<Mutex<Vec<Zeroizing<String>>>>,
 }
 
 impl Leaving {
@@ -23,12 +25,18 @@ impl Leaving {
             vault,
             target,
             keys: Arc::default(),
+            over: Arc::default(),
         }
     }
 
-    /// Takes over what an earlier run left in the vault.
+    /// Takes over what an earlier run left in the vault, also from a file that others can open. Those keys are only ever
+    /// cancelled, so none of them is lost.
     pub fn read(&self) {
-        if let Some(saved) = self.vault.read_bytes(&self.target) {
+        let saved = self
+            .vault
+            .read_bytes(&self.target)
+            .or_else(|| self.vault.read_open(&self.target));
+        if let Some(saved) = saved {
             *self.lock() = keys_in(&saved);
         }
     }
@@ -46,6 +54,13 @@ impl Leaving {
         let mut keys = self.lock();
         keys.retain(|k| k.as_str() != key);
         self.save(&keys);
+        let mut over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        over.push(Zeroizing::new(key.to_owned()));
+    }
+
+    pub fn is_over(&self, key: &str) -> bool {
+        let over = self.over.lock().unwrap_or_else(PoisonError::into_inner);
+        over.iter().any(|k| k.as_str() == key)
     }
 
     pub fn waits(&self, key: &str) -> bool {

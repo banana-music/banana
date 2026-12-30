@@ -449,6 +449,7 @@ test('signed out, Settings says what went wrong, and which file to delete when t
  assert.match(p.settingsHtml(), /<span class="ksm" role="status">Signed out, but Banana[^<]*folder\.<\/span>/, 'on the second line, where a person sees it');
  assert.match(says('signedOutOnSite'), /^Banana account Signed out on the website\. See your plays/);
  assert.match(says('signInFailed'), /^Banana account Couldn't sign in\. Try again\. See your plays/);
+ assert.match(says('keyOpen'), /^Banana account A file with your Banana account key was open to others on this Mac\. Banana couldn't cancel the key or delete the file yet, and will try again\. See your plays/);
  // With nothing wrong there is no second line, and the mark says what an account is for.
  assert.match(says(undefined), /^Banana account See your plays and likes on the Banana website\./);
  assert.doesNotMatch(p.settingsHtml(), /class="ksm"/);

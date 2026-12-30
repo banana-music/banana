@@ -481,6 +481,8 @@ enum Problem {
     SignInFailed,
     /// Signed out, and the key is still on this Mac.
     KeyStays,
+    /// A file with a key was open to others, and Banana couldn't cancel the key or delete the file.
+    KeyOpen,
 }
 
 /// A deletion that waits, for the page: its day, and how far "Keep my account" got.
@@ -694,19 +696,33 @@ impl Account {
     /// Signs in with the key of an earlier run, if one is kept.
     fn restore(&mut self) {
         self.leaving.read();
+        let signed_out = self.signed_out_key();
+        // A key in a file that others can open signs nobody in. It waits to be cancelled on the site, and until then
+        // nothing here deletes its file. One that was signed out before was cancelled then or waits already, so its file
+        // goes as below.
+        let mut open = false;
+        if let Some(saved) = self.vault.read_open(&self.key_target) {
+            for key in leaving::keys_in(&saved) {
+                if signed_out != Some(key_check(&key)) {
+                    open = true;
+                    if !self.leaving.waits(&key) {
+                        self.leaving.add(key);
+                    }
+                }
+            }
+        }
         self.token = self.vault.read(&self.key_target);
         let key = self.token.as_ref().map(|token| key_check(token));
-        let signed_out = self.signed_out_key();
         let waits = self
             .token
             .as_deref()
             .is_some_and(|token| self.leaving.waits(token));
         // A file that can't be read now may hold the key that was signed out, so it goes too.
-        if waits || (signed_out.is_some() && (key.is_none() || key == signed_out)) {
+        if waits || (!open && signed_out.is_some() && (key.is_none() || key == signed_out)) {
             // A sign-out whose key couldn't be deleted: it stays signed out.
             self.forget_key(key.or(signed_out).as_deref());
             self.token = None;
-        } else if signed_out.is_some() {
+        } else if !open && signed_out.is_some() {
             // Another key took its place since.
             self.forget_sign_out();
         }
@@ -1161,9 +1177,38 @@ impl Account {
         }
     }
 
+    /// Whether a file with a key is here that others on this Mac can open.
+    fn has_open_file(&self) -> bool {
+        [&self.key_target, &self.leaving.target]
+            .into_iter()
+            .any(|target| self.vault.read_open(target).is_some())
+    }
+
+    /// Cancels the keys in the files that others can open, and deletes each file once the site has cancelled all of its
+    /// keys. Returns whether such a file couldn't be deleted.
+    fn clear_open_files(&self) -> bool {
+        let mut stays = false;
+        for target in [&self.key_target, &self.leaving.target] {
+            let Some(saved) = self.vault.read_open(target) else {
+                continue;
+            };
+            let mut over = true;
+            for key in leaving::keys_in(&saved) {
+                if !self.leaving.is_over(&key) {
+                    over = false;
+                    if !self.leaving.waits(&key) {
+                        self.leaving.add(key);
+                    }
+                }
+            }
+            stays |= over && self.vault.delete(target).is_err();
+        }
+        stays
+    }
+
     /// What the page says is wrong. A key that is still on this Mac stays the news until the next sign-in.
     fn tell(&mut self, problem: Problem) {
-        if self.problem != Some(Problem::KeyStays) {
+        if !matches!(self.problem, Some(Problem::KeyStays | Problem::KeyOpen)) {
             self.problem = Some(problem);
         }
     }
@@ -1300,8 +1345,16 @@ impl Account {
             // The account's thread has taken the key out when it's over.
             if net::key_is_over(status) {
                 self.no_wait();
+                if self.clear_open_files() {
+                    self.problem = Some(Problem::KeyOpen);
+                } else if self.problem == Some(Problem::KeyOpen) && !self.has_open_file() {
+                    self.problem = None;
+                }
             } else {
                 self.failed(now);
+                if self.has_open_file() {
+                    self.problem = Some(Problem::KeyOpen);
+                }
             }
             return;
         }
@@ -2157,6 +2210,7 @@ impl Account {
                 Problem::SignedOutOnSite => "signedOutOnSite",
                 Problem::SignInFailed => "signInFailed",
                 Problem::KeyStays => "keyStays",
+                Problem::KeyOpen => "keyOpen",
             }),
             ask_old: self.signed_in() && self.saved.sync && !self.saved.asked_old,
             deletion: self

@@ -324,7 +324,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
         if (status.droppedPlays > 0) lines.push(plays(status.droppedPlays) + " couldn't be kept");
         return lines.join(". ");
     }
-    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account.", keyStays: "Signed out, but Banana couldn't delete your sign-in from this Mac. Delete the file Banana.Account.v1 in Banana's folder." };
+    const PROBLEMS = { signInFailed: "Couldn't sign in. Try again.", signedOutOnSite: "Signed out on the website.", tooOld: "Update Banana to use your account.", keyStays: "Signed out, but Banana couldn't delete your sign-in from this Mac. Delete the file Banana.Account.v1 in Banana's folder.", keyOpen: "A file with your Banana account key was open to others on this Mac. Banana couldn't cancel the key or delete the file yet, and will try again." };
     // The card, from the parts Settings draws all its rows with (ui/js/views/settingsKit.js). Each press carries data-acct.
     function accountCard(k) {
         if (!status.available || !k) return "";
