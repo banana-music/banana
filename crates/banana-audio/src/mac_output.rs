@@ -370,9 +370,11 @@ impl Note {
 /// Puts back the formats that a crash, or a device pulled out while it played, left changed. A device that is not here or
 /// is held by an app keeps its note for the next time. One that no longer has a format Banana gave it was changed since, by
 /// its owner or by a restart, and is left alone. One that does not take its old format is added to `stuck`, and the devices
-/// in there are passed over.
+/// in there are passed over. A device leaves it with its note: it got its old format back after a later song.
 fn put_back(hal: &dyn Hal, notes: Notes<'_>, stuck: &mut Vec<String>) {
-    for note in notes.read() {
+    let notes_left = notes.read();
+    stuck.retain(|device| notes_left.iter().any(|note| note.device == *device));
+    for note in notes_left {
         if stuck.contains(&note.device) {
             continue;
         }
@@ -393,9 +395,9 @@ fn put_back(hal: &dyn Hal, notes: Notes<'_>, stuck: &mut Vec<String>) {
     }
 }
 
-/// [`put_back`] for the real devices, when there is something to put back and none is being opened.
+/// [`put_back`] for the real devices, when none is being opened.
 pub(crate) fn repair(controls: &Controls) {
-    let Some(path) = controls.mac.notes.get().filter(|path| path.exists()) else {
+    let Some(path) = controls.mac.notes.get() else {
         return;
     };
     let _opening = match OPENING.try_lock() {

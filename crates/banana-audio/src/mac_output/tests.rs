@@ -532,6 +532,31 @@ fn a_device_that_stays_stuck_does_not_keep_the_others_from_their_old_format() {
     assert_eq!(fake.done(), ["48000/24 refused", "48000/24"]);
 }
 
+/// The device takes its old format again after a later song. The next time it is left changed it is asked like any other.
+#[test]
+fn a_device_that_was_stuck_and_got_its_old_format_back_is_asked_again() {
+    let scratch = Scratch::new();
+    let notes = scratch.notes();
+    let fake = Fake::new(&scratch);
+    crash(&fake);
+    fake.change(|device| device.refuses = vec![physical(48_000, 32, 24, false)]);
+    let mut stuck = Vec::new();
+    put_back(&*fake, Notes(&notes), &mut stuck);
+    assert_eq!(stuck, [NAME]);
+
+    fake.change(|device| device.refuses.clear());
+    let (_playing, _, held) = fake.play(44_100, 16, |_| true).unwrap();
+    drop(held);
+    assert!(!notes.exists());
+    put_back(&*fake, Notes(&notes), &mut stuck);
+    assert_eq!(stuck, [""; 0]);
+
+    crash(&fake);
+    put_back(&*fake, Notes(&notes), &mut stuck);
+    assert_eq!(fake.done(), ["48000/24"]);
+    assert!(!notes.exists());
+}
+
 type Change = fn(&mut FakeState);
 
 #[test]
