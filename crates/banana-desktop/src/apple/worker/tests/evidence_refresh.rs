@@ -279,6 +279,18 @@ fn the_answer_to_the_supervisor_s_question_keeps_the_permission() {
     assert_eq!(told(&out), [fingerprint(&["i.three"])]);
 }
 
+#[test]
+fn the_first_untracked_sign_in_after_rest_keeps_permission() {
+    let mut rig = signed_in();
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Resting)));
+    rig.send(auth(AuthState::SignedIn));
+    rig.send(WorkerMsg::Notice(Notice::Status(Status::Ready)));
+    assert_eq!(announce(&mut rig, &["i.two"]), [fingerprint(&["i.two"])]);
+
+    rig.send(auth(AuthState::SignedIn));
+    assert!(announce(&mut rig, &["i.three"]).is_empty());
+}
+
 /// Any other answer ends it: signed out, or signed in as the answer to a command of the listener.
 #[test]
 fn an_answer_that_says_more_than_the_same_sign_in_ends_the_permission() {

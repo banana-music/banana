@@ -102,6 +102,10 @@ impl AppleSide for Live {
     fn send(&mut self, requests: Vec<AppleRequest>) {
         let _ = self.tx.send(WorkerMsg::Requests(requests));
     }
+
+    fn listener_active(&mut self) {
+        let _ = self.tx.send(WorkerMsg::ListenerActive);
+    }
 }
 
 impl Drop for Live {
@@ -181,6 +185,13 @@ impl AppleSide for Waiting {
                 AppleState::Unavailable,
                 Some(AppleReason::HelperFailing),
             );
+        }
+    }
+
+    fn listener_active(&mut self) {
+        // A Sign in starts the helper, and that is pressed in a window on screen.
+        if let Some(running) = &mut self.running {
+            running.listener_active();
         }
     }
 }

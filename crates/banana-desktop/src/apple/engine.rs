@@ -189,6 +189,8 @@ pub(crate) trait HelperPort {
     fn send(&mut self, command: &HelperCommand) -> Result<u32, CommandError>;
     fn set_restore_target(&mut self, target: Option<RestoreTarget>) -> Result<(), CommandError>;
     fn retry(&mut self);
+    /// See [`Commander::rest_after`].
+    fn rest_after(&mut self, idle: Option<Duration>);
 }
 
 impl HelperPort for Commander {
@@ -200,6 +202,9 @@ impl HelperPort for Commander {
     }
     fn retry(&mut self) {
         Commander::retry(self);
+    }
+    fn rest_after(&mut self, idle: Option<Duration>) {
+        Commander::rest_after(self, idle);
     }
 }
 
@@ -602,6 +607,17 @@ impl AppleEngine {
             .map(|current| (current.entry, current.id.as_str()))
     }
 
+    /// Whether an Apple song is current or among the next two, or a sign-in or sign-out is under way.
+    pub(crate) fn in_use(&self, now: Duration) -> bool {
+        self.current.is_some()
+            || self.next.iter().any(Option::is_some)
+            || self.moved_on.is_some()
+            || self.signing_in.is_some()
+            || self.sign_in_waits.is_some()
+            || self.holds_sign_in(now)
+            || self.owes_sign_out()
+    }
+
     /// The time passed: sends the last scrub seek once the spacing allows it.
     pub(crate) fn tick(&mut self, now: Duration, helper: &mut impl HelperPort) -> Vec<EngineOut> {
         let mut out = Vec::new();
@@ -851,7 +867,8 @@ impl AppleEngine {
 
     /// The card status, when the card shows the token warning (ready, and the helper said who is signed in).
     fn push_card_status(&self, out: &mut Vec<EngineOut>) {
-        if matches!(self.status, Some(Status::Ready)) && self.signed_in.is_some() {
+        if matches!(self.status, Some(Status::Ready | Status::Resting)) && self.signed_in.is_some()
+        {
             out.push(EngineOut::Event(self.status_event()));
         }
     }
@@ -1615,8 +1632,9 @@ impl AppleEngine {
                 current.started = false;
             }
         }
-        // A sign-in attempt does not outlive the helper; the status below is its fresh end.
-        if status != Status::Ready {
+        // A sign-in attempt does not outlive the helper; the status below is its fresh end. One sent to a resting helper waits
+        // for it.
+        if !matches!(status, Status::Ready | Status::Resting) {
             self.signing_in = None;
             self.end_held_sign_in();
         }
@@ -1667,7 +1685,11 @@ impl AppleEngine {
             Status::CdmUnavailable(_) => self.sign_in_waits = None,
             _ => {}
         }
-        out.push(EngineOut::Event(self.status_event()));
+        // To the page a resting helper is a ready one, so nothing has changed for it.
+        let rested = previous == Some(Status::Resting) && status == Status::Ready;
+        if status != Status::Resting && !rested {
+            out.push(EngineOut::Event(self.status_event()));
+        }
     }
 
     fn report_restarted(&mut self, out: &mut Vec<EngineOut>) {
@@ -1714,7 +1736,7 @@ impl AppleEngine {
                     Why::HelperFailing => AppleReason::HelperFailing,
                 }),
             ),
-            Some(Status::Ready) => {
+            Some(Status::Ready | Status::Resting) => {
                 let expiring = self.token_expiring.then_some(AppleReason::TokenExpiring);
                 let signed_out = self
                     .backup_token

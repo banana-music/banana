@@ -88,6 +88,7 @@ mod playlist_counts;
 mod playlist_order;
 mod queue_art;
 mod refresh;
+mod rest;
 mod settle;
 mod station;
 mod storefront;
@@ -163,6 +164,8 @@ pub(crate) enum WorkerMsg {
     },
     /// The supervisor minted a developer token for a helper (at start, on renewal, or a rotated one): its time left.
     TokenLifetime(Duration),
+    /// Whether Banana's window is on screen: not minimized and not in the tray.
+    ListenerActive,
     Stop,
 }
 
@@ -325,6 +328,7 @@ pub(crate) struct Worker<P: HelperPort> {
     /// or derive from this one generation, so work that belongs to an older account is never reported or cached.
     account_gen: u32,
     signed_in: bool,
+    rest: rest::Rest,
     /// How often the evidence of this sign-in was asked for again, and when the next try goes out.
     evidence_retries: u8,
     evidence_retry_at: Option<Duration>,
@@ -465,6 +469,7 @@ impl<P: HelperPort> Worker<P> {
             deferred_lookups: VecDeque::new(),
             account_gen: 0,
             signed_in: false,
+            rest: rest::Rest::default(),
             evidence_retries: 0,
             evidence_retry_at: None,
             recheck: None,
@@ -623,6 +628,7 @@ impl<P: HelperPort> Worker<P> {
                     path,
                 }));
             }
+            WorkerMsg::ListenerActive => self.listener_active(),
             WorkerMsg::Answered | WorkerMsg::Stop => {}
         }
     }
@@ -652,6 +658,7 @@ impl<P: HelperPort> Worker<P> {
         self.drive_playing_artists();
         self.drive_lyrics(out);
         self.drive_artist_backlog();
+        self.drive_rest();
         if !self.new_isrcs.is_empty() {
             let codes = std::mem::take(&mut self.new_isrcs);
             out.push(WorkerOut::Event(AppleEvent::Isrcs(codes)));
