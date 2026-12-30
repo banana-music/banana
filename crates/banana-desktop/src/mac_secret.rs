@@ -1,5 +1,5 @@
-//! Secrets on a Mac, where Windows has Credential Manager: one file for each in Banana's data folder, and the random bytes that
-//! some are made of.
+//! Secrets on a Mac, where Windows has Credential Manager: one file for each in a folder that its user names, and the random
+//! bytes that some are made of.
 //!
 //! Such a file is not encrypted. Only this user of the Mac can open it, but every program that they run can. The Keychain
 //! would ask again after each update while Banana's signature is a temporary one, and would not let the new Banana delete
@@ -14,8 +14,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// Room for nine keys of 512 bytes and the newlines between them.
-const MAX_BYTES: u64 = 9 * 512 + 8;
+/// Room for ten keys of 512 bytes and the newlines between them.
+const MAX_BYTES: u64 = 10 * 512 + 9;
 /// From `fcntl.h`: a link in place of the file is an error, and a pipe there does not hold Banana up.
 const NO_LINK: i32 = 0x0100;
 const NO_WAIT: i32 = 0x0004;

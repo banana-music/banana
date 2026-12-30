@@ -122,7 +122,7 @@ pub fn parse_code(typed: &str) -> Option<(String, Code)> {
         .map(|code| (room_id.to_owned(), code))
 }
 
-/// The scheme Windows hands to Banana for its links.
+/// The scheme of Banana's links, which Windows and macOS hand to Banana. `tools/macos/package.sh` has it too, for macOS.
 pub const LINK_SCHEME: &str = "banana-music";
 /// Longer input is not looked at, also when it comes from another Banana start.
 pub const MAX_LINK: usize = 64;

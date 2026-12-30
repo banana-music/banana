@@ -43,6 +43,12 @@ const LAST_WORD_LIMIT: Duration = Duration::from_secs(2);
 pub enum UserEvent {
     /// The core's messages for the page.
     Deliver(Vec<Outbound>),
+    /// The Banana account's status for its page script, as JSON.
+    #[cfg(feature = "accounts")]
+    Account(String),
+    /// Listen together's status for its panel, as JSON.
+    #[cfg(feature = "listen-together")]
+    Listen(String),
     PageLoad {
         generation: u64,
         finished: bool,
@@ -335,14 +341,20 @@ impl<W: Window> Lifecycle<W> {
                 window_id, event, ..
             } => exit = self.window_event(&window_id.into(), &event),
             Event::Reopen { .. } => self.dock_clicked(),
+            #[cfg(feature = "listen-together")]
+            Event::Opened { urls } => self.links_opened(&urls),
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
             Event::LoopDestroyed => {
+                // The mini player's place is read while its window is still there.
+                self.window.remember_place();
                 // It no longer answers. In full screen it stays, because macOS would keep its empty space.
-                if !self.leaving && !self.window.is_full_screen() {
+                if !self.leaving
+                    && self.place != Place::LeavingFullScreen
+                    && !self.window.is_full_screen()
+                {
                     self.window.leave();
                 }
-                self.window.remember_place();
                 let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
                 if !saved {
                     log("the last save did not finish in time");
@@ -492,6 +504,19 @@ impl<W: Window> Lifecycle<W> {
     fn hear(&mut self, event: UserEvent) -> Option<u8> {
         match event {
             UserEvent::Deliver(messages) if self.listens => self.deliver(&messages),
+            // One of these two from before the page listens is lost, and its script asks for it again.
+            #[cfg(feature = "accounts")]
+            UserEvent::Account(status) if self.listens => {
+                self.run_in_page(&format!(
+                    "window.__bananaAccount && window.__bananaAccount({status})"
+                ));
+            }
+            #[cfg(feature = "listen-together")]
+            UserEvent::Listen(status) if self.listens => {
+                self.run_in_page(&format!(
+                    "window.__bananaListen && window.__bananaListen({status})"
+                ));
+            }
             UserEvent::PageLoad {
                 generation,
                 finished,
@@ -709,6 +734,23 @@ impl<W: Window> Lifecycle<W> {
         (self.send)(UserEvent::Show);
     }
 
+    /// macOS opens these links with Banana. One that starts it can come before the first turn of the loop. Any website can
+    /// have such a link, so only the last one to a Mash counts, and it just fills the join field, as on Windows. The others do
+    /// nothing, and none goes into the log. The window comes up in a later turn, as for the Dock.
+    #[cfg(feature = "listen-together")]
+    fn links_opened(&self, links: &[impl AsRef<str>]) {
+        use crate::listen::ListenMsg;
+        use banana_listen::relay::parse_link;
+
+        let mut links = links.iter().map(AsRef::<str>::as_ref);
+        if let Some(link) = links.rfind(|link| parse_link(link).is_some()) {
+            let _ = self
+                .core
+                .send(CoreMsg::Listen(ListenMsg::Link(link.to_owned())));
+            (self.send)(UserEvent::Show);
+        }
+    }
+
     fn page_loaded(&mut self, generation: u64) {
         drop(self.late.take());
         if self.place.start_is_over() {
@@ -872,7 +914,7 @@ impl<W: Window> Lifecycle<W> {
 }
 
 /// Where the window is. While Banana keeps playing when closed, closing only takes the window off the screen, and only the
-/// Dock brings it back: a page that loads again must not.
+/// Dock or a link to a Mash brings it back: a page that loads again must not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Place {
     /// Not shown yet. It waits for the page, so nobody sees it empty.
@@ -1043,6 +1085,285 @@ mod tests {
 
     /// How long a test waits for another thread, which can be slow on a busy Mac.
     const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// What the window did at the end of Banana and what the disk got, in the order it happened.
+    type Marks = Arc<Mutex<Vec<&'static str>>>;
+
+    /// A page that only keeps the scripts it is given.
+    struct ScriptPage(Rc<RefCell<Vec<String>>>);
+
+    impl Page for ScriptPage {
+        fn run(&self, script: &str) {
+            self.0.borrow_mut().push(script.to_owned());
+        }
+        fn ask(&self, _: &str, _: impl Fn(String) + Send + 'static) {}
+        fn address(&self) -> Option<String> {
+            None
+        }
+        fn show(&self, _: bool) {}
+        fn focus_here(&self) {}
+        fn paint(&self, _: Frame) -> wry::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeWindow {
+        full_screen: bool,
+        steps: Marks,
+    }
+
+    impl Window for FakeWindow {
+        type Page = ScriptPage;
+        type Id = Main;
+
+        fn id(&self) -> Main {
+            Main
+        }
+        fn mini_id(&self) -> Option<Main> {
+            None
+        }
+        fn is_mini(&self) -> bool {
+            false
+        }
+        fn apply(&mut self, _: &ScriptPage, _: WindowMode, _: bool) -> Result<(), &'static str> {
+            unreachable!("these tests ask for no mini player")
+        }
+        fn remember_place(&mut self) {
+            self.steps.lock().unwrap().push("place");
+        }
+        fn make_page(&self, _: u64, _: bool, _: Frame) -> wry::Result<Self::Page> {
+            unreachable!("these tests put the page there themselves")
+        }
+        fn show(&self, _: bool) {}
+        fn leave(&self) {
+            self.steps.lock().unwrap().push("window");
+        }
+        fn restore(&self) {}
+        fn focus(&self) {}
+        fn paint(&self, _: Frame) {}
+        fn is_minimized(&self) -> bool {
+            false
+        }
+        fn is_focused(&self) -> bool {
+            false
+        }
+        fn is_full_screen(&self) -> bool {
+            self.full_screen
+        }
+        fn leave_full_screen(&self) {}
+        fn is_resizable(&self) -> bool {
+            true
+        }
+        fn set_resizable(&self, _: bool) {}
+        fn pick_folder(
+            &self,
+            _: Vec<String>,
+            _: impl Fn() + Send + Sync + 'static,
+        ) -> FolderPicker {
+            unreachable!("these tests open no dialog")
+        }
+        fn open_link(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("these tests open no link")
+        }
+        fn open_sign_in(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("the add-ons have tests of their own")
+        }
+        fn open_themes_folder(&mut self) -> io::Result<()> {
+            unreachable!("these tests open no folder")
+        }
+    }
+
+    struct MarkDisk(Marks);
+
+    impl PrefsBackend for MarkDisk {
+        fn read(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn write_atomic(&mut self, _: &[u8]) -> io::Result<()> {
+            self.0.lock().unwrap().push("save");
+            Ok(())
+        }
+    }
+
+    struct Bare {
+        life: Lifecycle<FakeWindow>,
+        // Only the tests of a build with Listen together read these two.
+        #[cfg_attr(
+            not(all(feature = "listen-together", not(feature = "cdp-test"))),
+            allow(dead_code)
+        )]
+        sent: Arc<Mutex<Vec<String>>>,
+        core: CoreHandle,
+        #[cfg_attr(
+            not(all(feature = "listen-together", not(feature = "cdp-test"))),
+            allow(dead_code)
+        )]
+        said: std::sync::mpsc::Receiver<String>,
+        worker: JoinHandle<()>,
+        steps: Marks,
+    }
+
+    /// A window over a core of its own, without anything on the screen.
+    fn bare(full_screen: bool) -> Bare {
+        let steps = Marks::default();
+        let (tell, said) = std::sync::mpsc::channel();
+        let (core, worker) = CoreHandle::spawn_with_prefs(
+            HostMode::Demo,
+            Preferences::default(),
+            Box::new(MarkDisk(Arc::clone(&steps))),
+            move |event| {
+                #[cfg(feature = "listen-together")]
+                if let crate::core_thread::CoreEvent::Listen(status) = event {
+                    let _ = tell.send(status);
+                }
+                #[cfg(not(feature = "listen-together"))]
+                let _ = (&tell, event);
+                true
+            },
+            |_| {},
+        )
+        .unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&sent);
+        let diag = DiagLog::new(&std::env::temp_dir());
+        let life = Lifecycle::new(Start {
+            window: FakeWindow {
+                full_screen,
+                steps: Arc::clone(&steps),
+            },
+            frame: Frame::Dark,
+            keep_playing_when_closed: true,
+            takes_focus: false,
+            settings_reset: false,
+            folders_reset: false,
+            core: core.clone(),
+            worker: None,
+            addons: None,
+            start_log: StartLog::new(diag.clone()),
+            diag,
+            late: None,
+            send: Arc::new(move |event| kept.lock().unwrap().push(format!("{event:?}"))),
+            now_ms: Box::new(|| 0),
+        });
+        Bare {
+            life,
+            sent,
+            core,
+            said,
+            worker,
+            steps,
+        }
+    }
+
+    impl Bare {
+        fn ends(mut self) -> Vec<&'static str> {
+            self.life.turn(Event::LoopDestroyed);
+            self.worker.join().unwrap();
+            self.steps.lock().unwrap().clone()
+        }
+    }
+
+    /// A window that no longer answers should not be what the listener looks at while Banana ends. Without its window macOS
+    /// would show an empty space in full screen until Banana is gone, so there it stays.
+    #[test]
+    fn at_the_end_the_window_goes_before_the_save_unless_it_is_in_full_screen() {
+        for (full_screen, leaving, first) in [
+            (false, false, "window"),
+            (true, false, "save"),
+            (false, true, "save"),
+        ] {
+            let mut run = bare(full_screen);
+            if leaving {
+                run.life.place = Place::LeavingFullScreen;
+            }
+            let body = serde_json::to_vec(&serde_json::json!({
+                "v": 1, "id": 9, "sender": "ui", "op": "setVolume",
+                "payload": {"percent": 31, "muted": false},
+            }))
+            .unwrap();
+            let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+            frame.extend_from_slice(&body);
+            run.core
+                .send(CoreMsg::Frame(banana_ipc::Sender::Ui, frame))
+                .unwrap();
+            let steps = run.ends();
+            // The mini player's place is read while its window is still there.
+            assert_eq!(steps.first(), Some(&"place"), "{steps:?}");
+            assert_eq!(steps.get(1), Some(&first), "{steps:?}");
+            assert_eq!(steps.contains(&"window"), first == "window");
+        }
+    }
+
+    /// A status for a script in the page: `script` is what the page runs for it, but only once it listens.
+    #[cfg(any(feature = "accounts", feature = "listen-together"))]
+    fn is_heard_once_the_page_listens(status: impl Fn() -> UserEvent, script: &str) {
+        let mut run = bare(false);
+        let scripts = Rc::new(RefCell::new(Vec::new()));
+        run.life.page = Some(ScriptPage(Rc::clone(&scripts)));
+        run.life.turn(Event::UserEvent(status()));
+        assert!(scripts.borrow().is_empty());
+        run.life.listens = true;
+        run.life.turn(Event::UserEvent(status()));
+        let heard = guard_delivery_script(script);
+        assert_eq!(scripts.borrow().last(), Some(&heard));
+        run.ends();
+    }
+
+    #[cfg(feature = "listen-together")]
+    #[test]
+    fn the_listen_together_panel_hears_its_status_once_the_page_listens() {
+        is_heard_once_the_page_listens(
+            || UserEvent::Listen(r#"{"state":"off"}"#.into()),
+            r#"window.__bananaListen && window.__bananaListen({"state":"off"})"#,
+        );
+    }
+
+    #[cfg(feature = "accounts")]
+    #[test]
+    fn the_account_script_hears_its_status_once_the_page_listens() {
+        is_heard_once_the_page_listens(
+            || UserEvent::Account(r#"{"state":"signedOut"}"#.into()),
+            r#"window.__bananaAccount && window.__bananaAccount({"state":"signedOut"})"#,
+        );
+    }
+
+    /// The links that macOS opens with Banana. A `cdp-test` build has no server for a Mash by itself, so its core takes none.
+    #[cfg(all(feature = "listen-together", not(feature = "cdp-test")))]
+    #[test]
+    fn of_the_links_only_the_last_one_to_a_mash_offers_its_code() {
+        use crate::listen::{ListenMsg, PageRequest};
+
+        let mut run = bare(false);
+        let mut opens = |links: &[&str]| {
+            let urls = links.iter().map(|link| link.parse().unwrap()).collect();
+            run.life.turn(Event::Opened { urls });
+        };
+        opens(&[
+            "banana-music://song/k3v9x2m1qa",
+            "https://example.com/listen/K7MQ4-XP2RT9",
+            "banana-music://listen/K7MQ4-XP2RT9?join=1",
+        ]);
+        assert!(run.sent.lock().unwrap().is_empty(), "nothing to show for");
+        opens(&[
+            "banana-music://listen/AAAAA-XP2RT9",
+            "banana-music://listen/K7MQ4-XP2RT9",
+            "https://example.com/",
+        ]);
+        assert_eq!(*run.sent.lock().unwrap(), ["Show"]);
+        run.core
+            .send(CoreMsg::Listen(ListenMsg::Page(PageRequest::Status)))
+            .unwrap();
+        let mut status = String::new();
+        while !status.contains(r#""offer""#) {
+            status = run.said.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        assert!(status.contains(r#""code":"K7MQ4-XP2RT9""#), "{status}");
+        assert!(
+            status.contains(r#""state":"off""#),
+            "only the listener joins"
+        );
+        run.ends();
+    }
 
     struct TestWindow {
         shown: Cell<bool>,

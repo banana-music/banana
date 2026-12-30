@@ -2523,3 +2523,27 @@ fn the_apple_side_is_told_what_the_last_run_left() {
         worker.join().unwrap();
     }
 }
+
+#[cfg(feature = "accounts")]
+mod account {
+    use super::*;
+    use crate::account::AccountMsg;
+
+    #[test]
+    fn the_account_uses_the_library_data_folder() {
+        let scratch = Scratch::new("account-folder");
+        let (scanner, _started) = FakeScanner::new(vec![], ScanOutput::default());
+        let (core, worker, _events, _indexes) =
+            start_core(&scratch, &[], ScanCache::default(), scanner);
+        let (checked, reply) = mpsc::channel();
+        core.send(CoreMsg::Account(AccountMsg::CheckFolder(
+            scratch.0.clone(),
+            checked,
+        )))
+        .unwrap();
+        let result = reply.recv_timeout(WAIT);
+        let _ = core.shutdown();
+        worker.join().unwrap();
+        result.unwrap();
+    }
+}

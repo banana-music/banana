@@ -5,7 +5,7 @@
 //! host's: it loads, plays, pauses and seeks through the router like a listener would. The network, pairing and the decisions live in `banana-listen`.
 //!
 //! The page talks to it with its own small frames (`listenTogether`), handled here and never by the router, and hears
-//! back through `window.__bananaListen`. Its panel is [`PANEL_SCRIPT`], injected only in these builds.
+//! back through `window.__bananaListen`. Its panel is [`panel_script`], injected only in these builds.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -46,8 +46,20 @@ use adds::{Adds, Outcome};
 use party::{Gone, Party};
 use titles::Titles;
 
-/// The panel and its styles, run in the main page next to the bridge.
-pub const PANEL_SCRIPT: &str = include_str!("../assets/listen/panel.js");
+/// Whether two Bananas on one network find each other here. macOS asks the listener before a program may look around their
+/// network, and Banana for Mac has no words for that question yet, so there a session goes over the internet only.
+const HOME_NETWORK: bool = !cfg!(target_os = "macos");
+
+/// The panel and its styles, run in the main page next to the bridge. `panel.js` is a function of the page's origin and of
+/// whether this is a Mac; the script ends with its call.
+pub fn panel_script() -> String {
+    format!(
+        "{}(\"{}\", {});\n",
+        include_str!("../assets/listen/panel.js").trim_end(),
+        banana_ipc::UI_ORIGIN,
+        cfg!(target_os = "macos"),
+    )
+}
 
 /// While a session is open the core loop looks at both players this often.
 const STEP: Duration = Duration::from_millis(50);
@@ -214,8 +226,8 @@ pub enum ListenMsg {
     /// The second number is the guest's room in the host's [`Party`].
     Host(u32, u8, Event<ToHost>),
     Guest(u32, Event<ToGuest>),
-    /// A `banana-music://listen/…` link Windows gave Banana, at start or from a later start. It only fills the join
-    /// field; joining waits for the listener's click.
+    /// A `banana-music://listen/…` link Windows or macOS gave Banana, at start or later. It only fills the join field;
+    /// joining waits for the listener's click.
     Link(String),
 }
 
@@ -1987,7 +1999,7 @@ impl Listen {
                         sink(&self.back, session, ListenMsg::Guest),
                     ),
                     None => {
-                        let Some(code) = Code::parse(&typed) else {
+                        let Some(code) = Code::parse(&typed).filter(|_| HOME_NETWORK) else {
                             self.role = Role::Ended("guest", End::WrongCode);
                             return;
                         };
@@ -2016,6 +2028,7 @@ impl Listen {
         };
         match self.place.as_ref().filter(|_| internet) {
             Some(place) => relay::host(internet::introducer(place), sink),
+            None if !HOME_NETWORK => Err(End::Failed),
             None => net::host(sink),
         }
     }
@@ -6035,6 +6048,53 @@ mod tests {
         listen.page(PageRequest::Status);
         assert!(listen.take_status().is_some());
         assert_eq!(listen.wake(Instant::now()), None);
+    }
+
+    /// `panel.js` alone does nothing: the page has the panel only because the script ends with this call.
+    #[test]
+    fn the_panel_script_ends_with_its_call_for_this_system() {
+        let mac = cfg!(target_os = "macos");
+        let script = panel_script();
+        let origin = banana_ipc::UI_ORIGIN;
+        assert!(
+            script.ends_with(&format!("}})(\"{origin}\", {mac});\n")),
+            "{script}"
+        );
+        assert_eq!(origin.starts_with("banana:"), mac);
+    }
+
+    /// Both would look around the network, and macOS would ask the listener about it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_opens_and_joins_nothing_on_its_own_network() {
+        let (tx, rx) = mpsc::channel();
+        let mut listen = Listen::new(tx, None);
+        for place in [None, Some(internet::Place::ThisPc(1))] {
+            listen.place = place;
+            assert!(Code::parse("ABC-DEF").is_some());
+            for (request, role, reason) in [
+                (PageRequest::Host { internet: false }, "host", "failed"),
+                (PageRequest::Join("ABC-DEF".into()), "guest", "wrongCode"),
+            ] {
+                listen.page(request);
+                let status: serde_json::Value =
+                    serde_json::from_str(&listen.take_status().unwrap()).unwrap();
+                assert_eq!(status["state"], "ended");
+                assert_eq!(status["role"], role);
+                assert_eq!(status["reason"], reason);
+            }
+        }
+        // Not even with a build that knows no server.
+        listen.place = None;
+        listen.page(PageRequest::Host { internet: true });
+        assert!(
+            listen
+                .take_status()
+                .unwrap()
+                .contains(r#""reason":"failed""#)
+        );
+        drop(listen);
+        assert!(rx.try_recv().is_err(), "no session was started");
     }
 
     #[test]

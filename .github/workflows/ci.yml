@@ -110,16 +110,20 @@ jobs:
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked --no-fail-fast
-          # Listen together is off in normal builds; this keeps its desktop part compiling and tested.
+          # Listen together and Banana accounts are in the app's build (tools/macos/package.sh), not in a plain cargo
+          # build. Each on its own, then both together as the script builds them.
           cargo clippy -p banana-desktop --features listen-together --all-targets --locked -- -D warnings
           cargo test -p banana-desktop --features listen-together --lib --locked listen::
-          # Its Apple Music songs have their own switch, off too.
+          # Its Apple Music songs have their own switch, on in the app's build.
           cargo clippy -p banana-desktop --features listen-apple --all-targets --locked -- -D warnings
           cargo test -p banana-desktop --features listen-apple --lib --locked listen::
-          # Banana accounts are off in normal builds too. Their app side is for Windows only so far, so
-          # here this just checks that a build with them compiles.
           cargo clippy -p banana-desktop --features accounts --all-targets --locked -- -D warnings
           cargo test -p banana-desktop --features accounts --lib --locked account::
+          # Mash invites need both: accounts for who is online, Listen together for the session.
+          cargo clippy -p banana-desktop --features "accounts listen-together" --all-targets --locked -- -D warnings
+          cargo test -p banana-desktop --features "accounts listen-together" --lib --locked account::mash
+          cargo clippy -p banana-desktop --features accounts,listen-together,listen-apple --all-targets --locked -- -D warnings
+          cargo test -p banana-desktop --features accounts,listen-together,listen-apple --locked
       - name: Set up Node
         if: ${{ hashFiles('package.json') != '' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

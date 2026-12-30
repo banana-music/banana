@@ -14,6 +14,13 @@ test('the scripts Banana adds load page files that exist, by their plain address
   assert.ok(named.includes('js/state.js') && named.length > 10);
   for (const file of named) assert.ok(fs.existsSync(new URL(`ui/${file}`, root)), file);
   for (const text of ['import(path)', 'import("/styles/x.js")', 'import("https://example.com/js/x.js")', 'import(`/js/x.js`)']) assert.throws(() => namedFiles([text]), /Not the address of a page file/);
+  // By the whole address, as a Mac needs it: every file is still named, and nothing else gets through.
+  const whole = 'const page = (path) => import(origin + path);\n';
+  assert.deepEqual(namedFiles([`${whole}page("/js/state.js"); page("/js/ui/art.js");`]), ['js/state.js', 'js/ui/art.js']);
+  // A space or a new line before the parenthesis changes nothing.
+  assert.deepEqual(namedFiles(['import ("/js/state.js")', `${whole}page ("/js/ui/art.js"); page\n("/js/ui/bar.js");`]), ['js/state.js', 'js/ui/art.js', 'js/ui/bar.js']);
+  assert.throws(() => namedFiles(['import (path)']), /Not the address of a page file/);
+  for (const text of ['page(path)', 'page (path)', 'page("/styles/x.js")', 'import(origin + path)', 'import (origin + path)']) assert.throws(() => namedFiles([whole + text]), /Not the address of a page file/);
 });
 
 test('each name an added script asks for leads to the joined file', () => {
@@ -47,7 +54,7 @@ test('the page keeps to what can be joined', () => {
   const files = fs.readdirSync(new URL('ui/js/', root), { recursive: true }).map((f) => f.replaceAll('\\', '/')).filter((f) => f.endsWith('.js'));
   for (const file of files) {
     const text = read(`ui/js/${file}`);
-    assert.ok(!/\bimport\(|\bimport\.meta\b/.test(text), `${file}: a file loaded later, or by its own address, is not there once the page is joined`);
+    assert.ok(!/\bimport\s*\(|\bimport\.meta\b/.test(text), `${file}: a file loaded later, or by its own address, is not there once the page is joined`);
   }
   for (const file of WRITTEN) assert.ok(files.includes(file.slice(3)), file);
   // Banana answers these two addresses itself.

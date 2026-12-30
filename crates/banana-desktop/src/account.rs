@@ -3,9 +3,11 @@
 //! build since 0.2.0), and only for a listener who signed in and left Sync on. Without that nothing here sends anything.
 //!
 //! The core thread owns [`Account`]. Network calls run one at a time on a worker thread ([`net`]) and come back as
-//! [`AccountMsg::Net`]. The device key lives only in Windows Credential Manager and in the request header to the site:
-//! never in the page, a log, a file or an add-on's environment.
+//! [`AccountMsg::Net`]. The device key lives only where [`vault`] keeps it (Windows Credential Manager, or a
+//! file of its own on a Mac) and in the request header to the site: never in the page, a log, another file or an add-on's
+//! environment.
 
+mod browser;
 mod friends;
 mod leaving;
 #[cfg(feature = "listen-together")]
@@ -14,9 +16,13 @@ mod mash;
 #[path = "account/mash_off.rs"]
 mod mash;
 mod net;
+#[cfg(target_os = "macos")]
+mod own_folder;
 mod pictures;
+mod random;
 #[cfg(test)]
 mod tests;
+mod vault;
 
 use crate::art::MemoryArt;
 use crate::core_thread::CoreMsg;
@@ -24,6 +30,7 @@ use crate::library_worker::Indexes;
 use banana_account::{LikeBook, LikeChange, Outbox, Play, Song, Source, fold};
 use banana_core::ids::{LocalId, TrackIdentity};
 use banana_host::{ListenEvent, ListenId, ListenSong, Router, Sources};
+use browser::Browser;
 use friends::{Friends, Note, Op};
 use leaving::Leaving;
 use serde::{Deserialize, Serialize};
@@ -35,16 +42,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use vault::Vault;
 use zeroize::Zeroizing;
 
 pub use net::Done;
 
-/// The page's account script, injected only in builds with the feature.
-pub const PAGE_SCRIPT: &str = include_str!("../assets/account/account.js");
+/// The page's account script, injected only in builds with the feature. `account.js` is a function of the page's origin; the
+/// script ends with its call.
+pub fn page_script() -> String {
+    format!(
+        "{}(\"{}\");\n",
+        include_str!("../assets/account/account.js").trim_end(),
+        banana_ipc::UI_ORIGIN,
+    )
+}
+
 /// The file with what waits to be sent and what Banana knows of the site's likes. No secret is in it.
 const STATE_FILE: &str = "account.json";
 const KEY_TARGET: &str = "Banana.Account.v1";
 const REVOKE_TARGET: &str = "Banana.Account.Revoke.v1";
+/// Only on a Mac: which key was signed out but could not be deleted, by its [`key_check`]. The key itself is not in it.
+const SIGNED_OUT_TARGET: &str = "Banana.Account.SignedOut.v1";
 /// Waits after a failed call, then 60 minutes between tries.
 const BACKOFF: [Duration; 4] = [
     Duration::from_secs(60),
@@ -127,11 +145,11 @@ impl Site {
     }
 }
 
-/// What this program adds to the two names in Credential Manager. Empty only in a normal build: those names must never
-/// change, or an update signs everybody out.
-fn credential_suffix() -> String {
+/// What this program adds to the names the account's keys are kept under: in Credential Manager, or as files on a Mac.
+/// Empty only in a normal build: those names must never change, or an update signs everybody out.
+fn credential_suffix(unit_test: bool) -> String {
     suffix_for(
-        cfg!(test),
+        unit_test,
         cfg!(feature = "cdp-test"),
         std::env::var_os("BANANA_DATA_DIR").as_deref(),
     )
@@ -159,6 +177,8 @@ fn suffix_for(unit_test: bool, cdp_test: bool, data_dir: Option<&OsStr>) -> Stri
 
 #[derive(Debug)]
 pub enum AccountMsg {
+    #[cfg(test)]
+    CheckFolder(PathBuf, mpsc::Sender<()>),
     Page(PageRequest),
     Net(Done),
     /// A picture that was asked for, by its path on the site, or none when it didn't come.
@@ -461,6 +481,10 @@ enum Problem {
     TooOld,
     SignedOutOnSite,
     SignInFailed,
+    /// Signed out, and the key is still on this Mac.
+    KeyStays,
+    /// A file with a key was open to others, and Banana couldn't cancel the key or delete the file.
+    KeyOpen,
 }
 
 /// A deletion that waits, for the page: its day, and how far "Keep my account" got.
@@ -524,9 +548,11 @@ struct Following {
 
 pub struct Account {
     site: Option<Site>,
+    vault: Vault,
     key_target: String,
     /// Keys the site still has to cancel, also after a restart.
     leaving: Leaving,
+    signed_out_target: String,
     file: Option<PathBuf>,
     jobs: Option<mpsc::Sender<net::Job>>,
     phase: Phase,
@@ -575,6 +601,7 @@ pub struct Account {
     next_now: Option<Instant>,
     /// The site refused the current song (409): none is sent until the next state answer.
     now_refused: bool,
+    browser: Browser,
     /// The site's mark of the settings read last. Another one with an "open" answer says that they changed.
     settings_rev: Option<String>,
     /// The settings were read once for a refused song, and none went through since.
@@ -609,7 +636,7 @@ fn now_ms() -> u64 {
 
 /// A random UUID (version 4), from the system's random source.
 fn uuid() -> Option<String> {
-    let mut b = *banana_win32::random_bytes::<16>()?;
+    let mut b = *random::random_bytes::<16>()?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -664,31 +691,59 @@ impl Account {
         if account.jobs.is_none() {
             return account;
         }
-        account.leaving.read();
-        account.token = read_text(&account.key_target);
-        if (account.token.as_deref()).is_some_and(|token| account.leaving.waits(token)) {
-            // A sign-out whose key couldn't be deleted: it stays signed out.
-            let _ = delete_key(&account.key_target);
-            account.token = None;
+        account.restore();
+        account
+    }
+
+    /// Signs in with the key of an earlier run, if one is kept.
+    fn restore(&mut self) {
+        self.vault.check();
+        self.leaving.read();
+        let signed_out = self.signed_out_key();
+        // A key in a file that others can open signs nobody in. It waits to be cancelled on the site, and until then
+        // nothing here deletes its file. One that was signed out before was cancelled then or waits already, so its file
+        // goes as below.
+        let mut open = false;
+        if let Some(saved) = self.vault.read_open(&self.key_target) {
+            for key in leaving::keys_in(&saved) {
+                if signed_out != Some(key_check(&key)) {
+                    open = true;
+                    self.leaving.add_open(key);
+                }
+            }
         }
-        if let Some(token) = &account.token {
+        self.token = self.vault.read(&self.key_target);
+        let key = self.token.as_ref().map(|token| key_check(token));
+        let waits = self
+            .token
+            .as_deref()
+            .is_some_and(|token| self.leaving.waits(token));
+        // A file that can't be read now may hold the key that was signed out, so it goes too.
+        if waits || (!open && signed_out.is_some() && (key.is_none() || key == signed_out)) {
+            // A sign-out whose key couldn't be deleted: it stays signed out.
+            self.forget_key(key.or(signed_out).as_deref());
+            self.token = None;
+        } else if !open && signed_out.is_some() {
+            // Another key took its place since.
+            self.forget_sign_out();
+        }
+        if let Some(token) = &self.token {
             let check = key_check(token);
-            account.saved = account.read_file();
-            if account.saved.key_check != check {
-                account.saved = Saved {
+            self.saved = self.read_file();
+            if self.saved.key_check != check {
+                self.saved = Saved {
                     key_check: check,
                     ..Saved::default()
                 };
             }
-            account.phase = Phase::SignedIn;
+            self.phase = Phase::SignedIn;
             let now = Instant::now();
-            account.next_state = Some(now);
-            account.next_likes_down = Some(now);
-            account.next_plays = Some(now);
-            account.next_likes_up = Some(now);
-            account.friends.next_requests = Some(now);
+            self.next_state = Some(now);
+            self.next_likes_down = Some(now);
+            self.next_plays = Some(now);
+            self.next_likes_up = Some(now);
+            self.friends.next_requests = Some(now);
         }
-        account
     }
 
     fn blank(
@@ -696,12 +751,15 @@ impl Account {
         jobs: Option<mpsc::Sender<net::Job>>,
         data_dir: Option<&Path>,
     ) -> Self {
-        let suffix = credential_suffix();
+        let suffix = credential_suffix(cfg!(test));
+        let vault = Vault::new(data_dir);
         Self {
             jobs,
             site,
+            vault: vault.clone(),
             key_target: format!("{KEY_TARGET}{suffix}"),
-            leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}")),
+            leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}"), vault),
+            signed_out_target: format!("{SIGNED_OUT_TARGET}{suffix}"),
             file: data_dir.map(|dir| dir.join(STATE_FILE)),
             phase: Phase::SignedOut,
             token: None,
@@ -738,6 +796,7 @@ impl Account {
             now_shared: None,
             next_now: None,
             now_refused: false,
+            browser: Browser::default(),
             settings_rev: None,
             refusal_read: false,
             opened: None,
@@ -792,7 +851,7 @@ impl Account {
             return;
         };
         let part = file.with_extension("json.part");
-        if fs::write(&part, text).is_ok() {
+        if crate::soloist::runner::write_new(&part, text.as_bytes(), 0o600).is_ok() {
             let _ = fs::rename(&part, file);
         }
     }
@@ -820,6 +879,13 @@ impl Account {
 
     pub fn handle(&mut self, message: AccountMsg, router: &mut Router) {
         match message {
+            #[cfg(test)]
+            AccountMsg::CheckFolder(folder, checked) => {
+                assert_eq!(self.file, Some(folder.join("account.json")));
+                #[cfg(target_os = "macos")]
+                assert_eq!(self.vault.folder(), Some(folder.as_path()));
+                checked.send(()).unwrap();
+            }
             AccountMsg::Page(request) => self.page(request, router),
             AccountMsg::Net(done) => self.done(done, router),
             AccountMsg::Picture(path, bytes) => {
@@ -840,7 +906,12 @@ impl Account {
             PageRequest::Status => {}
             PageRequest::Tz(minutes) => self.tz = minutes,
             PageRequest::SignIn if self.phase == Phase::SignedOut => {
-                self.problem = None;
+                if self.problem.take() == Some(Problem::KeyStays) {
+                    // The file may be free by now. If it isn't, the page says so again should nobody sign in.
+                    self.forget_key(None);
+                }
+                // While the browser is open there is time for what the key waits for later.
+                self.vault.prepare();
                 self.phase = Phase::Waiting;
                 self.attempts = self.attempts.wrapping_add(1);
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -976,7 +1047,7 @@ impl Account {
                 if site.local {
                     self.opened = Some(url);
                 } else {
-                    let _ = banana_win32::open_https_url(&url);
+                    self.browser.open(site, &url);
                 }
             }
             PageRequest::Open(_) => {}
@@ -1043,10 +1114,11 @@ impl Account {
         self.following = None;
         if let Some(token) = self.token.take() {
             // First it waits as signed out, then it goes as signed in: nothing in between can lose it.
+            let check = key_check(&token);
             if ask_site {
                 self.cancel_on_site(token);
             }
-            let _ = delete_key(&self.key_target);
+            self.forget_key(Some(&check));
         }
         self.stop_sign_in();
         // The next account starts its own times.
@@ -1074,6 +1146,76 @@ impl Account {
         self.connect_url = None;
         self.dirty = true;
         self.save(Instant::now(), true);
+    }
+
+    /// On a Mac, warn when the key cannot be removed, even if there is nowhere to record the sign-out for next time.
+    /// The note names the key by `check` and outlasts the cancellation request once the site has answered.
+    fn forget_key(&mut self, check: Option<&str>) {
+        let kept = self.vault.delete(&self.key_target).is_err();
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        if !kept {
+            return self.forget_sign_out();
+        }
+        self.problem = Some(Problem::KeyStays);
+        if let Some(check) = check {
+            let _ = self.vault.write(&self.signed_out_target, "", check);
+        }
+    }
+
+    /// The key that was signed out and could not be deleted, by its [`key_check`].
+    fn signed_out_key(&self) -> Option<String> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let check = self.vault.read(&self.signed_out_target)?;
+        Some(check.as_str().to_owned())
+    }
+
+    /// Nothing is left of the key that was signed out. A note that can't be deleted names that key only, so it does nothing
+    /// to a new one.
+    fn forget_sign_out(&self) {
+        if cfg!(target_os = "macos") {
+            let _ = self.vault.delete(&self.signed_out_target);
+        }
+    }
+
+    /// Whether a file with a key is here that others on this Mac can open.
+    fn has_open_file(&self) -> bool {
+        [&self.key_target, &self.leaving.target]
+            .into_iter()
+            .any(|target| self.vault.read_open(target).is_some())
+    }
+
+    /// Cancels the keys in the files that others can open, and deletes each file once the site has cancelled all of its
+    /// keys. Returns whether such a file couldn't be deleted.
+    fn clear_open_files(&self) -> bool {
+        let mut stays = false;
+        for target in [&self.key_target, &self.leaving.target] {
+            let Some(saved) = self.vault.read_open(target) else {
+                continue;
+            };
+            let mut over = true;
+            for key in leaving::keys_in(&saved) {
+                if !self.leaving.is_over(&key) {
+                    over = false;
+                    // The keys of the waiting file wait already.
+                    if !self.leaving.waits(&key) {
+                        self.leaving.add_open(key);
+                    }
+                }
+            }
+            stays |= over && self.vault.delete(target).is_err();
+        }
+        stays
+    }
+
+    /// What the page says is wrong. A key that is still on this Mac stays the news until the next sign-in.
+    fn tell(&mut self, problem: Problem) {
+        if !matches!(self.problem, Some(Problem::KeyStays | Problem::KeyOpen)) {
+            self.problem = Some(problem);
+        }
     }
 
     /// Whether a song from the PC has a title of its own. The library names a song without a title tag after its file,
@@ -1137,12 +1279,17 @@ impl Account {
                 }
                 self.sign_in = None;
                 self.connect_url = None;
-                if write_key(&self.key_target, "Banana account", token.as_bytes()).is_err() {
+                if self
+                    .vault
+                    .write(&self.key_target, "Banana account", &token)
+                    .is_err()
+                {
                     self.phase = Phase::SignedOut;
-                    self.problem = Some(Problem::SignInFailed);
+                    self.tell(Problem::SignInFailed);
                     self.cancel_on_site(token);
                     return;
                 }
+                self.forget_sign_out();
                 let check = key_check(&token);
                 self.token = Some(token);
                 self.phase = Phase::SignedIn;
@@ -1167,7 +1314,7 @@ impl Account {
                     self.sign_in = None;
                     self.connect_url = None;
                     self.phase = Phase::SignedOut;
-                    self.problem = Some(Problem::SignInFailed);
+                    self.tell(Problem::SignInFailed);
                 }
             }
             Done::Answer {
@@ -1186,7 +1333,7 @@ impl Account {
         let wait = BACKOFF.get(self.failures).copied().unwrap_or(LONGEST_WAIT);
         self.failures += 1;
         self.next_try = Some(now + wait);
-        self.problem = Some(Problem::Offline);
+        self.tell(Problem::Offline);
     }
 
     fn answer(
@@ -1203,8 +1350,16 @@ impl Account {
             // The account's thread has taken the key out when it's over.
             if net::key_is_over(status) {
                 self.no_wait();
+                if self.clear_open_files() {
+                    self.problem = Some(Problem::KeyOpen);
+                } else if self.problem == Some(Problem::KeyOpen) && !self.has_open_file() {
+                    self.problem = None;
+                }
             } else {
                 self.failed(now);
+                if self.has_open_file() {
+                    self.problem = Some(Problem::KeyOpen);
+                }
             }
             return;
         }
@@ -1242,7 +1397,7 @@ impl Account {
             200..=299 => {}
             401 => {
                 self.sign_out(router, false);
-                self.problem = Some(Problem::SignedOutOnSite);
+                self.tell(Problem::SignedOutOnSite);
                 return;
             }
             426 => {
@@ -2059,6 +2214,8 @@ impl Account {
                 Problem::TooOld => "tooOld",
                 Problem::SignedOutOnSite => "signedOutOnSite",
                 Problem::SignInFailed => "signInFailed",
+                Problem::KeyStays => "keyStays",
+                Problem::KeyOpen => "keyOpen",
             }),
             ask_old: self.signed_in() && self.saved.sync && !self.saved.asked_old,
             deletion: self
@@ -2243,29 +2400,6 @@ fn key_check(token: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// Saves a key in Credential Manager. Unit tests don't reach it, so they leave nothing behind.
-fn write_key(target: &str, comment: &str, key: &[u8]) -> std::io::Result<()> {
-    if cfg!(test) {
-        return Ok(());
-    }
-    banana_win32::write_generic_credential(target, comment, key)
-}
-
-/// Deletes a key from Credential Manager, except in unit tests (see [`write_key`]).
-fn delete_key(target: &str) -> std::io::Result<bool> {
-    if cfg!(test) {
-        return Ok(false);
-    }
-    banana_win32::delete_generic_credential(target)
-}
-
-fn read_text(target: &str) -> Option<Zeroizing<String>> {
-    let bytes = banana_win32::read_generic_credential(target).ok()??;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    (!text.is_empty() && text.len() <= 512 && text.bytes().all(|b| b.is_ascii_graphic()))
-        .then(|| Zeroizing::new(text.to_owned()))
 }
 
 /// A song the site sent, checked like any input.

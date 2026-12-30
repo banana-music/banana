@@ -7,7 +7,7 @@ pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(
 /// The status the account's and Listen together's scripts get when the core starts, in a build with those features. A
 /// test that counts the core's events leaves it out, so it sees the same events in every build.
 pub(crate) fn feature_status(event: &crate::core_thread::CoreEvent) -> bool {
-    #[cfg(all(feature = "accounts", windows))]
+    #[cfg(feature = "accounts")]
     if matches!(event, crate::core_thread::CoreEvent::Account(_)) {
         return true;
     }
@@ -100,7 +100,20 @@ fn the_mac_window_keeps_the_page_shut_in() {
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(str::split_whitespace)
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        // The two other scripts, and only behind their switches.
+        .replacen(
+            "#[cfg(feature = \"accounts\")] \
+             let page = page.with_initialization_script(banana_desktop::account::page_script());",
+            "",
+            1,
+        )
+        .replacen(
+            "#[cfg(feature = \"listen-together\")] \
+             let page = page.with_initialization_script(banana_desktop::listen::panel_script());",
+            "",
+            1,
+        );
     for (option, value) in [
         (".with_incognito(", "true)"),
         (".with_devtools(", "false)"),
