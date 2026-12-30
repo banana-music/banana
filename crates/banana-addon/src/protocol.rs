@@ -254,8 +254,9 @@ pub enum HostMessage {
         id: u32,
         percent: u8,
     },
-    /// The most kbps to ask the service for: 96, 160 or 320. It counts from the next `play`. Only to an add-on whose
-    /// `hello` said `quality`, right after that and again when the listener changes it. It has no answer.
+    /// The most kbps to ask the service for: 320 with High quality streaming on, else 160. It counts from the next `play`.
+    /// Only to an add-on whose `hello` said `quality`, right after that and again when the listener changes the switch. It
+    /// has no answer.
     Quality {
         kbps: u16,
     },

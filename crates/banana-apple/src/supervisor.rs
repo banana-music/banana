@@ -153,7 +153,7 @@ enum Msg {
         /// The requested helper level when this is a `volume` command; that level is kept and synced on every page.
         volume: Option<f64>,
         output: Option<banana_playback::WebOutput>,
-        quality: Option<u16>,
+        highest_quality: Option<bool>,
     },
     RestoreTarget(Option<RestoreTarget>),
     Retry,
@@ -218,8 +218,8 @@ impl Commander {
                     Command::Output(output) => Some(output.clone()),
                     _ => None,
                 },
-                quality: match command {
-                    Command::Quality { kbps } => Some(*kbps),
+                highest_quality: match command {
+                    Command::Quality { highest } => Some(*highest),
                     _ => None,
                 },
             })
@@ -511,15 +511,15 @@ impl<T: TokenSource> Core<T> {
                 serial,
                 volume,
                 output,
-                quality,
+                highest_quality,
             } => {
                 self.expire_in_flight();
                 if let Some(output) = output {
                     // Kept also while the helper is not ready: configure sends it on the next page.
                     self.machine.set_output(output);
                 }
-                if let Some(kbps) = quality {
-                    self.machine.set_quality(kbps);
+                if let Some(highest) = highest_quality {
+                    self.machine.set_highest_quality(highest);
                 }
                 if let Some(level) = volume {
                     // Keep the newest level even while the helper is unavailable: configure sends it on the next page.

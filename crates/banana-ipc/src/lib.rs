@@ -287,8 +287,6 @@ pub enum Inbound {
     SetOutputQuality(OutputQualityChange),
     /// What the Discord card shows.
     SetDiscordCard(DiscordCardChange),
-    /// Change how good streamed songs are.
-    SetStreamQuality(StreamQualityChange),
     SetSetting {
         key: SettingKey,
         value: bool,
@@ -527,9 +525,6 @@ impl fmt::Debug for Inbound {
                 f.debug_tuple("SetOutputQuality").field(change).finish()
             }
             Self::SetDiscordCard(change) => f.debug_tuple("SetDiscordCard").field(change).finish(),
-            Self::SetStreamQuality(change) => {
-                f.debug_tuple("SetStreamQuality").field(change).finish()
-            }
             Self::RequestPlaylistGenre(_) => f.write_str("RequestPlaylistGenre"),
             Self::SetPlaylistGenre { .. } => f.write_str("SetPlaylistGenre"),
             Self::RequestLyricsOffset(_) => f.write_str("RequestLyricsOffset"),
@@ -3283,19 +3278,6 @@ fn parse_payload(op: OpName, payload: Value) -> Result<Inbound, IpcError> {
             }
             let CardPayload { value, .. } = parse(payload)?;
             Inbound::SetDiscordCard(value)
-        }
-        SetSetting
-            if payload.get("key").and_then(Value::as_str) == Some(settings::STREAM_QUALITY_KEY) =>
-        {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct StreamPayload {
-                #[serde(rename = "key")]
-                _key: String,
-                value: StreamQualityChange,
-            }
-            let StreamPayload { value, .. } = parse(payload)?;
-            Inbound::SetStreamQuality(value)
         }
         SetSetting if payload.get("key").and_then(Value::as_str) == Some("outputDevice") => {
             #[derive(Deserialize)]

@@ -281,11 +281,10 @@ const COMMAND_VALIDATORS = {
     if (!Array.isArray(p.bands) || p.bands.length !== 10) bad();
     return { bands: p.bands.map((db) => inRangeNumber(db, -12, 12)) };
   },
-  // The two bitrates MusicKit has (MusicKit.PlaybackBitrate).
   quality(p) {
-    exactKeys(p, ['kbps']);
-    if (p.kbps !== 64 && p.kbps !== 256) bad();
-    return { kbps: p.kbps };
+    exactKeys(p, ['highest']);
+    if (typeof p.highest !== 'boolean') bad();
+    return { highest: p.highest };
   },
   apiRequest(p) {
     exactKeys(p, ['path'], ['params']);

@@ -50,18 +50,6 @@ export function cleanDiscordCard(card) {
  const choices = Object.values(DISCORD_CHOICES);
  return choices.every(([name, values]) => values.includes(card[name])) ? Object.fromEntries(choices.map(([name]) => [name, card[name]])) : null;
 }
-/* How good streamed songs are: each control's key on the page, its name at the host and the values it takes, the best last.
-   A host that does not send them (an older one) gets no card for it. */
-export const STREAM_CHOICES = {
- streamHighest: ['highest', [false, true]],
- streamSpotify: ['spotify', ['96', '160', '320']],
- streamApple: ['apple', ['64', '256']]
-};
-export function cleanStreamQuality(q) {
- if (!q || typeof q !== 'object') return null;
- const choices = Object.values(STREAM_CHOICES);
- return choices.every(([name, values]) => values.includes(q[name])) ? Object.fromEntries(choices.map(([name]) => [name, q[name]])) : null;
-}
 const bitsOf = b => Number.isInteger(b) && b >= 8 && b <= 32 ? b : null;
 const channelsOf = c => Number.isInteger(c) && c >= 1 && c <= 32 ? c : null;
 const rateOk = (r, highest) => Number.isInteger(r) && r >= 8000 && r <= highest;
@@ -84,7 +72,7 @@ export function cleanSettings(p) {
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
  // openAtStartup is kept only when the host sends it as a boolean, so an older host leaves the switch locked.
- return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), ...(strs(p.missing).length ? {missing: strs(p.missing)} : {}), scan, sound: cleanSound(p.sound), ...(cleanStreamQuality(p.streamQuality) ? {streamQuality: cleanStreamQuality(p.streamQuality)} : {}), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord, discordCard: cleanDiscordCard(p.discordCard)} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {}), ...(typeof p.onlineLyrics === 'boolean' ? {onlineLyrics: p.onlineLyrics} : {}), ...(typeof p.autoUpdate === 'boolean' ? {autoUpdate: p.autoUpdate} : {}), ...(typeof p.spotifyLibrary === 'boolean' ? {spotifyLibrary: p.spotifyLibrary} : {}), ...(typeof p.soundcloudHome === 'boolean' ? {soundcloudHome: p.soundcloudHome, soundcloudHomeHidden: p.soundcloudHomeHidden === true} : {}), ...(p.appleArtistLook === null || typeof p.appleArtistLook === 'boolean' ? {appleArtistLook: p.appleArtistLook} : {}), ...(Number.isInteger(p.libraryRev) ? {libraryRev: p.libraryRev} : {})};
+ return {mode: p.mode, keepInTray: p.keepInTray, mediaKeys: p.mediaKeys, ...(typeof p.openAtStartup === 'boolean' ? {openAtStartup: p.openAtStartup} : {}), volume, muted: p.muted || volume === 0, locked: strs(p.locked), folders: strs(p.folders), ...(strs(p.missing).length ? {missing: strs(p.missing)} : {}), scan, sound: cleanSound(p.sound), ...(typeof p.highQualityStreaming === 'boolean' ? {highQualityStreaming: p.highQualityStreaming} : {}), ...(p.audioOutput ? {audioOutput: cleanAudioOutput(p.audioOutput)} : {}), ...(typeof p.preferEmbedded === 'boolean' ? {preferEmbedded: p.preferEmbedded} : {}), ...(typeof p.watchFolders === 'boolean' ? {watchFolders: p.watchFolders} : {}), ...(typeof p.discord === 'boolean' ? {discord: p.discord, discordCard: cleanDiscordCard(p.discordCard)} : {}), ...(typeof p.resume === 'boolean' ? {resume: p.resume} : {}), ...(typeof p.onlineLyrics === 'boolean' ? {onlineLyrics: p.onlineLyrics} : {}), ...(typeof p.autoUpdate === 'boolean' ? {autoUpdate: p.autoUpdate} : {}), ...(typeof p.spotifyLibrary === 'boolean' ? {spotifyLibrary: p.spotifyLibrary} : {}), ...(typeof p.soundcloudHome === 'boolean' ? {soundcloudHome: p.soundcloudHome, soundcloudHomeHidden: p.soundcloudHomeHidden === true} : {}), ...(p.appleArtistLook === null || typeof p.appleArtistLook === 'boolean' ? {appleArtistLook: p.appleArtistLook} : {}), ...(Number.isInteger(p.libraryRev) ? {libraryRev: p.libraryRev} : {})};
 }
 /* Plain-text status lines; the caller escapes them. */
 export function scanLines(sc) {

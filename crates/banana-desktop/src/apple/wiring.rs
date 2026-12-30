@@ -157,7 +157,7 @@ impl AppleSide for Waiting {
                     self.volume = Some(request);
                 }
                 AppleRequest::Output(_) => self.output = Some(request),
-                AppleRequest::Quality(_) => self.quality = Some(request),
+                AppleRequest::HighestQuality(_) => self.quality = Some(request),
                 AppleRequest::SignIn => first.push(WorkerMsg::SignInWhenReady),
                 AppleRequest::SignOut => first.push(WorkerMsg::Requests(vec![request])),
                 // The router asks for songs, pages and covers only while somebody is signed in. What still comes, such as an
@@ -465,7 +465,7 @@ mod tests {
         side.send(vec![
             volume(30),
             output(2),
-            AppleRequest::Quality(64),
+            AppleRequest::HighestQuality(true),
             AppleRequest::CancelArtistMotion,
         ]);
         assert!(started.try_recv().is_err(), "nothing starts by itself");
@@ -473,7 +473,7 @@ mod tests {
         let first = started.try_recv().expect("started");
         assert!(matches!(
             first.as_slice(),
-            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30), output(2), AppleRequest::Quality(64)]
+            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30), output(2), AppleRequest::HighestQuality(true)]
         ));
         side.send(vec![AppleRequest::SignIn]);
         assert_eq!(later.try_recv().unwrap(), [AppleRequest::SignIn]);

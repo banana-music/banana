@@ -97,8 +97,8 @@ pub enum AppleRequest {
     Output(banana_playback::WebOutput),
     /// The equalizer curve for the Apple player, in half decibels. Flat until the listener said yes to it.
     Equalizer(Steps),
-    /// The most kbps Apple's player asks for: 64 or 256.
-    Quality(u16),
+    /// Whether Apple's player asks for its highest quality. False gives the choice back to MusicKit.
+    HighestQuality(bool),
     /// Ask the helper to sign in. Sent only for a Sign in click that carried the current one-shot value.
     SignIn,
     SignOut,
@@ -447,8 +447,8 @@ pub(super) struct Apple {
     pub(super) lyrics_asked: bool,
     /// The equalizer curve the Apple engine has.
     equalizer: Steps,
-    /// The most kbps Apple's player was told to ask for.
-    quality: Option<u16>,
+    /// Whether Apple's player was told to ask for its highest quality. Until then MusicKit chooses.
+    highest_quality: bool,
     /// The queue's covers: what the worker and the page were told.
     pub(super) queue_art: QueueArt,
     /// Tracks this route trusts, from search, lookup or a browse page. `scope` is `Some` only for rows that entered
@@ -625,12 +625,15 @@ impl Router {
         }
     }
 
-    /// Queues the quality for Apple's player, when it is not the one it was given.
+    /// Queues High quality streaming for Apple's player, when it is not what it was told. A player that starts with the switch
+    /// off is told nothing: MusicKit chooses until somebody says otherwise.
     pub(super) fn sync_apple_quality(&mut self) {
-        let kbps = self.prefs.stream_quality.apple_kbps();
-        if self.apple.enabled && self.apple.quality != Some(kbps) {
-            self.apple.quality = Some(kbps);
-            self.apple.requests.push(AppleRequest::Quality(kbps));
+        let highest = self.prefs.stream_quality.highest;
+        if self.apple.enabled && self.apple.highest_quality != highest {
+            self.apple.highest_quality = highest;
+            self.apple
+                .requests
+                .push(AppleRequest::HighestQuality(highest));
         }
     }
 

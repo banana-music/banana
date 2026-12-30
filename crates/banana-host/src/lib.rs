@@ -748,7 +748,7 @@ impl Router {
             missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
-            stream_quality: self.prefs.stream_quality,
+            high_quality_streaming: self.prefs.stream_quality.highest,
             audio_output: self.audio_output(),
         }
     }
@@ -958,6 +958,7 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::HighQualityStreaming => &mut self.prefs.stream_quality.highest,
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
             SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
             SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
@@ -987,6 +988,10 @@ impl Router {
             if key == SettingKey::PreferEmbedded && self.mode == HostMode::Local {
                 self.shell_requests.push(ShellRequest::RescanArtwork);
             }
+            // The shell reads the Spotify add-on's part from the preferences.
+            if key == SettingKey::HighQualityStreaming {
+                self.sync_apple_quality();
+            }
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
         if key == SettingKey::OnlineLyrics {
@@ -1003,21 +1008,6 @@ impl Router {
         if self.discord_available && card != self.prefs.discord_card {
             self.prefs.discord_card = card;
             self.prefs_dirty = true;
-        }
-        vec![Outbound::Settings(self.settings_snapshot())]
-    }
-
-    /// Saves how good streamed songs are. Apple's player hears of it here; the shell reads the Spotify add-on's part from the
-    /// preferences. The song playing now stays as it is.
-    fn set_stream_quality(
-        &mut self,
-        change: banana_ipc::settings::StreamQualityChange,
-    ) -> Vec<Outbound> {
-        let quality = change.applied_to(self.prefs.stream_quality);
-        if quality != self.prefs.stream_quality {
-            self.prefs.stream_quality = quality;
-            self.prefs_dirty = true;
-            self.sync_apple_quality();
         }
         vec![Outbound::Settings(self.settings_snapshot())]
     }
@@ -1406,7 +1396,6 @@ impl Router {
             Inbound::SelectOutputDevice(device) => return self.select_output_device(device),
             Inbound::SetOutputQuality(change) => return self.set_output_quality(change),
             Inbound::SetDiscordCard(change) => return self.set_discord_card(change),
-            Inbound::SetStreamQuality(change) => return self.set_stream_quality(change),
             Inbound::SetSetting { key, value } => return self.set_setting(key, value),
             Inbound::SetSound(change) => return self.set_sound(change),
             // The desktop shell consumes this for its native frame before the host sees it; a direct host caller keeps

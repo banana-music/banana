@@ -154,7 +154,7 @@ Banana to the add-on:
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
 | `volume` | `id`, `percent` (0 to 100) | none |
-| `quality` | `kbps`: 96, 160 or 320, the most to ask the service for from the next `play` on. Sent only to a Spotify add-on whose `hello` said `quality: true`, right after it and when the listener changes the choice | none |
+| `quality` | `kbps`: the most to ask the service for from the next `play` on, 320 with High quality streaming on and 160 with it off. Sent only to a Spotify add-on whose `hello` said `quality: true`, right after it and when the listener changes the switch | none |
 | `listenStart` | `id`, `title`, `artist`, optional `album` and `durationMs`, `positionMs`, `startedAt` (seconds since 1970), `nowPlaying` | none |
 | `listenPause`, `listenResume`, `listenEnd` | `id`, `positionMs` | none |
 | `listenSeek` | `id`, `fromMs`, `positionMs` | none |

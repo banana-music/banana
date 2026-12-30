@@ -595,41 +595,40 @@ fn apple_music_gets_the_equalizer_only_after_the_listener_said_yes_and_the_answe
 }
 
 #[test]
-fn the_quality_of_streamed_songs_is_saved_once_and_apple_hears_only_what_changes_for_it() {
-    use banana_core::sound::{AppleQuality, SpotifyQuality};
-    use banana_ipc::settings::StreamQualityChange;
-    let told = |router: &mut Router| -> Vec<u16> {
+fn high_quality_streaming_is_saved_once_and_apple_hears_only_what_changes_for_it() {
+    let told = |router: &mut Router| -> Vec<bool> {
         let requests = router.take_apple_requests();
-        let kbps = |request| match request {
-            AppleRequest::Quality(kbps) => Some(kbps),
+        let highest = |request| match request {
+            AppleRequest::HighestQuality(highest) => Some(highest),
             _ => None,
         };
-        requests.into_iter().filter_map(kbps).collect()
+        requests.into_iter().filter_map(highest).collect()
+    };
+    let switch = |router: &mut Router, value| {
+        router.relay(Inbound::SetSetting {
+            key: SettingKey::HighQualityStreaming,
+            value,
+        });
     };
     let (mut router, _) = router();
     assert!(router.enable_apple());
-    assert_eq!(told(&mut router), [256], "the highest, from the start");
+    assert_eq!(told(&mut router), [true], "the highest, from the start");
 
-    // Chosen while High quality streaming is on: kept, and nothing changes yet.
-    let choices = StreamQualityChange {
-        spotify: Some(SpotifyQuality::Kbps96),
-        apple: Some(AppleQuality::Kbps64),
-        ..StreamQualityChange::default()
-    };
-    router.relay(Inbound::SetStreamQuality(choices));
-    assert_eq!(told(&mut router), [0_u16; 0]);
-    let saved = router.take_prefs_to_save().expect("saved");
-    assert_eq!(saved.stream_quality.spotify_kbps(), 320);
-
-    let manual = StreamQualityChange {
-        highest: Some(false),
-        ..StreamQualityChange::default()
-    };
-    router.relay(Inbound::SetStreamQuality(manual));
-    assert_eq!(told(&mut router), [64]);
-    let saved = router.take_prefs_to_save().expect("saved");
-    assert_eq!(saved.stream_quality.spotify_kbps(), 96);
-    router.relay(Inbound::SetStreamQuality(manual));
-    assert_eq!(told(&mut router), [0_u16; 0]);
+    switch(&mut router, false);
+    assert_eq!(told(&mut router), [false], "MusicKit chooses again");
+    assert!(!router.settings_snapshot().high_quality_streaming);
+    let off = router.take_prefs_to_save().expect("saved");
+    assert_eq!(off.stream_quality.spotify_kbps(), 160);
+    switch(&mut router, false);
+    assert_eq!(told(&mut router), [false; 0]);
     assert!(router.take_prefs_to_save().is_none(), "the same again");
+    switch(&mut router, true);
+    assert_eq!(told(&mut router), [true]);
+    let on = router.take_prefs_to_save().expect("saved");
+    assert_eq!(on.stream_quality.spotify_kbps(), 320);
+
+    // Off when Banana starts: Apple's player hears nothing at all, as before there was a switch.
+    let mut next = Router::with_preferences(HostMode::Live, off);
+    assert!(next.enable_apple());
+    assert_eq!(told(&mut next), [false; 0]);
 }

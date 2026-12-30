@@ -193,15 +193,50 @@ test('the equalizer command takes exactly ten gains within 12 dB', () => {
   assert.equal(parse(BASS, { extra: 1 }).ok, false);
 });
 
-test('the quality is set on MusicKit once there is one, and only to one of its two bitrates', async () => {
+/* A MusicKit that chose `own` from the connection when it was configured, and every bitrate it was given since. */
+function withBitrate(own) {
   const t = setup({});
-  await t.ctl.handleCommand({ id: 1, op: 'quality', payload: { kbps: 256 } });
-  assert.equal(t.music.bitrate, undefined, 'not configured yet');
+  const given = [];
+  let bitrate = own;
+  Object.defineProperty(t.music, 'bitrate', { get: () => bitrate, set: (kbps) => { given.push(kbps); bitrate = kbps; } });
+  let id = 0;
+  return { t, given, quality: (highest) => t.ctl.handleCommand({ id: ++id, op: 'quality', payload: { highest } }) };
+}
+
+test('the highest quality is asked of MusicKit once there is one, and its own choice comes back afterwards', async () => {
+  for (const own of [64, 256]) {
+    const { t, given, quality } = withBitrate(own);
+    await quality(true);
+    assert.deepEqual(given, [], 'not configured yet');
+    await configure(t.ctl);
+    assert.deepEqual(given, [256]);
+    await quality(true);
+    assert.deepEqual(given, [256], 'the same again');
+    await quality(false);
+    assert.deepEqual(given, [256, own]);
+    await quality(false);
+    await quality(true);
+    await quality(false);
+    assert.deepEqual(given, [256, own, 256, own], 'its own choice is not forgotten');
+  }
+});
+
+test('MusicKit keeps its own choice untouched until the highest quality is asked for', async () => {
+  const { t, given, quality } = withBitrate(64);
+  await quality(false);
   await configure(t.ctl);
-  assert.equal(t.music.bitrate, 256);
-  await t.ctl.handleCommand({ id: 2, op: 'quality', payload: { kbps: 64 } });
-  assert.equal(t.music.bitrate, 64);
-  const parse = (kbps) => P.parseCommand(JSON.stringify({ v: 1, id: 1, op: 'quality', payload: { kbps } }));
-  for (const bad of [128, 320, '256', null, 256.5]) assert.equal(parse(bad).ok, false, String(bad));
-  assert.equal(parse(256).ok, true);
+  await quality(false);
+  assert.deepEqual(given, []);
+  // On and off again before there is a MusicKit is the same as never.
+  const early = withBitrate(64);
+  await early.quality(true);
+  await early.quality(false);
+  await configure(early.t.ctl);
+  assert.deepEqual(early.given, []);
+});
+
+test('the quality command takes only a yes or a no', () => {
+  const parse = (payload) => P.parseCommand(JSON.stringify({ v: 1, id: 1, op: 'quality', payload }));
+  for (const highest of [true, false]) assert.equal(parse({ highest }).ok, true);
+  for (const bad of [{}, { highest: null }, { highest: 1 }, { highest: 'true' }, { kbps: 256 }, { highest: true, kbps: 256 }]) assert.equal(parse(bad).ok, false, JSON.stringify(bad));
 });

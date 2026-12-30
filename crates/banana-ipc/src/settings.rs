@@ -7,8 +7,8 @@ use banana_core::discord::{
     CardTime, DiscordCard, LineOrder, MemberName, OpenSongIn, SmallImage, WhenPaused,
 };
 use banana_core::sound::{
-    AppleEqualizer, AppleQuality, BANDS, BitDepthChoice, EqPreset, Loudness, Normalization,
-    OutputQuality, ResamplerQuality, SampleRateChoice, SpotifyQuality, Steps, StreamQuality,
+    AppleEqualizer, BANDS, BitDepthChoice, EqPreset, Loudness, Normalization, OutputQuality,
+    ResamplerQuality, SampleRateChoice, Steps,
 };
 use banana_core::track::PlainText;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ pub enum SettingKey {
     Discord,
     /// Look up lyrics on LRCLIB for a song that has none of its own, and at Apple Music for its songs LRCLIB does not have.
     OnlineLyrics,
+    /// Ask the Spotify add-on for 320 kbps and Apple Music for 256.
+    HighQualityStreaming,
     /// Ask GitHub at launch whether a newer Banana is released.
     AutoUpdate,
     /// Show the Spotify account's library. Requests for it are held back while this is off.
@@ -188,8 +190,8 @@ pub struct SettingsSnapshot {
     /// Changes when the local library does. A page asks for the library again after a scan only when it did.
     pub library_rev: u32,
     pub sound: SoundSnapshot,
-    /// How good streamed songs are. An older host leaves it out, and then the page offers no choice.
-    pub stream_quality: StreamQuality,
+    /// An older host leaves it out, and then the page has no switch for it.
+    pub high_quality_streaming: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<AudioOutputSnapshot>,
 }
@@ -238,29 +240,6 @@ impl OutputQualityChange {
             Self::Resampler(resampler) => quality.resampler = resampler,
         }
         quality
-    }
-}
-
-/// The `setSetting` key that changes how good streamed songs are. Its value names only the choices that change.
-pub const STREAM_QUALITY_KEY: &str = "streamQuality";
-
-/// A change to the quality of streamed songs. Only the fields that are present change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct StreamQualityChange {
-    pub highest: Option<bool>,
-    pub spotify: Option<SpotifyQuality>,
-    pub apple: Option<AppleQuality>,
-}
-
-impl StreamQualityChange {
-    /// `quality` with this change made.
-    pub fn applied_to(self, quality: StreamQuality) -> StreamQuality {
-        StreamQuality {
-            highest: self.highest.unwrap_or(quality.highest),
-            spotify: self.spotify.unwrap_or(quality.spotify),
-            apple: self.apple.unwrap_or(quality.apple),
-        }
     }
 }
 

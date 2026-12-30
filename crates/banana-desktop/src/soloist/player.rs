@@ -8,7 +8,7 @@
 //! Soloist has a repeat of its own, which can still be on from another player of the same Spotify account. Banana plays one
 //! song at a time and repeats by itself, so Soloist's goes off while Banana's song plays.
 
-use super::protocol::{AudioQuality, Command, Event, Item, Position, Repeat, Status};
+use super::protocol::{Command, Event, Item, Position, Repeat, Status};
 use crate::addons::PLAY_TIMEOUT;
 use banana_core::ids::{EntryId, TrackIdentity};
 use banana_core::player::{
@@ -116,8 +116,6 @@ pub struct SoloistPlayer {
     last_item: Option<String>,
     /// Soloist's own repeat, as it last said.
     repeat: Option<Repeat>,
-    /// How good the song it plays is, as it last said.
-    quality: Option<AudioQuality>,
     log: super::Notes,
     reports: Vec<PlayerReport>,
 }
@@ -163,14 +161,6 @@ impl SoloistPlayer {
     /// Where the song is at `now_ms`, also between two reports of a playing one.
     pub fn place_ms(&self, now_ms: i64) -> u32 {
         self.position_now(now_ms)
-    }
-
-    /// How good the queue's song is, while Soloist plays it and says so.
-    pub fn quality(&self) -> Option<AudioQuality> {
-        self.play
-            .as_ref()
-            .filter(|play| play.current && !play.ended)
-            .and(self.quality)
     }
 
     /// The volume Banana wants, 0 to 100.
@@ -393,7 +383,6 @@ impl SoloistPlayer {
                     position,
                     is_active,
                     repeat,
-                    quality,
                 } => {
                     // A snapshot can be older than what started the song. Once Soloist has been the active device, or
                     // before the song plays, it says that Soloist is not.
@@ -408,7 +397,6 @@ impl SoloistPlayer {
                     if let Some(item) = item {
                         self.item(&item, remote);
                     }
-                    self.quality = quality;
                     if let Some(position) = position {
                         self.position(position, remote, now_ms);
                     }
@@ -512,10 +500,7 @@ impl SoloistPlayer {
 
     /// Soloist's current song.
     fn item(&mut self, item: &Item, remote: &mut dyn Remote) {
-        // What was said about the song before is not about this one.
-        if self.last_item.replace(item.uri.clone()).as_ref() != Some(&item.uri) {
-            self.quality = None;
-        }
+        self.last_item = Some(item.uri.clone());
         let Some(play) = &mut self.play else {
             return;
         };
@@ -812,7 +797,6 @@ impl SoloistPlayer {
         self.active = false;
         self.last_item = None;
         self.repeat = None;
-        self.quality = None;
     }
 }
 

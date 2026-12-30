@@ -1562,7 +1562,7 @@ fn with_the_apple_helper_starting_the_app_is_local_without_folders_and_requests_
     assert_eq!(
         seeded,
         [
-            banana_host::AppleRequest::Quality(256),
+            banana_host::AppleRequest::HighestQuality(true),
             banana_host::AppleRequest::Player(banana_core::player::PlayerCommand::SetVolume {
                 percent: saved.volume,
                 muted: saved.muted

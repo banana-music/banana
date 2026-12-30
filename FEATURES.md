@@ -101,7 +101,7 @@
 - Change Crossfade and Volume normalization even while a streaming song plays.
 - Check the source and output formats in Settings under Audio quality to see whether Banana changed the sound.
 - Choose an output device during playback in Settings under Audio quality. It applies to local files, Apple Music and SoundCloud. Settings says when a device can't be used and the sound goes to the system default.
-- Choose how good Spotify and Apple Music songs stream in Settings under Audio quality. High quality streaming asks each service for its highest quality, which uses more data, and is on by default. Turn it off to choose for yourself: under Advanced quality you pick 96, 160 or 320 kbps for the Spotify add-on and 64 or 256 kbps for Apple Music. SoundCloud and Soloist choose for themselves. Spotify's choice needs an add-on release that takes it.
+- Choose whether Spotify and Apple Music songs stream in high quality in Settings under Audio quality. High quality streaming asks the Spotify add-on for 320 kbps and Apple Music for 256 kbps, which can use more data, and is on by default. Off, the Spotify add-on plays 160 kbps and Apple Music's player chooses between 64 and 256 kbps by itself. SoundCloud and Soloist always choose for themselves. Spotify at 320 kbps needs an add-on release that takes it.
 - Enable exclusive mode under Audio quality to give Banana sole use of a compatible device. It's off by default.
 - Match the source or choose a sample rate and bit depth where the output device supports them.
 - Pick a resampler quality for files whose sample rate differs from the output.

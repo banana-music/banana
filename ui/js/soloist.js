@@ -44,9 +44,6 @@ export function resetSoloist() {
  stopCountdown();
 }
 
-const TIERS = ['low', 'normal', 'high', 'veryHigh', 'lossless'];
-/* How good the song Soloist plays now is, as Soloist says it, or null. */
-const cleanTier = q => q && typeof q === 'object' && TIERS.includes(q.tier) ? {tier: q.tier, bits: Number.isInteger(q.bits) && q.bits >= 8 && q.bits <= 32 ? q.bits : null} : null;
 export function cleanSoloist(p) {
  if (!p || typeof p !== 'object' || Array.isArray(p) || !STATES.includes(p.state)) return null;
  return {
@@ -58,7 +55,6 @@ export function cleanSoloist(p) {
   paired: p.paired === true,
   refused: p.refused === true,
   needsSetup: p.needsSetup === true,
-  quality: cleanTier(p.quality),
   daysLeft: Number.isInteger(p.daysLeft) ? p.daysLeft : null
  };
 }

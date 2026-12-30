@@ -634,11 +634,19 @@
       }
     }
 
-    // The most kbps to ask Apple for. By itself MusicKit looks at the connection once, when it is configured, and stays at
-    // 64 for the whole run when it seemed slow then. A song it has loaded already keeps what it was loaded with.
-    var bitrate = null;
-    function applyBitrate() {
-      if (music && bitrate !== null) music.bitrate = bitrate;
+    // The higher of the two bitrates MusicKit has (MusicKit.PlaybackBitrate). By itself MusicKit chooses one of them from
+    // the connection, once, when it is configured. That choice is read before it is replaced, and put back when the host
+    // no longer asks for the highest. Until the host asks, nothing here touches it. A song MusicKit has loaded already
+    // keeps what it was loaded with.
+    var HIGHEST_BITRATE = 256;
+    var wantsHighest = false;
+    var hasHighest = false;
+    var ownBitrate;
+    function applyQuality() {
+      if (!music || wantsHighest === hasHighest) return;
+      if (wantsHighest) ownBitrate = music.bitrate;
+      music.bitrate = wantsHighest ? HIGHEST_BITRATE : ownBitrate;
+      hasHighest = wantsHighest;
     }
 
     function needMusic(id) {
@@ -899,7 +907,7 @@
               return;
             }
             music = instance || MK.getInstance();
-            applyBitrate();
+            applyQuality();
             editorialReads = p.editorial !== false;
             attach();
             forceRestrictionsOff();
@@ -995,8 +1003,8 @@
             return;
           case 'quality':
             // Also before `configure`, which then applies it.
-            bitrate = p.kbps;
-            applyBitrate();
+            wantsHighest = p.highest;
+            applyQuality();
             return;
           case 'getState':
             if (!music) {

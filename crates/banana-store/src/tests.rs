@@ -100,11 +100,7 @@ fn save_then_load_round_trips() {
             bit_depth: banana_core::sound::BitDepthChoice::Float32,
             resampler: banana_core::sound::ResamplerQuality::Fast,
         },
-        stream_quality: banana_core::sound::StreamQuality {
-            highest: false,
-            spotify: banana_core::sound::SpotifyQuality::Kbps160,
-            apple: banana_core::sound::AppleQuality::Kbps64,
-        },
+        stream_quality: banana_core::sound::StreamQuality { highest: false },
         prefer_embedded_art: false,
         watch_folders: true,
         discord: true,
@@ -1273,63 +1269,49 @@ fn the_apple_sign_in_mark_is_kept_and_a_bad_one_is_not_known() {
 }
 
 #[test]
-fn streamed_songs_start_at_the_highest_and_a_value_from_a_newer_banana_resets_only_that() {
-    use banana_core::sound::StreamQuality;
-    for file in [
-        &br#"{"schema":1,"volume":44}"#[..],
-        br#"{"schema":1,"volume":44,"streamQuality":{"highest":false,"spotify":"lossless"}}"#,
+fn high_quality_streaming_starts_on_and_an_older_or_unknown_value_never_touches_the_rest() {
+    for (quality, highest) in [
+        // No value yet, then the ones of test builds that also saved a number for each service.
+        ("", true),
+        (
+            r#","streamQuality":{"highest":true,"spotify":"96","apple":"64"}"#,
+            true,
+        ),
+        (
+            r#","streamQuality":{"highest":false,"spotify":"96","apple":"64"}"#,
+            false,
+        ),
+        (
+            r#","streamQuality":{"highest":false,"spotify":"lossless","apple":7}"#,
+            false,
+        ),
+        (
+            r#","streamQuality":{"automatic":false,"spotify":"96","apple":"64"}"#,
+            true,
+        ),
+        // What no build wrote.
+        (r#","streamQuality":{"highest":"no"}"#, true),
+        (r#","streamQuality":"320""#, true),
+        (r#","streamQuality":null"#, true),
     ] {
+        let file = format!(r#"{{"schema":1,"volume":44,"muted":true{quality},"mediaKeys":false}}"#);
         let mut backend = MemoryPrefsBackend::default();
-        backend.write_atomic(file).expect("write works");
+        backend.write_atomic(file.as_bytes()).expect("write works");
         let (prefs, warning) = load_prefs(&backend);
-        assert_eq!(warning, None);
-        assert_eq!(prefs.volume, 44);
-        assert_eq!(prefs.stream_quality, StreamQuality::default());
+        assert_eq!(warning, None, "{quality}");
+        assert_eq!(prefs.stream_quality.highest, highest, "{quality}");
+        assert_eq!(
+            (prefs.volume, prefs.muted, prefs.media_keys),
+            (44, true, false),
+            "{quality}"
+        );
+        // The next save keeps the switch and drops the numbers.
+        save_prefs(&mut backend, &prefs).expect("save works");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&backend.read().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            raw["streamQuality"],
+            serde_json::json!({"highest": highest})
+        );
     }
-}
-
-#[test]
-fn a_quality_switch_under_a_name_this_build_does_not_know_starts_on_and_nothing_else_changes() {
-    use banana_core::sound::{AppleQuality, SpotifyQuality, StreamQuality};
-    let saved = Preferences {
-        volume: 44,
-        muted: true,
-        output_device: Some("wasapi:example".into()),
-        media_keys: false,
-        watch_folders: true,
-        dismissed_update: Some("9.0.0".into()),
-        lyrics_offsets: vec![("local:l.0123".into(), 500)],
-        stream_quality: StreamQuality {
-            highest: false,
-            spotify: SpotifyQuality::Kbps96,
-            apple: AppleQuality::Kbps64,
-        },
-        ..Preferences::default()
-    };
-    let mut backend = MemoryPrefsBackend::default();
-    save_prefs(&mut backend, &saved).expect("save works");
-    let raw = String::from_utf8(backend.read().unwrap().unwrap()).unwrap();
-    // Test builds saved the switch under another name.
-    let old = raw.replacen("\"highest\"", "\"automatic\"", 1);
-    assert_ne!(old, raw);
-    backend.write_atomic(old.as_bytes()).expect("write works");
-    let (loaded, warning) = load_prefs(&backend);
-    assert_eq!(warning, None);
-    let quality = loaded.stream_quality;
-    assert_eq!((quality.spotify_kbps(), quality.apple_kbps()), (320, 256));
-    let on = StreamQuality {
-        highest: true,
-        ..saved.stream_quality
-    };
-    assert_eq!(
-        loaded,
-        Preferences {
-            stream_quality: on,
-            ..saved
-        }
-    );
-    // The next save writes the new name only.
-    save_prefs(&mut backend, &loaded).expect("save works");
-    let raw = String::from_utf8(backend.read().unwrap().unwrap()).unwrap();
-    assert!(raw.contains("\"highest\"") && !raw.contains("\"automatic\""));
 }

@@ -17,7 +17,7 @@ test('every START-HERE command parses with a valid payload', () => {
     volume: { level: 0.4 },
     output: { seq: 1, device: { name: 'Speakers', nth: 0, of: 1 } },
     equalizer: { bands: [6, 5, 4, 2.5, 1, 0, 0, 0, -6, -12] },
-    quality: { kbps: 256 },
+    quality: { highest: true },
     apiRequest: { path: '/v1/catalog/us/search', params: { term: 'abba', limit: 5, types: 'songs', 'extend[songs]': 'x', explicit: true } },
     browseRequest: { shape: 'librarySongs', limit: 25, offset: 0, language: 'en-US' },
     songLyrics: { storefront: 'br', id: '1440857781' },

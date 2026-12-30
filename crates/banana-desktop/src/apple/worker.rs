@@ -698,8 +698,8 @@ impl<P: HelperPort> Worker<P> {
             AppleRequest::Equalizer(steps) => {
                 self.engine.set_equalizer(self.now(), steps, &mut self.port);
             }
-            AppleRequest::Quality(kbps) => {
-                self.send(&HelperCommand::Quality { kbps }, out);
+            AppleRequest::HighestQuality(highest) => {
+                self.send(&HelperCommand::Quality { highest }, out);
             }
             AppleRequest::SignIn => {
                 let engine_out = self.engine.sign_in(self.now(), &mut self.port);

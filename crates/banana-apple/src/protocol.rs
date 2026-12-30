@@ -392,9 +392,9 @@ pub enum Command {
     Equalizer {
         bands: [f64; 10],
     },
-    /// The most kbps the player asks Apple for: 64 or 256. Counts from the next song it loads.
+    /// Ask Apple for its highest quality, or give the choice back to MusicKit. Counts from the next song it loads.
     Quality {
-        kbps: u16,
+        highest: bool,
     },
     GetState,
     /// A read through MusicKit's own API client: `/v1/catalog/<cc>/...` or `/v1/me/...`.
@@ -674,7 +674,6 @@ impl Command {
                     && device.of <= MAX_DEVICES
             }),
             Self::Equalizer { bands } => bands.iter().all(|db| (-12.0..=12.0).contains(db)),
-            Self::Quality { kbps } => matches!(kbps, 64 | 256),
             Self::ApiRequest { path, params } => {
                 valid_api_path(path)
                     && params.len() <= 16
@@ -814,8 +813,8 @@ impl Command {
                 serde_json::to_writer(&mut *out, bands).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
             }
-            Self::Quality { kbps } => {
-                out.extend_from_slice(format!("{{\"kbps\":{kbps}}}").as_bytes());
+            Self::Quality { highest } => {
+                out.extend_from_slice(format!("{{\"highest\":{highest}}}").as_bytes());
             }
             Self::ApiRequest { path, params } => {
                 out.extend_from_slice(b"{\"path\":");

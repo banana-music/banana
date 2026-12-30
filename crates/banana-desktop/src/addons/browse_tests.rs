@@ -219,6 +219,69 @@ fn the_quality_goes_to_a_spotify_add_on_that_takes_it_and_the_page_hears_which_o
     }
 }
 
+#[test]
+fn high_quality_streaming_reaches_the_add_on_from_the_saved_choice_and_from_the_switch() {
+    use crate::core_thread::{CoreHandle, CoreMsg};
+    let Harness {
+        addons,
+        events,
+        spy,
+        _scratch,
+        ..
+    } = Harness::new("sp-core", &[("sp", "spotify", pages_and_quality)]);
+    let off = banana_store::Preferences {
+        stream_quality: banana_core::sound::StreamQuality { highest: false },
+        ..banana_store::Preferences::default()
+    };
+    let (core, worker) = CoreHandle::spawn_with_library(
+        banana_host::HostMode::Demo,
+        off,
+        Box::new(MemoryPrefsBackend::default()),
+        None,
+        |_| true,
+        |_| {},
+    )
+    .unwrap();
+    let to_core = core.clone();
+    std::thread::spawn(move || {
+        while events
+            .recv()
+            .is_ok_and(|event| to_core.send(CoreMsg::Addon(event)).is_ok())
+        {}
+    });
+    let page = |op: &str, payload: Value| {
+        let frame = json!({"v": 1, "id": 9, "sender": "ui", "op": op, "payload": payload});
+        let body = serde_json::to_vec(&frame).unwrap();
+        let mut bytes = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend_from_slice(&body);
+        core.send(CoreMsg::Frame(banana_ipc::Sender::Ui, bytes))
+            .unwrap();
+    };
+    let heard = |expected: &[u16]| {
+        let give_up = Instant::now() + PATIENCE;
+        loop {
+            let now = spy.qualities.lock().unwrap().clone();
+            if now.len() >= expected.len() || Instant::now() > give_up {
+                assert_eq!(now, expected.iter().map(|k| json!(k)).collect::<Vec<_>>());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    core.send(CoreMsg::Addons(Box::new(addons))).unwrap();
+    page("setAddonEnabled", json!({"id": "sp", "enabled": true}));
+    heard(&[160]);
+    for (on, expected) in [(true, &[160, 320][..]), (false, &[160, 320, 160])] {
+        page(
+            "setSetting",
+            json!({"key": "highQualityStreaming", "value": on}),
+        );
+        heard(expected);
+    }
+    core.send(CoreMsg::Stop).unwrap();
+    worker.join().unwrap();
+}
+
 /// Reads the cover of a page nobody opened, then opens the page, and gives what the add-on was asked.
 fn cover_then_page(tag: &str, behavior: Behavior) -> Vec<Value> {
     let mut harness = started(tag, behavior);
