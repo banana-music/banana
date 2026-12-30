@@ -697,6 +697,7 @@ fn saved_settings(data_dir: &Path) -> (FileBackend, Preferences, bool) {
 fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
     let roots_store = roots_backend(data_dir.join(config::LIBRARY_FILE));
     let (roots, reset) = saved_roots(&roots_store);
+    let engine_dir = data_dir.to_owned();
     let library = LibrarySetup {
         roots,
         roots_store: Box::new(roots_store),
@@ -708,7 +709,7 @@ fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
         scan_options: ScanOptions {
             prefer_embedded: prefs.prefer_embedded_art,
         },
-        engine: Box::new(|indexes| native_engine(indexes)),
+        engine: Box::new(move |indexes| native_engine(indexes, &engine_dir)),
     };
     (library, reset)
 }
@@ -1746,6 +1747,38 @@ mod tests {
         )
         .unwrap();
         assert!(!saved_settings(&scratch.0).1.close_to_tray);
+    }
+
+    /// The page once showed these switched off on a Mac, whatever was saved. Now what was saved counts, from the first start.
+    #[test]
+    fn exclusive_mode_and_a_rate_saved_before_a_mac_had_them_are_used() {
+        use banana_core::sound::{BitDepthChoice, SampleRateChoice};
+        let scratch = Scratch::new("saved-output");
+        fs::write(
+            scratch.0.join("prefs.json"),
+            r#"{"schema":1,"outputQuality":{"exclusive":true,"sampleRate":"96000","bitDepth":"24"}}"#,
+        )
+        .unwrap();
+        let saved = saved_settings(&scratch.0).1.output_quality;
+        assert!(saved.exclusive);
+        assert_eq!(saved.sample_rate, SampleRateChoice::Hz96000);
+        assert_eq!(saved.bit_depth, BitDepthChoice::Bits24);
+        assert!(
+            !saved_settings(&Scratch::new("no-output").0)
+                .1
+                .output_quality
+                .exclusive
+        );
+    }
+
+    /// The file has the ID of a device in it. Without the file exclusive mode is refused.
+    #[test]
+    fn the_format_to_put_back_is_kept_in_bananas_folder() {
+        assert!(source().contains("let engine_dir = data_dir.to_owned();"));
+        assert!(source().contains("native_engine(indexes, &engine_dir)"));
+        let worker = include_str!("library_worker.rs");
+        assert!(worker.contains("let notes = data_dir.join(crate::config::OUTPUT_FILE);"));
+        assert_eq!(config::OUTPUT_FILE, "output-format.txt");
     }
 
     #[test]
