@@ -223,6 +223,9 @@ fn signed_in() -> (Account, mpsc::Receiver<net::Job>) {
     (account, rx)
 }
 
+const REVOKED: &str = r#"{"revoked":true}"#;
+const REVOKED_HTTP: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 16\r\n\r\n{\"revoked\":true}";
+
 fn key(text: &str) -> Zeroizing<String> {
     Zeroizing::new(text.to_owned())
 }
@@ -687,6 +690,65 @@ fn a_long_file_name_is_held_back_too() {
 }
 
 #[test]
+fn only_the_sites_revoke_receipt_ends_the_wait() {
+    let site = Site::local("http://localhost:8080").unwrap();
+    assert_eq!(
+        net::agent(&site, Duration::from_secs(1))
+            .config()
+            .max_redirects(),
+        0
+    );
+    assert!(net::key_is_over(200, REVOKED));
+    assert!(net::key_is_over(200, r#"{ "revoked": true }"#));
+    for status in [0, 201, 204, 302, 307, 401, 500] {
+        assert!(!net::key_is_over(status, REVOKED));
+    }
+    for body in [
+        "",
+        "<html>Sign in</html>",
+        "{}",
+        "[true]",
+        r#"{"revoked":false}"#,
+        r#"{"revoked":"true"}"#,
+        r#"{"revoked":true,"error":1}"#,
+        r#"{"revoked":false,"revoked":true}"#,
+        r#"{"revoked":true}!"#,
+    ] {
+        assert!(!net::key_is_over(200, body), "{body}");
+    }
+}
+
+fn sign_out_pending(account: &mut Account) -> bool {
+    let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
+    status["signOutPending"].as_bool().unwrap()
+}
+
+#[test]
+fn settings_warns_after_a_failed_sign_out_until_the_last_key_is_cancelled() {
+    let (mut account, _jobs) = signed_in();
+    let mut router = router();
+    account.page(PageRequest::SignOut, &mut router);
+    assert!(!sign_out_pending(&mut account));
+    answer(
+        &mut account,
+        &mut router,
+        Kind::Revoke,
+        200,
+        "<html>Sign in</html>",
+    );
+    assert!(account.next_try.is_some());
+    assert!(sign_out_pending(&mut account));
+    account.leaving.add(key("second"));
+    account.leaving.cancelled("key");
+    answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
+    assert!(account.next_try.is_none());
+    assert!(account.sign_out_pending);
+    account.leaving.cancelled("second");
+    answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
+    assert!(!sign_out_pending(&mut account));
+}
+
+#[test]
 fn keys_to_cancel_go_one_after_the_other_the_oldest_first() {
     let (mut account, jobs) = signed_in();
     let mut router = router();
@@ -697,7 +759,7 @@ fn keys_to_cancel_go_one_after_the_other_the_oldest_first() {
     // Another key comes while that call is out: the answer takes out the one it was for.
     account.leaving.add(key("second"));
     account.leaving.cancelled("first");
-    answer(&mut account, &mut router, Kind::Revoke, 200, "{}");
+    answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
     assert_eq!(account.leaving.all(), [key("second")]);
     account.step(&mut router, now);
     assert_eq!(key_to_cancel(&jobs).as_deref(), Some("second"));
@@ -756,7 +818,7 @@ fn a_sign_out_and_the_next_sign_in_do_not_wait_out_an_earlier_failure() {
     account.step(&mut router, Instant::now());
     assert_eq!(key_to_cancel(&jobs).as_deref(), Some(old.as_str()));
     account.leaving.cancelled(&old);
-    answer(&mut account, &mut router, Kind::Revoke, 200, "{}");
+    answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
     account.step(&mut router, Instant::now());
     assert_eq!(call_of(&jobs).map(|call| call.0), Some(Kind::SetSync));
 }
@@ -1823,7 +1885,10 @@ fn only_a_picture_in_the_site_s_own_form_is_asked_for() {
 
 /// A site on this PC that answers `answers` requests on the first connection and closes each connection after that.
 /// Gives the request lines it read, and how many connections came.
-fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usize)>) {
+fn quit_site(
+    answers: usize,
+    reply: &'static str,
+) -> (Site, std::thread::JoinHandle<(Vec<String>, usize)>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1860,8 +1925,7 @@ fn quit_site(answers: usize) -> (Site, std::thread::JoinHandle<(Vec<String>, usi
                 if lines.len() > answers {
                     break;
                 }
-                let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
-                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                reader.get_mut().write_all(reply.as_bytes()).unwrap();
             }
         }
         (lines, connections)
@@ -2055,7 +2119,7 @@ fn the_last_calls_say_first_that_nothing_plays_and_stop_once_the_site_is_gone() 
         let play = account.following.as_mut().unwrap().play.hear(200_000);
         account.saved.outbox.push_play(play.expect("a play"));
         account.following = None;
-        let (site, server) = quit_site(answers);
+        let (site, server) = quit_site(answers, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
         let port = site.base.rsplit(':').next().unwrap().to_owned();
         let (back, gone) = mpsc::channel();
         account.jobs = net::start(site.clone(), back, account.leaving.clone());
@@ -2127,16 +2191,21 @@ fn banana_ends_at_once_unless_the_site_has_something_to_hear() {
 #[test]
 fn a_sign_out_the_site_confirms_while_banana_ends_leaves_no_key() {
     // Whether the call is out when Banana ends, how many calls the site answers, how many it hears, and what stays.
-    for (out, answers, heard, left) in [
-        (true, 9, 2, 0),
-        (false, 9, 2, 0),
-        (true, 0, 2, 2),
-        (false, 0, 1, 2),
-        (false, 1, 2, 1),
+    let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 16\r\n\r\n{\"revoked\":true}";
+    let redirect =
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /login\r\nContent-Length: 0\r\n\r\n";
+    for (out, answers, heard, left, reply) in [
+        (true, 9, 2, 0, REVOKED_HTTP),
+        (false, 9, 2, 0, REVOKED_HTTP),
+        (true, 0, 2, 2, REVOKED_HTTP),
+        (false, 0, 1, 2, REVOKED_HTTP),
+        (false, 1, 2, 1, REVOKED_HTTP),
+        (false, 9, 2, 2, html),
+        (false, 9, 2, 2, redirect),
     ] {
         let (mut account, _jobs) = signed_in();
         let mut router = router();
-        let (site, server) = quit_site(answers);
+        let (site, server) = quit_site(answers, reply);
         let port = site.base.rsplit(':').next().unwrap().to_owned();
         let (back, gone) = mpsc::channel();
         account.jobs = net::start(site.clone(), back, account.leaving.clone());
@@ -2489,7 +2558,7 @@ mod on_a_mac {
         let mut router = router();
         account.sign_out(&mut router, true);
         account.leaving.cancelled(&account.leaving.first().unwrap());
-        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
         assert_eq!(folder.names(), own);
         for name in own {
             let kept = folder.vault().read(name);
@@ -2804,9 +2873,9 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
                     let there = file.exists();
                     let mut body = [0; 2];
                     stream.read_exact(&mut body).unwrap();
-                    let answer =
-                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}";
-                    stream.write_all(answer.as_bytes()).unwrap();
+                    let reply =
+                        REVOKED_HTTP.replace("200 OK\r\n", "200 OK\r\nConnection: close\r\n");
+                    stream.write_all(reply.as_bytes()).unwrap();
                     (key, there)
                 })
                 .collect()
@@ -2992,9 +3061,11 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         let (mut again, _jobs) = folder.open();
         assert_eq!(again.phase, Phase::SignedOut);
         assert!(again.leaving.waits(KEY));
+        assert!(sign_out_pending(&mut again));
         let now = Instant::now();
         again.leaving.cancelled(KEY);
-        again.answer(Kind::Revoke, 200, "", None, &mut router(), now);
+        again.answer(Kind::Revoke, 200, REVOKED, None, &mut router(), now);
+        assert!(!sign_out_pending(&mut again));
         assert!(folder.names().is_empty());
     }
 
@@ -3057,7 +3128,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
             [REVOKE_TARGET, SIGNED_OUT_TARGET, KEY_TARGET]
         );
         account.leaving.cancelled(&account.leaving.first().unwrap());
-        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
         assert_eq!(folder.names(), [SIGNED_OUT_TARGET, KEY_TARGET]);
         assert_eq!(account.problem, Some(Problem::KeyStays));
         let note = folder.keys().join(SIGNED_OUT_TARGET);
@@ -3135,7 +3206,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         again.leaving.cancelled(KEY);
         assert_eq!(folder.open().0.leaving.all(), [key("bk_second")]);
         again.leaving.cancelled("bk_second");
-        answer(&mut again, &mut router, Kind::Revoke, 200, "");
+        answer(&mut again, &mut router, Kind::Revoke, 200, REVOKED);
         folder.opens_signed_out_with_the_notice();
         folder.unlock();
         folder.opens_signed_out_and_clean();
@@ -3150,7 +3221,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         folder.lock();
         account.sign_out(&mut router, true);
         account.leaving.cancelled(&account.leaving.first().unwrap());
-        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
         let old = folder.vault().read(SIGNED_OUT_TARGET).unwrap();
 
         // The locked file is in the way of a new key. Its notice says what to do; "try again" would not help.
@@ -3158,7 +3229,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         assert_eq!(account.phase, Phase::SignedOut);
         assert_eq!(account.problem, Some(Problem::KeyStays));
         account.leaving.cancelled(&account.leaving.first().unwrap());
-        answer(&mut account, &mut router, Kind::Revoke, 200, "");
+        answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
         folder.opens_signed_out_with_the_notice();
 
         folder.unlock();
