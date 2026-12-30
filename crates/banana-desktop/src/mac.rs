@@ -1309,6 +1309,60 @@ mod tests {
         music.end();
     }
 
+    /// The key, a line in a menu and Space in the page each come by a way of their own. None of them may count twice.
+    #[test]
+    fn a_media_key_a_menu_and_the_page_each_do_one_thing() {
+        let mut music = Music::new(true);
+        let mut paused = false;
+        for way in ["key", "menu", "page", "key", "page", "menu"] {
+            match way {
+                "key" => music.press(MediaKey::Toggle),
+                "menu" => {
+                    let event = from_tray(TrayAction::PlayPause, &music.core);
+                    assert!(event.is_none());
+                    music.settle();
+                }
+                _ => {
+                    music.page("togglePlay", json!({}));
+                    music.settle();
+                }
+            }
+            paused = !paused;
+            let shown = (music.panel.is_paused(), music.panel.is_playing());
+            assert_eq!(shown, (paused, !paused), "{way}");
+        }
+        music.end();
+    }
+
+    /// macOS would give a key to a menu that names it, and to Control Center or the page too. A menu cannot be asked for the
+    /// keys of its lines, so this reads the code: the last argument of each line is its key.
+    #[test]
+    fn no_line_of_a_menu_has_a_key_that_plays() {
+        for code in [include_str!("mac_dock_menu.rs"), include_str!("tray.rs")] {
+            let code = code.split("#[cfg(test)]").next().unwrap();
+            assert!(!code.contains("set_accelerator"));
+            let lines = code.split("MenuItem::with_id(").skip(1);
+            assert_eq!(
+                lines.clone().count(),
+                code.matches("MenuItem::").count() - code.matches("PredefinedMenuItem::").count()
+            );
+            for line in lines {
+                let line = line.split(')').next().unwrap();
+                assert!(
+                    line.trim_end_matches([',', ' ', '\n']).ends_with(", None"),
+                    "{line}"
+                );
+            }
+        }
+        // In the menu bar every line is an action of macOS itself, which has none for a song.
+        let bar = include_str!("mac_menu.rs");
+        let bar = bar.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(
+            bar.matches("MenuItem::").count(),
+            bar.matches("PredefinedMenuItem::").count()
+        );
+    }
+
     #[test]
     fn the_media_keys_follow_their_setting_from_the_start_and_at_once() {
         let mut music = Music::new(false);

@@ -2,7 +2,7 @@
 // lists handle Home/End/Page keys, and the L shortcut likes Apple catalog songs on this PC through the shared path.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
@@ -280,3 +280,11 @@ test('the L shortcut likes Apple catalog and SoundCloud songs on this PC and lea
  }
 });
 
+test('the page leaves the media keys to the app, so one press does one thing', () => {
+ for (const key of ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious']) {
+  assert.equal(resolveShortcut({ key, code: key }, {}), null, key);
+ }
+ const files = readdirSync(new URL('../../ui/js/', import.meta.url), { recursive: true }).filter(file => file.endsWith('.js'));
+ assert.ok(files.length > 50);
+ for (const file of files) assert.doesNotMatch(read('ui/js/' + file.replaceAll('\\', '/')), /mediaSession|['"]Media(Play|Pause|Stop|Track)/, file);
+});
