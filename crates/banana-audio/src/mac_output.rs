@@ -44,6 +44,9 @@ const DEFAULT_RETURNS: Duration = Duration::from_secs(1);
 /// How often Banana asks whether a device it plays through is still its own. macOS says nothing when it is not, and that may
 /// be so after the Mac slept.
 const ASK_HOLDER: Duration = Duration::from_secs(1);
+/// How long to go on asking who holds a device when macOS does not say. Short, so that opening the device still fits in
+/// [`OPEN_TIMEOUT`] and giving it back in [`QUIT_WAIT`].
+const HOLDER_ANSWERS: Duration = Duration::from_millis(200);
 /// How long quitting waits for the output to be given back.
 pub(crate) const QUIT_WAIT: Duration = Duration::from_millis(2_500);
 /// The owner macOS names for a device that no app holds.
@@ -417,6 +420,19 @@ fn own() -> i32 {
     i32::try_from(std::process::id()).unwrap_or(0)
 }
 
+/// Who holds the device, asked again for a moment when macOS does not say. Banana may hold it then, and must neither forget
+/// that nor toggle a device whose holder it does not know: that could take it instead of giving it back.
+fn holder_soon(hal: &dyn Hal, device: u32) -> Option<i32> {
+    let since = Instant::now();
+    loop {
+        let holder = hal.holder(device);
+        if holder.is_some() || since.elapsed() >= HOLDER_ANSWERS {
+            return holder;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A device that Banana holds for itself. Dropped, it gets its format back and is free again.
 struct Held {
     hal: Arc<dyn Hal>,
@@ -470,7 +486,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let holder = self.hal.holder(self.device);
+        let holder = holder_soon(&*self.hal, self.device);
         let ours = holder == Some(own());
         let now = self.hal.format(self.device);
         // Nobody else can change a device that Banana holds. One it lost may have been changed by someone since, and one that
@@ -535,13 +551,13 @@ fn take<T>(
     if name.chars().any(char::is_control) {
         return Err(ExclusiveRefusal::Failed);
     }
-    let taken = |hal: &Arc<dyn Hal>| match hal.holder(device) {
+    let taken = |holder| match holder {
         Some(holder) if holder == own() => Ok(true),
         Some(NOBODY) => Ok(false),
         Some(_) => Err(ExclusiveRefusal::InUse),
         None => Err(ExclusiveRefusal::Failed),
     };
-    let already = taken(hal)?;
+    let already = taken(hal.holder(device))?;
     let now = hal.format(device).ok_or(ExclusiveRefusal::Failed)?;
     let formats = tries(&wanted(now.rate()), &hal.offers(device), now.channels);
     if formats.is_empty() {
@@ -557,7 +573,7 @@ fn take<T>(
     if !already {
         hal.toggle(device);
     }
-    if !taken(hal)? {
+    if !taken(holder_soon(&**hal, device))? {
         return Err(ExclusiveRefusal::Failed);
     }
     let mut held = Held {

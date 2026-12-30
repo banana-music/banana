@@ -57,6 +57,9 @@ struct FakeDevice {
     refuses: Vec<Physical>,
     /// Another app takes it just before Banana does.
     snatched: bool,
+    /// How often macOS does not say who holds it: from now on, and once it has been taken.
+    silent: usize,
+    silent_once_taken: usize,
 }
 
 #[derive(Default)]
@@ -90,6 +93,8 @@ impl Fake {
             offers: offers.into(),
             refuses: Vec::new(),
             snatched: false,
+            silent: 0,
+            silent_once_taken: 0,
         };
         Arc::new(Self {
             state: Mutex::new(FakeState {
@@ -168,8 +173,13 @@ impl Hal for Fake {
     }
 
     fn holder(&self, device: u32) -> Option<i32> {
-        let state = self.state.lock().unwrap();
-        state.devices.get(&device).map(|device| device.holder)
+        let mut state = self.state.lock().unwrap();
+        let device = state.devices.get_mut(&device)?;
+        if device.silent > 0 {
+            device.silent -= 1;
+            return None;
+        }
+        Some(device.holder)
     }
 
     fn toggle(&self, device: u32) {
@@ -183,6 +193,7 @@ impl Hal for Fake {
         let what = match device.holder {
             NOBODY => {
                 device.holder = own();
+                device.silent = device.silent_once_taken;
                 "take"
             }
             holder if holder == own() => {
@@ -342,6 +353,52 @@ fn a_refusal_says_why_and_leaves_the_device_as_it_was() {
     let fake = Fake::new(&scratch);
     fake.state.lock().unwrap().devices.clear();
     assert_eq!(refused(&fake, true), Some(ExclusiveRefusal::Failed));
+}
+
+/// Banana may hold the device while macOS does not say so. Forgotten, it would stay held until Banana ends.
+#[test]
+fn a_device_whose_holder_is_unknown_for_a_moment_is_still_used_and_given_back() {
+    let scratch = Scratch::new();
+    let fake = Fake::new(&scratch);
+    fake.change(|device| device.silent_once_taken = 1);
+    let (_playing, format, held) = fake.play(44_100, 16, |_| true).unwrap();
+    assert_eq!(fake.now(), (format, own()));
+    assert_eq!(fake.done(), ["take", "44100/16 noted"]);
+
+    fake.change(|device| device.silent = 1);
+    drop(held);
+    assert_eq!(fake.done(), ["48000/24", "free"]);
+    assert_eq!(fake.now(), (physical(48_000, 32, 24, false), NOBODY));
+    assert!(!scratch.notes().exists());
+}
+
+/// The moment ends, and a device whose holder is unknown is not toggled: that could take it from whoever has it.
+#[test]
+fn a_device_whose_holder_stays_unknown_is_left_alone_in_time() {
+    let scratch = Scratch::new();
+    let fake = Fake::new(&scratch);
+    let in_time = |since: Instant| {
+        let took = since.elapsed();
+        assert!(took >= HOLDER_ANSWERS && took < LAST_TRY, "{took:?}");
+    };
+    fake.change(|device| device.silent_once_taken = usize::MAX);
+    let since = Instant::now();
+    let refusal = fake.play(44_100, 16, |_| true).err();
+    in_time(since);
+    assert_eq!(refusal, Some(ExclusiveRefusal::Failed));
+    assert_eq!(fake.done(), ["take"]);
+
+    // macOS answers again, and the next song goes on from there.
+    fake.change(|device| device.silent = 0);
+    let (_playing, format, held) = fake.play(44_100, 16, |_| true).unwrap();
+    assert_eq!(fake.done(), ["44100/16 noted"]);
+    fake.change(|device| device.silent = usize::MAX);
+    let since = Instant::now();
+    drop(held);
+    in_time(since);
+    assert_eq!(fake.done(), [""; 0]);
+    assert_eq!(fake.now().0, format);
+    assert!(scratch.notes().exists(), "for the next start");
 }
 
 /// Without the note a crash would leave the device changed for good.
@@ -509,6 +566,8 @@ fn a_device_that_stays_stuck_does_not_keep_the_others_from_their_old_format() {
         offers: Vec::new(),
         refuses: Vec::new(),
         snatched: false,
+        silent: 0,
+        silent_once_taken: 0,
     };
     fake.state.lock().unwrap().devices.insert(OTHER, device);
     put_back(&*fake, Notes(&notes), &mut stuck);
