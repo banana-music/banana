@@ -168,7 +168,7 @@ test("the host's controls: \"Guests can\", two rows with the switch of Settings,
   assert.match(menu, /label: "Guests can " \+ head\.toLowerCase\(\)/, 'named "Guests can add songs" for screen readers');
   assert.match(menu, /row\.addEventListener\("click", flip\)/, 'a click anywhere on the row flips it');
   assert.match(menu, /on \? "all" : "host"/);
-  assert.match(panel, /import\("\/js\/views\/settingsKit\.js"\)/);
+  assert.match(panel, /page\("\/js\/views\/settingsKit\.js"\)/);
   assert.doesNotMatch(panel, /kseg|Only me|Everyone|Who can/);
 });
 

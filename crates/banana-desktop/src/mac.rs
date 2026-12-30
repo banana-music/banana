@@ -3,8 +3,7 @@
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
 //! The add-ons run as on Windows, each in a sandbox. The Apple Music helper starts only in builds that include it. What a Mac
-//! does not have yet stays off because nothing here starts it: SoundCloud, the sign-in window of its add-on, Soloist and
-//! Listen together.
+//! does not have yet stays off because nothing here starts it: SoundCloud, the sign-in window of its add-on and Soloist.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -137,7 +136,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
-        CoreEvent::Listen(_) => None,
+        CoreEvent::Listen(status) => Some(UserEvent::Listen(status)),
+        #[cfg(feature = "accounts")]
+        CoreEvent::Account(status) => Some(UserEvent::Account(status)),
     }
 }
 
@@ -782,7 +783,7 @@ impl mac_window::Window for Screen {
         let (link_proxy, proxy) = (self.proxy.clone(), self.proxy.clone());
         let (arrived, listens) = (Cell::new(false), Cell::new(false));
         // The page is the main window's whole content. As a view beside others in it, it would miss the Command keys.
-        WebViewBuilder::new()
+        let page = WebViewBuilder::new()
             .with_background_color(frame.background())
             .with_focused(focused)
             .with_incognito(true)
@@ -809,7 +810,14 @@ impl mac_window::Window for Screen {
                     let _ = proxy.send_event(event);
                 });
             })
-            .with_initialization_script(BRIDGE_INIT_SCRIPT)
+            .with_initialization_script(BRIDGE_INIT_SCRIPT);
+        // The Banana account's page script, only in builds with the feature. Before the panel below, which looks for it.
+        #[cfg(feature = "accounts")]
+        let page = page.with_initialization_script(banana_desktop::account::page_script());
+        // Listen together's panel, only in builds with the feature.
+        #[cfg(feature = "listen-together")]
+        let page = page.with_initialization_script(banana_desktop::listen::panel_script());
+        let page = page
             .with_on_page_load_handler(move |event, url| {
                 if let Some(event) = page_load(generation, &event, &url) {
                     let _ = load_proxy.send_event(event);
@@ -819,8 +827,8 @@ impl mac_window::Window for Screen {
             .with_on_web_content_process_terminate_handler(move || {
                 let _ = end_proxy.send_event(UserEvent::PageProcessEnded { generation });
             })
-            .with_url(config::INITIAL_URL)
-            .build(&self.window)
+            .with_url(config::INITIAL_URL);
+        page.build(&self.window)
     }
 
     fn show(&self, shown: bool) {
@@ -828,6 +836,7 @@ impl mac_window::Window for Screen {
     }
 
     fn leave(&self) {
+        // The window that has the page: with the mini player open that is its own.
         self.active().set_visible(false);
         // By itself macOS does it at the end of this turn of the loop, and Banana is gone by then.
         CATransaction::flush();
@@ -975,6 +984,17 @@ mod tests {
             Some(UserEvent::OpenThemesFolder)
         ));
         assert!(matches!(from_core(CoreEvent::Quit), Some(UserEvent::Quit)));
+
+        #[cfg(feature = "listen-together")]
+        assert!(matches!(
+            from_core(CoreEvent::Listen("{}".into())),
+            Some(UserEvent::Listen(status)) if status == "{}"
+        ));
+        #[cfg(feature = "accounts")]
+        assert!(matches!(
+            from_core(CoreEvent::Account("{}".into())),
+            Some(UserEvent::Account(status)) if status == "{}"
+        ));
 
         let permalink = banana_api::soundcloud::Permalink::parse(
             "https://soundcloud.com/some-artist/some-song",
@@ -2008,6 +2028,16 @@ mod tests {
                 "frame: start_frame, keep_playing_when_closed,",
             ),
             (
+                "a build with accounts has the script for them, after the bridge, and no other build",
+                ".with_initialization_script(BRIDGE_INIT_SCRIPT); #[cfg(feature = \"accounts\")] \
+                 let page = page.with_initialization_script(banana_desktop::account::page_script());",
+            ),
+            (
+                "a build with Listen together has its panel, and no other build",
+                "#[cfg(feature = \"listen-together\")] \
+                 let page = page.with_initialization_script(banana_desktop::listen::panel_script());",
+            ),
+            (
                 "what happens later comes back to the loop, on one clock",
                 "late, send: Arc::new(move |event| { let _ = proxy.send_event(event); }), \
                  now_ms: Box::new(move || elapsed_ms(clock)),",
@@ -2202,6 +2232,7 @@ mod tests {
             "self.window.set_background_color(Some(frame.background())); self.mini.paint(frame);",
             "self.active().is_minimized()",
             "self.active().is_focused()",
+            "self.active().set_visible(false); CATransaction::flush();",
             "self.window.fullscreen().is_some()",
             "self.window.set_fullscreen(None)",
             "self.window.is_resizable()",

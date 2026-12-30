@@ -2,10 +2,11 @@
 // the `listen-together` feature. Injected next to the bridge, so a build without it carries none of it. It is built from Banana's own parts (the bar's `.ctl` buttons, the menu
 // surface, `.btn`, `.plfield`, the Up next row and the toast), and adds only the few layout rules those parts lack.
 // It sends `listenTogether` frames and draws what `window.__bananaListen` hears.
-(() => {
+// The file is a function of the page's origin and of whether this is a Mac; `panel_script` in listen.rs ends it with its call.
+((origin, mac) => {
     "use strict";
 
-    if (location.origin !== "https://banana.localhost" || window.top !== window) {
+    if (location.origin !== origin || window.top !== window) {
         return;
     }
 
@@ -130,8 +131,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         tooManyTries: "Too many wrong codes. Start again.",
         expired: "The code ran out. Start again.",
         notFound: "No Mash found. Check the code.",
-        wrongCode: "That code didn't work.",
-        portBusy: "Another Mash is open on this PC.",
+        wrongCode: "That code didn't work." + (mac ? " Codes for one network don't work on Mac yet." : ""),
+        portBusy: "Another Mash is open on this " + (mac ? "Mac." : "PC."),
         failed: "Couldn't start a Mash.",
     };
     const reasonText = (s) => {
@@ -333,11 +334,13 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return box;
     }
 
+    // A module of the page. Its whole address: on a Mac this script has none of its own that a path could start from.
+    const page = (path) => import(origin + path);
     // Banana's own modules, for the cover, the toast and the zoom. Loaded once, when first needed.
     const load = () => mods || (mods = Promise.all([
-        import("/js/state.js"), import("/js/player/cover.js"), import("/js/ui/toast.js"), import("/js/shellZoom.js"), import("/js/ui/art.js"), import("/js/logic/color.js"),
-        import("/js/player/mashQueue.js"), import("/js/player/nowplaying.js"),
-        import("/js/views/settingsKit.js"),
+        page("/js/state.js"), page("/js/player/cover.js"), page("/js/ui/toast.js"), page("/js/shellZoom.js"), page("/js/ui/art.js"), page("/js/logic/color.js"),
+        page("/js/player/mashQueue.js"), page("/js/player/nowplaying.js"),
+        page("/js/views/settingsKit.js"),
     ]).then(([state, cover, toast, zoom, art, color, mq, np, kit]) => (M = { state, cover, toast, zoom, art, color, mq, np, kit })));
     let M = null;
 
@@ -347,7 +350,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "listenTogether", payload }));
     }
 
+    // Only the account script's build takes these; without it the page would say that Banana could not do that.
     function sendAccount(payload) {
+        if (!window.__bananaAccount) return;
         const id = nextId;
         nextId = nextId >= 0x7fffffff ? 0x40000000 : nextId + 1;
         window.ipc.postMessage(JSON.stringify({ v: 1, id, sender: "ui", op: "account", payload }));
@@ -599,7 +604,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 parts.push(el("p", "lt-line lt-what", "Listen to the same songs with a friend"));
                 if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
                 // Over the internet when this build can, through Banana's server; this network stays one click away.
-                if (status.internet) {
+                // A Mac has the internet only: for this network macOS wants a permission that Banana does not ask for yet.
+                if (mac) parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })));
+                else if (status.internet) {
                     parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })),
                         btn("On this network only", "ghost wide", () => send({ do: "host" })));
                 } else parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host" })));
@@ -613,6 +620,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function missingText(host) {
         if (host) return "Your friend can't play this song";
         const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
+        if (mac && status.service === "apple") return "Apple Music isn't available on Mac yet";
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
@@ -820,7 +828,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 mashView();
                 // Home's own reads of Spotify step back while the songs of someone else's session are looked up.
                 const following = next.state === "together" && next.role !== "host";
-                import("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
+                page("/js/addons.js").then((m) => m.followSession(following)).catch(() => {});
             }
         },
     });
@@ -923,4 +931,4 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     } else {
         mount();
     }
-})();
+})

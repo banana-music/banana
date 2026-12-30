@@ -14,6 +14,8 @@ minimum=15.0
 # (tools/windows/join-ui.mjs); nothing of it goes into Banana. The first build downloads it.
 esbuild_url=https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz
 esbuild_sha256=1980cde09749094452b20d36ff267585ccb3f72749c7bc97291cd9996ccf5a2a
+# The Cargo features of banana-desktop that a public build has, the same as on Windows (tools/windows/package.ps1).
+features=accounts,listen-together,listen-apple
 
 fail() {
   printf 'package.sh: %s\n' "$*" >&2
@@ -268,7 +270,7 @@ if [ -z "$binary" ]; then
   rm -rf "$package/ui"
   node tools/windows/join-ui.mjs "$work/esbuild/package/bin/esbuild" "$package/ui"
   export BANANA_JOINED_UI="$package/ui"
-  cargo build -p banana-desktop --release --locked --bin banana --target-dir "$target"
+  cargo build -p banana-desktop --release --locked --features "$features" --bin banana --target-dir "$target"
   built=yes
 fi
 
@@ -294,15 +296,15 @@ cp -X "$binary" "$program"
 if [ -n "$built" ] && LC_ALL=C grep -qaF 'rel="modulepreload"' "$program"; then
   fail 'The program was built without the joined page.'
 fi
-# The Mac app does not support Banana accounts or Listen together yet.
-# Each feature leaves a name in the program. Refuse a build that contains either name.
+# Banana accounts and Listen together are in every public build, and PRIVACY.md describes them. Each leaves a name that only its
+# own code holds, so a program built without one of them is refused here.
 for marker in Banana.Account.v1 listenTogether; do
   code=0
   LC_ALL=C grep -qaF -e "$marker" "$program" || code=$?
   # 1 means that the name is not in there. Anything higher means that nobody looked.
   case $code in
-    0) fail "$binary was built with a feature the Mac app does not support yet ($marker)." ;;
-    1) ;;
+    0) ;;
+    1) fail "$binary was built without a feature every public build has ($marker). Build it with --features $features." ;;
     *) fail "Can't look for $marker in $binary." ;;
   esac
 done
@@ -330,7 +332,8 @@ fi
 
 cp -X LICENSE THIRD-PARTY-NOTICES.md PRIVACY.md TERMS.md "$contents/Resources/"
 if [ -n "$built" ]; then
-  cargo metadata --format-version 1 --locked --filter-platform host-tuple >"$work/metadata.json"
+  # Without the features, the crates that only they need would be missing from the list.
+  cargo metadata --format-version 1 --locked --filter-platform host-tuple --features "$features" >"$work/metadata.json"
   node tools/macos/licenses.mjs "$work/metadata.json" "$contents/Resources/THIRD-PARTY-LICENSES.txt"
 else
   echo "Warning: the app has no THIRD-PARTY-LICENSES.txt, because package.sh didn't build the program. Don't share this app." >&2
@@ -357,6 +360,19 @@ cat >"$contents/Info.plist" <<EOF
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$version</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>$identifier</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>banana-music</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$version</string>
 	<key>LSApplicationCategoryType</key>

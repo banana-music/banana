@@ -4,7 +4,7 @@
 
 The app is only for Macs with Apple silicon, from macOS 15 on. The script needs such a Mac too, and it refuses a program that isn't for Apple silicon alone, also one from `--binary`.
 
-On macOS Banana opens, plays the listener's own files and keeps their settings, likes and playlists. Apple Music plays when the app is packaged with its helper. SoundCloud, Spotify and some smaller parts aren't there yet. [FEATURES.md](../FEATURES.md#not-on-a-mac-yet) lists them.
+On macOS Banana opens, plays the listener's own files and keeps their settings, likes and playlists. Banana accounts with Friends, and Mash, work there too. Apple Music plays when the app is packaged with its helper. SoundCloud, Spotify and some smaller parts aren't there yet. [FEATURES.md](../FEATURES.md#not-on-a-mac-yet) lists them.
 
 ```
 export BANANA_APPLE_TOKEN_SERVER=https://tokens.example.com
@@ -30,9 +30,10 @@ The script refuses to build from a checkout with uncommitted changes, as on Wind
 - The version comes from `[workspace.package]` in `Cargo.toml`.
 - The legal files are the same five as in the Windows installer. One of them has the [licence texts](#licence-texts) of every crate.
 - The names of Banana's inner functions stay out of the app, so a macOS crash report names fewer of them. `target/release/banana` still has them.
-- The Mac app does not support Banana accounts or Listen together yet. The script refuses a program that has either of them, also one from `--binary`.
+- Cargo builds the program with the features `accounts`, `listen-together` and `listen-apple`, as for the Windows installer. The script refuses a program that lacks one of the first two, also one from `--binary`.
 - The page is built as one file with the same pinned esbuild version as on Windows. A program supplied with `--binary` keeps the page it was built with.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
+- `Info.plist` has the scheme of the invite links to a Mash, `banana-music`, so macOS opens them with Banana. With more than one copy of the app on a Mac, macOS chooses which one gets them.
 - macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them. Don't add one for something Banana doesn't use.
 - Leave `NSSupportsSuddenTermination` out of `Info.plist`. With it, macOS may end Banana without a word, before its last save.
 
@@ -117,15 +118,16 @@ Banana can tell you when a newer release has a disk image for Mac. **Open releas
 
 ## Removing the app
 
-1. Turn off **Open Banana when you log in** in Settings if it is on. If the app is gone or the switch is off after you moved it, delete `~/Library/LaunchAgents/io.github.banana-music.banana.plist`.
+1. If you're signed in to a Banana account, press **Sign out** in Settings, under Accounts, while you're online. If the app is gone already, disconnect this Mac at https://bananatunes.com/settings/listening and delete the folder `account-key` in `~/Library/Application Support/Banana`.
 2. If you signed in to Apple Music, sign out in Settings, under Accounts.
-3. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
-4. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
-5. Drag `Banana.app` to the Trash.
+3. Turn off **Open Banana when you log in** in Settings if it is on. If the app is gone or the switch is off after you moved it, delete `~/Library/LaunchAgents/io.github.banana-music.banana.plist`.
+4. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
+5. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
+6. Drag `Banana.app` to the Trash.
 
 What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
 
-- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data and the log. Its `apple-player` profile can hold your Apple Music sign-in. The music files are not in it.
+- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data, the log and, while you're signed in to a Banana account, its key. Its `apple-player` profile can hold your Apple Music sign-in. The music files are not in it.
 - `~/Library/WebKit/io.github.banana-music.banana`. macOS makes this folder for the page and keeps a list of Apple's web privacy rules in it.
 - `~/Library/Preferences/io.github.banana-music.banana.plist`. macOS makes this file too. It has the version of that list, the size of the folder dialog and the last folder the dialog showed.
 - The folders with `io.github.banana-music.banana` in their name, in the folder that `getconf DARWIN_USER_CACHE_DIR` prints. macOS keeps compiled graphics code for the page there.
