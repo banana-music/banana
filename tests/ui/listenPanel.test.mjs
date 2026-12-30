@@ -38,7 +38,7 @@ function element(tag) {
 }
 
 /** The page at `origin` with the script of an app built for `built`. */
-function page(origin, { built = origin, mac = built === MAC, account = false, modules = false } = {}) {
+function page(origin, { built = origin, mac = built === MAC, account = false, modules = false, late = null } = {}) {
   const sent = [], asked = [], bar = element('div'), body = element('body');
   bar.querySelector = () => element('button');
   const listeners = {};
@@ -55,7 +55,10 @@ function page(origin, { built = origin, mac = built === MAC, account = false, mo
     ipc: { postMessage: text => sent.push(JSON.parse(text)) },
     moduleAt: async address => {
       asked.push(address);
-      if (modules && address === origin + '/js/apple.js') return import('../../ui/js/apple.js');
+      if (modules && address === origin + '/js/apple.js') {
+        await late;
+        return import('../../ui/js/apple.js');
+      }
       throw new Error('no modules here');
     }
   });
@@ -69,6 +72,8 @@ function page(origin, { built = origin, mac = built === MAC, account = false, mo
   return {
     window, sent, asked, document, listeners, button: () => bar.kids.find(kid => kid.id === 'ltBtn'),
     async hears(status) { window.__bananaListen(status); await settle(); },
+    settle,
+    find: tag => panel().all().find(node => node.tag === tag),
     async open() { this.button().on.click(); await settle(); },
     text: () => panel().textContent,
     buttons: () => panel().all().filter(node => node.tag === 'button').map(node => node.textContent),
@@ -160,6 +165,41 @@ test('a guest on a Mac reads the lines of Windows for Apple Music, and without t
   assert.doesNotMatch(mac.text(), /Apple Music/);
   // Windows never asks for that module.
   assert.ok(mac.asked.includes(MAC + '/js/apple.js') && !pc.asked.some(address => address.endsWith('/js/apple.js')));
+});
+
+test('a typed code stays when the app first tells where Apple Music stands', async t => {
+  t.after(() => { AP.status = null; });
+  AP.status = null;
+  const mac = page(MAC, { modules: true });
+  await mac.open();
+  await mac.hears({ state: 'off' });
+  const field = mac.find('input');
+  field.value = 'ABCDE-FGHJKL';
+  AP.status = { state: 'signedOut' };
+  await mac.hears({ state: 'off' });
+  assert.equal(mac.find('input'), field);
+  assert.equal(field.value, 'ABCDE-FGHJKL');
+  // The line about a missing song does change, with the same status of the Mash.
+  AP.status = null;
+  const missing = { state: 'together', role: 'guest', title: 'Neon Coast', artist: 'Band', missing: true, service: 'apple', why: 'signedOut' };
+  await mac.hears(missing);
+  assert.match(mac.text(), /This copy of Banana doesn't have Apple Music/);
+  AP.status = { state: 'signedOut' };
+  await mac.hears(missing);
+  assert.match(mac.text(), /Sign in to Apple Music in Settings, then join again/);
+});
+
+test('the first drawing on a Mac waits until the page can say where Apple Music stands', async t => {
+  t.after(() => { AP.status = null; });
+  AP.status = { state: 'signedOut' };
+  let loaded;
+  const mac = page(MAC, { modules: true, late: new Promise(done => { loaded = done; }) });
+  await mac.open();
+  await mac.hears({ state: 'together', role: 'guest', title: 'Neon Coast', artist: 'Band', missing: true, service: 'apple', why: 'signedOut' });
+  assert.doesNotMatch(mac.text(), /This copy of Banana/);
+  loaded();
+  await mac.settle();
+  assert.match(mac.text(), /Sign in to Apple Music in Settings, then join again/);
 });
 
 test('the panel names the computer it is on, and says which codes a Mac takes', async () => {

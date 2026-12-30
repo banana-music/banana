@@ -637,8 +637,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     }
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
+    // Where Apple Music stands counts only beside a missing song, the one line that reads it.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, !!apple?.appleOn(), status.unshared, status.untitled, status.reason, status.connected,
+        status.missing, status.why, status.service, status.missing && !!apple?.appleOn(), status.unshared, status.untitled, status.reason, status.connected,
         status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding, codeTimer > 0, noCode,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
