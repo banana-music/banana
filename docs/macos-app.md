@@ -94,7 +94,7 @@ Banana can tell you when a newer release has a disk image for Mac. **Open releas
 
 ## Removing the app
 
-1. If you're signed in to a Banana account, press **Sign out** in Settings, under Accounts, while you're online. If the app is gone already, disconnect this Mac at https://bananatunes.com/settings/listening and delete the files that start with `Banana.Account` in `~/Library/Application Support/Banana`.
+1. If you're signed in to a Banana account, press **Sign out** in Settings, under Accounts, while you're online. If the app is gone already, disconnect this Mac at https://bananatunes.com/settings/listening and delete the folder `account-key` in `~/Library/Application Support/Banana`.
 2. Turn off **Open Banana when you log in** in Settings if it is on. If the app is gone or the switch is off after you moved it, delete `~/Library/LaunchAgents/io.github.banana-music.banana.plist`.
 3. Quit Banana with Cmd+Q. With **Keep playing when closed** on (the default), closing the main window leaves Banana running in the Dock. Turn it off in Settings under System if you want the red button and Cmd+W in the main window to quit Banana.
 4. To make macOS forget which folders you allowed, run `tccutil reset All io.github.banana-music.banana`.
