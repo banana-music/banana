@@ -82,7 +82,7 @@ const fn discord_available(application_id: bool) -> bool {
 pub(crate) const APPLE_ROUTE_READY: bool = true;
 
 /// The Apple side for [`CoreHandle::spawn_desktop_with_apple`], or `None` while either gate is off (then nothing about
-/// Apple Music is read or started). `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
+/// Apple Music is read or started) and on a Mac in a build without the helper. `local_app_data` is the folder of [`crate::config::base_data_directory`]; `art` is
 /// the store served on the art route.
 pub fn apple_side(local_app_data: &std::path::Path, art: Arc<MemoryArt>) -> Option<AppleStart> {
     crate::apple::wiring::starter(local_app_data.to_path_buf(), art)

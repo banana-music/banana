@@ -282,7 +282,12 @@ pub fn start(
             for job in rx {
                 let done = match job {
                     Job::SignIn { attempt, cancel } => {
-                        sign_in(&agent, &site, &back, attempt, &cancel)
+                        let done = sign_in(&agent, &site, &back, attempt, &cancel);
+                        // The core saves the key as soon as it has it.
+                        if matches!(done, Done::SignedIn { .. }) {
+                            leaving.prepare_and_wait();
+                        }
+                        done
                     }
                     Job::Call {
                         kind,

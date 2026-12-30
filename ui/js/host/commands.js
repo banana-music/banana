@@ -1,6 +1,7 @@
 import {HOST_COLLECTION_CAP, hostArtistOrder, hostLibraryEntries, localLibraryIds} from '../logic/libraryOrder.js';
 import {reasonShort} from '../logic/availability.js';
 import {LOCAL_ID} from '../logic/clean.js';
+import {MAC_APPLE_SONG_NOTE} from '../logic/settingsModel.js';
 import {clamp, field} from '../logic/util.js';
 import {nudgeSkip, renderVolume} from '../player/bar.js';
 import {onPlayerChange} from '../player/nowplaying.js';
@@ -11,7 +12,7 @@ import {cancelAdds, cancelRun, cancelWaiting, playLink, playNextLink} from '../s
 import {toast} from '../ui/toast.js';
 import {renderView} from '../views/index.js';
 import {renderPlaylists} from '../views/sidebar.js';
-import {isSongPlayable} from '../providers.js';
+import {appleNotHere, isSongPlayable} from '../providers.js';
 import {cancelAutoplay, wantRelated} from '../radio.js';
 import {cancelStation} from '../appleStation.js';
 import {spotifyListStarted, stopSpotifyRun} from '../spotifyRun.js';
@@ -251,7 +252,7 @@ export const A = {
    if (index === at) pickedAt = playable.length;
    playable.push(id);
   }
-  if (!playable.length || (pick && pickedAt < 0)) return;
+  if (!playable.length || (pick && pickedAt < 0)) { if (ids.some(id => appleNotHere(song(id)))) toast(MAC_APPLE_SONG_NOTE); return; }
   noteSongDirection('next');
   PLAY.bounded = isBoundedSource(src);
   // A batch still on its way for the old song must not land in the new queue.
@@ -379,6 +380,7 @@ export const A = {
  },
  playSong(id, ctx, rowIndex) {
   const playlist = ctx && ctx.src && ctx.src.kind === 'playlist' ? Lib.playlists.get(ctx.src.id) : null;
+  if (appleNotHere(song(id))) { toast(MAC_APPLE_SONG_NOTE); return; }
   if (!isSongPlayable(playlist, song(id))) return;
   stopSavedSoundCloudList();
   // A song kept from an earlier run, pressed on its own, plays once its service gave it again (keptSongs.js).
