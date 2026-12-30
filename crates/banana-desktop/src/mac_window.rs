@@ -1076,7 +1076,7 @@ mod tests {
 
     fn life_with(
         prefs: Preferences,
-        file: impl PrefsBackend + 'static,
+        file: impl PrefsBackend + Send + 'static,
         full_screen: bool,
         steps: Steps,
     ) -> (Lifecycle<TestWindow>, JoinHandle<()>) {
