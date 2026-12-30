@@ -1924,7 +1924,7 @@ fn browse_requests_report_typed_errors_and_free_slots_on_bad_or_mismatched_repli
 
 // ---------- against the fake helper process ----------
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod wire {
     use super::*;
     use banana_apple::protocol::parse_event;

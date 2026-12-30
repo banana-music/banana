@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 /// The UI folder, relative to this crate.
 const UI_DIR: &str = "../../ui";
-/// Set by `tools/windows/package.ps1` to the page with its code files joined (`join-ui.mjs`), for the installer. Every other
-/// build serves the files in `ui/`.
+/// Set by `tools/windows/package.ps1` and `tools/macos/package.sh` to the page with its code files joined (`join-ui.mjs`), for the
+/// installer and the Mac app. Every other build serves the files in `ui/`.
 const JOINED_UI_ENV: &str = "BANANA_JOINED_UI";
 /// Every served URL starts with this. The document root is exactly `{URL_ORIGIN}/`.
 const URL_ORIGIN: &str = "banana://localhost";
