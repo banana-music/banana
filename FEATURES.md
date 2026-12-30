@@ -254,6 +254,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
+- See the song that plays in Control Center, and pause it, skip it or move through it there.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
 - The Christmas logo shows in the window, the Dock and the menu bar while Banana is open. When Banana is closed, the Dock shows the usual icon.
 - Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
@@ -266,6 +267,5 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Exclusive mode.
 - Mash.
-- Media keys and Control Center.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.

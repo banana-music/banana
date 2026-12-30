@@ -14,7 +14,7 @@ use crate::{
     start_watch::{StartLog, StartWatch},
 };
 use banana_ipc::{Outbound, to_ui_script};
-use banana_os::Frame;
+use banana_os::{Frame, MediaKey};
 use std::{
     fmt,
     io::{self, Write},
@@ -71,10 +71,17 @@ pub enum UserEvent {
     OpenThemesFolder,
     /// A checked page link or the release page of a newer Banana.
     OpenLink(String),
+    /// The keyboard, the headphones or Control Center asked for this.
+    MediaKey(MediaKey),
+    /// The bar in Control Center was moved to this place in the song, in milliseconds.
+    MediaSeek(u32),
     /// Banana was opened again, by a click in the Dock for example.
     Show,
-    /// The listener changed what closing the window does.
-    KeepPlayingWhenClosed(bool),
+    /// The settings that count outside the page: what closing the window does, and the media keys.
+    Settings {
+        keep_playing_when_closed: bool,
+        media_keys: bool,
+    },
     Quit,
 }
 
@@ -143,6 +150,8 @@ pub trait Window {
     /// Makes the page of `generation`. `focused` says whether Banana may come to the front with it.
     fn make_page(&self, generation: u64, focused: bool, frame: Frame) -> wry::Result<Self::Page>;
     fn show(&self, shown: bool);
+    /// Takes the window off the screen at the end of Banana, where the loop makes no other turn that would do it.
+    fn leave(&self);
     /// Takes the window out of the Dock again.
     fn restore(&self);
     /// Puts the window and Banana in front.
@@ -311,6 +320,10 @@ impl<W: Window> Lifecycle<W> {
             // The one place for the last save: this comes once on every way out. With Quit in the menu and in the Dock and
             // at a log out macOS ends the process right after it, and nothing below `run_return` runs.
             Event::LoopDestroyed => {
+                // It no longer answers. In full screen it stays, because macOS would keep its empty space.
+                if !self.leaving && !self.window.is_full_screen() {
+                    self.window.leave();
+                }
                 self.window.remember_place();
                 let saved = self.core.save_and_stop(LAST_SAVE_LIMIT);
                 if !saved {
@@ -505,9 +518,12 @@ impl<W: Window> Lifecycle<W> {
                     self.bring_back();
                 }
             }
-            UserEvent::KeepPlayingWhenClosed(keep) => self.keep_playing_when_closed = keep,
+            UserEvent::Settings {
+                keep_playing_when_closed,
+                ..
+            } => self.keep_playing_when_closed = keep_playing_when_closed,
             UserEvent::Quit => return Some(0),
-            // From a page that is gone or does not listen yet.
+            // From a page that is gone or does not listen yet, or for the media controls (mac.rs).
             _ => {}
         }
         None
@@ -941,11 +957,19 @@ mod tests {
     use banana_host::HostMode;
     use banana_ipc::Sender;
     use banana_store::{Preferences, PrefsBackend, load_prefs};
-    use std::{cell::Cell, sync::Mutex, thread::JoinHandle};
+    use std::{
+        cell::Cell,
+        sync::Mutex,
+        thread::{self, JoinHandle},
+    };
+
+    /// What Banana does at its end, in order.
+    type Steps = Arc<Mutex<Vec<&'static str>>>;
 
     struct TestWindow {
         shown: Cell<bool>,
         full_screen: bool,
+        steps: Steps,
     }
 
     /// The one window of this stand-in.
@@ -981,6 +1005,9 @@ mod tests {
         }
         fn show(&self, shown: bool) {
             self.shown.set(shown);
+        }
+        fn leave(&self) {
+            self.steps.lock().unwrap().push("window");
         }
         fn restore(&self) {}
         fn focus(&self) {}
@@ -1030,25 +1057,39 @@ mod tests {
         }
     }
 
+    /// The settings of the core, of which only this one counts for the window.
+    fn keep_playing(keep_playing_when_closed: bool) -> UserEvent {
+        UserEvent::Settings {
+            keep_playing_when_closed,
+            media_keys: true,
+        }
+    }
+
     fn close_test(
         prefs: Preferences,
         full_screen: bool,
     ) -> (Lifecycle<TestWindow>, JoinHandle<()>, TestPrefs) {
-        let keep_playing_when_closed = prefs.close_to_tray;
         let saved = TestPrefs::default();
-        let (core, worker) = CoreHandle::spawn_with_prefs(
-            HostMode::Demo,
-            prefs,
-            Box::new(saved.clone()),
-            |_| true,
-            |_| {},
-        )
-        .unwrap();
+        let (life, worker) = life_with(prefs, saved.clone(), full_screen, Steps::default());
+        (life, worker, saved)
+    }
+
+    fn life_with(
+        prefs: Preferences,
+        file: impl PrefsBackend + 'static,
+        full_screen: bool,
+        steps: Steps,
+    ) -> (Lifecycle<TestWindow>, JoinHandle<()>) {
+        let keep_playing_when_closed = prefs.close_to_tray;
+        let (core, worker) =
+            CoreHandle::spawn_with_prefs(HostMode::Demo, prefs, Box::new(file), |_| true, |_| {})
+                .unwrap();
         let diag = DiagLog::new(&std::env::temp_dir());
         let life = Lifecycle::new(Start {
             window: TestWindow {
                 shown: Cell::new(false),
                 full_screen,
+                steps,
             },
             frame: Frame::Dark,
             keep_playing_when_closed,
@@ -1062,7 +1103,62 @@ mod tests {
             send: Arc::new(|_| {}),
             now_ms: Box::new(|| 0),
         });
-        (life, worker, saved)
+        (life, worker)
+    }
+
+    /// The saved settings, on a slow disk.
+    struct SlowDisk(Steps);
+
+    impl PrefsBackend for SlowDisk {
+        fn read(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn write_atomic(&mut self, _: &[u8]) -> io::Result<()> {
+            thread::sleep(Duration::from_millis(100));
+            self.0.lock().unwrap().push("save");
+            Ok(())
+        }
+    }
+
+    /// A new volume for the core to save.
+    fn change_volume(core: &CoreHandle) {
+        let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
+        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+    }
+
+    /// Ends Banana with something to save. `leaving` is a window that was asked to leave full screen and is not out yet.
+    fn steps_at_the_end(full_screen: bool, leaving: bool) -> Vec<&'static str> {
+        let steps = Steps::default();
+        let disk = SlowDisk(Arc::clone(&steps));
+        let (mut life, worker) = life_with(
+            Preferences::default(),
+            disk,
+            full_screen,
+            Arc::clone(&steps),
+        );
+        (life.place, life.leaving) = (Place::Shown, leaving);
+        change_volume(&life.core);
+        life.turn(Event::LoopDestroyed);
+        worker.join().unwrap();
+        let steps = steps.lock().unwrap();
+        steps.clone()
+    }
+
+    /// A window that no longer answers should not be what the listener looks at while Banana ends.
+    #[test]
+    fn at_the_end_the_window_goes_first_and_then_the_save_comes() {
+        assert_eq!(steps_at_the_end(false, false), ["window", "save"]);
+    }
+
+    /// Without its window macOS would show an empty space there until Banana is gone. tao says that the window is out from the
+    /// moment it is asked to leave.
+    #[test]
+    fn a_window_in_full_screen_stays_to_the_end() {
+        for (full_screen, leaving) in [(true, false), (false, true)] {
+            assert_eq!(steps_at_the_end(full_screen, leaving), ["save"]);
+        }
     }
 
     #[test]
@@ -1076,13 +1172,13 @@ mod tests {
 
         life.turn(Event::UserEvent(UserEvent::Show));
         assert!(life.window.shown.get());
-        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(false)));
+        life.turn(Event::UserEvent(keep_playing(false)));
         assert_eq!(
             life.window_event(&Main, &WindowEvent::CloseRequested),
             Some(0)
         );
 
-        life.turn(Event::UserEvent(UserEvent::KeepPlayingWhenClosed(true)));
+        life.turn(Event::UserEvent(keep_playing(true)));
         assert_eq!(life.window_event(&Main, &WindowEvent::CloseRequested), None);
         assert_eq!(life.place, Place::Hidden);
         life.turn(Event::LoopDestroyed);
@@ -1113,10 +1209,7 @@ mod tests {
         };
         let (mut life, worker, saved) = close_test(prefs, true);
         life.place = Place::Shown;
-        let body = br#"{"v":1,"id":1,"sender":"ui","op":"setVolume","payload":{"percent":31,"muted":false}}"#;
-        let mut frame = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
-        frame.extend_from_slice(body);
-        life.core.send(CoreMsg::Frame(Sender::Ui, frame)).unwrap();
+        change_volume(&life.core);
         assert_eq!(
             life.window_event(&Main, &WindowEvent::CloseRequested),
             Some(0)
@@ -1524,6 +1617,10 @@ mod tests {
 
             fn show(&self, shown: bool) {
                 self.shown.set(shown);
+            }
+
+            fn leave(&self) {
+                self.shown.set(false);
             }
 
             fn restore(&self) {
@@ -2056,6 +2153,7 @@ mod tests {
                 run.mode(mini, false);
                 run.turn(Event::LoopDestroyed);
                 assert_eq!(run.screen.remembered.get(), remembered);
+                assert!(!run.stands().1, "and is off the screen");
             }
         }
 
@@ -2063,7 +2161,7 @@ mod tests {
         #[test]
         fn closing_the_mini_player_never_ends_banana() {
             let mut run = Run::new();
-            run.hear(UserEvent::KeepPlayingWhenClosed(false));
+            run.hear(keep_playing(false));
             for closed in [Which::Mini, Which::Bananas] {
                 run.mode(true, false);
                 let exit = run.life.window_event(&closed, &WindowEvent::CloseRequested);
