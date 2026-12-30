@@ -268,6 +268,6 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Exclusive mode.
 - Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and neither plays on a Mac yet.
-- Searching SoundCloud and signing in to it.
+- Searching SoundCloud and signing in to it. Both come with the SoundCloud add-on, which has no release for a Mac yet. Links play without it.
 - Seeing when another app holds your sound output for itself.
 - Spotify.

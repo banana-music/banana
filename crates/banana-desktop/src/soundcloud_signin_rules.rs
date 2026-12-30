@@ -1,5 +1,5 @@
-//! What the sign-in window for SoundCloud (soundcloud_signin.rs) goes by: its page, the addresses it and its popup may
-//! show, and the session cookie it waits for.
+//! What the sign-in window for SoundCloud goes by, the same on Windows (soundcloud_signin.rs) and on a Mac
+//! (mac_soundcloud_signin.rs): its page, the addresses it and its popup may show, and the session cookie it waits for.
 
 use std::fmt;
 use std::time::Duration;
@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 pub const SIGN_IN_URL: &str = "https://soundcloud.com/signin";
 /// The cookie SoundCloud's web session uses for a signed-in account.
 pub const SESSION_COOKIE: &str = "oauth_token";
-/// Windows Credential Manager target. Scoped to the official SoundCloud add-on id, so no other add-on gets this secret.
+/// The name the session is kept under: the Windows Credential Manager target, or the file on a Mac. Scoped to the official
+/// SoundCloud add-on id, so no other add-on gets this secret.
 pub const SESSION_TARGET: &str = "Banana.Addon.soundcloud-web.Session";
 pub(crate) const COOKIE_URL: &str = "https://soundcloud.com/";
 pub(crate) const WINDOW_TITLE: &str = "Sign in to SoundCloud - Banana";
@@ -30,7 +31,7 @@ const POPUP_MAX: f64 = 1000.0;
 /// `oauth_token` cookie that appears or changes after the baseline.
 pub(crate) const SETTLE: Duration = Duration::from_secs(3);
 
-/// What a [`SignInWindow::poll`] found.
+/// What a look at the session cookie found.
 pub enum SignInPoll {
     /// Still waiting for the user to finish signing in.
     Waiting,
@@ -55,7 +56,7 @@ impl SessionToken {
         Self(Zeroizing::new(value.into()))
     }
 
-    /// The raw token for a caller that is about to write it to Credential Manager or a protocol frame.
+    /// The raw token for a caller that is about to keep it or write it to a protocol frame.
     pub fn expose(&self) -> &str {
         self.0.as_str()
     }

@@ -134,7 +134,7 @@ A Mac gives an add-on the same by other means, except that the home network is n
 
 What an add-on saves of an account is a plain file in its `addon-data` folder, not an item in the Keychain: the sandbox keeps an add-on away from that service, and on Windows such a file is in the add-on's own folder too. Every program of the user can read it, and it goes into backups. The Last.fm one keeps the session key in `session.json` and the plays that wait in `waiting.json`. Disconnect has the add-on delete both, and Uninstall deletes the whole folder.
 
-Of the official add-ons a Mac is offered only Last.fm. Its sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open. The rows of Spotify and SoundCloud say **Not available on Mac yet.** (`NOT_OFFERED_ON_MAC` in `ui/js/addons.js`).
+Of the official add-ons a Mac is offered only Last.fm. Its sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open. The rows of Spotify and SoundCloud say **Not available on Mac yet.** (`NOT_OFFERED_ON_MAC` in `ui/js/addons.js`). SoundCloud's add-on waits for its first release for a Mac. The window for signing in to it is there already, and [its section](#the-soundcloud-sign-in-window) says what is different in it. After that release, `soundcloud` leaves that list, and the add-on operations that search and read the library leave `NOT_ON_MAC` in `ui/js/host.js`.
 
 When Banana can't tell where its own program is, which the keeper needs, it opens without add-ons and writes `add-ons are off` to its log.
 
@@ -321,6 +321,17 @@ SoundCloud has no device-code sign-in, so the official SoundCloud add-on (`sound
 When an `accountToken` has no answer after 15 seconds, the sign-in or the restore has failed, and Banana sends `signOut` so the add-on drops a session it may still be checking.
 
 Closing the window by hand cancels the sign-in with no problem shown. A window that cannot open ends it with `signInFailed`. Cancel in Settings, the 10-minute limit, or the add-on stopping close the window and clear its profile. Banana also deletes a profile folder left by a crash or a failed cleanup each time it starts, before any window opens. Sign out and uninstalling the add-on delete the kept session and the profile folder, and the session goes first. If it cannot be deleted, nothing else happens. Sign out leaves the account signed in with `signOutFailed`, and the add-on is not told to sign out. Uninstall leaves the add-on installed and running, with the row problem `sessionNotRemoved`. Either way, no session is left in Credential Manager for a later start to bring back while Settings says signed out. Uninstalling while the window is open first cancels the sign-in and closes the window. The uninstall then goes on as above once the window is gone, so a profile folder that cannot be deleted stops it with `sessionNotRemoved` too. The token never reaches the page or the log, and its `Debug` output is redacted.
+
+On a Mac (`mac_soundcloud_signin.rs`) the same rules (`soundcloud_signin_rules.rs`) hold for a window of WebKit, except for this:
+
+- The window and its popup share a private session that is only in memory, so there is no profile folder. It goes when the window closes.
+- The library that Banana uses for WebKit doesn't say whether an address is for the window or for a frame in it, and SoundCloud's page can have frames of other sites, such as the check for robots. Both may go to any HTTPS host. When the window itself ends up outside `soundcloud.com`, Banana loads the sign-in page again, and the fourth time it ends the sign-in with `signInFailed`.
+- The library doesn't tell when a page closes its window either. While a popup is open, Banana asks its page ten times a second. Until it knows, another popup is refused.
+- Reading cookies runs a macOS event loop inside the call. So Banana reads them in WebKit's answer to a script, and not while it handles an event. Otherwise a click in the Dock could freeze it.
+- When macOS ends the process of the window's page, the sign-in ends with `signInFailed`.
+- WebKit's own check for fraudulent websites stays on. The context menu stays too. A page gets neither the camera nor the microphone.
+- The popup isn't tied to the window. A click on Banana in the Dock, or Show window in Settings, brings both to the front. Command+W closes the one in front.
+- The kept session is the file `Banana.Addon.soundcloud-web.Session` in Banana's data folder, which only this user can open (`mac_secret.rs`). It isn't encrypted. One that can't be deleted is emptied, and when that fails too, sign out and uninstall stop as above.
 
 ### The account's library (`library`)
 

@@ -55,11 +55,12 @@ pub mod mac_mini;
 pub mod mac_script;
 #[cfg(target_os = "macos")]
 // The same file in every request that keeps a secret on a Mac. Not every one of them uses all of it.
-#[cfg(feature = "accounts")]
 #[allow(dead_code)]
 mod mac_secret;
 #[cfg(target_os = "macos")]
 pub mod mac_soundcloud;
+#[cfg(target_os = "macos")]
+pub mod mac_soundcloud_signin;
 #[cfg(target_os = "macos")]
 mod mac_tray_icon;
 #[cfg(target_os = "macos")]
@@ -79,7 +80,7 @@ pub mod soundcloud;
 pub mod soundcloud_pictures;
 #[cfg(windows)]
 pub mod soundcloud_signin;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod soundcloud_signin_rules;
 #[cfg(windows)]
 pub mod spotify_signin;

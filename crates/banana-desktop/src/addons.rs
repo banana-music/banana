@@ -142,8 +142,8 @@ pub fn offers_sign_in_window(id: &str, version: &str) -> bool {
 }
 
 /// Where the web session captured in the sign-in window is kept between runs. On Windows that is Credential Manager
-/// under the add-on's own target (`soundcloud_signin::CredentialSessions`); tests use a fake, and without one nothing is
-/// kept.
+/// under the add-on's own target (`soundcloud_signin::CredentialSessions`), on a Mac a file in Banana's data folder
+/// (`mac_soundcloud_signin::SessionFile`); tests use a fake, and without one nothing is kept.
 pub trait SessionStore: Send {
     /// Keeps `token` after the add-on said it signed in with it.
     fn save(&mut self, token: &AccountToken) -> io::Result<()>;

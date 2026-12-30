@@ -501,8 +501,9 @@ const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.sour
 /* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
 export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
 export const canInstallAddons = () => hasOp('installAddon');
-/* The services whose add-on Banana for Mac does not offer yet: it cannot play Spotify's songs, and it has no sign-in to
-   SoundCloud. A SoundCloud link plays without the add-on. This is the one place to change when it can. */
+/* The services whose add-on Banana for Mac does not offer yet: it cannot play Spotify's songs, and the add-on for SoundCloud
+   has no release for a Mac. A SoundCloud link plays without it. After that release, SoundCloud leaves this list, and what its
+   add-on brings leaves NOT_ON_MAC in host.js. */
 const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
 const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
 /* Whether Banana offers an add-on that brings music. The one for Last.fm brings none. */
