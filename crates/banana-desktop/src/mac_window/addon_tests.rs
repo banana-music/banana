@@ -48,6 +48,8 @@ struct Screen {
     page: Cell<u64>,
     links: RefCell<Vec<String>>,
     sign_ins: RefCell<Vec<String>>,
+    /// When the window went at the end of Banana.
+    left: Cell<Option<Instant>>,
 }
 
 /// The one window of these tests.
@@ -85,7 +87,9 @@ impl Window for Rc<Screen> {
     fn show(&self, shown: bool) {
         self.shown.set(shown);
     }
-    fn leave(&self) {}
+    fn leave(&self) {
+        self.left.set(Some(Instant::now()));
+    }
     fn restore(&self) {}
     fn focus(&self) {}
     fn paint(&self, _: Frame) {}
@@ -425,5 +429,8 @@ fn banana_ends_also_when_its_core_does_not() {
     let start = Instant::now();
     run.life.turn(Event::LoopDestroyed);
     assert!(start.elapsed() >= CORE_END_LIMIT);
+    // Nobody looks at a window that no longer answers for that long.
+    let left = run.screen.left.get().unwrap();
+    assert!(left - start < CORE_END_LIMIT / 2);
     drop(stuck);
 }
