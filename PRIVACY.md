@@ -82,7 +82,7 @@ The last eight searches are kept only in memory, for the **Recent searches** lis
 
 ### Windows media controls
 
-Banana passes the current track's title, artist, album, duration and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them.
+Banana passes the current track's title, artist, album, duration, position and playback state to the Windows system media controls on your PC, so the media keys, taskbar and lock screen can show them.
 
 ### Online lyrics (LRCLIB)
 
@@ -129,6 +129,7 @@ The released version of Banana is for Windows. If you build Banana from source o
 - **Release notices.** On a Mac, the [GitHub version check](#github) also checks whether a newer release has `Banana-<version>-arm64.dmg`. It asks GitHub for that fixed file address and reads the response status and address. It does not follow the file redirect or save the result. GitHub sees ordinary request details such as your IP address. You can switch off automatic checks in Settings. A Mac has no **Update** button: the notice only opens the release page.
 - **A proxy.** For online lyrics, the theme gallery and release notices, Banana uses the proxy in `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY`, the first of them that has one. When none has one, it uses the HTTPS proxy set in macOS, and reaches a host directly when its name is on the list there, also with `*` at one end. The proxy then sees that Banana contacts `lrclib.net` or GitHub. Banana asks `scutil`, a program of macOS, for these settings before requests. When the answer takes longer than half a second or fails, Banana goes on without that proxy, asks again after a few seconds, and writes to its log that it could not read the settings. Like on Windows, it doesn't follow an automatic proxy configuration, automatic discovery or a SOCKS proxy. When the proxy has a name and password in macOS, Banana connects without a sign-in.
 - **Certificate checks** work as described [below](#certificate-checks), except that macOS does them instead of Windows.
+- **Control Center** takes the place of the Windows media controls. Banana passes the current track's title, artist, album, duration, position and playback state to macOS, which shows them there. Banana clears it when you quit.
 - **Open Banana when you log in** is off by default. When you turn it on, the file `~/Library/LaunchAgents/io.github.banana-music.banana.plist` stores the full path to the app's executable. The path can include your account name and folder names. Backups such as Time Machine include the file. Turning the switch off deletes it. Deleting Banana does not delete the file. If you moved the app, the switch shows off while the file is still there: turn it on and then off, or delete the file.
 - **Copy and Share** put the text on your Mac's clipboard. Deleting Banana's folder does not clear it.
 
