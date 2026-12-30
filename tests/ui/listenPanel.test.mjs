@@ -35,7 +35,7 @@ function element(tag) {
 
 /** The page at `origin` with the script of an app built for `built`. */
 function page(origin, { built = origin, mac = built === MAC, account = false } = {}) {
-  const sent = [], asked = [], bar = element('div'), body = element('body');
+  const sent = [], asked = [], timers = [], bar = element('div'), body = element('body');
   bar.querySelector = () => element('button');
   const listeners = {};
   const document = {
@@ -46,7 +46,7 @@ function page(origin, { built = origin, mac = built === MAC, account = false } =
     addEventListener: (type, run) => { listeners[type] = run; }
   };
   const window = vm.createContext({
-    location: { origin }, document, addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, innerWidth: 1000,
+    location: { origin }, document, addEventListener() {}, setInterval() {}, setTimeout: run => timers.push(run), clearTimeout() {}, innerWidth: 1000,
     CSSStyleSheet: class { replaceSync() {} }, MutationObserver: class { observe() {} },
     ipc: { postMessage: text => sent.push(JSON.parse(text)) },
     moduleAt: async address => { asked.push(address); throw new Error('no modules here'); }
@@ -63,6 +63,13 @@ function page(origin, { built = origin, mac = built === MAC, account = false } =
     async hears(status) { window.__bananaListen(status); await settle(); },
     async open() { this.button().on.click(); await settle(); },
     text: () => panel().textContent,
+    /** What a screen reader was told since the last time. */
+    told() {
+      const said = body.kids.find(kid => kid.attrs['aria-live'] === 'polite');
+      said.textContent = '';
+      for (const run of timers.splice(0)) run();
+      return said.textContent;
+    },
     buttons: () => panel().all().filter(node => node.tag === 'button').map(node => node.textContent),
     press(label) { panel().all().find(node => node.tag === 'button' && node.textContent === label).on.click(); return sent.at(-1).payload; }
   };
@@ -135,6 +142,24 @@ test('who waits on a Mac reads that Banana does not reach the network, and where
   assert.match(mac.text(), /Banana couldn't reach the local network\. Check your connection\. For local network access, open System Settings, Privacy & Security, Local Network, and turn on Banana\./);
   assert.doesNotMatch(mac.text(), CLAIM);
   assert.deepEqual(mac.buttons(), ['Start a Mash', 'Join']);
+});
+
+test('a screen reader hears once that Banana does not reach the network, and again when that comes back', async () => {
+  for (const waits of [{ state: 'waiting', role: 'host', code: 'ABC-DEF' }, { state: 'joining', role: 'guest' }]) {
+    const mac = page(MAC);
+    await mac.open();
+    await mac.hears(waits);
+    assert.equal(mac.told(), '', waits.state);
+    for (const time of ['first', 'second']) {
+      await mac.hears({ ...waits, blocked: true });
+      assert.match(mac.told(), NO_WAY, `${waits.state}, ${time}`);
+      // The next status says the same, and nobody wants to hear it over and over.
+      await mac.hears({ ...waits, blocked: true });
+      assert.equal(mac.told(), '', `${waits.state}, ${time}, still blocked`);
+      await mac.hears(waits);
+      assert.equal(mac.told(), '', `${waits.state}, ${time}, let in`);
+    }
+  }
 });
 
 test('a guest on a Mac is never told to turn on Apple Music', async () => {

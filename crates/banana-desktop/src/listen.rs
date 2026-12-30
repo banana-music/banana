@@ -6210,6 +6210,33 @@ mod tests {
         assert!(!lan.contains("0.0.0.0") && !lan.contains("255"), "{lan}");
     }
 
+    /// In a test build the session above never gets the listener's own network, so the lines that give it to the app are
+    /// read instead. Naming the network opens no socket.
+    #[test]
+    fn the_app_looks_for_a_session_on_the_listeners_own_network() {
+        let source = include_str!("listen.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        let words: Vec<_> = source.split_whitespace().collect();
+        let words = words.join(" ");
+        assert!(
+            words.contains(
+                "lan: if cfg!(test) { net::Lan::loopback(0) } else { net::Lan::here() },"
+            )
+        );
+        assert_eq!(words.matches("Lan::").count(), 2, "nothing else picks one");
+        let here = format!("{:?}", net::Lan::here());
+        let port = net::DISCOVERY_PORT;
+        for part in [
+            "address: 0.0.0.0".to_owned(),
+            format!("255.255.255.255:{port}"),
+            format!("127.0.0.1:{port}"),
+        ] {
+            assert!(here.contains(&part), "{part} in {here}");
+        }
+    }
+
     #[test]
     fn a_link_only_offers_its_code_and_never_joins() {
         let (tx, _rx) = mpsc::channel();

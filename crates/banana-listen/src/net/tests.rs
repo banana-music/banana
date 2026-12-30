@@ -663,6 +663,29 @@ fn a_guest_on_a_mac_sends_nothing_after_cancel() {
 }
 
 #[test]
+fn a_host_on_a_mac_knocks_no_more_once_its_guest_is_in() {
+    // A knock that fails comes again after a second instead of five. None of them goes out.
+    let macos = Macos::asking();
+    let port = free_udp_port();
+    let (sink, host_rx) = events();
+    let session = host(&macos.lan(port), sink).expect("a session");
+    assert!(matches!(next(&host_rx), Event::Blocked(true)));
+    macos.tried(1);
+    let (_guest, guest_rx) = guest_of(port, &session.code);
+    assert!(matches!(next(&guest_rx), Event::Joined));
+    assert!(matches!(next(&host_rx), Event::Joined));
+    // Only the knock that was on its way when the guest came may still follow.
+    let knocks = macos.tries();
+    thread::sleep(KNOCK_BLOCKED * 3);
+    assert!(macos.tries() <= knocks + 1, "it goes on knocking");
+    let sent = macos.sent.lock().unwrap();
+    assert!(
+        sent.iter()
+            .all(|(bytes, to)| bytes.is_empty() && *to == KNOCK_AT)
+    );
+}
+
+#[test]
 fn a_waiting_host_on_a_mac_sends_nothing_after_it_is_closed() {
     for last in [1, 2] {
         let stop = Arc::new(AtomicBool::new(false));
