@@ -140,8 +140,8 @@ pub enum Done {
     },
 }
 
-/// The proxy rules of Banana's other requests: `HTTPS_PROXY` and its relatives, else the one set in Windows. A test
-/// server on this PC is reached directly.
+/// The proxy rules of Banana's other requests: `HTTPS_PROXY` and its relatives, else the one set in Windows or macOS. A
+/// test server on this PC is reached directly.
 pub(super) fn agent(site: &Site, longest: Duration) -> ureq::Agent {
     agent_with(
         site,
@@ -149,9 +149,22 @@ pub(super) fn agent(site: &Site, longest: Duration) -> ureq::Agent {
         if site.local {
             None
         } else {
-            banana_api::system_proxy()
+            banana_api::agent_proxy()
         },
     )
+}
+
+/// `request` of `agent`, through the proxy set right now where the agent has none from when it was made.
+pub(super) fn proxied<B>(
+    agent: &ureq::Agent,
+    site: &Site,
+    request: ureq::RequestBuilder<B>,
+) -> ureq::RequestBuilder<B> {
+    if site.local || agent.config().proxy().is_some() {
+        request
+    } else {
+        banana_api::through_system_proxy(request)
+    }
 }
 
 pub(super) fn agent_with(
@@ -205,7 +218,7 @@ pub(super) fn call(
             if let Some(etag) = etag {
                 request = request.header("If-None-Match", etag);
             }
-            request.call()
+            proxied(agent, site, request).call()
         }
         (method, body) => {
             let mut request = match method {
@@ -217,7 +230,7 @@ pub(super) fn call(
             if let Some(bearer) = &bearer {
                 request = request.header("Authorization", bearer.as_str());
             }
-            request.send(body.unwrap_or("{}"))
+            proxied(agent, site, request).send(body.unwrap_or("{}"))
         }
     };
     match result {
