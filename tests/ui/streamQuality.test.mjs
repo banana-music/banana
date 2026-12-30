@@ -1,7 +1,7 @@
 // High quality streaming, in Settings under Audio quality. All data here is made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 installEnv();
 const { onBridge } = await import('../../ui/js/host.js');
@@ -144,4 +144,14 @@ test('Apple Music counts only while its player is installed, signed in or not', 
     assert.match(note(), /Apple Music for 256 kbps/, state);
   }
   apple(null);
+});
+
+test('on a Mac the card is for Apple Music alone, also beside a Spotify add-on that was copied in by hand', () => {
+  addons([addon('spotify', { quality: true })]);
+  apple({ state: 'connected' });
+  host({ [KEY]: true });
+  assert.match(note(), /^When on, asks Spotify for 320 kbps and Apple Music/);
+  onMac(() => assert.match(note(), /^When on, asks Apple Music for 256 kbps, /));
+  apple(null);
+  onMac(() => assert.equal(card(), ''));
 });

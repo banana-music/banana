@@ -506,7 +506,7 @@ export const canInstallAddons = () => hasOp('installAddon');
 /* The services whose add-on Banana for Mac does not offer yet: it could not play their songs. This is the one place to change
    when it can. */
 const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
-const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
+export const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
 /* Whether Banana offers an add-on that brings music. The one for Last.fm brings none. */
 export const offersMusicAddons = () => canInstallAddons() && ROW_SOURCES.some(isOffered);
 /* The host has not named its add-ons yet, so nobody can say whether one is set up. */

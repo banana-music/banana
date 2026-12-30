@@ -1,4 +1,4 @@
-import {clearAddonNotices, clearUninstallConfirm, serviceAddon} from '../addons.js';
+import {clearAddonNotices, clearUninstallConfirm, isOffered, serviceAddon} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
 import {appleLocks, appleOn, appleSays} from '../apple.js';
 import {applySettings} from '../appearance.js';
@@ -236,8 +236,8 @@ export function formatLine() {
 export const FORMAT_LIST = 'fmt';
 /* What High quality streaming asks for, true with the switch on or off. It names only what Banana can ask now: Spotify while
    its add-on is installed, takes the choice and is the one that plays, Apple Music while its player's files are there and
-   unchanged. Apple Music may have the next song ready before the change, so nothing promises the very next one. */
-const installedAddon = source => { const addon = serviceAddon(source); return !!addon && addon.state !== 'available' && addon.state !== 'installing'; };
+   unchanged. On a Mac, which plays no Spotify yet, an add-on that was copied in by hand does not count. Apple Music may have the next song ready before the change, so nothing promises the very next one. */
+const installedAddon = source => { const addon = isOffered(source) ? serviceAddon(source) : null; return !!addon && addon.state !== 'available' && addon.state !== 'installing'; };
 function streamText(spotify, apple) {
  const solo = spotify && soloistPlays(), old = spotify && serviceAddon('spotify').quality === false;
  if (solo && !apple) return 'Soloist chooses the quality by itself. ' + (old ? 'The Spotify add-on needs an update before this counts for it.' : 'When on, the Spotify add-on is asked for 320 kbps if it plays instead, which can use more data.');
