@@ -1447,8 +1447,10 @@ fn the_desktop_builds_the_apple_side_when_the_gates_are_on() {
         &std::env::temp_dir(),
         Arc::new(crate::art::MemoryArt::default()),
     );
-    assert!(
+    // A Mac build that no helper was packed with has none.
+    assert_eq!(
         side.is_some(),
+        cfg!(not(target_os = "macos")) || cfg!(feature = "apple-dev"),
         "the route gate is on, so startup hands the core thread the Apple side"
     );
 }

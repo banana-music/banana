@@ -54,6 +54,8 @@ pub mod mac_mini;
 #[cfg(any(test, all(target_os = "macos", feature = "cdp-test")))]
 pub mod mac_script;
 #[cfg(target_os = "macos")]
+mod mac_secret;
+#[cfg(target_os = "macos")]
 mod mac_tray_icon;
 #[cfg(target_os = "macos")]
 pub mod mac_window;

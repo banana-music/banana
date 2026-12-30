@@ -2,8 +2,9 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
-//! The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here starts it:
-//! Apple Music, SoundCloud, the sign-in window of its add-on, Soloist and Listen together.
+//! The add-ons run as on Windows, each in a sandbox. The Apple Music helper starts only in builds that include it. What a Mac
+//! does not have yet stays off because nothing here starts it: SoundCloud, the sign-in window of its add-on, Soloist and
+//! Listen together.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -400,7 +401,18 @@ pub fn run() -> Result<u8, StartupError> {
         std::env::var_os("BANANA_DATA_DIR").as_deref(),
         cfg!(feature = "cdp-test"),
     );
-    alone(&data_dir, |copy| run_in(&data_dir, copy))
+    alone(&data_dir, |copy| {
+        run_in(&data_dir, apple_base(&application_support, &data_dir), copy)
+    })
+}
+
+/// Test builds with a separate data directory keep the helper profile there too.
+fn apple_base<'a>(support: &'a Path, data_dir: &'a Path) -> &'a Path {
+    if data_dir == config::app_data_directory(support, None, false) {
+        support
+    } else {
+        data_dir
+    }
 }
 
 /// Calls `run` with the hold on the data folder, which lasts until that is over. When another copy has the folder, this one
@@ -443,7 +455,7 @@ fn open_log(data_dir: &Path) -> DiagLog {
 
 /// Banana from its first file to its last. It asks for the hold on the folder because nothing in there may be read or
 /// written without it, the log too.
-fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
+fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let diag = open_log(data_dir);
     let start = StartLog::new(diag.clone());
     let proxy_log = diag.clone();
@@ -539,14 +551,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     start.step("core");
     let memory_art = Arc::new(MemoryArt::default());
     let core_proxy = proxy.clone();
+    let apple = banana_desktop::core_thread::apple_side(apple_base, Arc::clone(&memory_art));
     let (core, worker) = CoreHandle::spawn_desktop_with_apple(
         HostMode::Demo,
         prefs,
         Box::new(prefs_store),
         Some(library),
         Some(Arc::clone(&memory_art)),
-        // No Apple Music.
-        None,
+        apple,
         move |event| to_window(event, |event| core_proxy.send_event(event).is_ok()),
         |_| {},
     )
@@ -1022,6 +1034,28 @@ mod tests {
         assert!(matches!(
             destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
             Destination::Nowhere
+        ));
+    }
+
+    #[test]
+    fn the_window_gets_apple_music_status_from_the_core() {
+        let initial = Outbound::AppleStatus {
+            state: banana_ipc::AppleState::SignedOut,
+            reason: None,
+            click: Some(1),
+            storefront: None,
+        };
+        let mut received = None;
+        assert!(to_window(CoreEvent::Deliver(vec![initial]), |event| {
+            received = Some(event);
+            true
+        }));
+        assert!(matches!(
+            received,
+            Some(UserEvent::Deliver(messages))
+                if matches!(&messages[..], [Outbound::AppleStatus {
+                    state: banana_ipc::AppleState::SignedOut, click: Some(1), ..
+                }])
         ));
     }
 
@@ -1870,6 +1904,14 @@ mod tests {
         assert_eq!(login_home(true, Some(ours.clone()), never), Some(ours));
     }
 
+    #[test]
+    fn a_test_run_keeps_the_apple_profile_in_its_own_folder() {
+        let support = Path::new("/Users/x/Library/Application Support");
+        assert_eq!(apple_base(support, &support.join("Banana")), support);
+        let own = Path::new("/tmp/banana-test");
+        assert_eq!(apple_base(support, own), own);
+    }
+
     /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
     /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
     fn source() -> String {
@@ -1903,7 +1945,18 @@ mod tests {
             ),
             (
                 "the core has the saved settings, the library and its covers",
-                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)),",
+                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)), apple,",
+            ),
+            (
+                "Apple Music uses the test profile and the page's cover store",
+                concat!(
+                    "let apple = banana_desktop::core_thread::apple_side",
+                    "(apple_base, Arc::clone(&memory_art));"
+                ),
+            ),
+            (
+                "the profile base depends on this run's data directory",
+                "run_in(&data_dir, apple_base(&application_support, &data_dir), copy)",
             ),
             (
                 "and the likes and playlists",

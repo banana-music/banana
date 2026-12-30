@@ -240,4 +240,4 @@ The web player's token is read in a second session, `apple-token`. It is in memo
 - The player may only navigate to its own pages. Permissions: only `mediaKeySystem` and `speaker-selection` (listing output devices and playing on one; not the microphone), and only for the player page.
 - Every other web contents starts with no webviews and a deny-all `window.open`. Every download on `persist:apple` and on the default session is cancelled.
 - The sign-in popup is brought to the front and flashes the taskbar until it has focus.
-- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the Windows media keys from Banana.
+- Chromium is started with `--disable-features=HardwareMediaKeyHandling,MediaSessionService` (the same list as `banana_os::CHROMIUM_DISABLE_MEDIA_FEATURES`), so it does not take the media keys from Banana, on Windows or on a Mac.
