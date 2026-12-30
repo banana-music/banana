@@ -2333,6 +2333,106 @@ fn an_exclusive_device_is_held_only_while_a_song_plays() {
     assert!(!fake.overlap.load(Ordering::Acquire));
 }
 
+/// The page never hears of a place from before a seek while the device is held for Banana alone, also when a pause gave it
+/// back in between and Play took it again. Each time the core reads what was reported only after it has sent the seek.
+#[test]
+fn an_exclusive_device_never_brings_back_a_place_from_before_a_seek() {
+    let files = Fixtures::new();
+    // The samples say which second of the song they are from: 1000 in the first one, 2000 in the next.
+    let level = |frame: u32| (frame / RATE + 1) as i16 * 1000;
+    let song = files.write("song.wav", &wav(RATE, RATE * 6, level));
+    let entry = slot(1).entry;
+    let mut engine = NativeEngine::new(resolver([(1, song)]), SinkFactory::Cpal);
+    let fake = fake_outputs(&engine, None, None);
+    engine.set_output_quality(exclusive_quality());
+
+    // Takes the device that was just opened, which has to be the only one.
+    let taken = || {
+        let (request, render) = fake.opened.recv_timeout(PATIENCE).unwrap();
+        assert!(request.choice.exclusive);
+        assert!(!fake.overlap.load(Ordering::Acquire));
+        render
+    };
+    // Plays so many milliseconds of the song, past the silence before them, and gives the levels that were heard. The worker
+    // has reported all of it by then, and nobody has read that.
+    let play = |engine: &NativeEngine, render: &mut output::Render, ms: usize| {
+        let mut left = ms * RATE as usize / 1000;
+        let mut levels = Vec::new();
+        wait(|| {
+            let mut heard = hear(render, left.min(480));
+            heard.retain(|sample| *sample != 0);
+            left -= heard.len();
+            levels.extend(heard);
+            left == 0
+        });
+        levels.dedup();
+        idle(engine, Duration::ZERO);
+        levels
+    };
+    // Seeks, and gives what the page then hears up to the new place.
+    let seek = |engine: &mut NativeEngine, position_ms: u32| {
+        engine.apply(&PlayerCommand::Seek { position_ms }).unwrap();
+        let mut reports = Vec::new();
+        wait(|| {
+            reports.extend(engine.drain_reports());
+            reports.contains(&PlayerReport::Position { entry, position_ms })
+        });
+        reports
+    };
+    let places = |reports: &[PlayerReport]| -> Vec<u32> {
+        reports
+            .iter()
+            .filter_map(|report| match report {
+                PlayerReport::Position { position_ms, .. } => Some(*position_ms),
+                _ => None,
+            })
+            .collect()
+    };
+
+    play_window(&mut engine, &[1]);
+    let mut render = taken();
+    assert_eq!(play(&engine, &mut render, 600), [1000]);
+    let playing = seek(&mut engine, 4_300);
+    assert_eq!(play(&engine, &mut render, 600), [5000]);
+
+    // The pause gives the device back, and the worker names the old place once more for that.
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    wait(|| fake.alive.load(Ordering::Acquire) == 0);
+    let given_back = seek(&mut engine, 2_300);
+    assert!(given_back.contains(&PlayerReport::Paused {
+        entry,
+        position_ms: 2_300
+    }));
+    assert!(fake.opened.try_recv().is_err(), "a seek takes no device");
+
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let mut render = taken();
+    assert_eq!(play(&engine, &mut render, 600), [3000]);
+    let taken_again = seek(&mut engine, 5_300);
+    assert_eq!(play(&engine, &mut render, 300), [6000]);
+
+    // All three before the core reads anything.
+    engine.apply(&PlayerCommand::Pause).unwrap();
+    engine.apply(&PlayerCommand::Play).unwrap();
+    let at_once = seek(&mut engine, 1_300);
+    let mut render = taken();
+
+    // One look at the end, so that a failure shows all four.
+    assert_eq!(
+        [&playing, &given_back, &taken_again, &at_once].map(|reports| places(reports)),
+        [[4_300], [2_300], [5_300], [1_300]]
+    );
+    // From there the places go on as always.
+    assert_eq!(play(&engine, &mut render, 600), [2000]);
+    let after = places(&engine.drain_reports());
+    assert!(!after.is_empty());
+    assert!(
+        after.iter().all(|place| (1_300..=1_900).contains(place)),
+        "{after:?}"
+    );
+    assert_eq!(fake.alive.load(Ordering::Acquire), 1);
+}
+
 // ---- A Mac's device at rest -----------------------------------------------
 
 /// How long nothing plays before a Mac's device rests, and whether this system has devices that do.
