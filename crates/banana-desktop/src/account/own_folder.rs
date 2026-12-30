@@ -250,6 +250,7 @@ esac"#;
 
     impl Drop for Scratch {
         fn drop(&mut self) {
+            let _guard = banana_win32::spawn_guard();
             let _ = Command::new("/usr/bin/chflags")
                 .args(["-R", "nouchg"])
                 .arg(&self.0)
