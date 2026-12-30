@@ -237,7 +237,32 @@ impl Hal for Fake {
         state.done.push(what);
         takes
     }
+
+    fn play(
+        &self,
+        _: u32,
+        format: &Physical,
+        controls: &Arc<Controls>,
+    ) -> Option<(MacStream, Pipe)> {
+        self.state.lock().unwrap().done.push("play".into());
+        let layout = Format::new(format.rate(), usize::try_from(format.channels).ok()?)?;
+        let (_, pipe) = Render::new(layout, controls.clone());
+        Some((silent_stream(None), pipe))
+    }
 }
+
+/// A stream to nowhere: this kind of unit belongs to no device.
+fn silent_stream(held: Option<Held>) -> MacStream {
+    MacStream {
+        unit: AudioUnit::new_uninitialized(IOType::GenericOutput).unwrap(),
+        alive: None,
+        held,
+    }
+}
+
+/// Taken by the tests that open or repair a device the way the engine does. They share [`OPENING`], and a repair is left
+/// out while another one has it.
+static ENGINE: Mutex<()> = Mutex::new(());
 
 #[test]
 fn a_device_is_played_in_the_files_format_and_given_back_in_its_own() {
@@ -401,6 +426,25 @@ fn a_device_whose_holder_stays_unknown_is_left_alone_in_time() {
     assert!(scratch.notes().exists(), "for the next start");
 }
 
+/// The same call takes a free device and gives back one that Banana holds, so without knowing the holder it is not made.
+#[test]
+fn a_device_whose_holder_is_unknown_is_not_taken() {
+    for holder in [NOBODY, ANOTHER_APP, own()] {
+        let scratch = Scratch::new();
+        let fake = Fake::new(&scratch);
+        fake.change(|device| {
+            device.holder = holder;
+            device.silent = 1;
+        });
+        let before = fake.now();
+        let refusal = fake.play(44_100, 16, |_| true).err();
+        assert_eq!(refusal, Some(ExclusiveRefusal::Failed), "{holder}");
+        assert_eq!(fake.done(), [""; 0], "{holder}");
+        assert_eq!(fake.now(), before);
+        assert!(!scratch.notes().exists());
+    }
+}
+
 /// Without the note a crash would leave the device changed for good.
 #[test]
 fn a_device_is_not_changed_when_the_note_cannot_be_written() {
@@ -540,12 +584,7 @@ fn a_stream_fails_when_its_device_is_no_longer_bananas() {
     let scratch = Scratch::new();
     let fake = Fake::new(&scratch);
     let (_playing, _, held) = fake.play(44_100, 16, |_| true).unwrap();
-    // This kind of unit belongs to no device.
-    let mut stream = MacStream {
-        unit: AudioUnit::new_uninitialized(IOType::GenericOutput).unwrap(),
-        alive: None,
-        held: Some(held),
-    };
+    let mut stream = silent_stream(Some(held));
     let mut a_second_later = || {
         let held = stream.held.as_mut().unwrap();
         held.asked.set(Instant::now() - ASK_HOLDER);
@@ -794,6 +833,7 @@ fn notes_are_read_as_they_were_written() {
 /// The note is of a device that no Mac has, so nothing is done to a real one.
 #[test]
 fn the_start_drops_a_file_that_a_crash_left_unfinished_and_keeps_the_notes() {
+    let _alone = lock(&ENGINE);
     struct Nothing;
     impl crate::PathResolver for Nothing {
         fn resolve(&self, _: &banana_core::ids::LocalId) -> Option<PathBuf> {
@@ -923,6 +963,7 @@ fn the_devices_of_this_mac_are_found_under_their_own_numbers() {
 /// A driver that answers too late: shared mode plays by then, so what it opened is given back at once.
 #[test]
 fn a_device_that_opens_too_late_is_dropped() {
+    let _alone = lock(&ENGINE);
     struct Opened(std::sync::mpsc::Sender<()>);
     impl Drop for Opened {
         fn drop(&mut self) {
@@ -959,6 +1000,45 @@ fn a_device_that_opens_too_late_is_dropped() {
     }
     assert_eq!(Arc::strong_count(&ran), 1);
     assert!(!ran.load(Ordering::Acquire));
+}
+
+/// The way the worker opens a song: what a crash left is repaired first, quitting waits from then on, and the device stays
+/// Banana's until the stream is dropped.
+#[test]
+fn a_song_in_exclusive_mode_repairs_first_and_holds_the_device_until_its_stream_ends() {
+    let _alone = lock(&ENGINE);
+    let scratch = Scratch::new();
+    let fake = Fake::new(&scratch);
+    crash(&fake);
+    let mut controls = Controls::default();
+    controls.mac.hal = fake.clone();
+    controls.mac.notes.set(scratch.notes()).unwrap();
+    let controls = Arc::new(controls);
+    assert!(!controls.mac.took.load(Ordering::Acquire));
+    // No device of this Mac has this name, so a refusal would not open a real one in shared mode either.
+    let request = crate::output::OutputRequest::new(
+        Some(NAME.into()),
+        96_000,
+        Some(24),
+        crate::output::StreamChoice {
+            exclusive: true,
+            ..Default::default()
+        },
+    );
+    let (stream, _pipe) = crate::output::open_output(&request, false, false, &controls).unwrap();
+    assert!(stream.is_exclusive());
+    assert!(controls.mac.took.load(Ordering::Acquire));
+    let done = ["48000/24", "take", "96000/24 noted", "play"];
+    assert_eq!(fake.done(), done, "nothing is given back yet");
+    assert_eq!(fake.now(), (physical(96_000, 32, 24, false), own()));
+    assert!(!stream.failed());
+
+    drop(stream);
+    assert_eq!(fake.done(), ["48000/24", "free"]);
+    assert_eq!(fake.now(), (physical(48_000, 32, 24, false), NOBODY));
+    assert!(!scratch.notes().exists());
+    // The thread that opened it lets go of this last.
+    drop(lock(&OPENING));
 }
 
 /// Banana ends right after it drops the engine, so the output has to be closed by then.

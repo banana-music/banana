@@ -69,8 +69,9 @@ fn lock(mutex: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
 }
 
 /// The Mac's part of [`Controls`].
-#[derive(Default)]
 pub(crate) struct MacControls {
+    /// macOS, or the made-up devices of a test.
+    hal: Arc<dyn Hal>,
     /// The file that keeps the formats to put back (see [`Notes`]).
     pub(crate) notes: OnceLock<PathBuf>,
     /// Exclusive mode was asked for, so quitting waits until the device is given back.
@@ -78,6 +79,17 @@ pub(crate) struct MacControls {
     /// The devices that did not take their old format back. Each is tried again at the next start and not before each song,
     /// because a try can take seconds.
     stuck: Mutex<Vec<String>>,
+}
+
+impl Default for MacControls {
+    fn default() -> Self {
+        Self {
+            hal: Arc::new(System),
+            notes: OnceLock::new(),
+            took: AtomicBool::new(false),
+            stuck: Mutex::default(),
+        }
+    }
 }
 
 /// The format a device sends to the hardware (`AudioStreamBasicDescription`).
@@ -201,6 +213,13 @@ pub(crate) trait Hal: Send + Sync {
     fn format(&self, device: u32) -> Option<Physical>;
     /// Gives the device another format and waits until it has it.
     fn set_format(&self, device: u32, format: Physical) -> bool;
+    /// Starts a stream to the device, which has `format` by now.
+    fn play(
+        &self,
+        device: u32,
+        format: &Physical,
+        controls: &Arc<Controls>,
+    ) -> Option<(MacStream, Pipe)>;
 }
 
 /// macOS itself.
@@ -261,6 +280,16 @@ impl Hal for System {
 
     fn set_format(&self, device: u32, format: Physical) -> bool {
         set_device_physical_stream_format(device, format.into()).is_ok()
+    }
+
+    fn play(
+        &self,
+        device: u32,
+        format: &Physical,
+        controls: &Arc<Controls>,
+    ) -> Option<(MacStream, Pipe)> {
+        let layout = Format::new(format.rate(), usize::try_from(format.channels).ok()?)?;
+        MacStream::start(Some(device), layout, format.kind(), false, controls)
     }
 }
 
@@ -439,7 +468,7 @@ pub(crate) fn repair(controls: &Controls) {
         .stuck
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    put_back(&System, Notes(path), &mut stuck);
+    put_back(&*controls.mac.hal, Notes(path), &mut stuck);
 }
 
 fn own() -> i32 {
@@ -773,12 +802,9 @@ pub(crate) fn open_exclusive(
     controls.mac.took.store(true, Ordering::Release);
     let (id, notes, controls) = (id.map(str::to_owned), notes.clone(), controls.clone());
     in_time(OPEN_TIMEOUT, move || {
-        let hal: Arc<dyn Hal> = Arc::new(System);
-        let play = |device: u32, format: &Physical| {
-            let layout = Format::new(format.rate(), usize::try_from(format.channels).ok()?)?;
-            MacStream::start(Some(device), layout, format.kind(), false, &controls)
-        };
-        let ((mut stream, pipe), format, held) = take(&hal, &notes, id.as_deref(), wanted, play)?;
+        let hal = &controls.mac.hal;
+        let play = |device: u32, format: &Physical| hal.play(device, format, &controls);
+        let ((mut stream, pipe), format, held) = take(hal, &notes, id.as_deref(), wanted, play)?;
         stream.held = Some(held);
         Ok((stream, pipe, format))
     })
