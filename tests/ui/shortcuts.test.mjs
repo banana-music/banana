@@ -2,8 +2,8 @@
 // lists handle Home/End/Page keys, and the L shortcut likes Apple catalog songs on this PC through the shared path.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 const { isMacPlatform, shortcutGroups, shortcutSheetHtml, keysHtml, resolveShortcut, shortcutContext, isTypingTarget, listTargetIndex, LIST_PAGE, LIST_KEYS, openShortcutSheet, closeShortcutSheet, bindShortcutSheet } = await import('../../ui/js/shortcuts.js');
@@ -55,6 +55,14 @@ test('the shortcut catalog uses platform-specific Ctrl/Cmd and Alt labels', () =
  assert.deepEqual(displays(win, 'listEnds'), [['Home'], ['End']]);
  assert.deepEqual(displays(win, 'listPage'), [['Page Up'], ['Page Down']]);
 
+ assert.deepEqual(displays(win, 'context'), [['Menu'], ['Shift', 'F10']]);
+ assert.deepEqual(displays(mac, 'context'), [['⌃', 'Return']], 'a Mac has no Menu key, and its F10 needs fn');
+ assert.deepEqual(displays(mac, 'placeSongs'), [['⌘', '⇧', 'Return']]);
+ assert.match(keysHtml(itemOf(mac, 'context').keys), /aria-label="Control plus Return"/);
+ const range = ' toggles a song. Shift+Up or Shift+Down selects a range.';
+ assert.equal(itemOf(win, 'selectAll').desc, 'Ctrl+Space' + range);
+ assert.equal(itemOf(mac, 'selectAll').desc, 'Shift+Space' + range, 'macOS takes Ctrl+Space and Cmd+Space');
+
  const all = ITEMS(win);
  assert.deepEqual(displays(win, 'placeSongs'), [['Ctrl', 'Shift', 'Enter']]);
  assert.deepEqual(displays(win, 'lyricsTiming'), [['['], [']']]);
@@ -90,6 +98,15 @@ test('the shortcut sheet lists every catalog item with keycaps and no inline cod
   if (mac) { assert.ok(html.includes('⌘')); assert.ok(!html.includes('>Ctrl<')); }
   else { assert.ok(html.includes('>Ctrl<')); }
  }
+});
+
+test('on a Mac a key with Control and Command is left to the menus, where F is full screen; on Windows nothing changes', () => {
+ const both = { ctrlKey: true, metaKey: true };
+ assert.equal(resolveShortcut(ev('f', both), OPEN), 'find');
+ onMac(() => {
+  for (const key of ['f', 'k', 's', 'r', 'ArrowRight', '?']) assert.equal(resolveShortcut(ev(key, both), OPEN), null, key);
+  assert.equal(resolveShortcut(ev('f', { metaKey: true }), OPEN), 'find');
+ });
 });
 
 test('the resolver covers every app-wide shortcut and stays quiet while typing, in menus or in tabs', () => {
@@ -263,3 +280,11 @@ test('the L shortcut likes Apple catalog and SoundCloud songs on this PC and lea
  }
 });
 
+test('the page leaves the media keys to the app, so one press does one thing', () => {
+ for (const key of ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious']) {
+  assert.equal(resolveShortcut({ key, code: key }, {}), null, key);
+ }
+ const files = readdirSync(new URL('../../ui/js/', import.meta.url), { recursive: true }).filter(file => file.endsWith('.js'));
+ assert.ok(files.length > 50);
+ for (const file of files) assert.doesNotMatch(read('ui/js/' + file.replaceAll('\\', '/')), /mediaSession|['"]Media(Play|Pause|Stop|Track)/, file);
+});

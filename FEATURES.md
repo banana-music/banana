@@ -214,7 +214,7 @@ For accounts Spotify refuses, Banana can play through Soloist, Spotify's own pla
 - Check the installed version in Settings under System.
 - Get a notice when a newer version of Banana is out. Update downloads and installs it and opens Banana again. If that fails, a button opens its release page. Banana asks GitHub at launch and about once a day while it stays open, and you can turn that off or press Check now under System.
 - Clear cached local artwork in Settings under System.
-- Close the window to keep playing in the tray, or turn this off in Settings under System.
+- Close the window to keep playing in the tray on Windows or in the Dock on Mac. Turn this off in Settings under System to quit when you close the window.
 - Control playback with keyboard media keys even when another app has focus.
 - Go back and forward with Alt+Left and Alt+Right.
 - Keep a newer Banana when you open an older installer by mistake. Setup asks before it installs the older version.
@@ -246,9 +246,18 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 
 ### Different on a Mac
 - Banana doesn't look for add-on updates by itself. Press Check for add-on updates in Settings under Accounts.
-- Click Banana in the Dock to bring back a window you closed. The Dock takes the place of the tray, and the music always plays on. Cmd+Q quits Banana.
+- Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
+- Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
+- Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.
+- Get a notice when a newer release is available for Mac and open its release page. You can turn off automatic checks or press **Check now** in Settings under System.
+- Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
+- Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
-- The Christmas logo shows in the window only. The icon in the Dock stays the same.
+- Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
+- See the song that plays in Control Center, and pause it, skip it or move through it there.
+- Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
+- The Christmas logo shows in the window, the Dock and the menu bar while Banana is open. When Banana is closed, the Dock shows the usual icon.
+- Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
 
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:
@@ -256,17 +265,10 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Apple Music.
 - Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
-- Discord.
 - Exclusive mode.
 - Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and neither plays on a Mac yet.
 - Mash.
-- Media keys and Control Center.
-- Mini player.
-- Notices of a newer version.
 - Searching SoundCloud and signing in to it.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
 - Spotify.
-- Starting Banana when you log in.
-- Theme gallery. Your own themes work.
-- Watching folders for changes. Press Rescan now in Settings under Library instead.

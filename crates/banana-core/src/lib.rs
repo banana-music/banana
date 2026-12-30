@@ -1,6 +1,7 @@
 //! Banana's synchronous session, queue, and player protocol.
 
 pub mod account;
+pub mod cloud;
 pub mod discord;
 pub mod history;
 pub mod ids;

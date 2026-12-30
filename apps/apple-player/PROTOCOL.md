@@ -165,7 +165,7 @@ after the next command has started. At most 32 of these commands wait at once: t
 | `signInWindow` | `{state:"open"\|"closed"}`. Whether an Apple sign-in window is open, whoever asked for it. Sent after every `ready`, right before a window opens and after it closed. No address and nothing about the account. |
 | `state` | `{playback, volume, index}` with `playback` one of `idle loading playing paused stopped ended seeking waiting stalled completed` |
 | `nowPlaying` | `{id,title,artist,album,durationMs,artworkUrl}` or `{id:null}`. `artworkUrl` is https on `*.mzstatic.com` or null; an address that is not, or is over 512 characters, is sent as null and the rest of the event is kept. |
-| `time` | `{s, durationS?}`, at most 4 per second. `s` is to the millisecond, from the element that plays the song, while it is within a second of MusicKit's whole seconds |
+| `time` | `{s, durationS?}`, at most 4 per second. `s` is to the millisecond, from the element that plays the song, while it is within a second of MusicKit's whole seconds. A song that MusicKit runs into by itself goes on in the same element, so where it began there is taken off |
 | `queue` | `{index, items:[{id,title,artist,durationMs}]}` |
 | `error` | `{code, message}`, message scrubbed and at most 200 characters. `replyTo` is set when it answers a command. |
 | `apiResult` | `{ok, status?, data?, code?}` |

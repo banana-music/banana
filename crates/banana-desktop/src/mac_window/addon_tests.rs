@@ -50,9 +50,34 @@ struct Screen {
     sign_ins: RefCell<Vec<String>>,
 }
 
+/// The one window of these tests.
+#[derive(PartialEq)]
+struct Main;
+
+impl From<WindowId> for Main {
+    fn from(_: WindowId) -> Self {
+        Self
+    }
+}
+
 impl Window for Rc<Screen> {
     type Page = FakePage;
+    type Id = Main;
 
+    fn id(&self) -> Main {
+        Main
+    }
+    fn mini_id(&self) -> Option<Main> {
+        None
+    }
+    fn is_mini(&self) -> bool {
+        false
+    }
+    fn apply(&mut self, _: &FakePage, mode: WindowMode, _: bool) -> Result<(), &'static str> {
+        assert!(!mode.mini, "no test asks for the mini player");
+        Ok(())
+    }
+    fn remember_place(&mut self) {}
     fn make_page(&self, generation: u64, _: bool, _: Frame) -> wry::Result<FakePage> {
         self.page.set(generation);
         Ok(FakePage)
@@ -60,6 +85,7 @@ impl Window for Rc<Screen> {
     fn show(&self, shown: bool) {
         self.shown.set(shown);
     }
+    fn leave(&self) {}
     fn restore(&self) {}
     fn focus(&self) {}
     fn paint(&self, _: Frame) {}
@@ -158,6 +184,7 @@ impl Run {
         let mut start = Start {
             window: Rc::clone(&screen),
             frame: Frame::Dark,
+            keep_playing_when_closed: true,
             takes_focus: true,
             settings_reset: false,
             folders_reset: false,
@@ -306,7 +333,7 @@ fn the_add_ons_start_also_when_the_window_closed_before_its_page_came() {
     let (folder, read) = (Scratch::new(), Arc::new(AtomicUsize::new(0)));
     let mut run = counted(&folder.0, &read);
     run.hear(UserEvent::PageLate);
-    run.life.window_event(&WindowEvent::CloseRequested);
+    run.life.window_event(&Main, &WindowEvent::CloseRequested);
     run.settle();
     assert!(!run.screen.shown.get());
     assert_eq!(read.load(Ordering::Relaxed), 0);

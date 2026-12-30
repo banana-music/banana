@@ -1487,8 +1487,8 @@ impl ArtReader {
         Self::spawn_with(source, shrink, COPY_PAUSE, from_the_web)
     }
 
-    /// For a system where Banana has nothing that makes a small copy, as on a Mac: every cover is shown whole. None is marked
-    /// as tried, because a later Banana that makes copies would pass over it.
+    /// Tests can use the artwork reader without creating any small copies or marking their originals as tried.
+    #[cfg(test)]
     pub fn spawn_without_copies(source: Arc<dyn ArtSource>) -> io::Result<Self> {
         Self::read_from(source, mpsc::channel().0, from_the_web)
     }

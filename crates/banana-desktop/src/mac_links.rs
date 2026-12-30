@@ -1,7 +1,7 @@
 //! Opens the page's links and the sign-in address of an add-on in the listener's browser on macOS, and the themes folder in
 //! the Finder.
 
-use crate::{config, themes};
+use crate::{config, themes, update_check};
 use std::{
     ffi::OsStr,
     io,
@@ -28,8 +28,8 @@ pub struct LinkOpener {
 
 impl LinkOpener {
     /// Opens `uri` in the default browser, never in a Banana window, and does not wait for it. An address that
-    /// [`config::external_link`] does not list opens nothing, and neither does a second link within a second. Neither is
-    /// an error.
+    /// [`config::external_link`] does not list opens only if it is a release page built by Banana. A second link
+    /// within a second opens nothing.
     pub fn open(&mut self, uri: &str) -> io::Result<()> {
         self.open_with(Path::new(OPEN), uri, Instant::now())
             .map(drop)
@@ -70,7 +70,8 @@ impl LinkOpener {
         uri: &str,
         now: Instant,
     ) -> io::Result<Option<Waiting>> {
-        self.open_checked(program, config::external_link(uri), now)
+        let release = update_check::is_release_page(uri).then_some(uri);
+        self.open_checked(program, config::external_link(uri).or(release), now)
     }
 
     fn open_sign_in_with(
@@ -190,6 +191,8 @@ mod tests {
             "-a",
             "http://soundcloud.com/some-artist/some-song",
             "https://example.com/",
+            "https://github.com/banana-music/banana/releases/tag/v0.2.0?x=1",
+            "https://github.com/someone/banana/releases/tag/v0.2.0",
             "https://soundcloud.com/some-artist/some-song -a Calculator",
             "file:///System/Applications/Calculator.app",
             "/System/Applications/Calculator.app",
@@ -201,6 +204,16 @@ mod tests {
 
         assert!(ran(links.open_with(&fake.program(), SONG, now).unwrap()));
         assert_eq!(fake.calls(), format!("1\n{SONG}\n"));
+    }
+
+    #[test]
+    fn the_page_of_a_release_opens_and_the_page_cannot_ask_for_it() {
+        let page = update_check::release_page("0.2.0").unwrap();
+        let fake = FakeOpen::new("release");
+        let started = LinkOpener::default().open_with(&fake.program(), &page, Instant::now());
+        assert!(ran(started.unwrap()));
+        assert_eq!(fake.calls(), format!("1\n{page}\n"));
+        assert_eq!(config::external_link(&page), None);
     }
 
     /// Through `open` itself, with the real program. No app opens this address, and its NUL keeps the program from even

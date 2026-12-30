@@ -87,7 +87,11 @@ fn index(themes: &[Value]) -> Vec<u8> {
 }
 
 fn gallery_with(temp: &Temp, themes: &[Value]) -> Gallery {
-    let mut gallery = Gallery::new(&temp.0);
+    gallery_on(cfg!(target_os = "macos"), temp, themes)
+}
+
+fn gallery_on(mac: bool, temp: &Temp, themes: &[Value]) -> Gallery {
+    let mut gallery = Gallery::new_on(mac, &temp.0);
     assert!(gallery.open());
     gallery.fetched(fetch(&github(&index(themes))));
     gallery
@@ -219,6 +223,86 @@ fn what_a_stopped_removal_left_is_not_a_theme_of_the_listeners() {
     assert_eq!(states(&gallery), one(GalleryState::Own));
     gallery.install("sea").unwrap();
     assert!(!temp.theme("sea").exists());
+}
+
+#[test]
+fn on_a_mac_the_file_the_finder_leaves_does_not_hold_the_folder_of_a_removed_theme() {
+    let temp = Temp::new();
+    let folder = temp.0.join("themes").join("sea");
+    let mut gallery = gallery_on(true, &temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    fs::write(folder.join(".DS_Store"), b"finder").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+    gallery.remove("sea").unwrap();
+    assert!(!folder.exists());
+
+    // A folder with nothing else, left by an earlier Banana or opened again in the Finder, does not stop an install.
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join(".DS_Store"), b"finder").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Available));
+    gallery.install("sea").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+}
+
+/// Such a file gets to a PC with a folder copied from a Mac. There nothing makes it again by itself, so it stays.
+#[test]
+fn off_a_mac_a_file_of_that_name_is_the_listeners() {
+    let temp = Temp::new();
+    let folder = temp.0.join("themes").join("sea");
+    let file = folder.join(".DS_Store");
+    let mut gallery = gallery_on(false, &temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    fs::write(&file, b"finder").unwrap();
+    assert_eq!(states(&gallery), one(GalleryState::Installed));
+    gallery.remove("sea").unwrap();
+    assert!(!temp.theme("sea").exists() && !folder.join("gallery.json").exists());
+    assert_eq!(fs::read(&file).unwrap(), b"finder");
+
+    // The folder that is left is theirs, and the gallery puts nothing in it.
+    assert_eq!(states(&gallery), one(GalleryState::Own));
+    gallery.install("sea").unwrap();
+    let left: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(fs::read(&file).unwrap(), b"finder");
+
+    // The app asks about the system it is built for.
+    assert_eq!(Gallery::new(&temp.0).mac, cfg!(target_os = "macos"));
+}
+
+#[test]
+fn removing_a_theme_leaves_the_listeners_files_in_its_folder() {
+    for mac in [true, false] {
+        let temp = Temp::new();
+        let folder = temp.0.join("themes").join("sea");
+        let mut gallery = gallery_on(mac, &temp, &[theme("sea", "1.0.0")]);
+        gallery.install("sea").unwrap();
+        fs::write(folder.join("notes.txt"), b"mine").unwrap();
+        fs::write(folder.join(".DS_Store"), b"finder").unwrap();
+        gallery.remove("sea").unwrap();
+        assert!(!temp.theme("sea").exists() && !folder.join("gallery.json").exists());
+        assert_eq!(fs::read(folder.join("notes.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(folder.join(".DS_Store")).unwrap(), b"finder");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_theme_folder_is_left_alone() {
+    let temp = Temp::new();
+    let target = temp.0.join("personal");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("notes.txt"), b"mine").unwrap();
+    let folder = temp.0.join("themes").join("sea");
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, &folder).unwrap();
+
+    let mut gallery = gallery_on(true, &temp, &[theme("sea", "1.0.0")]);
+    assert_eq!(states(&gallery), one(GalleryState::Own));
+    gallery.install("sea").unwrap();
+    gallery.remove("sea").unwrap();
+    assert_eq!(fs::read_link(&folder).unwrap(), target);
+    assert_eq!(fs::read(target.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(fs::read_dir(target).unwrap().count(), 1);
 }
 
 #[test]
@@ -357,4 +441,18 @@ fn what_the_server_says_is_checked() {
         .unwrap()
         .insert(LATEST.to_owned(), (404, None, Vec::new()));
     assert!(fetch(&none).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_with_only_the_finder_file_is_not_written_through() {
+    let temp = Temp::new();
+    let target = temp.0.join("personal");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join(".DS_Store"), b"finder").unwrap();
+    fs::create_dir_all(temp.0.join("themes")).unwrap();
+    std::os::unix::fs::symlink(&target, temp.0.join("themes").join("sea")).unwrap();
+    let mut gallery = gallery_on(true, &temp, &[theme("sea", "1.0.0")]);
+    gallery.install("sea").unwrap();
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
 }

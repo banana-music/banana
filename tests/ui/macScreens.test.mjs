@@ -1,6 +1,5 @@
 // What Banana for Mac does not do yet (NOT_ON_MAC in ui/js/host.js). On a Mac a control that needs it is gone or says "Not
 // available on Mac yet.", nothing is sent for it, and no sentence is about Windows. Windows keeps every control and every word.
-// The mini player's buttons are in nowPlayingViews.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,6 +10,7 @@ const env = installEnv();
 // The source menu places itself in the window.
 globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
 const { A, hasOp, onBridge } = await import('../../ui/js/host.js');
+const { updateAction } = await import('../../ui/js/updates.js');
 const { H, Lib, S, store } = await import('../../ui/js/state.js');
 const { setRoute } = await import('../../ui/js/router.js');
 const { viewHome } = await import('../../ui/js/views/home.js');
@@ -21,7 +21,7 @@ const { searchAction, searchSource, viewSearch } = await import('../../ui/js/vie
 const { SECTIONS, lockOf, sectionHtml, settingControl } = await import('../../ui/js/views/settings.js');
 const { setListOpen } = await import('../../ui/js/views/settingsKit.js');
 const { SC, addLink, resetLink } = await import('../../ui/js/soundcloud.js');
-const { galleryButton, galleryHtml, openGallery } = await import('../../ui/js/themeGallery.js');
+const { galleryButton, galleryHtml, openGallery, installTheme, removeTheme, onThemeGallery } = await import('../../ui/js/themeGallery.js');
 const { openThemesFolder } = await import('../../ui/js/themes.js');
 const { renderNP } = await import('../../ui/js/player/nowplaying.js');
 const { creditsHtml, headHtml, slotsHtml, toolsHtml } = await import('../../ui/js/player/fullscreen.js');
@@ -35,8 +35,8 @@ const NOTE = 'Not available on Mac yet.';
 const TRACK = 'https://soundcloud.com/artist/track';
 const PLAYLIST = 'https://soundcloud.com/curator/sets/mix';
 const settings = (extra = {}) => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 2, skipped: {} }, ...extra } });
-// The choices the Mac app sends. It cannot start with the system, show a Discord card or look for a new version. It sends the
-// question about Apple Music artist art as Windows does.
+// The choices of a Mac app that can't offer opening at login, the update check or Discord, as when it runs from its disk image and
+// was built without Discord's number. It sends the question about Apple Music artist art as Windows does.
 const MAC_APP = { openAtStartup: false, discord: false, autoUpdate: false, locked: ['openAtStartup', 'discord', 'autoUpdate'], appleArtistLook: null };
 const addon = (id, name, source, disclaimer) => ({ id, name, source, disclaimer, version: '0.1.0', kind: 'provider', official: true, capabilities: ['search', 'play'], state: 'available' });
 const ADDONS = [addon('spotify-librespot', 'Spotify (unofficial)', 'spotify', 'Unofficial. Needs Premium.'), addon('soundcloud-web', 'SoundCloud (unofficial)', 'soundcloud', 'Unofficial. Use at your own risk.')];
@@ -54,7 +54,7 @@ const pickSource = id => {
   env.el('#menu')._onPick(id);
 };
 /** The controls that only work with something a Mac does not have yet. */
-const MISSING = /data-a(?:ct|sk)="(openMini|scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|themeGallery|installTheme|removeTheme|checkForUpdate|installUpdate|openReleasePage)["|]/;
+const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|installUpdate)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
 const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -89,7 +89,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|Soloist|^(windowMode|checkForUpdate|dismissUpdate|openReleasePage|installUpdate|requestThemeGallery|installTheme|removeTheme)$/;
+  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|Soloist|^installUpdate$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   // An add-on is installed, turned on and signed in on both; Last.fm's is the one a Mac is offered.
@@ -208,25 +208,84 @@ test('a search source a Mac does not have yet says so when it is picked, and the
 
 test('what the Mac app cannot do yet stays locked with one sentence, with no button beside it', () => {
   const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  // Whatever the app sends for Discord: it never says that only this build is without it.
-  for (const extra of [MAC_APP, { ...MAC_APP, locked: ['openAtStartup', 'autoUpdate'], discord: true }]) {
-    settings(extra);
-    env.take();
-    onMac(() => {
-      const system = sectionHtml('system'), integrations = sectionHtml('integrations');
-      const [login, updates, discord] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status')].map(([row]) => row);
-      assert.deepEqual([login.marks, updates.marks, discord.marks], [[NOTE], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', NOTE]]);
-      for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
-      assert.doesNotMatch(system, /Check now|checkForUpdate/);
-      assert.doesNotMatch(integrations, /igoptions/, 'no choices for a card that cannot show');
-      for (const key of ['openAtStartup', 'autoUpdate', 'discord']) press(key);
-    });
-    assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
-  }
+  settings(MAC_APP);
+  env.take();
+  onMac(() => {
+    const system = sectionHtml('system'), integrations = sectionHtml('integrations');
+    const [login, updates, discord] = [rowNamed(system, 'Open Banana when you log in'), rowNamed(system, 'Check for updates automatically'), rowNamed(integrations, 'Discord status')].map(([row]) => row);
+    // Banana for a Mac can show the card, so a build without Discord's number says that it is the build.
+    assert.deepEqual([login.marks, updates.marks, discord.marks], [['Move Banana to your Applications folder first.'], ['Asks GitHub about once a day. ' + NOTE], ['Shows the song you\'re playing on your profile.', 'Not available in this build.']]);
+    for (const [key, { html }] of Object.entries({ openAtStartup: login, autoUpdate: updates, discord })) assert.match(html, new RegExp('data-set="' + key + '" aria-checked="false"[^>]* disabled data-locked="true">'), key);
+    assert.doesNotMatch(system, /Check now|checkForUpdate/);
+    assert.doesNotMatch(integrations, /igoptions/, 'no choices for a card that cannot show');
+    for (const key of ['openAtStartup', 'autoUpdate', 'discord']) press(key);
+  });
+  assert.deepEqual(env.take(), [], 'a locked switch sends nothing');
   settings({ ...MAC_APP, locked: ['discord'] });
-  assert.equal(lockOf('discord').note, 'Not available in this build.', 'Windows keeps its sentence');
+  assert.equal(lockOf('discord').note, 'Not available in this build.', 'Windows has the same sentence');
   assert.match(sectionHtml('system'), /data-act="checkForUpdate" aria-label="Check now"/);
   env.take();
+});
+
+test('a build with the number of Discord has its switch on a Mac, off at first, and the choices about the card', () => {
+  const build = { ...MAC_APP, locked: ['openAtStartup', 'autoUpdate'], discordCard: { cover: true, smallImage: 'logo', time: 'bar', order: 'songArtistAlbum', memberName: 'song', whenPaused: 'show', bananaButton: true, songButton: true, openSongIn: 'match', liveLyrics: false } };
+  const press = key => settingControl({ dataset: { set: key }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+  const drawn = key => new RegExp('<button type="button" class="ksw" role="switch" data-set="' + key + '"[^>]*>').exec(sectionHtml('integrations'))[0];
+  settings(build);
+  env.take();
+  onMac(() => {
+    assert.match(drawn('discord'), /aria-checked="false"/);
+    assert.doesNotMatch(drawn('discord'), /disabled|data-locked/);
+    press('discord');
+    assert.deepEqual(env.take(), [['setSetting', { key: 'discord', value: true }]]);
+    settings({ ...build, discord: true });
+    assert.match(drawn('discord'), /aria-checked="true"/);
+    assert.match(drawn('discordCover'), /aria-checked="true"/);
+    assert.doesNotMatch(drawn('discordCover'), /disabled/);
+    assert.doesNotMatch(sectionHtml('integrations'), ABOUT_WINDOWS);
+  });
+  env.take();
+});
+
+test('a Mac offers the release page and respects dismissal and the automatic check setting', () => {
+  onMac(() => {
+    const available = { state: 'available', version: '9.0.0', dismissed: false };
+    const latest = payload => onBridge({ op: 'updateStatus', payload });
+    const notice = env.el('#updateNotice');
+    const locked = MAC_APP.locked.filter(key => key !== 'autoUpdate');
+    settings({ ...MAC_APP, locked, autoUpdate: true });
+    latest(available);
+    assert.equal(notice.hidden, false);
+    assert.match(notice.innerHTML, /data-act="openReleasePage"/);
+    assert.match(notice.innerHTML, /data-act="dismissUpdate"/);
+    assert.equal(notice.innerHTML.match(/data-act=/g)?.length, 2);
+    const system = () => sectionHtml('system');
+    assert.match(system(), /data-act="checkForUpdate"/);
+    assert.match(system(), /data-act="openReleasePage"/);
+    env.take();
+    updateAction('openReleasePage');
+    updateAction('dismissUpdate');
+    assert.deepEqual(env.take(), [['openReleasePage', undefined], ['dismissUpdate', undefined]]);
+    latest({ ...available, dismissed: true });
+    assert.equal(notice.hidden, true);
+    latest({ state: 'notForMac' });
+    assert.equal(notice.hidden, true);
+    assert.match(plain(system()), /The newest Banana isn't out for Mac yet/);
+    assert.doesNotMatch(system(), /data-act="openReleasePage"/);
+    latest({ state: 'failed' });
+    assert.equal(notice.hidden, true);
+    assert.match(plain(system()), /Couldn't check just now/);
+    settings({ ...MAC_APP, locked, autoUpdate: false });
+    latest(available);
+    assert.equal(notice.hidden, true);
+    assert.match(system(), /data-act="checkForUpdate"/);
+    env.take();
+    updateAction('checkForUpdate');
+    assert.deepEqual(env.take(), [['checkForUpdate', undefined]]);
+    latest({ state: 'idle' });
+    settings(MAC_APP);
+    env.take();
+  });
 });
 
 test('an older app on Windows lacks the same operations, and the page keeps the words it has for it', () => {
@@ -248,14 +307,26 @@ test('an older app on Windows lacks the same operations, and the page keeps the 
   env.take();
 });
 
-test('a Mac shows no theme gallery, even when the app has one', () => {
+test('a Mac has the theme gallery, asks for nothing before it is opened, and blames macOS for a folder it cannot change', () => {
+  const answer = (state, problem) => onThemeGallery({ status: 'ready', themes: [{ id: 'sea', name: 'Sea', author: 'Someone', state, preview: null }], answered: problem === undefined ? null : { id: 'sea', problem } });
   onMac(() => {
-    assert.deepEqual([galleryButton(true), galleryHtml(true)], ['', '']);
-    assert.equal(openGallery(), false);
-    assert.doesNotMatch(sectionHtml('appearance'), /themeGallery/);
+    assert.match(galleryButton(true), /data-act="themeGallery" aria-label="Browse more color themes"/);
+    assert.deepEqual([galleryButton(false), galleryHtml(false), galleryHtml(true)], ['', '', ''], 'a run without the gallery, and one with it closed');
+    assert.deepEqual(env.take(), []);
+    assert.equal(openGallery(), true);
+    answer('available');
+    assert.equal(installTheme('sea'), true);
+    answer('available', 'notWritten');
+    assert.match(galleryHtml(true), /macOS would not change the themes folder\./);
+    assert.doesNotMatch(galleryHtml(true), ABOUT_WINDOWS);
+    assert.equal(installTheme('sea'), true);
+    answer('installed', null);
+    assert.equal(removeTheme('sea'), true);
+    answer('available', null);
   });
-  assert.deepEqual(env.take(), []);
-  assert.match(galleryButton(true), /data-act="themeGallery"/);
+  assert.deepEqual(env.take().map(([op]) => op), ['requestThemeGallery', 'installTheme', 'installTheme', 'removeTheme']);
+  answer('available', 'notWritten');
+  assert.match(galleryHtml(true), /Windows would not change the themes folder\./);
 });
 
 test('a Mac has no switch for artist art before it has a page to show it on', () => {
@@ -265,6 +336,21 @@ test('a Mac has no switch for artist art before it has a page to show it on', ()
     assert.match(row?.html || '', /class="ktile applemusic"[^]*data-set="appleArtistLook"/, answer + ' on Windows');
     assert.doesNotMatch(onMac(() => sectionHtml('integrations')), /appleArtistLook|applemusic|artist art/, answer + ' on a Mac');
   }
+});
+
+test('the open at login switch uses the Mac host choice', () => {
+  onMac(() => {
+    for (const on of [false, true]) {
+      settings({ ...MAC_APP, openAtStartup: on, locked: MAC_APP.locked.filter(key => key !== 'openAtStartup') });
+      env.take();
+      const [row] = rowNamed(sectionHtml('system'), 'Open Banana when you log in');
+      assert.deepEqual(row.marks, []);
+      assert.match(row.html, new RegExp('role="switch" data-set="openAtStartup" aria-checked="' + on + '"'));
+      assert.doesNotMatch(row.html, /data-locked/);
+      settingControl({ dataset: { set: 'openAtStartup' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
+      assert.deepEqual(env.take(), [['setSetting', { key: 'openAtStartup', value: !on }]]);
+    }
+  });
 });
 
 test('the sentences about the computer fit the one Banana runs on', () => {
@@ -365,7 +451,7 @@ test('no screen on a Mac speaks of Windows or has a working control for what is 
   }
   // The same page on Windows has them, so the lists above look at the right things.
   const windows = Object.entries(screens()).flatMap(([name, html]) => working(html).length ? [name] : []);
-  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'link', 'playing', 'full', 'settings accounts']);
+  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'link', 'settings accounts']);
   store.likes.delete(localId(1));
   H.settings = null;
   env.take();

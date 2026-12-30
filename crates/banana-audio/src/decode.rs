@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::ErrorKind;
 use std::path::Path;
 
-use banana_core::player::UnavailableReason::{self, DecodeFailed, FileMissing, UnsupportedFormat};
+use banana_core::cloud::only_in_cloud;
+use banana_core::player::UnavailableReason::{
+    self, DecodeFailed, FileMissing, OnlyInCloud, UnsupportedFormat,
+};
 use banana_core::sound::ResamplerQuality;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
@@ -70,6 +73,10 @@ impl Decoder {
         let metadata = path.symlink_metadata().map_err(open_reason)?;
         if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
             return Err(UnsupportedFormat);
+        }
+        // Reading it would hold the player up until macOS has downloaded the whole song.
+        if in_cloud(path, &metadata) {
+            return Err(OnlyInCloud);
         }
         let file = File::open(path).map_err(open_reason)?;
         if file.metadata().map_err(open_reason)?.len() > MAX_FILE_BYTES {
@@ -412,6 +419,16 @@ impl Decoder {
         }
         Ok(())
     }
+}
+
+/// The system does not let a program set the mark of a file in the cloud, so tests name the files that have it.
+fn in_cloud(path: &Path, metadata: &Metadata) -> bool {
+    #[cfg(test)]
+    if crate::tests::IN_CLOUD.lock().unwrap().contains(path) {
+        return true;
+    }
+    let _ = path;
+    only_in_cloud(metadata)
 }
 
 fn open_reason(err: std::io::Error) -> UnavailableReason {
