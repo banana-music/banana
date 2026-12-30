@@ -236,6 +236,19 @@ pub(super) fn call(
     match result {
         Ok(mut response) => {
             let status = response.status().as_u16();
+            if path == REVOKE {
+                let mut types = response.headers().get_all("content-type").iter();
+                let json = types.next().and_then(|v| v.to_str().ok()).is_some_and(|v| {
+                    v.split(';')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case("application/json")
+                });
+                if !json || types.next().is_some() {
+                    return (status, String::new(), None);
+                }
+            }
             let etag = response
                 .headers()
                 .get("etag")
@@ -254,9 +267,17 @@ pub(super) fn call(
     }
 }
 
-/// Whether the answer to [`REVOKE`] ends it: the site has cancelled the key, or doesn't know it any more.
-pub fn key_is_over(status: u16) -> bool {
-    matches!(status, 200..=299 | 401)
+/// The site gives the same receipt for a key it has already forgotten.
+pub fn key_is_over(status: u16, body: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        revoked: bool,
+    }
+
+    status == 200
+        && body.trim_start().starts_with('{')
+        && serde_json::from_str::<Receipt>(body).is_ok_and(|r| r.revoked)
 }
 
 /// Starts the worker. `None` when the thread can't start: then the account part stays away.
@@ -274,7 +295,7 @@ pub fn start(
             let send =
                 |method: &str, path: &str, body: Option<&str>, key: &str, etag: Option<&str>| {
                     let answer = call(&agent, &site, method, path, body, Some(key), etag);
-                    if path == REVOKE && key_is_over(answer.0) {
+                    if path == REVOKE && key_is_over(answer.0, &answer.1) {
                         leaving.cancelled(key);
                     }
                     answer

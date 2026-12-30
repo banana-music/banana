@@ -508,6 +508,7 @@ struct Status<'a> {
     pic: Option<String>,
     sync: bool,
     history_paused: bool,
+    sign_out_pending: bool,
     waiting_plays: usize,
     dropped_plays: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -552,6 +553,8 @@ pub struct Account {
     key_target: String,
     /// Keys the site still has to cancel, also after a restart.
     leaving: Leaving,
+    /// Show a warning after a failed attempt or a restart, not while the first call is on its way.
+    sign_out_pending: bool,
     signed_out_target: String,
     file: Option<PathBuf>,
     jobs: Option<mpsc::Sender<net::Job>>,
@@ -712,6 +715,7 @@ impl Account {
                 }
             }
         }
+        self.sign_out_pending = !self.leaving.is_empty();
         self.token = self.vault.read(&self.key_target);
         let key = self.token.as_ref().map(|token| key_check(token));
         let waits = self
@@ -759,6 +763,7 @@ impl Account {
             vault: vault.clone(),
             key_target: format!("{KEY_TARGET}{suffix}"),
             leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}"), vault),
+            sign_out_pending: false,
             signed_out_target: format!("{SIGNED_OUT_TARGET}{suffix}"),
             file: data_dir.map(|dir| dir.join(STATE_FILE)),
             phase: Phase::SignedOut,
@@ -1350,7 +1355,7 @@ impl Account {
         let sent = std::mem::take(&mut self.sent_batch);
         if kind == Kind::Revoke {
             // The account's thread has taken the key out when it's over.
-            if net::key_is_over(status) {
+            if net::key_is_over(status, body) {
                 self.no_wait();
                 if self.clear_open_files() {
                     self.problem = Some(Problem::KeyOpen);
@@ -1363,6 +1368,7 @@ impl Account {
                     self.problem = Some(Problem::KeyOpen);
                 }
             }
+            self.sign_out_pending = !self.leaving.is_empty();
             return;
         }
         if !self.signed_in() {
@@ -2209,6 +2215,7 @@ impl Account {
             name: &self.saved.name,
             sync: self.saved.sync,
             history_paused: self.history_paused,
+            sign_out_pending: self.phase == Phase::SignedOut && self.sign_out_pending,
             waiting_plays: self.saved.outbox.waiting_plays(),
             dropped_plays: self.saved.outbox.dropped_plays(),
             problem: self.problem.map(|p| match p {
