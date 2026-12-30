@@ -14,7 +14,7 @@ const PC = 'https://banana.localhost', MAC = 'banana://localhost';
 function element(tag) {
   const node = {
     tag, kids: [], attrs: {}, on: {}, dataset: {}, style: {}, own: '', className: '', hidden: false, isConnected: true,
-    classList: { toggle() {}, contains: () => false },
+    classList: { add() {}, toggle() {}, contains: () => false },
     get textContent() { return node.own + node.kids.map(kid => kid.textContent).join(' '); },
     set textContent(text) { node.own = text; },
     set innerHTML(_) {},
@@ -84,22 +84,57 @@ test('the panel is there on the page of its own system, and on no other', () => 
   }
 });
 
-test('on a Mac a Mash goes over the internet only, also before the first status', async () => {
+const ASKS = /If your Mac asks about the local network, press Allow\./;
+const NO_WAY = /Banana can't reach the local network\. Check your connection\. If your Mac asks, press Allow\. If not, open System Settings, Privacy & Security, Local Network, and turn on Banana\./;
+
+test('a Mac offers a Mash on this network as Windows does, and says first that macOS may ask', async () => {
+  for (const origin of [PC, MAC]) {
+    const here = page(origin);
+    await here.open();
+    await here.hears({ state: 'off', internet: true });
+    assert.deepEqual(here.buttons(), ['Start a Mash', 'On this network only', 'Join'], origin);
+    assert.deepEqual(plain(here.press('Start a Mash')), { do: 'host', over: 'internet' });
+    assert.deepEqual(plain(here.press('On this network only')), { do: 'host' });
+    assert.equal(ASKS.test(here.text()), origin === MAC, origin);
+    // A build that knows no server has only this network.
+    await here.hears({ state: 'off' });
+    assert.deepEqual(here.buttons(), ['Start a Mash', 'Join'], origin);
+    assert.deepEqual(plain(here.press('Start a Mash')), { do: 'host' });
+    assert.equal(ASKS.test(here.text()), origin === MAC, origin);
+  }
+});
+
+test('before the first status a Mac starts nothing that macOS would ask about', async () => {
+  const mac = page(MAC), pc = page(PC);
+  await mac.open();
+  await pc.open();
+  assert.deepEqual(mac.buttons(), ['Start a Mash', 'Join']);
+  assert.deepEqual(plain(mac.press('Start a Mash')), { do: 'host', over: 'internet' });
+  assert.deepEqual(plain(pc.press('Start a Mash')), { do: 'host' });
+});
+
+// Without a connection the error is the same, so the panel can't know that macOS refused.
+const CLAIM = /Mac (keeps|kept|blocks|blocked|refused)|didn't let/;
+
+test('who waits on a Mac reads that Banana does not reach the network, and where to allow it', async () => {
   const mac = page(MAC);
   await mac.open();
-  for (const status of [null, { state: 'off', internet: true }, { state: 'off' }]) {
-    if (status) await mac.hears(status);
-    assert.deepEqual(mac.buttons(), ['Start a Mash', 'Join']);
-    assert.deepEqual(plain(mac.press('Start a Mash')), { do: 'host', over: 'internet' });
+  for (const waits of [{ state: 'waiting', role: 'host', code: 'ABC-DEF' }, { state: 'joining', role: 'guest' }]) {
+    await mac.hears(waits);
+    assert.doesNotMatch(mac.text(), /local network/i, waits.state);
+    await mac.hears({ ...waits, blocked: true });
+    assert.match(mac.text(), NO_WAY, waits.state);
+    assert.doesNotMatch(mac.text(), CLAIM, waits.state);
+    // The way out stays, and so does the code: it works the moment macOS lets Banana in.
+    if (waits.code) assert.match(mac.text(), /ABC-DEF/);
+    else assert.deepEqual(mac.buttons(), ['Cancel']);
+    await mac.hears(waits);
+    assert.doesNotMatch(mac.text(), /local network/i, `${waits.state}, let in`);
   }
-  const pc = page(PC);
-  await pc.open();
-  assert.deepEqual(pc.buttons(), ['Start a Mash', 'Join']);
-  assert.deepEqual(plain(pc.press('Start a Mash')), { do: 'host' });
-  await pc.hears({ state: 'off', internet: true });
-  assert.deepEqual(pc.buttons(), ['Start a Mash', 'On this network only', 'Join']);
-  assert.deepEqual(plain(pc.press('Start a Mash')), { do: 'host', over: 'internet' });
-  assert.deepEqual(plain(pc.press('On this network only')), { do: 'host' });
+  await mac.hears({ state: 'ended', role: 'guest', reason: 'blocked' });
+  assert.match(mac.text(), /Banana couldn't reach the local network\. Check your connection\. For local network access, open System Settings, Privacy & Security, Local Network, and turn on Banana\./);
+  assert.doesNotMatch(mac.text(), CLAIM);
+  assert.deepEqual(mac.buttons(), ['Start a Mash', 'Join']);
 });
 
 test('a guest on a Mac is never told to turn on Apple Music', async () => {
@@ -126,7 +161,7 @@ test('a guest on a Mac is never told to turn on Apple Music', async () => {
   assert.doesNotMatch(mac.text(), /Apple Music/);
 });
 
-test('the panel names the computer it is on, and says which codes a Mac takes', async () => {
+test('the panel names the computer it is on', async () => {
   const mac = page(MAC), pc = page(PC);
   await mac.open();
   await pc.open();
@@ -135,9 +170,8 @@ test('the panel names the computer it is on, and says which codes a Mac takes', 
   await pc.hears({ state: 'ended', role: 'host', reason: 'portBusy' });
   assert.match(pc.text(), /Another Mash is open on this PC\./);
   await mac.hears({ state: 'ended', role: 'guest', reason: 'wrongCode' });
-  assert.match(mac.text(), /That code didn't work\. Codes for one network don't work on Mac yet\./);
   await pc.hears({ state: 'ended', role: 'guest', reason: 'wrongCode' });
-  assert.match(pc.text(), /That code didn't work\.(?! Codes)/);
+  for (const here of [mac, pc]) assert.match(here.text(), /That code didn't work\.(?! Codes)/);
   assert.equal((source.match(/\bPC\b/g) ?? []).length, 1, 'no other line of the panel names a PC');
 });
 

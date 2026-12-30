@@ -253,7 +253,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
 - Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
-- Mash goes over the internet only, also for two people on one network.
+- If macOS asks about the local network when you start or join a Mash on one network, press Allow.
 - Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
 - See the song that plays in Control Center, and pause it, skip it or move through it there.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
