@@ -222,6 +222,9 @@ fn main() {
                 configures += 1;
                 let token_len = payload["developerToken"].as_str().map_or(0, str::len);
                 log(&dir, &format!("configure tokenlen={token_len}"));
+                if mode == "crash-on-configure" && runs <= number {
+                    exit(1);
+                }
                 if mode == "no-token" {
                     emit(
                         &mut out,

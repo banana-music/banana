@@ -9,23 +9,25 @@
 
   // Chromium names an output as Windows does, and adds a USB or Bluetooth suffix to some.
   var SUFFIX = /^ \((?:[0-9a-f]{4}:[0-9a-f]{4}|Bluetooth)\)$/;
-  function sameName(label, name) {
-    return label === name || (label.indexOf(name) === 0 && SUFFIX.test(label.slice(name.length)));
+  // On a Mac it says instead how every device but a USB one is connected (TransportTypeToString in media/audio/mac).
+  var MAC_SUFFIX = /^ \((?:[0-9a-f]{4}:[0-9a-f]{4}|Built-in|Aggregate|AutoAggregate|Virtual|PCI|FireWire|Bluetooth|Bluetooth LE|HDMI|DisplayPort|AirPlay|AVB|Thunderbolt)\)$/;
+  function sameName(label, name, mac) {
+    return label === name || (label.indexOf(name) === 0 && (mac ? MAC_SUFFIX : SUFFIX).test(label.slice(name.length)));
   }
 
   // The page's id of the chosen device, or null when the page cannot tell which one it is.
-  function findDevice(devices, chosen) {
+  function findDevice(devices, chosen, mac) {
     var same = devices.filter(function (d) {
       return d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications' &&
-        sameName(d.label, chosen.name);
+        sameName(d.label, chosen.name, mac);
     });
-    // Namesakes are told apart by Windows' order, which only holds when both sides see the same number of them.
+    // Namesakes are told apart by the system's order, which only holds when both sides see the same number of them.
     return same.length === chosen.of && same[chosen.nth] ? same[chosen.nth].deviceId : null;
   }
 
   // `report({seq, ok})` says whether the page plays on the chosen output. It is called for every target, and again when
   // that answer changes.
-  function createOutput(mediaDevices, report) {
+  function createOutput(mediaDevices, report, mac) {
     var target = null; // { seq, device }; null until Banana sent one, and nothing is touched before that
     var held = new Set(); // media elements and audio contexts that were seen
     var sourced = new WeakSet(); // elements whose sound goes through an audio context, which then decides the device
@@ -45,7 +47,7 @@
       var id = '';
       if (at.device) {
         try {
-          id = findDevice(await mediaDevices.enumerateDevices(), at.device);
+          id = findDevice(await mediaDevices.enumerateDevices(), at.device, mac);
         } catch (_) {
           id = null;
         }
@@ -60,7 +62,7 @@
         }
         if (sourced.has(t) || typeof t.setSinkId !== 'function') continue;
         try {
-          // '' is the Windows default.
+          // '' is the system default.
           await t.setSinkId(ok ? id : '');
         } catch (_) {
           ok = false;
@@ -78,7 +80,7 @@
       set: function (next) {
         target = { seq: next.seq, device: next.device || null };
         reported = null;
-        // The Windows default needs no watching: Chromium follows it by itself. Listening here starts Chromium's audio and
+        // The system default needs no watching: Chromium follows it by itself. Listening here starts Chromium's audio and
         // video capture processes, and the second one is of no other use. The same listener counts once.
         if (target.device && mediaDevices && mediaDevices.addEventListener) mediaDevices.addEventListener('devicechange', queue);
         return queue();
@@ -102,7 +104,8 @@
 
   // Watches `win` for the things that make sound, also those that are never put into the document.
   function install(win, report) {
-    var output = createOutput(win.navigator && win.navigator.mediaDevices, report);
+    var nav = win.navigator;
+    var output = createOutput(nav && nav.mediaDevices, report, !!nav && /^Mac/.test(nav.platform));
     var media = win.HTMLMediaElement && win.HTMLMediaElement.prototype;
     if (media && media.play) {
       var play = media.play;

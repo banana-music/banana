@@ -16,8 +16,9 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const pins = require('../lib/pins.js');
-const { verifyDist } = require('../lib/dist-manifest.js');
+const { verifyDist, pinnedBuild } = require('../lib/dist-manifest.js');
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const build = pinnedBuild();
 const acceptNew = process.argv.includes('--accept-new-manifest');
 
 /** Environment for install.js: no ELECTRON_* or electron_* steering variables, no npm_config_electron*, and no cache. */
@@ -47,6 +48,8 @@ async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   if (!String(pkg.devDependencies.electron).endsWith('#' + pins.ecsTag)) fail(`package.json does not pin ${pins.ecsTag}`);
 
+  // Before the download, which would only be thrown away.
+  if (acceptNew) (await import('./make-manifest.mjs')).refuseOtherMachines();
   run('npm', fs.existsSync(path.join(root, 'package-lock.json')) ? ['ci'] : ['install']);
 
   const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
@@ -63,19 +66,19 @@ async function main() {
 
   // install.js verifies the zip against checksums.json. Check that the file says what we pinned.
   const sums = JSON.parse(fs.readFileSync(path.join(electronDir, 'checksums.json'), 'utf8'));
-  if (sums[pins.zipName] !== pins.zipSha256) fail(`checksums.json for ${pins.zipName} differs from the pinned SHA-256`);
+  if (sums[build.zipName] !== build.zipSha256) fail(`checksums.json for ${build.zipName} differs from the pinned SHA-256`);
 
   if (acceptNew) {
     const { writeManifest } = await import('./make-manifest.mjs');
     const m = writeManifest();
     console.log(`setup: new dist manifest pinned: ${Object.keys(m.files).length} files, tree ${m.treeSha256}`);
-    if (m.treeSha256 !== pins.distTreeSha256) console.log(`setup: now set distTreeSha256 in lib/pins.js to ${m.treeSha256}`);
+    if (m.treeSha256 !== build.distTreeSha256) console.log(`setup: now set distTreeSha256 in lib/pins.js to ${m.treeSha256}`);
     return;
   }
-  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'lib', 'dist-manifest.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'lib', build.manifest), 'utf8'));
   if (manifest.platform !== `${process.platform}-${process.arch}`) fail(`the pinned manifest is for ${manifest.platform}, this machine is ${process.platform}-${process.arch}`);
-  if (manifest.ecsTag !== pins.ecsTag || manifest.zipSha256 !== pins.zipSha256 || manifest.treeSha256 !== pins.distTreeSha256) {
-    fail('lib/dist-manifest.json does not match the pins in lib/pins.js');
+  if (manifest.ecsTag !== pins.ecsTag || manifest.zipSha256 !== build.zipSha256 || manifest.treeSha256 !== build.distTreeSha256) {
+    fail(`lib/${build.manifest} does not match the pins in lib/pins.js`);
   }
   const r = verifyDist(path.join(electronDir, 'dist'), manifest);
   if (!r.ok) {

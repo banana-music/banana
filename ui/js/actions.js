@@ -12,6 +12,7 @@ import {sameRef} from './logic/appleWire.js';
 import {shownWhere} from './menuRule.js';
 import {removePlaylistTrack} from './playlistEditing.js';
 import {playlistArt} from './ui/art.js';
+import {appleNotHere} from './providers.js';
 import {icon} from './ui/icons.js';
 import {openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
@@ -64,7 +65,7 @@ const isAlbumPage = s => s.albumId ? samePage({name: 'album', id: s.albumId}) : 
 export function songMenuItems(id, opts = {}) {
  const s = song(id);
  if (!s) return [];
- const shown = opts.shown || {}, playable = opts.playable !== false && (!s.sc || (!!scLink(s.sc.link) && canAdd()));
+ const shown = opts.shown || {}, playable = opts.playable !== false && !appleNotHere(s) && (!s.sc || (!!scLink(s.sc.link) && canAdd()));
  const catalog = s.apple && s.identity && typeof s.identity.catalog === 'string' ? s.identity.catalog : null;
  const items = [];
  // The playing song has its heart and its place in the queue already.

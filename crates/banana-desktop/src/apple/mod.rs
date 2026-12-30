@@ -9,6 +9,8 @@ pub mod catalog;
 mod cover_again;
 pub(crate) mod engine;
 pub(crate) mod locate;
+#[cfg(target_os = "macos")]
+mod playlist_key;
 /// The developer token store. Public for the `banana-musickit-token` importer binary.
 pub mod token;
 pub(crate) mod wiring;

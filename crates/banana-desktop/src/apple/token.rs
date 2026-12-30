@@ -1,5 +1,6 @@
-//! The stored Apple Music developer token: kept in Windows Credential Manager, never in a file, and handed to the helper
-//! supervisor. The helper prefers the token of Apple's web player, so this one is its fallback (docs/apple-music.md).
+//! The stored Apple Music developer token: kept in Windows Credential Manager, or on a Mac in a file of its own, as the key of
+//! a Banana account is (`mac_secret.rs`), and handed to the helper supervisor. The helper prefers the token of Apple's web
+//! player, so this one is its fallback (docs/apple-music.md).
 //!
 //! The Apple private key file that signs the token never reaches Banana. The owner mints a token on their own PC with
 //! `apps/apple-player/scripts/mint-token.mjs`, which pipes it into the `banana-musickit-token` importer. Banana only reads the
@@ -13,6 +14,8 @@ use std::fmt;
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "macos")]
+use crate::mac_secret;
 use banana_apple::supervisor::{IssuedToken, TokenError, TokenSource};
 use banana_auth::{
     AuthError, DeveloperToken, MAX_HELPER_TOKEN_BYTES, validate_helper_developer_token,
@@ -22,6 +25,15 @@ use zeroize::Zeroizing;
 
 /// The Credential Manager entry that holds the token.
 pub const TOKEN_TARGET: &str = "Banana/AppleMusic/DeveloperToken";
+/// The file that holds it on a Mac, in Banana's data folder.
+#[cfg(target_os = "macos")]
+pub const TOKEN_FILE: &str = "Banana.AppleMusic.DeveloperToken";
+/// What keeps the token, for the importer's messages.
+pub const TOKEN_KEEPER: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "Windows Credential Manager"
+};
 /// Shown next to the entry in Windows' Credential Manager.
 pub const TOKEN_COMMENT: &str = "Banana: Apple Music developer token";
 /// A token with less time left than this is treated as expired. The supervisor renews an hour before expiry
@@ -33,7 +45,7 @@ pub const EXPIRY_WARNING: Duration = Duration::from_secs(MIN_REMAINING.as_secs()
 /// The most the importer reads from stdin before giving up: a token plus a little room for a line ending.
 pub const MAX_INPUT_BYTES: usize = MAX_HELPER_TOKEN_BYTES + 16;
 
-/// Where the token is kept. The real one is Credential Manager; tests use memory.
+/// Where the token is kept. The real one is [`CredentialVault`]; tests use memory.
 pub trait TokenVault: Send + 'static {
     fn read(&self) -> io::Result<Option<Secret>>;
     fn write(&self, token: &Secret) -> io::Result<()>;
@@ -42,11 +54,44 @@ pub trait TokenVault: Send + 'static {
 }
 
 /// The token in Windows Credential Manager under [`TOKEN_TARGET`], for this Windows user on this PC.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug, Clone)]
 pub struct CredentialVault {
     target: String,
 }
 
+/// The token in [`TOKEN_FILE`], for this user of this Mac.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone)]
+pub struct CredentialVault {
+    /// `None` when macOS names no home folder.
+    file: Option<std::path::PathBuf>,
+}
+
+#[cfg(target_os = "macos")]
+impl CredentialVault {
+    pub fn new() -> Self {
+        Self {
+            file: mac_secret::folder().map(|folder| folder.join(TOKEN_FILE)),
+        }
+    }
+
+    /// A folder of the test's own.
+    #[cfg(test)]
+    pub(crate) fn in_folder(folder: &std::path::Path) -> Self {
+        Self {
+            file: Some(folder.join(TOKEN_FILE)),
+        }
+    }
+
+    fn file(&self) -> io::Result<&std::path::Path> {
+        self.file
+            .as_deref()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 impl CredentialVault {
     pub fn new() -> Self {
         Self {
@@ -69,16 +114,21 @@ impl Default for CredentialVault {
     }
 }
 
+/// A value that is not UTF-8 was not written by the importer: report it as unreadable, never decode it lossily.
+#[cfg(any(windows, target_os = "macos"))]
+fn text(bytes: &[u8]) -> io::Result<Secret> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stored token is not text"))?;
+    Ok(Secret::new(text.to_owned()))
+}
+
 #[cfg(windows)]
 impl TokenVault for CredentialVault {
     fn read(&self) -> io::Result<Option<Secret>> {
         let Some(bytes) = banana_win32::read_generic_credential(&self.target)? else {
             return Ok(None);
         };
-        // A value that is not UTF-8 was not written by the importer: report it as unreadable, never decode it lossily.
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stored token is not text"))?;
-        Ok(Some(Secret::new(text.to_owned())))
+        text(&bytes).map(Some)
     }
 
     fn write(&self, token: &Secret) -> io::Result<()> {
@@ -94,7 +144,32 @@ impl TokenVault for CredentialVault {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+impl TokenVault for CredentialVault {
+    fn read(&self) -> io::Result<Option<Secret>> {
+        mac_secret::read(self.file()?)?
+            .map(|bytes| text(&bytes))
+            .transpose()
+    }
+
+    fn write(&self, token: &Secret) -> io::Result<()> {
+        let file = self.file()?;
+        // The importer can run before Banana ever did.
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        mac_secret::write(file, token.expose_secret().as_bytes())
+    }
+
+    fn remove(&self) -> io::Result<bool> {
+        let file = self.file()?;
+        let was_there = file.symlink_metadata().is_ok();
+        mac_secret::delete(file)?;
+        Ok(was_there)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 impl TokenVault for CredentialVault {
     fn read(&self) -> io::Result<Option<Secret>> {
         Err(io::ErrorKind::Unsupported.into())
@@ -227,7 +302,7 @@ pub enum ImportError {
     /// The input is not text.
     NotText,
     Token(TokenProblem),
-    /// Credential Manager refused the write.
+    /// [`TOKEN_KEEPER`] refused the write.
     Store,
 }
 
@@ -238,7 +313,7 @@ impl fmt::Display for ImportError {
             Self::TooLong => f.write_str("the input is longer than any developer token"),
             Self::NotText => f.write_str("the input is not text"),
             Self::Token(problem) => problem.fmt(f),
-            Self::Store => f.write_str("Windows Credential Manager refused to store the token"),
+            Self::Store => write!(f, "{TOKEN_KEEPER} refused to store the token"),
         }
     }
 }
