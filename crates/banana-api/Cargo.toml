@@ -20,5 +20,9 @@ url = "2.5"
 # Already in the lock file; reads the proxy set in Windows.
 winreg = "0.56"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The guard that every start of a program holds; `scutil` reads the proxy set in macOS.
+banana-win32.workspace = true
+
 [lints]
 workspace = true

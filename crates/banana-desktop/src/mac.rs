@@ -332,6 +332,8 @@ fn open_log(data_dir: &Path) -> DiagLog {
 fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let diag = open_log(data_dir);
     let start = StartLog::new(diag.clone());
+    let proxy_log = diag.clone();
+    banana_api::log_proxy_to(move |line| log_both(&proxy_log, line));
     let failed = |step: &'static str, error: &dyn Display| {
         log(&format!("{step} failed: {error}"));
         start.failed(step, "");
