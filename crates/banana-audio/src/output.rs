@@ -1138,8 +1138,9 @@ pub(crate) fn takes_shared_stream(id: &str) -> bool {
     })
 }
 
-/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is yes and nothing is opened: a
-/// stream switches the device on, even with nothing to play, and no player that needs the answer runs there yet.
+/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is always yes and nothing is
+/// opened, because a stream switches the device on, even with nothing to play. So a web player is also given a device that
+/// another program holds for itself.
 fn takes_shared_stream_on(mac: bool, opens: impl FnOnce() -> bool) -> bool {
     mac || opens()
 }
