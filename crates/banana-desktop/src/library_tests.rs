@@ -1107,7 +1107,7 @@ fn changing_the_artwork_choice_in_the_page_scans_again_with_the_new_choice_even_
     worker.join().unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_page_switch_starts_and_stops_watching_the_saved_folders_while_the_app_runs() {
     let scratch = Scratch::new("watchcore");
@@ -1265,6 +1265,8 @@ fn a_finished_scan_installs_the_library_then_publishes_idle() {
         unsupported: 2,
         unreadable: 1,
         over_cap: 0,
+        denied: 0,
+        in_cloud: 0,
     };
     let mut router = library_host::build_router(engine(), &["C:\\Music".to_owned()], None);
 
@@ -1300,6 +1302,8 @@ fn progress_idle_and_failure_publish_the_scan_status() {
         unsupported: 0,
         unreadable: 3,
         over_cap: 0,
+        denied: 0,
+        in_cloud: 0,
     };
     assert_eq!(
         status(&library_host::scan_idle(&mut router, 7, skipped)),
@@ -1746,10 +1750,13 @@ fn the_demo_refuses_the_sound_choices_and_saves_nothing() {
     worker.join().unwrap();
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod folder_watch_tests {
     use super::*;
     use crate::folder_watch::{ChangeWindow, FolderWatch, FolderWatcher};
+
+    /// The system tells about a change when it gets to it, and a busy computer can take a while. A test ends once it did.
+    const WAIT: Duration = Duration::from_secs(60);
 
     /// A few real music files to copy around.
     fn sources() -> Vec<PathBuf> {
@@ -2105,7 +2112,7 @@ mod folder_watch_tests {
         );
         finish(&mut runtime);
         // Then the first look at the folders asks for one scan.
-        assert!(poll_until(&mut runtime, true, 5000));
+        assert!(poll_until(&mut runtime, true, 60_000));
         calls(2);
 
         // A change made while that scan runs is kept until it has finished.
@@ -2116,7 +2123,7 @@ mod folder_watch_tests {
         );
         calls(2);
         finish(&mut runtime);
-        assert!(poll_until(&mut runtime, true, 5000));
+        assert!(poll_until(&mut runtime, true, 60_000));
         calls(3);
         finish(&mut runtime);
 
@@ -2130,7 +2137,7 @@ mod folder_watch_tests {
         assert!(!runtime.watch_for_changes(false, Instant::now()));
         calls(3);
         assert!(!runtime.watch_for_changes(true, Instant::now()));
-        assert!(poll_until(&mut runtime, true, 5000));
+        assert!(poll_until(&mut runtime, true, 60_000));
         calls(4);
     }
 

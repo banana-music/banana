@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { installEnv } from './env.mjs';
+import { installEnv, onMac } from './env.mjs';
 
 const env = installEnv();
 // The page runs against its built-in demo player (no host bridge).
@@ -349,6 +349,65 @@ test('keys: Ctrl or Cmd+A selects every row (not in a text field), Escape clears
  selection.clearSel();
 });
 
+test('on a Mac the delete key, which sends Backspace, removes the selected songs; on Windows Backspace still does nothing', () => {
+ const [a, b] = demoIds, library = store.library;
+ const press = (target, mods = {}) => { let prevented = false; const handled = batch.batchKeys({ key: 'Backspace', target, preventDefault() { prevented = true; }, ...mods }); assert.equal(prevented, handled); return handled; };
+ const on = row => ({ tagName: 'TR', closest: s => s === selection.ROW ? row : null });
+ try {
+  store.library = new Set([a, b]);
+  setRoute({ name: 'library', source: 'pc' });
+  const rows = page([a, b]);
+  selection.selectRow(rows[0]);
+  assert.equal(press(on(rows[0])), false);
+  onMac(() => {
+   // In a text field it deletes text. With Command or Option it is another key.
+   for (const [target, mods] of [[{ tagName: 'INPUT' }], [on(rows[0]), { metaKey: true }], [on(rows[0]), { altKey: true }]]) assert.equal(press(target, mods), false);
+   assert.deepEqual([...store.library], [a, b]);
+   assert.equal(press(on(rows[0])), true);
+   assert.deepEqual([...store.library], [b]);
+   assert.equal(press(on(rows[1])), false, 'nothing is selected now');
+   // A song selected in Up next stays when the key is pressed on the page, as with Delete.
+   S.up = [{ song: a, key: 31 }];
+   selection.sel.ids = new Set([31]); selection.sel.queue = true;
+   assert.equal(press(on(rows[1])), false);
+   assert.equal(press({ closest: s => s === selection.QUEUE_ROW ? {} : null }), true);
+   assert.deepEqual(S.up, []);
+  });
+ } finally { store.library = library; selection.clearSel(); S.up = []; }
+});
+
+test('on a Mac Shift+Space selects or deselects the song in focus and never does what Space does; on Windows Ctrl+Space stays the key', () => {
+ const [a, b] = demoIds;
+ const press = (target, mods = { shiftKey: true }) => { let prevented = false; const handled = batch.batchKeys({ key: ' ', target, preventDefault() { prevented = true; }, ...mods }); assert.equal(prevented, handled); return handled; };
+ // The Play button of a search row, where plain Space plays the song; a button elsewhere; the page itself.
+ const playButton = row => ({ closest: s => s === selection.ROW ? row : s === 'button, a' || s === 'button' ? {} : null });
+ const button = { closest: s => s.startsWith('button') ? {} : null }, nothing = { closest: () => null };
+ setRoute({ name: 'search', q: 'x' });
+ const rows = page([a, b]);
+ for (const row of rows) row.querySelector = s => s === '.findNum' ? { setAttribute: (k, v) => { row[k] = v; } } : null;
+ const says = () => rows.map(row => row['aria-description']);
+ try {
+  selection.selectRow(rows[1]);
+  assert.deepEqual(says(), ['Ctrl+Space toggles selection.', 'Selected. Ctrl+Space toggles selection.']);
+  for (const target of [playButton(rows[0]), button, nothing]) assert.equal(press(target), false);
+  assert.deepEqual(selection.selectedIds(), [b]);
+  onMac(() => {
+   // The other selected song stays: the key adds or takes out one song.
+   assert.equal(press(playButton(rows[0])), true);
+   assert.deepEqual(selection.selectedIds(), [a, b]);
+   assert.deepEqual(says(), ['Selected. Shift+Space toggles selection.', 'Selected. Shift+Space toggles selection.']);
+   assert.equal(press(playButton(rows[0])), true);
+   assert.deepEqual(selection.selectedIds(), [b]);
+   assert.equal(press(nothing), true, 'with no song in focus the page must not pause or scroll');
+   assert.equal(press(button), false, 'another button keeps its own Space');
+   assert.equal(press({ tagName: 'INPUT' }), false, 'a text field gets its space');
+   assert.deepEqual(selection.selectedIds(), [b]);
+   assert.equal(press(playButton(rows[0]), {}), false, 'plain Space still plays');
+   assert.equal(press(playButton(rows[0]), { ctrlKey: true }), true, 'who turned the key of macOS off can use it here');
+  });
+ } finally { selection.clearSel(); }
+});
+
 test('the batch bar and selection are wired into the page, with the handoff drag numbers, a bottom bar clear of the toast, and reduced motion', () => {
  const html = read('ui/index.html');
  assert.match(html, /<link rel="stylesheet" href="\/styles\/selection\.css">/);
@@ -398,7 +457,11 @@ test('Up next keeps entry keys separate from songs and the page, even across red
   assert.equal(key(0, ' ', {ctrlKey: true}), true);
   assert.deepEqual(picks(viewRows), []);
   assert.deepEqual(picks(list), [a]);
-  assert.match(list[0].querySelector()['aria-description'], /Selected/);
+  assert.equal(list[0].querySelector()['aria-description'], 'Selected. Ctrl+Space toggles selection.');
+  onMac(() => {
+   selection.paintQueue();
+   assert.equal(list[0].querySelector()['aria-description'], 'Selected. Shift+Space toggles selection.');
+  });
   assert.equal(key(0, 'ArrowDown', {shiftKey: true}), true);
   assert.equal(list[1].querySelector().focused, true);
   assert.deepEqual(selection.selectedEntries().map(e => e.key), [21, 22]);
@@ -470,4 +533,74 @@ test('playlist selection follows the stored slots through filtering and reorderi
  selection.selectEvery();
  assert.deepEqual(selection.selectedIds(), [a, a]);
  selection.clearSel();
+});
+
+test('on a Mac Space plays and pauses after a click on a button of a song, and selects it for who came with the keys', () => {
+ // WebKit there gives a clicked button no focus. The row gets it, and More when its menu closes.
+ const [a, b] = demoIds, toggle = A.toggle, listen = document.addEventListener, on = {mousedown: [], focus: []};
+ const draw = () => page([a, b, a]).map(row => Object.assign(row, {isConnected: true, closest: s => s === selection.ROW ? row : null}));
+ const buttonOf = row => ({closest(s) { return s === selection.ROW ? row : s.startsWith('button') ? this : null; }});
+ const inMenu = {closest: s => s.startsWith('#menu') ? {} : null}, inDialog = {closest: s => s.endsWith('dialog') ? {} : null}, elsewhere = {closest: () => null};
+ const click = (target, mods = {}) => on.mousedown.forEach(fn => fn({target, button: 0, ...mods}));
+ const focus = target => on.focus.forEach(fn => fn({target}));
+ const space = (target, mods = {}) => {
+  let plays = 0, prevented = false;
+  A.toggle = () => { plays++; };
+  selection.clearSel();
+  const handled = batch.batchKeys({key: ' ', target, preventDefault() { prevented = true; }, ...mods});
+  assert.equal(prevented, handled);
+  return plays ? 'plays' : selection.count() ? 'selects' : handled ? 'nothing' : 'left to the button';
+ };
+ document.addEventListener = (type, fn, capture) => { if (capture) on[type]?.push(fn); }; // A focus event reaches no parent.
+ try {
+  batch.initBatch();
+  assert.deepEqual(on, {mousedown: [], focus: []}, 'Windows hears nothing of it');
+  onMac(() => {
+   batch.initBatch();
+   setRoute({name: 'library', source: 'pc'});
+   let [row, next, again] = draw();
+   const play = buttonOf(row), more = buttonOf(row);
+   focus(row);
+   assert.equal(space(row), 'selects');
+   click(play); // The row has the focus already.
+   assert.equal(space(row), 'plays');
+   assert.equal(space(row, {repeat: true}), 'nothing', 'a key that is held down plays or pauses once');
+   for (const mods of [{shiftKey: true}, {ctrlKey: true}]) assert.equal(space(row, mods), 'selects', 'the keys for that');
+   focus(row);
+   assert.equal(space(row), 'plays', 'back from another app');
+   for (const other of [next, again]) {
+    click(play); focus(other);
+    assert.equal(space(other), 'selects', 'the arrows went on');
+    focus(row);
+    assert.equal(space(row), 'selects', 'and came back');
+   }
+   for (const choice of [() => {}, () => click(inMenu)]) {
+    click(more); focus(row); focus(inMenu); choice(); focus(more);
+    assert.equal(space(more), 'plays');
+   }
+   // A dialog too, such as the question whether to keep the queue.
+   for (const answer of [() => {}, () => click(inDialog)]) {
+    click(play); focus(row); focus(inDialog); answer(); focus(row);
+    assert.equal(space(row), 'plays');
+   }
+   for (const button of [play, more]) {
+    click(play); focus(row);
+    batch.batchKeys({key: 'Tab', target: row});
+    focus(button);
+    assert.equal(space(button), 'left to the button', 'who came with Tab, also back to the button that was clicked');
+   }
+   for (const [target, mods] of [[row], [elsewhere], [play, {button: 2}], [play, {ctrlKey: true}], [play, {metaKey: true}], [play, {shiftKey: true}]]) {
+    click(play); click(target, mods); focus(row);
+    assert.equal(space(row), 'selects', 'no click on a button');
+   }
+   // The page is drawn again, and each song has a new row.
+   for (const same of [true, false]) {
+    click(buttonOf(row)); focus(row);
+    row.isConnected = false;
+    [row, next] = draw();
+    focus(same ? row : next);
+    assert.equal(space(same ? row : next), same ? 'plays' : 'selects');
+   }
+  });
+ } finally { A.toggle = toggle; document.addEventListener = listen; selection.clearSel(); }
 });

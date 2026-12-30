@@ -7,7 +7,7 @@ import {installEnv} from './env.mjs';
 const env = installEnv();
 globalThis.innerWidth = 1366; globalThis.innerHeight = 900;
 const {onBridge} = await import('../../ui/js/host.js');
-const {nowHtml} = await import('../../ui/js/player/bar.js');
+const {barCache, nowHtml} = await import('../../ui/js/player/bar.js');
 const {S, curSong, position, setSeekDrag, upTotal} = await import('../../ui/js/state.js');
 const {UP_NEXT_CAP, upMoreHtml} = await import('../../ui/js/player/nowplaying.js');
 
@@ -192,6 +192,26 @@ test('while the sound waits the clock stands where it was and goes on from there
  snapshot({current: sc, positionMs: 20});
  now += 100;
  assert.equal(position(), 120);
+});
+
+test('a SoundCloud song says Starting... until its sound moves, and an Apple song that waits does not', () => {
+ const sc = entry(8, {soundCloud: 'https://soundcloud.com/artist/song'});
+ const shows = (starting, extra) => {
+  const drawn = barCache.now;
+  snapshot({current: sc, ...extra});
+  assert.equal(/Starting\.\.\./.test(nowHtml(curSong())), starting);
+  return barCache.now !== drawn;
+ };
+ shows(true, {playing: false, playPending: true});
+ // The widget said play. Nothing is heard yet, and Pause still works.
+ shows(true, {held: true});
+ assert.equal(barCache.playing, true);
+ assert.ok(shows(false, {positionMs: 250}), 'it moves, and the bar is drawn again');
+ // A pause while it starts, which is also what a song that may not start gets.
+ assert.ok(shows(true, {held: true}));
+ assert.ok(shows(false, {playing: false}));
+ // Apple's player waits in the middle of a song, which is no start.
+ shows(false, {current: entry(9, {catalog: '9'}), held: true, positionMs: 10000});
 });
 
 test('while the player of a song starts again its time stands still, and goes on from there', () => {

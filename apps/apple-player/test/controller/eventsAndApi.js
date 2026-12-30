@@ -81,6 +81,38 @@ test("time events carry the playing element's time to the millisecond while it a
   assert.deepEqual(times(), [41.637, 42, 43]);
 });
 
+test('a song that MusicKit ran into by itself has its time to the millisecond too', async () => {
+  const media = { currentTime: 0 };
+  const t = setup({}, { findTimeMedia: () => media });
+  await configure(t.ctl);
+  const buffer = { currentTimestampOffset: 0 };
+  t.music._mediaItemPlayback = { _currentPlayer: { _buffer: buffer } };
+  const at = (whole, element) => {
+    t.sent.length = 0;
+    t.tick(1000);
+    t.music.currentPlaybackTime = whole;
+    media.currentTime = element;
+    t.fire('playbackTimeDidChange');
+    return t.sent.filter((e) => e.op === 'time').map((e) => e.payload.s);
+  };
+  assert.deepEqual(at(207, 207.25), [207.25]);
+  // The element counts on: the second song began at 207.5.
+  buffer.currentTimestampOffset = 207.5;
+  assert.deepEqual(at(0, 207.75), [0.25]);
+  assert.deepEqual(at(2, 209), [1.5]);
+  // MusicKit rounds, so it can name the song a moment before it begins.
+  assert.deepEqual(at(0, 207.375), [0]);
+  // A buffer that MusicKit let go of or changed leaves its whole second.
+  for (const [second, other] of [[3, {}], [4, { currentTimestampOffset: '207.5' }], [5, { currentTimestampOffset: NaN }]]) {
+    t.music._mediaItemPlayback._currentPlayer._buffer = other;
+    assert.deepEqual(at(second, 207.5 + second), [second]);
+  }
+  for (const [second, playback] of [[6, { _currentPlayer: {} }], [7, {}], [8, undefined]]) {
+    t.music._mediaItemPlayback = playback;
+    assert.deepEqual(at(second, 207.5 + second), [second]);
+  }
+});
+
 test('without an element the time is MusicKit\'s', async () => {
   const t = setup({}, { findTimeMedia: () => null });
   await configure(t.ctl);

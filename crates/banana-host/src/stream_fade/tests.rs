@@ -449,6 +449,32 @@ fn a_fade_in_waits_for_the_song_to_move_and_not_only_for_the_player_to_say_that_
 }
 
 #[test]
+fn a_first_position_from_the_end_of_the_song_before_does_not_keep_the_song_silent() {
+    for stale in 1..=3 {
+        let mut test = Test::new();
+        test.play(1, Service::Apple, DURATION - 5_000, DURATION - 100);
+        test.ended(1);
+        test.load(2, Some(Service::Apple), 0);
+        test.started(2);
+        let mut gains = Vec::new();
+        for step in 0..100_u32 {
+            if step % 5 == 0 {
+                let late = step / 5 < stale;
+                test.report(PlayerReport::Position {
+                    entry: EntryId::from_raw(2),
+                    position_ms: if late { DURATION - 100 } else { step * 50 },
+                });
+            }
+            test.advance();
+            gains.push(test.gain(Service::Apple));
+            test.now += FADE_STEP_MS;
+        }
+        assert!(rises(&gains), "{stale}: {gains:?}");
+        assert_eq!(gains.last(), Some(&FULL_GAIN), "{stale}: {gains:?}");
+    }
+}
+
+#[test]
 fn a_song_from_the_pc_is_left_alone_and_a_streaming_one_after_it_fades_in() {
     let mut t = Test::new();
     t.load(1, Some(Service::Apple), 0);

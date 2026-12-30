@@ -70,7 +70,7 @@ function cleanAudioOutput(raw) {
 export function cleanSettings(p) {
  if (!p || typeof p !== 'object' || (p.mode !== 'demo' && p.mode !== 'local') || typeof p.keepInTray !== 'boolean' || typeof p.mediaKeys !== 'boolean' || !Number.isFinite(p.volume) || typeof p.muted !== 'boolean') return null;
  const sc = p.scan && typeof p.scan === 'object' ? p.scan : {}, sk = sc.skipped && typeof sc.skipped === 'object' ? sc.skipped : {};
- const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap)}} : null;
+ const scan = sc.state === 'scanning' ? {state: 'scanning', found: nat(sc.found)} : sc.state === 'failed' ? {state: 'failed'} : sc.state === 'idle' ? {state: 'idle', songs: nat(sc.songs), skipped: {unsupported: nat(sk.unsupported), unreadable: nat(sk.unreadable), overCap: nat(sk.overCap), ...(nat(sk.denied) ? {denied: nat(sk.denied)} : {}), ...(nat(sk.inCloud) ? {inCloud: nat(sk.inCloud)} : {})}} : null;
  const strs = v => Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 16).map(x => x.slice(0, LIMITS.text)) : [];
  const volume = clamp(Math.round(p.volume), 0, 100);
  // openAtStartup is kept only when the host sends it as a boolean, so an older host leaves the switch locked.
@@ -82,6 +82,8 @@ export function scanLines(sc) {
  if (sc.state === 'scanning') return ['Scanning… ' + count(sc.found) + (sc.found === 1 ? ' song found' : ' songs found')];
  if (sc.state === 'failed') return ['The last scan didn\'t finish. Try Rescan now.'];
  const k = sc.skipped, out = [count(sc.songs) + (sc.songs === 1 ? ' song in your library' : ' songs in your library')];
+ if (k.denied) out.push('macOS didn\'t let Banana into ' + count(k.denied) + (k.denied === 1 ? ' folder. Allow it' : ' folders. Allow them') + ' in System Settings, Privacy & Security, Files & Folders. Then rescan.');
+ if (k.inCloud) out.push(count(k.inCloud) + (k.inCloud === 1 ? ' song is only in the cloud. Download it' : ' songs are only in the cloud. Download them') + ' in the Finder, then rescan.');
  if (k.unreadable) out.push(count(k.unreadable) + (k.unreadable === 1 ? ' file couldn\'t be read' : ' files couldn\'t be read'));
  if (k.unsupported) out.push(count(k.unsupported) + (k.unsupported === 1 ? ' file isn\'t supported yet' : ' files aren\'t supported yet'));
  if (k.overCap) out.push(count(k.overCap) + (k.overCap === 1 ? ' file was over the library limits' : ' files were over the library limits'));

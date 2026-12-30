@@ -1,6 +1,5 @@
 // What Banana for Mac does not do yet (NOT_ON_MAC in ui/js/host.js). On a Mac a control that needs it is gone or says "Not
 // available on Mac yet.", nothing is sent for it, and no sentence is about Windows. Windows keeps every control and every word.
-// The mini player's buttons are in nowPlayingViews.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -54,7 +53,7 @@ const pickSource = id => {
   env.el('#menu')._onPick(id);
 };
 /** The controls that only work with something a Mac does not have yet. */
-const MISSING = /data-a(?:ct|sk)="(openMini|scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|themeGallery|installTheme|removeTheme|checkForUpdate|installUpdate|openReleasePage)["|]/;
+const MISSING = /data-a(?:ct|sk)="(scAdd|apple\w*|addon\w+|installAddon|turnOnAddon|openAddonMore|checkAddonUpdates|account\w+|sol\w+|themeGallery|installTheme|removeTheme|checkForUpdate|installUpdate|openReleasePage)["|]/;
 const working = html => [...html.matchAll(/<(?:button|a|input|select)\b[^>]*>/g)].map(m => m[0]).filter(tag => MISSING.test(tag) && !/ disabled/.test(tag));
 const ABOUT_WINDOWS = /Windows|LOCALAPPDATA|\bPC\b/;
 const plain = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, '\'').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -89,7 +88,7 @@ function bridgeOps() {
 }
 
 test('on a Mac the page takes what the app does not do yet for missing, and on Windows it has every operation', () => {
-  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^(windowMode|checkForUpdate|dismissUpdate|openReleasePage|installUpdate|requestThemeGallery|installTheme|removeTheme)$/;
+  const missing = /^(apple|provider|soloist)|soundCloud|SoundCloud|addon|Addon|Soloist|^(checkForUpdate|dismissUpdate|openReleasePage|installUpdate|requestThemeGallery|installTheme|removeTheme)$/;
   const ops = bridgeOps();
   assert.ok(ops.includes('playNow') && ops.includes('appleSearch'), 'the real bridge');
   for (const op of ops) {
@@ -360,7 +359,7 @@ test('no screen on a Mac speaks of Windows or has a working control for what is 
   }
   // The same page on Windows has them, so the lists above look at the right things.
   const windows = Object.entries(screens()).flatMap(([name, html]) => working(html).length ? [name] : []);
-  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'link', 'playing', 'full', 'settings accounts']);
+  assert.deepEqual(windows, ['home', 'empty home', 'results', 'lyrics', 'link', 'settings accounts']);
   store.likes.delete(localId(1));
   H.settings = null;
   env.take();

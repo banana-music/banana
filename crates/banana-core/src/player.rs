@@ -56,6 +56,8 @@ pub enum UnavailableReason {
     Connection,
     Unknown,
     FileMissing,
+    /// macOS keeps the content of the file only in a cloud.
+    OnlyInCloud,
     UnsupportedFormat,
     DecodeFailed,
     OutputUnavailable,
@@ -78,6 +80,7 @@ impl UnavailableReason {
             | Self::Restricted
             | Self::Unknown
             | Self::FileMissing
+            | Self::OnlyInCloud
             | Self::UnsupportedFormat
             | Self::DecodeFailed
             // SoundCloud gives no reason of its own: see `MAX_FAILS_IN_A_ROW` in the session.

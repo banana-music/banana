@@ -2,7 +2,7 @@
 // song, escaping, following the clock and dropping late answers. Every line here is made up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installEnv, localId, localLibrary } from './env.mjs';
+import { installEnv, localId, localLibrary, onMac } from './env.mjs';
 
 const env = installEnv();
 globalThis.innerWidth = 1600; globalThis.innerHeight = 1000;
@@ -288,6 +288,22 @@ test('the control says the timing in plain words, and the value resets it', () =
   // A keyboard that types [ with AltGr.
   assert.equal(timing.lyricsTimingKey(key('[', { ctrlKey: true, altKey: true, getModifierState: k => k === 'AltGraph' })), true);
   assert.equal(timing.lyricsOffset(), 250);
+  timing.resetLyricsOffset();
+  env.take();
+});
+
+test('on a Mac the brackets of a keyboard that types them with Option set the timing; on Windows Alt and a bracket do nothing', () => {
+  const typed = (key, extra = {}) => timing.lyricsTimingKey({ key, altKey: true, preventDefault() {}, getModifierState: () => false, ...extra });
+  playSong(31, 2, 0);
+  assert.equal(typed('['), false);
+  onMac(() => {
+    assert.equal(typed('['), true);
+    assert.equal(timing.lyricsOffset(), 250);
+    assert.equal(typed(']'), true);
+    assert.equal(typed(']', { shiftKey: true }), true);
+    assert.equal(timing.lyricsOffset(), -250);
+    for (const other of [{ metaKey: true }, { ctrlKey: true }]) assert.equal(typed('[', other), false, 'with Command or Control it is another key');
+  });
   timing.resetLyricsOffset();
   env.take();
 });

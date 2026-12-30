@@ -349,8 +349,8 @@ const NOT_ON_MAC = new Set([
  'artistLook', 'artistLookMotion',
  // Soloist
  'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
- // The mini player's window, the update check and the theme gallery
- 'windowMode', 'checkForUpdate', 'dismissUpdate', 'openReleasePage', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
+ // The update check and the theme gallery
+ 'checkForUpdate', 'dismissUpdate', 'openReleasePage', 'installUpdate', 'requestThemeGallery', 'installTheme', 'removeTheme'
 ]);
 /* A Mac app without the helper does not send an Apple Music status. */
 const APPLE_OPS = new Set([
