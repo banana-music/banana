@@ -17,7 +17,7 @@ git diff --check
 ```
 
 - Focused Rust tests: `cargo test --locked -p <crate>`, or a module, for example `cargo test --locked -p banana-desktop --lib apple::worker::tests`.
-- Run the app: `cargo run -p banana-desktop` (Windows and macOS; a Mac needs Apple's Command Line Tools and CMake). `--bin banana-musickit-token` stores an Apple developer token from stdin, on Windows only.
+- Run the app: `cargo run -p banana-desktop` (Windows and macOS; a Mac needs Apple's Command Line Tools and CMake). `--bin banana-musickit-token` stores an Apple developer token from stdin.
 - Helper tests on their own: `cd apps/apple-player && npm test`. The root `npm test` already includes them.
 - One helper test, the Electron build check, is skipped when the castLabs Electron build is not downloaded. It shows as 1 skipped in both runs. On macOS it is 2, because a test about starting an `.exe` is skipped there too. That is expected.
 - Toolchain: Rust 1.97.1 from `rust-toolchain.toml`, edition 2024.
