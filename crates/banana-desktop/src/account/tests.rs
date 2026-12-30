@@ -3284,6 +3284,153 @@ mod on_a_mac {
         assert!(random::from::<16>(&file).is_none());
         assert!(random::from::<16>(Path::new("/dev/null")).is_none());
     }
+
+    fn nine_keys_waiting_and_an_open_key_file() -> Folder {
+        let folder = Folder::new();
+        let waiting: Vec<String> = (0..9).map(|n| format!("bk_old{n}")).collect();
+        let vault = folder.vault();
+        vault.write(REVOKE_TARGET, "", &waiting.join("\n")).unwrap();
+        vault.write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        folder
+    }
+
+    #[test]
+    fn with_nine_keys_waiting_the_key_of_an_open_file_still_signs_nobody_in() {
+        let folder = nine_keys_waiting_and_an_open_key_file();
+        drop(folder.open());
+        fs::set_permissions(folder.key(), Permissions::from_mode(0o600)).unwrap();
+        let (again, _jobs) = folder.open();
+        assert_eq!(again.phase, Phase::SignedOut);
+    }
+
+    #[test]
+    fn with_nine_keys_waiting_a_new_sign_in_loses_no_key_of_an_open_file() {
+        let folder = nine_keys_waiting_and_an_open_key_file();
+        let (mut account, _jobs) = folder.open();
+        sign_in_with(&mut account, "bk_new");
+        let (again, _jobs) = folder.open();
+        assert!(again.leaving.waits(KEY));
+    }
+
+    #[test]
+    fn a_note_about_another_key_does_not_cost_an_open_file_its_cancellation() {
+        let folder = Folder::new();
+        let older = key_check("bk_older");
+        folder.vault().write(SIGNED_OUT_TARGET, "", &older).unwrap();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        let (account, _jobs) = folder.open();
+        assert!(
+            folder.key().exists(),
+            "deleted before the site cancelled its key"
+        );
+        assert!(account.token.is_none() && account.leaving.waits(KEY));
+    }
+
+    #[test]
+    fn an_error_of_the_site_cancels_nothing_and_keeps_the_open_file() {
+        let folder = Folder::new();
+        folder.vault().write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let site = Site {
+            base: format!("http://127.0.0.1:{port}"),
+            local: true,
+        };
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let mut body = [0; 2];
+            stream.read_exact(&mut body).unwrap();
+            let answer = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let (mut account, answers) = open_online(&folder, site);
+        one_call(&mut account, &answers);
+        server.join().unwrap();
+        assert!(folder.key().exists());
+        assert!(account.leaving.waits(KEY));
+        assert_eq!(account.problem, Some(Problem::KeyOpen));
+    }
+
+    /// Keys of the longest kind, so that ten of them need all the room there is.
+    fn long_key(n: usize) -> String {
+        n.to_string().repeat(512)
+    }
+
+    fn nine_long_keys() -> String {
+        (0..9).map(long_key).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn nine_waiting_keys_and_one_key_file_both_open_to_others_are_all_cancelled() {
+        let folder = Folder::new();
+        let last = "x".repeat(512);
+        let vault = folder.vault();
+        vault.write(REVOKE_TARGET, "", &nine_long_keys()).unwrap();
+        vault.write(KEY_TARGET, "", &last).unwrap();
+        open_to_all(&folder.0.join(REVOKE_TARGET));
+        open_to_all(&folder.key());
+        let (site, server) = cancelling_site(10, folder.key());
+        let (mut account, answers) = open_online(&folder, site);
+        assert!(account.token.is_none());
+        for _ in 0..10 {
+            one_call(&mut account, &answers);
+        }
+        let calls = server.join().unwrap();
+        let keys: Vec<String> = calls.into_iter().map(|(key, _)| key).collect();
+        let mut expected: Vec<String> = (0..9).map(long_key).collect();
+        expected.push(last);
+        assert_eq!(keys, expected);
+        assert!(folder.names().is_empty(), "{:?}", folder.names());
+    }
+
+    #[test]
+    fn ten_waiting_keys_are_whole_after_a_restart_also_from_a_file_that_others_can_open() {
+        let folder = Folder::new();
+        folder
+            .vault()
+            .write(REVOKE_TARGET, "", &nine_long_keys())
+            .unwrap();
+        folder.vault().write(KEY_TARGET, "", &long_key(9)).unwrap();
+        open_to_all(&folder.key());
+        drop(folder.open());
+        let expected: Vec<String> = (0..10).map(long_key).collect();
+        for open in [false, true] {
+            if open {
+                open_to_all(&folder.0.join(REVOKE_TARGET));
+            }
+            let (again, _jobs) = folder.open();
+            let kept: Vec<String> = again.leaving.all().iter().map(|k| k.to_string()).collect();
+            assert_eq!(kept, expected, "{open}");
+        }
+    }
+
+    #[test]
+    fn the_key_of_an_open_file_takes_none_of_the_nine_places_of_the_sign_outs() {
+        let folder = Folder::new();
+        let waiting: Vec<String> = (0..8).map(|n| format!("bk_old{n}")).collect();
+        let vault = folder.vault();
+        vault.write(REVOKE_TARGET, "", &waiting.join("\n")).unwrap();
+        vault.write(KEY_TARGET, "", KEY).unwrap();
+        open_to_all(&folder.key());
+        let (mut account, _jobs) = folder.open();
+        sign_in_with(&mut account, "bk_ninth");
+        account.sign_out(&mut router(), true);
+        assert!(account.leaving.waits("bk_ninth") && account.leaving.waits(KEY));
+        // Nine sign-outs wait now, the most there are places for.
+        sign_in_with(&mut account, "bk_over");
+        account.sign_out(&mut router(), true);
+        assert!(!account.leaving.waits("bk_over"));
+        assert_eq!(account.leaving.all().len(), 10);
+    }
 }
 
 fn waiting_play(id: &str) -> banana_account::PlayRecord {

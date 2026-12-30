@@ -4,7 +4,8 @@ use super::Vault;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroizing;
 
-/// The most keys that wait: one for each sign-out on this PC the site hasn't heard of.
+/// The most keys that wait from sign-outs: one for each on this PC the site hasn't heard of. A key from a file that others
+/// can open has a tenth place of its own.
 const MOST: usize = 9;
 
 /// Keys the site still has to cancel, the oldest first. They wait in the vault too, so a quit loses none. The
@@ -17,6 +18,8 @@ pub struct Leaving {
     keys: Arc<Mutex<Vec<Zeroizing<String>>>>,
     /// The keys the site has cancelled in this run.
     over: Arc<Mutex<Vec<Zeroizing<String>>>>,
+    /// The keys that came from a file that others can open.
+    from_open: Arc<Mutex<Vec<Zeroizing<String>>>>,
 }
 
 impl Leaving {
@@ -26,6 +29,7 @@ impl Leaving {
             target,
             keys: Arc::default(),
             over: Arc::default(),
+            from_open: Arc::default(),
         }
     }
 
@@ -43,7 +47,28 @@ impl Leaving {
 
     pub fn add(&self, key: Zeroizing<String>) {
         let mut keys = self.lock();
-        if keys.len() < MOST {
+        // With the tenth place taken, the sign-outs still have their nine.
+        let from_open = self
+            .from_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let tenth = usize::from(keys.iter().any(|k| from_open.contains(k)));
+        if keys.len() < MOST + tenth {
+            keys.push(key);
+            self.save(&keys);
+        }
+    }
+
+    /// The key of a file that others can open. It takes none of the sign-outs' places while the tenth one is free, so nine
+    /// waiting keys don't leave it out.
+    pub fn add_open(&self, key: Zeroizing<String>) {
+        let mut keys = self.lock();
+        let mut from_open = self
+            .from_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        from_open.push(key.clone());
+        if !keys.contains(&key) && keys.len() <= MOST {
             keys.push(key);
             self.save(&keys);
         }
@@ -113,7 +138,7 @@ pub fn keys_in(saved: &[u8]) -> Vec<Zeroizing<String>> {
         .filter(|line| line.len() <= 512 && line.iter().all(u8::is_ascii_graphic))
         .filter_map(|line| std::str::from_utf8(line).ok())
         .filter(|key| !key.is_empty())
-        .take(MOST)
+        .take(MOST + 1)
         .map(|key| Zeroizing::new(key.to_owned()))
         .collect()
 }

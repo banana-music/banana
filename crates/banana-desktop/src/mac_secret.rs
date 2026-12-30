@@ -14,8 +14,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// Room for nine keys of 512 bytes and the newlines between them.
-const MAX_BYTES: u64 = 9 * 512 + 8;
+/// Room for ten keys of 512 bytes and the newlines between them.
+const MAX_BYTES: u64 = 10 * 512 + 9;
 /// From `fcntl.h`: a link in place of the file is an error, and a pipe there does not hold Banana up.
 const NO_LINK: i32 = 0x0100;
 const NO_WAIT: i32 = 0x0004;

@@ -705,9 +705,7 @@ impl Account {
             for key in leaving::keys_in(&saved) {
                 if signed_out != Some(key_check(&key)) {
                     open = true;
-                    if !self.leaving.waits(&key) {
-                        self.leaving.add(key);
-                    }
+                    self.leaving.add_open(key);
                 }
             }
         }
@@ -1196,8 +1194,9 @@ impl Account {
             for key in leaving::keys_in(&saved) {
                 if !self.leaving.is_over(&key) {
                     over = false;
+                    // The keys of the waiting file wait already.
                     if !self.leaving.waits(&key) {
-                        self.leaving.add(key);
+                        self.leaving.add_open(key);
                     }
                 }
             }

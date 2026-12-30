@@ -115,8 +115,8 @@ fn open_to_others(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
     // From `fcntl.h`, as in `mac_secret.rs`: a link in place of the file is an error, and a pipe there does not hold Banana up.
     const NO_LINK: i32 = 0x0100;
     const NO_WAIT: i32 = 0x0004;
-    /// Room for nine keys of 512 bytes, one on each line.
-    const MOST_BYTES: usize = 9 * 513;
+    /// Room for ten keys of 512 bytes, one on each line.
+    const MOST_BYTES: usize = 10 * 513;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(NO_LINK | NO_WAIT)
