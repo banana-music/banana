@@ -1,5 +1,5 @@
 // Collects the licence texts of everything built into Banana.app, as tools/windows/licenses.mjs does for the installer.
-//   cargo metadata --format-version 1 --locked --filter-platform host-tuple > <json>
+//   cargo metadata --format-version 1 --locked --filter-platform host-tuple --features <those of the build> > <json>
 //   node tools/macos/licenses.mjs <json> <output>
 import fs from 'node:fs';
 import { FONTS, collect, render } from '../windows/licenses.mjs';
@@ -12,7 +12,10 @@ const EXTRA = [
   ...FONTS,
 ];
 
+/** They come with Electron and stay with it (apps/apple-player/scripts/stage.mjs). */
+const NOTE = 'The Apple Music helper has its own notices in Contents/Helpers/apple-player/BananaMusicPlayer.app/Contents/Resources.\n';
+
 const [input, output] = process.argv.slice(2);
 const parts = collect(JSON.parse(fs.readFileSync(input, 'utf8')), 'banana-desktop', EXTRA);
-fs.writeFileSync(output, render(parts, 'Banana.app', ''));
+fs.writeFileSync(output, render(parts, 'Banana.app', NOTE));
 console.log(`licences: ${parts.length} parts`);

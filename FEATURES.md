@@ -242,9 +242,10 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 - Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
 
 ## On a Mac
-The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes and the equalizer.
+The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files there, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash.
 
 ### Different on a Mac
+- Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
 - Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
 - Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.
@@ -252,6 +253,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
 - Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
+- Mash goes over the internet only, also for two people on one network.
 - Right-click Banana in the Dock to shuffle, repeat, pause or skip songs. Check marks show whether shuffle and repeat are on.
 - See the song that plays in Control Center, and pause it, skip it or move through it there.
 - Select the song in focus with Shift+Space, and remove the songs you selected with the delete key.
@@ -261,12 +263,9 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 ### Not on a Mac yet
 Banana hides these on a Mac, greys them out or says they aren't there yet:
 
-- Apple Music.
-- Banana accounts, and with them Friends.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
 - Exclusive mode.
-- Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and neither plays on a Mac yet.
-- Mash.
+- Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and Spotify doesn't play on a Mac yet.
 - Searching SoundCloud and signing in to it.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.

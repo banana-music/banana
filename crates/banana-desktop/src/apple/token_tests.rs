@@ -1,8 +1,10 @@
 //! Tests for the stored Apple Music developer token. Every token here is synthetic: a well-formed JWT with a fake
 //! signature, never a real token.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use super::token::CredentialVault;
+#[cfg(target_os = "macos")]
+use super::token::TOKEN_FILE;
 use super::token::{
     ImportError, MAX_INPUT_BYTES, MIN_REMAINING, StoredTokenSource, TOKEN_TARGET, TokenProblem,
     TokenVault, check_token, format_utc, import, read_bounded,
@@ -332,6 +334,41 @@ fn credential_vault_round_trip_on_a_test_entry() {
     assert!(vault.0.remove().expect("remove"));
     assert!(vault.0.read().expect("read").is_none());
     assert!(source.mint().is_err());
+}
+
+/// The file a Mac keeps it in, in a folder of the test's own.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_token_of_a_mac_is_in_a_file_only_its_user_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir()
+        .join(format!("banana-apple-token-{}", std::process::id()))
+        .join("Banana");
+    let vault = CredentialVault::in_folder(&folder);
+    assert!(vault.read().expect("read").is_none());
+    assert!(!vault.remove().expect("nothing there"));
+
+    // The importer makes the folder when Banana never ran.
+    let raw = valid(30);
+    let expires = import(&vault, raw.as_bytes(), NOW).expect("stored");
+    assert_eq!(expires, NOW + 30 * DAY);
+    let file = folder.join(TOKEN_FILE);
+    let mode = std::fs::metadata(&file).expect("file").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let mut source = StoredTokenSource::with_vault(vault.clone(), now);
+    assert_eq!(source.mint().expect("minted").token.expose_secret(), raw);
+
+    // One that others could have written is not used.
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).expect("mode");
+    assert_eq!(source.issue().err(), Some(TokenProblem::Unreadable));
+
+    assert!(vault.remove().expect("remove"));
+    assert!(vault.read().expect("read").is_none());
+    assert!(source.mint().is_err());
+    std::fs::remove_dir_all(folder.parent().expect("parent")).expect("clean");
+
+    // A unit test never reaches the listener's own.
+    assert!(CredentialVault::new().read().is_err());
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -96,7 +96,8 @@ pub fn is_picture(bytes: &[u8]) -> bool {
 }
 
 fn fetch(agent: &ureq::Agent, site: &Site, path: &str) -> Option<Vec<u8>> {
-    let mut response = agent.get(format!("{}{path}", site.base)).call().ok()?;
+    let request = agent.get(format!("{}{path}", site.base));
+    let mut response = net::proxied(agent, site, request).call().ok()?;
     if response.status().as_u16() != 200 {
         return None;
     }

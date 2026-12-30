@@ -2,8 +2,8 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
-//! The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here starts it:
-//! Apple Music, SoundCloud, the sign-in window of its add-on, Soloist and Listen together.
+//! The add-ons run as on Windows, each in a sandbox. The Apple Music helper starts only in builds that include it. What a Mac
+//! does not have yet stays off because nothing here starts it: SoundCloud, the sign-in window of its add-on and Soloist.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -136,7 +136,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
-        CoreEvent::Listen(_) => None,
+        CoreEvent::Listen(status) => Some(UserEvent::Listen(status)),
+        #[cfg(feature = "accounts")]
+        CoreEvent::Account(status) => Some(UserEvent::Account(status)),
     }
 }
 
@@ -397,7 +399,18 @@ pub fn run() -> Result<u8, StartupError> {
         std::env::var_os("BANANA_DATA_DIR").as_deref(),
         cfg!(feature = "cdp-test"),
     );
-    alone(&data_dir, |copy| run_in(&data_dir, copy))
+    alone(&data_dir, |copy| {
+        run_in(&data_dir, apple_base(&application_support, &data_dir), copy)
+    })
+}
+
+/// Test builds with a separate data directory keep the helper profile there too.
+fn apple_base<'a>(support: &'a Path, data_dir: &'a Path) -> &'a Path {
+    if data_dir == config::app_data_directory(support, None, false) {
+        support
+    } else {
+        data_dir
+    }
 }
 
 /// Calls `run` with the hold on the data folder, which lasts until that is over. When another copy has the folder, this one
@@ -440,7 +453,7 @@ fn open_log(data_dir: &Path) -> DiagLog {
 
 /// Banana from its first file to its last. It asks for the hold on the folder because nothing in there may be read or
 /// written without it, the log too.
-fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
+fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let diag = open_log(data_dir);
     let start = StartLog::new(diag.clone());
     let proxy_log = diag.clone();
@@ -536,14 +549,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     start.step("core");
     let memory_art = Arc::new(MemoryArt::default());
     let core_proxy = proxy.clone();
+    let apple = banana_desktop::core_thread::apple_side(apple_base, Arc::clone(&memory_art));
     let (core, worker) = CoreHandle::spawn_desktop_with_apple(
         HostMode::Demo,
         prefs,
         Box::new(prefs_store),
         Some(library),
         Some(Arc::clone(&memory_art)),
-        // No Apple Music.
-        None,
+        apple,
         move |event| to_window(event, |event| core_proxy.send_event(event).is_ok()),
         |_| {},
     )
@@ -767,7 +780,7 @@ impl mac_window::Window for Screen {
         let (link_proxy, proxy) = (self.proxy.clone(), self.proxy.clone());
         let (arrived, listens) = (Cell::new(false), Cell::new(false));
         // The page is the main window's whole content. As a view beside others in it, it would miss the Command keys.
-        WebViewBuilder::new()
+        let page = WebViewBuilder::new()
             .with_background_color(frame.background())
             .with_focused(focused)
             .with_incognito(true)
@@ -794,7 +807,14 @@ impl mac_window::Window for Screen {
                     let _ = proxy.send_event(event);
                 });
             })
-            .with_initialization_script(BRIDGE_INIT_SCRIPT)
+            .with_initialization_script(BRIDGE_INIT_SCRIPT);
+        // The Banana account's page script, only in builds with the feature. Before the panel below, which looks for it.
+        #[cfg(feature = "accounts")]
+        let page = page.with_initialization_script(banana_desktop::account::page_script());
+        // Listen together's panel, only in builds with the feature.
+        #[cfg(feature = "listen-together")]
+        let page = page.with_initialization_script(banana_desktop::listen::panel_script());
+        let page = page
             .with_on_page_load_handler(move |event, url| {
                 if let Some(event) = page_load(generation, &event, &url) {
                     let _ = load_proxy.send_event(event);
@@ -804,8 +824,8 @@ impl mac_window::Window for Screen {
             .with_on_web_content_process_terminate_handler(move || {
                 let _ = end_proxy.send_event(UserEvent::PageProcessEnded { generation });
             })
-            .with_url(config::INITIAL_URL)
-            .build(&self.window)
+            .with_url(config::INITIAL_URL);
+        page.build(&self.window)
     }
 
     fn show(&self, shown: bool) {
@@ -813,6 +833,7 @@ impl mac_window::Window for Screen {
     }
 
     fn leave(&self) {
+        // The window that has the page: with the mini player open that is its own.
         self.active().set_visible(false);
         // By itself macOS does it at the end of this turn of the loop, and Banana is gone by then.
         CATransaction::flush();
@@ -967,6 +988,17 @@ mod tests {
         ));
         assert!(matches!(from_core(CoreEvent::Quit), Some(UserEvent::Quit)));
 
+        #[cfg(feature = "listen-together")]
+        assert!(matches!(
+            from_core(CoreEvent::Listen("{}".into())),
+            Some(UserEvent::Listen(status)) if status == "{}"
+        ));
+        #[cfg(feature = "accounts")]
+        assert!(matches!(
+            from_core(CoreEvent::Account("{}".into())),
+            Some(UserEvent::Account(status)) if status == "{}"
+        ));
+
         let permalink = banana_api::soundcloud::Permalink::parse(
             "https://soundcloud.com/some-artist/some-song",
         )
@@ -1025,6 +1057,28 @@ mod tests {
         assert!(matches!(
             destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
             Destination::Nowhere
+        ));
+    }
+
+    #[test]
+    fn the_window_gets_apple_music_status_from_the_core() {
+        let initial = Outbound::AppleStatus {
+            state: banana_ipc::AppleState::SignedOut,
+            reason: None,
+            click: Some(1),
+            storefront: None,
+        };
+        let mut received = None;
+        assert!(to_window(CoreEvent::Deliver(vec![initial]), |event| {
+            received = Some(event);
+            true
+        }));
+        assert!(matches!(
+            received,
+            Some(UserEvent::Deliver(messages))
+                if matches!(&messages[..], [Outbound::AppleStatus {
+                    state: banana_ipc::AppleState::SignedOut, click: Some(1), ..
+                }])
         ));
     }
 
@@ -1961,6 +2015,14 @@ mod tests {
         assert_eq!(login_home(true, Some(ours.clone()), never), Some(ours));
     }
 
+    #[test]
+    fn a_test_run_keeps_the_apple_profile_in_its_own_folder() {
+        let support = Path::new("/Users/x/Library/Application Support");
+        assert_eq!(apple_base(support, &support.join("Banana")), support);
+        let own = Path::new("/tmp/banana-test");
+        assert_eq!(apple_base(support, own), own);
+    }
+
     /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
     /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
     fn source() -> String {
@@ -1994,7 +2056,18 @@ mod tests {
             ),
             (
                 "the core has the saved settings, the library and its covers",
-                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)),",
+                "prefs, Box::new(prefs_store), Some(library), Some(Arc::clone(&memory_art)), apple,",
+            ),
+            (
+                "Apple Music uses the test profile and the page's cover store",
+                concat!(
+                    "let apple = banana_desktop::core_thread::apple_side",
+                    "(apple_base, Arc::clone(&memory_art));"
+                ),
+            ),
+            (
+                "the profile base depends on this run's data directory",
+                "run_in(&data_dir, apple_base(&application_support, &data_dir), copy)",
             ),
             (
                 "and the likes and playlists",
@@ -2044,6 +2117,16 @@ mod tests {
             (
                 "and the window has that choice from the start",
                 "frame: start_frame, keep_playing_when_closed,",
+            ),
+            (
+                "a build with accounts has the script for them, after the bridge, and no other build",
+                ".with_initialization_script(BRIDGE_INIT_SCRIPT); #[cfg(feature = \"accounts\")] \
+                 let page = page.with_initialization_script(banana_desktop::account::page_script());",
+            ),
+            (
+                "a build with Listen together has its panel, and no other build",
+                "#[cfg(feature = \"listen-together\")] \
+                 let page = page.with_initialization_script(banana_desktop::listen::panel_script());",
             ),
             (
                 "what happens later comes back to the loop, on one clock",
@@ -2240,6 +2323,7 @@ mod tests {
             "self.window.set_background_color(Some(frame.background())); self.mini.paint(frame);",
             "self.active().is_minimized()",
             "self.active().is_focused()",
+            "self.active().set_visible(false); CATransaction::flush();",
             "self.window.fullscreen().is_some()",
             "self.window.set_fullscreen(None)",
             "self.window.is_resizable()",
