@@ -675,6 +675,9 @@ mod tests {
             pair("TMPDIR", "/var/folders/a/T/"),
             pair("USER", "a"),
             pair("https_proxy", "http://evil"),
+            pair("ALL_PROXY", "http://evil"),
+            pair("HTTPS_PROXY", "http://evil"),
+            pair("HTTP_PROXY", "http://evil"),
         ];
         assert_eq!(
             helper_env(parent),
