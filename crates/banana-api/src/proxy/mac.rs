@@ -392,4 +392,15 @@ mod tests {
         let settings = settings().expect("scutil answers");
         assert!(settings.starts_with("<dictionary> {\n") && settings.ends_with("}\n"));
     }
+
+    #[test]
+    fn an_add_on_asks_macos_for_its_proxy() {
+        let this_mac = ThisPc {
+            name: None,
+            has_address: &|_| false,
+        };
+        let before = QUESTIONS.get();
+        super::super::os_addon_proxy(this_mac);
+        assert_eq!(QUESTIONS.get(), before + 1);
+    }
 }
