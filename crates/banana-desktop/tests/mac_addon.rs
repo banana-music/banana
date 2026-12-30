@@ -329,6 +329,10 @@ fn an_add_on_reads_and_writes_its_own_folders_only() {
     drop(world.open("neighbor"));
     let kept = world.data("neighbor").join("session.json");
     fs::write(&kept, "session").unwrap();
+    // As the account keeps its key, a made-up one here.
+    let key = world.banana("account-key/Banana.Account.v1");
+    fs::create_dir(world.banana("account-key")).unwrap();
+    fs::write(&key, "made up").unwrap();
     let mut addon = world.open(ID);
 
     let own = world.data(ID).join("note.txt");
@@ -343,7 +347,7 @@ fn an_add_on_reads_and_writes_its_own_folders_only() {
         "manifest"
     );
 
-    for path in [&world.secret(), &world.banana("library.json"), &kept] {
+    for path in [&world.secret(), &world.banana("library.json"), &kept, &key] {
         refused(&addon.on("read", path), path);
     }
     // Not by another way to the same file either.
@@ -356,7 +360,13 @@ fn an_add_on_reads_and_writes_its_own_folders_only() {
     let around = world.data(ID).join("../../../home/secret.txt");
     refused(&addon.on("read", &around), around);
 
-    for folder in ["home", "Banana", "Banana/addons", "Banana/addon-data"] {
+    for folder in [
+        "home",
+        "Banana",
+        "Banana/account-key",
+        "Banana/addons",
+        "Banana/addon-data",
+    ] {
         let folder = world.0.join(folder);
         refused(&addon.on("list", &folder), &folder);
         let new = folder.join("new");
@@ -364,12 +374,13 @@ fn an_add_on_reads_and_writes_its_own_folders_only() {
         refused(&addon.on("make folder", &new), &new);
         assert!(!new.exists());
     }
-    for path in [&secret, &kept, &world.program(ID)] {
+    for path in [&secret, &kept, &key, &world.program(ID)] {
         refused(&addon.on("write", path), path);
         refused(&addon.on("delete", path), path);
     }
     assert_eq!(fs::read_to_string(secret).unwrap(), "secret");
     assert_eq!(fs::read_to_string(kept).unwrap(), "session");
+    assert_eq!(fs::read_to_string(key).unwrap(), "made up");
 
     // The real home folder of whoever runs this. What is in there stays out of what a failure prints.
     let home = PathBuf::from(env::var_os("HOME").unwrap());
