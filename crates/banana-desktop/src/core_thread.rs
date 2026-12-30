@@ -1126,7 +1126,7 @@ pub(crate) fn pump_addons(
             reports = route.from_addons(reports, supervisor.take_spotify_news(), now);
             reports.extend(route.take_reports());
         } else {
-            // Only the route reads them. Without it, as on a Mac, there would be one more with every song.
+            // Only the route reads them. Without it there would be one more with every song.
             supervisor.take_spotify_news();
         }
         if commands.is_empty() && reports.is_empty() {

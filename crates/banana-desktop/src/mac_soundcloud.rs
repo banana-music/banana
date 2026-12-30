@@ -198,16 +198,18 @@ mod tests {
         soundcloud::{OEmbedFetcher, Url},
     };
     use banana_core::{
-        ids::{CatalogId, EntryId, TrackIdentity},
+        ids::{AddonTrackRef, CatalogId, EntryId, LocalId, TrackIdentity},
         player::{PlayerWindow, UnavailableReason, WindowRev, WindowSlot},
         session::Command,
         soundcloud::Permalink,
         track::{PlainText, TrackMeta},
     };
     use banana_host::{AppleEvent, AppleRequest, Listing, Router, resolve_link};
-    use banana_ipc::{AppleState, Inbound, LocalLibrary, Outbound};
+    use banana_ipc::{AppleState, Inbound, LibAlbum, LibArtist, LibSong, LocalLibrary, Outbound};
     use banana_os::{MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError};
-    use banana_playback::{FakePlaybackEngine, FakeScript, WebDevice};
+    use banana_playback::{
+        EngineError, EngineKind, FakePlaybackEngine, FakeScript, PlaybackEngine, WebDevice,
+    };
     use std::{
         cell::RefCell,
         fs,
@@ -866,22 +868,100 @@ mod tests {
         }
     }
 
-    /// The router between SoundCloud's player and Apple Music's, with Control Center and the media keys beside them. The
-    /// core thread and `mac.rs` pass the same things on.
-    struct Both {
+    /// The player of the files, which also keeps what it was asked.
+    struct Files(FakePlaybackEngine, Arc<Mutex<Vec<PlayerCommand>>>);
+
+    impl PlaybackEngine for Files {
+        fn kind(&self) -> EngineKind {
+            self.0.kind()
+        }
+        fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
+            self.1.lock().unwrap().push(command.clone());
+            self.0.apply(command)
+        }
+        fn drain_reports(&mut self) -> Vec<PlayerReport> {
+            self.0.drain_reports()
+        }
+    }
+
+    fn file() -> TrackIdentity {
+        TrackIdentity::Local(LocalId::from_bytes([1; 16]))
+    }
+
+    /// A library with one song.
+    fn library() -> LocalLibrary {
+        let TrackIdentity::Local(id) = file() else {
+            unreachable!()
+        };
+        let (artist, album) = ("ar.0000000000000001", "al.0000000000000001");
+        LocalLibrary {
+            artists: vec![LibArtist {
+                id: artist.into(),
+                name: PlainText::sanitize("Artist"),
+                avatar: Default::default(),
+                banner: None,
+                art: None,
+            }],
+            albums: vec![LibAlbum {
+                id: album.into(),
+                title: PlainText::sanitize("Album"),
+                artist_id: artist.into(),
+                released: String::new(),
+                genre: PlainText::sanitize(""),
+                added: String::new(),
+                cover: Vec::new(),
+                song_ids: vec![id.as_str().into()],
+                collection: true,
+                single: false,
+                art: None,
+            }],
+            songs: vec![LibSong {
+                genre_names: Vec::new(),
+                id: id.as_str().into(),
+                title: PlainText::sanitize("From a file"),
+                artist_id: artist.into(),
+                performer: None,
+                album_id: album.into(),
+                duration_ms: 200_000,
+                identity: file(),
+                unplayable: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn track(identity: TrackIdentity, title: &str) -> TrackMeta {
+        TrackMeta {
+            identity,
+            library_id: None,
+            title: PlainText::sanitize(title),
+            artist: PlainText::sanitize("Artist"),
+            album: None,
+            duration_ms: Some(200_000),
+        }
+    }
+
+    /// The router between SoundCloud's player, Apple Music's, Spotify's and the one of the files, with Control Center and
+    /// the media keys beside them. The core thread and `mac.rs` pass the same things on.
+    struct Players {
         run: Run,
         router: Router,
         media: MediaPipeline<Panel>,
         panel: Panel,
         to_apple: Vec<PlayerCommand>,
+        to_spotify: Vec<PlayerCommand>,
+        to_files: Arc<Mutex<Vec<PlayerCommand>>>,
     }
 
-    impl Both {
+    impl Players {
         /// The song from SoundCloud is heard, and the one from Apple Music comes after it.
         fn new() -> Self {
+            let to_files = Arc::<Mutex<Vec<_>>>::default();
             let engine = FakePlaybackEngine::new(FakeScript::default());
-            let mut router = Router::with_local(Box::new(engine), LocalLibrary::default());
+            let engine = Files(engine, Arc::clone(&to_files));
+            let mut router = Router::with_local(Box::new(engine), library());
             router.enable_soundcloud();
+            router.enable_addons();
             assert!(router.enable_apple());
             router.apple_event(AppleEvent::Status {
                 state: AppleState::Connected,
@@ -898,19 +978,15 @@ mod tests {
                 media: media.unwrap(),
                 panel,
                 to_apple: Vec::new(),
+                to_spotify: Vec::new(),
+                to_files,
             };
             both.page(Command::TogglePlay);
             both.says(WidgetEvent::BridgeReady {});
             both.is_heard(1);
 
-            let song = TrackMeta {
-                identity: TrackIdentity::Catalog(CatalogId::new("1").unwrap()),
-                library_id: None,
-                title: PlainText::sanitize("From Apple Music"),
-                artist: PlainText::sanitize("Artist"),
-                album: None,
-                duration_ms: Some(200_000),
-            };
+            let id = TrackIdentity::Catalog(CatalogId::new("1").unwrap());
+            let song = track(id, "From Apple Music");
             let query = "song".into();
             both.router.relay_with_id(7, Inbound::AppleSearch { query });
             both.router.apple_event(AppleEvent::SearchResults {
@@ -932,6 +1008,7 @@ mod tests {
                         self.to_apple.push(command);
                     }
                 }
+                self.to_spotify.extend(self.router.take_addon_commands());
                 let commands = self.router.take_soundcloud_commands();
                 if !commands.is_empty() {
                     self.run.hear(SoundCloudEvent::Commands(commands));
@@ -987,6 +1064,12 @@ mod tests {
 
         /// What SoundCloud's page and then Apple Music's player were asked since the last time, as far as it can be heard.
         fn asked(&mut self) -> [Vec<&'static str>; 2] {
+            let [soundcloud, apple, _, _] = self.everyone_asked();
+            [soundcloud, apple]
+        }
+
+        /// The same, and then Spotify's player and the one of the files.
+        fn everyone_asked(&mut self) -> [Vec<&'static str>; 4] {
             let soundcloud = self.run.asked().into_iter();
             let soundcloud = soundcloud.filter_map(|asked| match asked {
                 WidgetCommand::Load { .. } => Some("load"),
@@ -995,18 +1078,25 @@ mod tests {
                 WidgetCommand::Clear => Some("clear"),
                 _ => None,
             });
-            let apple = std::mem::take(&mut self.to_apple).into_iter();
-            let apple = apple.filter_map(|asked| match asked {
-                PlayerCommand::LoadWindow(window) if window.current.is_some() => Some("load"),
-                // Nothing to play. It also comes with news of the songs after this one.
-                PlayerCommand::LoadWindow(_) | PlayerCommand::ResetSession => Some("clear"),
-                PlayerCommand::Play => Some("play"),
-                PlayerCommand::Pause => Some("pause"),
-                _ => None,
-            });
-            let mut apple: Vec<_> = apple.collect();
-            apple.dedup();
-            [soundcloud.collect(), apple]
+            let heard = |commands: Vec<PlayerCommand>| {
+                let asked = commands.into_iter().filter_map(|asked| match asked {
+                    PlayerCommand::LoadWindow(window) if window.current.is_some() => Some("load"),
+                    // Nothing to play. It also comes with news of the songs after this one.
+                    PlayerCommand::LoadWindow(_) | PlayerCommand::ResetSession => Some("clear"),
+                    PlayerCommand::Play => Some("play"),
+                    PlayerCommand::Pause => Some("pause"),
+                    _ => None,
+                });
+                let mut asked: Vec<_> = asked.collect();
+                asked.dedup();
+                asked
+            };
+            [
+                soundcloud.collect(),
+                heard(std::mem::take(&mut self.to_apple)),
+                heard(std::mem::take(&mut self.to_spotify)),
+                heard(std::mem::take(&mut self.to_files.lock().unwrap())),
+            ]
         }
 
         fn shown(&self) -> Option<String> {
@@ -1017,7 +1107,7 @@ mod tests {
     /// Whose song it is has it alone: the other one is silent and hears of no key.
     #[test]
     fn soundcloud_and_apple_music_never_play_together_and_a_press_counts_once() {
-        let mut both = Both::new();
+        let mut both = Players::new();
         let [soundcloud, apple] = both.asked();
         assert!(soundcloud.starts_with(&["load"]), "{soundcloud:?}");
         assert!(apple.iter().all(|asked| *asked == "clear"), "{apple:?}");
@@ -1040,5 +1130,67 @@ mod tests {
         assert_eq!(both.asked(), [vec!["load", "play"], vec!["clear"]]);
         both.is_heard(2);
         assert_eq!(both.shown(), None);
+    }
+
+    /// With Spotify and a file between them it is still one song at a time, for the ears, the keys and Control Center.
+    #[test]
+    fn of_soundcloud_apple_music_spotify_and_a_file_only_one_plays_and_a_press_counts_once() {
+        let mut players = Players::new();
+        let id = AddonTrackRef::new("spotify", "spotify:track:0000000000000000000001").unwrap();
+        let spotify = track(TrackIdentity::Addon(id), "From Spotify");
+        players.router.allow_addon_track(&spotify);
+        players.page(Command::AddToEnd { track: spotify });
+        let file = track(file(), "From a file");
+        players.page(Command::AddToEnd { track: file });
+        players.everyone_asked();
+
+        // Only `who` is asked for something that can be heard, and it is `what`. The one that played `before` is told to stop.
+        let only = |players: &mut Players, before: usize, who: usize, what: &[&str]| {
+            for (player, asked) in players.everyone_asked().iter().enumerate() {
+                if player == who {
+                    assert_eq!(asked, what, "player {player}");
+                } else {
+                    assert!(
+                        asked.iter().all(|asked| *asked == "clear"),
+                        "{player}: {asked:?}"
+                    );
+                    assert!(player != before || !asked.is_empty(), "{player} plays on");
+                }
+            }
+        };
+        // SoundCloud's page shows its song in Control Center by itself, so Banana shows none.
+        let titles = [
+            None,
+            Some("From Apple Music"),
+            Some("From Spotify"),
+            Some("From a file"),
+        ];
+        let mut before = 0;
+        for who in [0, 1, 2, 3, 2, 1, 0, 1] {
+            if who != before {
+                let next = who > before;
+                players.page(if next {
+                    Command::Next
+                } else {
+                    Command::Previous
+                });
+                // The page of SoundCloud is told to play when it has the song.
+                let what: &[_] = if who == 0 {
+                    &["load", "play"]
+                } else {
+                    &["load"]
+                };
+                only(&mut players, before, who, what);
+                if who == 0 {
+                    players.is_heard(2);
+                }
+                before = who;
+            }
+            assert_eq!(players.shown().as_deref(), titles[who]);
+            players.press(MediaKey::Pause);
+            only(&mut players, who, who, &["pause"]);
+            players.press(MediaKey::Play);
+            only(&mut players, who, who, &["play"]);
+        }
     }
 }

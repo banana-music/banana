@@ -450,7 +450,12 @@ test('while a SoundCloud song plays a Mac shows what Windows shows, but for the 
   assert.match(player(), new RegExp('href="' + TRACK + '"'), 'with the link to the song that SoundCloud asks for');
   assert.equal(onMac(player), player());
   for (const [name, html] of Object.entries(onMac(everySection))) assert.doesNotMatch(html, ABOUT_WINDOWS, name);
-  assert.match(onMac(() => sectionHtml('audio')), />SoundCloud plays only on the system default on a Mac\.</);
+  const note = />SoundCloud plays only on the system default on a Mac\.</;
+  assert.match(onMac(() => sectionHtml('audio')), note);
+  // Spotify's player has nothing to say there, as on Windows.
+  onBridge({ op: 'addons', payload: { addons: ADDONS.map(a => ({ ...a, state: 'on' })) } });
+  assert.match(onMac(() => sectionHtml('audio')), note);
+  resetAddons();
   onBridge({ op: 'snapshot', payload: { state: 'closed' } });
   H.settings = null;
   env.take();
