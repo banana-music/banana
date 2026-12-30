@@ -647,7 +647,8 @@ impl mac_window::Window for Screen {
     }
 
     fn leave(&self) {
-        self.window.set_visible(false);
+        // The window that has the page: with the mini player open that is its own.
+        self.active().set_visible(false);
         // By itself macOS does it at the end of this turn of the loop, and Banana is gone by then.
         CATransaction::flush();
     }
@@ -1480,7 +1481,7 @@ mod tests {
             "self.window.set_background_color(Some(frame.background())); self.mini.paint(frame);",
             "self.active().is_minimized()",
             "self.active().is_focused()",
-            "self.window.set_visible(false); CATransaction::flush();",
+            "self.active().set_visible(false); CATransaction::flush();",
             "self.window.fullscreen().is_some()",
             "self.window.set_fullscreen(None)",
             "self.window.is_resizable()",
