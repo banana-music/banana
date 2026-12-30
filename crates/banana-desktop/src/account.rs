@@ -1110,8 +1110,7 @@ impl Account {
         }
     }
 
-    /// Sign-out here (`ask_site`) cancels the key on the site too; a sign-out the site already made does not. What
-    /// waited belonged to that account and goes.
+    /// Queue the key for cancellation before removing it from this computer when `ask_site` is set.
     fn sign_out(&mut self, router: &mut Router, ask_site: bool) {
         if let Some(id) = self.tracker.take() {
             router.stop_listening(id);
@@ -1402,7 +1401,8 @@ impl Account {
         match status {
             200..=299 => {}
             401 => {
-                self.sign_out(router, false);
+                // A web filter can send a 401. The site confirms cancellation even for a key it no longer knows.
+                self.sign_out(router, true);
                 self.tell(Problem::SignedOutOnSite);
                 return;
             }
