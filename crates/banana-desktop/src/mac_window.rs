@@ -69,7 +69,7 @@ pub enum UserEvent {
     FolderDialogClosed,
     /// The listener asked for the folder of their own color themes.
     OpenThemesFolder,
-    /// A link of the page that already passed `config::external_link`.
+    /// A checked page link or the release page of a newer Banana.
     OpenLink(String),
     /// The keyboard, the headphones or Control Center asked for this.
     MediaKey(MediaKey),

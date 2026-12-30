@@ -2,8 +2,8 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the Dock.
-//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist,
-//! Listen together, opening at sign-in, the update check and the theme gallery.
+//! What a Mac does not have yet stays off because nothing here starts it: Apple Music, SoundCloud, add-ons, Soloist and
+//! Listen together.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
@@ -11,7 +11,7 @@ use banana_desktop::{
     art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
-    core_thread::{CoreEvent, CoreHandle, CoreMsg},
+    core_thread::{CoreEvent, CoreHandle, CoreMsg, StartupControl},
     diag_log::DiagLog,
     library_worker::{
         ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache, native_engine, saved_roots,
@@ -23,6 +23,7 @@ use banana_desktop::{
     mac_folder::FolderPicker,
     mac_links::LinkOpener,
     mac_lock::{self, SingleCopy},
+    mac_login::LoginItem,
     mac_menu,
     mac_mini::MiniWindow,
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
@@ -30,8 +31,10 @@ use banana_desktop::{
     responses::PageFiles,
     shell::{MediaPipeline, StartupError, TrayRoute, route_tray},
     start_watch::{StartLog, StartWatch},
+    theme_gallery,
     themes::{self, InstalledThemes},
     tray::Tray,
+    update_check,
 };
 use banana_host::HostMode;
 use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, Outbound, PROTOCOL_VERSION, Sender};
@@ -110,6 +113,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::PickFolder { roots } => Some(UserEvent::PickFolder(roots)),
         CoreEvent::OpenThemesFolder => Some(UserEvent::OpenThemesFolder),
         CoreEvent::Quit => Some(UserEvent::Quit),
+        CoreEvent::OpenReleasePage(version) => {
+            update_check::release_page(&version).map(UserEvent::OpenLink)
+        }
         CoreEvent::Settings {
             keep_in_tray,
             media_keys,
@@ -124,7 +130,6 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         | CoreEvent::SoundCloudSignIn(_)
         | CoreEvent::SignInWindow(_)
         | CoreEvent::OpenSignIn(_)
-        | CoreEvent::OpenReleasePage(_)
         | CoreEvent::PickSoloist
         | CoreEvent::OpenSoloistPage(_) => None,
         #[cfg(feature = "listen-together")]
@@ -391,6 +396,16 @@ fn alone(
     }
 }
 
+/// The home folder where Banana may ask macOS to open it at login. A test run gets the one in `BANANA_TEST_HOME` or none, so it
+/// never changes what opens for the person at this Mac.
+fn login_home(
+    test_run: bool,
+    asked: Option<PathBuf>,
+    home: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if test_run { asked } else { home() }
+}
+
 /// Opens the log. Whether an earlier run left anything in the folder is looked up first, because the log is one of those
 /// things. The page has no profile on disk here.
 fn open_log(data_dir: &Path) -> DiagLog {
@@ -405,6 +420,8 @@ fn open_log(data_dir: &Path) -> DiagLog {
 fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     let diag = open_log(data_dir);
     let start = StartLog::new(diag.clone());
+    let proxy_log = diag.clone();
+    banana_api::log_proxy_to(move |line| log_both(&proxy_log, line));
     let failed = |step: &'static str, error: &dyn Display| {
         log(&format!("{step} failed: {error}"));
         start.failed(step, "");
@@ -514,6 +531,14 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
     // Sent before the page exists, so its first document finds the file ready.
     let saved = listener.page();
     let _ = core.send(CoreMsg::Listener(Box::new(listener)));
+    // Without it the switch for opening Banana at login stays locked.
+    if let Some(item) = LoginItem::for_current_exe(login_home(
+        cfg!(feature = "cdp-test"),
+        std::env::var_os("BANANA_TEST_HOME").map(PathBuf::from),
+        std::env::home_dir,
+    )) {
+        let _ = core.send(CoreMsg::Startup(StartupControl(Box::new(item))));
+    }
 
     let sources = ArtSources::new(indexes, memory_art);
     let art = ArtReader::spawn(Arc::new(sources), |cover| {
@@ -523,8 +548,13 @@ fn run_in(data_dir: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
         failed("art reader", &error);
         StartupError::Setup("art reader")
     })?;
-    // No theme gallery.
-    let themes = InstalledThemes::new(&themes::read(data_dir), false);
+    // The gallery asks for nothing until the listener opens it.
+    let gallery = theme_gallery::source(&diag)
+        .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok());
+    let themes = InstalledThemes::new(&themes::read(data_dir), gallery);
+    if let Some(releases) = update_check::source(&diag) {
+        let _ = core.enable_update_check(releases);
+    }
     let files = PageFiles::new(saved, themes, art);
 
     let ipc = Rc::new(IpcBridge::default());
@@ -913,7 +943,7 @@ mod tests {
             CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
             CoreEvent::OpenSignIn("https://example.com/".into()),
-            CoreEvent::OpenReleasePage("0.2.0".into()),
+            CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
             CoreEvent::PickSoloist,
             CoreEvent::OpenSoloistPage(SoloistPage::Key),
         ] {
@@ -931,6 +961,23 @@ mod tests {
                     if (keep, media_keys) == (keep_in_tray, keys)
             ));
         }
+    }
+
+    #[test]
+    fn a_release_from_the_core_opens_in_the_browser() {
+        let life = include_str!("mac_window.rs");
+        assert!(life.contains("Event::UserEvent(event) => exit = self.hear(event)"));
+        assert!(life.contains("if let Err(error) = self.window.open_link(&link)"));
+
+        assert!(matches!(
+            from_core(CoreEvent::OpenReleasePage("0.2.0".into())),
+            Some(UserEvent::OpenLink(page))
+                if page == "https://github.com/banana-music/banana/releases/tag/v0.2.0"
+        ));
+        assert!(matches!(
+            destination("https://github.com/banana-music/banana/releases/tag/v0.2.0"),
+            Destination::Nowhere
+        ));
     }
 
     #[test]
@@ -1739,6 +1786,21 @@ mod tests {
         assert_eq!(earlier(soon, ControlFlow::Exit), ControlFlow::Exit);
     }
 
+    /// A test run that pressed the switch would open a test Banana at the next login of the person at this Mac.
+    #[test]
+    fn a_test_run_never_uses_the_real_home_folder_for_the_login() {
+        let (theirs, ours) = (PathBuf::from("/Users/x"), PathBuf::from("/tmp/home"));
+        let home = || Some(theirs.clone());
+        assert_eq!(login_home(false, None, home), Some(theirs.clone()));
+        assert_eq!(
+            login_home(false, Some(ours.clone()), home),
+            Some(theirs.clone())
+        );
+        let never = || panic!("the real home folder");
+        assert_eq!(login_home(true, None, never), None);
+        assert_eq!(login_home(true, Some(ours.clone()), never), Some(ours));
+    }
+
     /// The code above, on one line and without its comments. No window can open in a unit test, so the tests below read it,
     /// for what no other test can see. Each looks for the few words that count, so that the rest can change.
     fn source() -> String {
@@ -1779,8 +1841,31 @@ mod tests {
                 "core.send(CoreMsg::Listener(Box::new(listener)))",
             ),
             (
+                "test builds register login launch only with a test home",
+                "LoginItem::for_current_exe(login_home( cfg!(feature = \"cdp-test\"), \
+                 std::env::var_os(\"BANANA_TEST_HOME\").map(PathBuf::from), std::env::home_dir, )) {",
+            ),
+            (
+                "the core gets the login setting before the page",
+                "core.send(CoreMsg::Startup(StartupControl(Box::new(item))))",
+            ),
+            (
                 "which the page starts with",
                 "PageFiles::new(saved, themes, art)",
+            ),
+            (
+                "the page offers the gallery only when the core has it",
+                "let gallery = theme_gallery::source(&diag) \
+                 .is_some_and(|releases| core.enable_theme_gallery(releases).is_ok()); \
+                 let themes = InstalledThemes::new(&themes::read(data_dir), gallery);",
+            ),
+            (
+                "the Mac core gets the release checker",
+                "if let Some(releases) = update_check::source(&diag) { let _ = core.enable_update_check(releases); }",
+            ),
+            (
+                "the event loop hands each release link to the window",
+                "*control_flow = life.turn(event).control_flow(clock);",
             ),
             ("the page has an address", ".with_url(config::INITIAL_URL)"),
             (
