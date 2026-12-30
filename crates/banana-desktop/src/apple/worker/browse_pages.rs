@@ -996,6 +996,10 @@ pub(super) fn playlist_genre_key(key: &BrowseCollectionKey) -> Option<Box<str>> 
     if let BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id)) = key {
         return banana_win32::playlist_genre_key(id).map(String::into_boxed_str);
     }
+    #[cfg(target_os = "macos")]
+    if let BrowseCollectionKey::Tracks(DetailTarget::LibraryPlaylist(id)) = key {
+        return crate::apple::playlist_key::playlist_genre_key(id).map(String::into_boxed_str);
+    }
     let _ = key;
     None
 }

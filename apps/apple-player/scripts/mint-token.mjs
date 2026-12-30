@@ -20,7 +20,7 @@
 //     cargo keeps beside it in deps/ (same file id), and no other;
 //   - stray arguments are refused without echoing them, in case they are a pasted token or key;
 //   - the token is never printed, never written to a file and never put on a command line or in the environment. It goes
-//     to the importer on stdin, and the importer stores it in Windows Credential Manager;
+//     to the importer on stdin, and the importer stores it in Windows Credential Manager, or on a Mac in Banana's data folder;
 //   - the only output is the importer's own line ("stored, expires <date>"). Errors never contain key or token text.
 import { spawnSync } from 'node:child_process';
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';

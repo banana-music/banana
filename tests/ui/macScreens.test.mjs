@@ -413,6 +413,10 @@ test('the sentences about the computer fit the one Banana runs on', () => {
   }
   both({ selected: 'gone' }, 'audio', 'so Banana plays on the Windows default.', 'so Banana plays on the system default.');
   both({ selected: 'usb', webFallback: ['soundcloud'] }, 'audio', '>SoundCloud cannot use this device and plays on the Windows default. Another program may be holding it.<', '>SoundCloud plays only on the system default on a Mac.<');
+  const fallback = { selected: 'usb', webFallback: ['appleMusic'] };
+  audio(fallback);
+  assert.match(sectionHtml('audio'), /plays on the Windows default/);
+  assert.doesNotMatch(onMac(() => sectionHtml('audio')), /Apple Music cannot use this device/);
 });
 
 test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothing else in it changes', () => {
@@ -420,7 +424,8 @@ test('a sentence says "this Mac" on a Mac and "this PC" anywhere else, and nothi
   settings(MAC_APP);
   onBridge({ op: 'addons', payload: { addons: ADDONS } });
   const accounts = '<button class="btn ghost" data-act="appleSettings" data-fk="set">Open Accounts</button>';
-  // Second in each line: the words that offer the music services. Only Windows has them, as a Mac has no service to connect yet.
+  // Second in each line: the words that offer the music services. Only Windows has them here: this Mac
+  // app has no Apple Music helper, and a Mac is not offered an add-on for the other two yet.
   for (const [draw, services, ...sentences] of [
     [viewHome, [connectMusicHtml()], '>Genres on this PC<'],
     [emptyHome, [', or install an add-on for Spotify or SoundCloud', accounts], '<p>Choose a folder on this PC'],

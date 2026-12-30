@@ -190,22 +190,33 @@ mod tests {
     use super::*;
     use crate::{
         mac_window::Next,
+        shell::{MediaPipeline, TrayRoute, route_tray},
         soundcloud::{WidgetCommand, WidgetEvent, WidgetMember},
+    };
+    use banana_api::{
+        ApiError,
+        soundcloud::{OEmbedFetcher, Url},
     };
     use banana_core::{
         ids::{CatalogId, EntryId, TrackIdentity},
         player::{PlayerWindow, UnavailableReason, WindowRev, WindowSlot},
+        session::Command,
         soundcloud::Permalink,
         track::{PlainText, TrackMeta},
     };
-    use banana_host::Listing;
-    use banana_playback::WebDevice;
+    use banana_host::{AppleEvent, AppleRequest, Listing, Router, resolve_link};
+    use banana_ipc::{AppleState, Inbound, LocalLibrary, Outbound};
+    use banana_os::{MediaControls, MediaKey, MediaPlayback, NowPlayingMeta, OsError};
+    use banana_playback::{FakePlaybackEngine, FakeScript, WebDevice};
     use std::{
         cell::RefCell,
         fs,
         path::PathBuf,
         rc::Rc,
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
     use tao::event::StartCause;
 
@@ -826,5 +837,208 @@ mod tests {
         run.turn(&Event::LoopDestroyed);
         assert_eq!(run.asked(), [WidgetCommand::TailEnd, WidgetCommand::Clear]);
         assert_eq!(run.opened(), 1);
+    }
+
+    /// The song in Control Center.
+    #[derive(Clone, Default)]
+    struct Panel(Arc<Mutex<Option<String>>>);
+
+    impl MediaControls for Panel {
+        fn attach(&mut self, _: Box<dyn FnMut(MediaKey) + Send>) -> Result<(), OsError> {
+            Ok(())
+        }
+        fn set_metadata(&mut self, meta: Option<&NowPlayingMeta>) -> Result<(), OsError> {
+            *self.0.lock().unwrap() = meta.map(|meta| meta.title.as_str().to_owned());
+            Ok(())
+        }
+        fn set_playback(&mut self, _: MediaPlayback) -> Result<(), OsError> {
+            Ok(())
+        }
+        fn detach(&mut self) {}
+    }
+
+    /// What SoundCloud says of a song.
+    struct Service;
+
+    impl OEmbedFetcher for Service {
+        fn fetch(&self, _: &Url) -> Result<Vec<u8>, ApiError> {
+            Ok(br#"{"title":"From SoundCloud","author_name":"Artist"}"#.to_vec())
+        }
+    }
+
+    /// The router between SoundCloud's player and Apple Music's, with Control Center and the media keys beside them. The
+    /// core thread and `mac.rs` pass the same things on.
+    struct Both {
+        run: Run,
+        router: Router,
+        media: MediaPipeline<Panel>,
+        panel: Panel,
+        to_apple: Vec<PlayerCommand>,
+    }
+
+    impl Both {
+        /// The song from SoundCloud is heard, and the one from Apple Music comes after it.
+        fn new() -> Self {
+            let engine = FakePlaybackEngine::new(FakeScript::default());
+            let mut router = Router::with_local(Box::new(engine), LocalLibrary::default());
+            router.enable_soundcloud();
+            assert!(router.enable_apple());
+            router.apple_event(AppleEvent::Status {
+                state: AppleState::Connected,
+                reason: None,
+            });
+            router.relay(Inbound::AddSoundCloudLink(link(SONG), Default::default()));
+            let asked = router.take_soundcloud_link().unwrap();
+            router.finish_soundcloud_link(resolve_link(asked, &Service, |_| None));
+            let panel = Panel::default();
+            let media = MediaPipeline::attach(panel.clone(), false, Box::new(|_| {}));
+            let mut both = Self {
+                run: Run::new(),
+                router,
+                media: media.unwrap(),
+                panel,
+                to_apple: Vec::new(),
+            };
+            both.page(Command::TogglePlay);
+            both.says(WidgetEvent::BridgeReady {});
+            both.is_heard(1);
+
+            let song = TrackMeta {
+                identity: TrackIdentity::Catalog(CatalogId::new("1").unwrap()),
+                library_id: None,
+                title: PlainText::sanitize("From Apple Music"),
+                artist: PlainText::sanitize("Artist"),
+                album: None,
+                duration_ms: Some(200_000),
+            };
+            let query = "song".into();
+            both.router.relay_with_id(7, Inbound::AppleSearch { query });
+            both.router.apple_event(AppleEvent::SearchResults {
+                query_id: 7,
+                tracks: vec![song.clone()],
+            });
+            both.page(Command::PlayNext { track: song });
+            both
+        }
+
+        /// Everybody hears of what the router said, until there is nothing more to say.
+        fn pass_on(&mut self, mut messages: Vec<Outbound>) {
+            loop {
+                for message in messages.drain(..) {
+                    assert!(self.media.on_message(&message, self.run.now_ms).is_none());
+                }
+                for request in self.router.take_apple_requests() {
+                    if let AppleRequest::Player(command) = request {
+                        self.to_apple.push(command);
+                    }
+                }
+                let commands = self.router.take_soundcloud_commands();
+                if !commands.is_empty() {
+                    self.run.hear(SoundCloudEvent::Commands(commands));
+                }
+                let told = self.run.told();
+                if told.is_empty() {
+                    break;
+                }
+                for message in told {
+                    if let CoreMsg::SoundCloudReport(report) = message {
+                        messages.extend(self.router.report_soundcloud(report));
+                    }
+                }
+            }
+            let shows = self.run.player.is_in_control_center();
+            let error = self.media.set_page_shows_song(shows, self.run.now_ms);
+            assert!(error.is_none());
+        }
+
+        fn page(&mut self, command: Command) {
+            let messages = self.router.relay(Inbound::Command(command));
+            self.pass_on(messages);
+        }
+
+        fn says(&mut self, event: WidgetEvent) {
+            self.run.says(event);
+            self.pass_on(Vec::new());
+        }
+
+        /// The song that SoundCloud's page loaded under this number starts, and there is sound.
+        fn is_heard(&mut self, load_id: u32) {
+            self.says(WidgetEvent::Ready { load_id });
+            self.says(WidgetEvent::Play { load_id });
+            for position_ms in [0, 300] {
+                self.says(WidgetEvent::Progress {
+                    load_id,
+                    position_ms,
+                });
+            }
+        }
+
+        /// One press, which macOS gives to Banana and to SoundCloud's page. There it is a Play or a Pause.
+        fn press(&mut self, in_page: MediaKey) {
+            self.run.now_ms += 1_000;
+            for key in [MediaKey::Toggle, in_page] {
+                let action = self.media.on_key(key, self.run.now_ms).map(route_tray);
+                if let Some(TrayRoute::Core(action)) = action {
+                    let messages = self.router.relay(Inbound::TrayAction(action));
+                    self.pass_on(messages);
+                }
+            }
+        }
+
+        /// What SoundCloud's page and then Apple Music's player were asked since the last time, as far as it can be heard.
+        fn asked(&mut self) -> [Vec<&'static str>; 2] {
+            let soundcloud = self.run.asked().into_iter();
+            let soundcloud = soundcloud.filter_map(|asked| match asked {
+                WidgetCommand::Load { .. } => Some("load"),
+                WidgetCommand::Play => Some("play"),
+                WidgetCommand::Pause => Some("pause"),
+                WidgetCommand::Clear => Some("clear"),
+                _ => None,
+            });
+            let apple = std::mem::take(&mut self.to_apple).into_iter();
+            let apple = apple.filter_map(|asked| match asked {
+                PlayerCommand::LoadWindow(window) if window.current.is_some() => Some("load"),
+                // Nothing to play. It also comes with news of the songs after this one.
+                PlayerCommand::LoadWindow(_) | PlayerCommand::ResetSession => Some("clear"),
+                PlayerCommand::Play => Some("play"),
+                PlayerCommand::Pause => Some("pause"),
+                _ => None,
+            });
+            let mut apple: Vec<_> = apple.collect();
+            apple.dedup();
+            [soundcloud.collect(), apple]
+        }
+
+        fn shown(&self) -> Option<String> {
+            self.panel.0.lock().unwrap().clone()
+        }
+    }
+
+    /// Whose song it is has it alone: the other one is silent and hears of no key.
+    #[test]
+    fn soundcloud_and_apple_music_never_play_together_and_a_press_counts_once() {
+        let mut both = Both::new();
+        let [soundcloud, apple] = both.asked();
+        assert!(soundcloud.starts_with(&["load"]), "{soundcloud:?}");
+        assert!(apple.iter().all(|asked| *asked == "clear"), "{apple:?}");
+        // The page shows its song in Control Center by itself.
+        assert_eq!(both.shown(), None);
+        both.press(MediaKey::Pause);
+        assert_eq!(both.asked(), [vec!["pause"], vec![]]);
+        both.press(MediaKey::Play);
+        assert_eq!(both.asked(), [vec!["play"], vec![]]);
+
+        both.page(Command::Next);
+        assert_eq!(both.asked(), [vec!["clear"], vec!["load"]]);
+        assert_eq!(both.shown().as_deref(), Some("From Apple Music"));
+        both.press(MediaKey::Pause);
+        assert_eq!(both.asked(), [vec![], vec!["pause"]]);
+        both.press(MediaKey::Play);
+        assert_eq!(both.asked(), [vec![], vec!["play"]]);
+
+        both.page(Command::Previous);
+        assert_eq!(both.asked(), [vec!["load", "play"], vec!["clear"]]);
+        both.is_heard(2);
+        assert_eq!(both.shown(), None);
     }
 }

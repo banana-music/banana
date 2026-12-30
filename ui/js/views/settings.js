@@ -318,11 +318,11 @@ export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
  if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
- const names = audio.webFallback.map(k => WEB_PLAYERS[k]);
- if (!names.length) return '';
- // The one web player there is on a Mac, and WebKit gives it no other output.
- if (isMacPlatform()) return 'SoundCloud plays only on the system default on a Mac.';
- return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
+ // WebKit gives SoundCloud's player no other output, so on a Mac it is not the fault of this device.
+ const always = isMacPlatform() && audio.webFallback.includes('soundcloud') ? 'SoundCloud plays only on the system default on a Mac.' : '';
+ const names = audio.webFallback.filter(k => !isMacPlatform() || (k === 'appleMusic' && hasOp('appleSearch'))).map(k => WEB_PLAYERS[k]);
+ if (!names.length) return always;
+ return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.' + (always && ' ' + always);
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;

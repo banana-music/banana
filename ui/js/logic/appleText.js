@@ -1,9 +1,11 @@
+import {pcOrMac} from '../shortcuts.js';
+
 /* ---------- Apple Music: what the page says ----------
    Plain text. The caller escapes it. Nothing here comes from the helper: the host sends closed enum values, and each
    value maps to a sentence written here. */
 
 export const STATE_LINES = {
- notSetUp: 'Apple Music isn\'t set up on this PC',
+ get notSetUp() { return 'Apple Music isn\'t set up on this ' + pcOrMac(); },
  notInstalled: 'The Apple Music player isn\'t installed',
  starting: 'Starting Apple Music…',
  recovering: 'Starting Apple Music…',
@@ -12,6 +14,8 @@ export const STATE_LINES = {
  signedOut: 'Sign in to play Apple Music',
  connected: 'Connected'
 };
+/* The two notes are used through `here`, which names the computer. */
+const here = note => note.replace('this PC', 'this ' + pcOrMac());
 export const SETUP_NOTE = 'Save an Apple Music developer token on this PC, then restart Banana. The steps are in the Apple Music setup notes.';
 /* A stored token that has expired leaves Apple Music in a status-only mode until Banana restarts,
    so the row says what to do. Retry stays: once the player is live it works again. */
@@ -35,7 +39,7 @@ export const REASON_LINES = {
  helperFailing: 'The Apple Music player keeps stopping',
  noComponents: 'This Apple Music player can\'t load protected playback',
  cdmTimeout: 'Protected playback took too long to get ready',
- cdmRejected: 'Protected playback was turned down on this PC',
+ get cdmRejected() { return 'Protected playback was turned down on this ' + pcOrMac(); },
  signInCancelled: 'Sign in was cancelled',
  signInDenied: 'Apple didn\'t allow that sign in',
  signInUnsupported: 'This Apple Music player can\'t sign in',
@@ -236,10 +240,10 @@ export function describeStatus(status, ready = {}) {
  const d = {line: STATE_LINES[st], note: '', actions: [], reinstall: st === 'notInstalled' || st === 'unavailable' && status.reason === 'helperAltered'};
  if (st === 'unavailable' && reason) {
   d.line = reason;
-  if (TOKEN_RESTART_REASONS.includes(status.reason)) d.note = TOKEN_RESTART_NOTE;
+  if (TOKEN_RESTART_REASONS.includes(status.reason)) d.note = here(TOKEN_RESTART_NOTE);
   if (status.reason === 'tokenInvalid') d.note = NO_TOKEN_NOTE;
  } else if (reason) d.note = reason + '.';
- if (st === 'notSetUp') d.note = d.note ? d.note + ' ' + SETUP_NOTE : SETUP_NOTE;
+ if (st === 'notSetUp') d.note = (d.note ? d.note + ' ' : '') + here(SETUP_NOTE);
  if (st === 'cdmUnavailable' || st === 'unavailable') d.actions.push({act: 'appleRetry', label: 'Retry', primary: false, disabled: !!ready.busy});
  if (st === 'signedOut') {
   d.actions.push({act: 'appleSignIn', label: 'Sign in', primary: true, disabled: !ready.signIn});

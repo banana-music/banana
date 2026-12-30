@@ -1,5 +1,5 @@
-//! Secrets on a Mac, where Windows has Credential Manager: one file for each in Banana's data folder, and the random bytes that
-//! some are made of.
+//! Secrets on a Mac, where Windows has Credential Manager: one file for each in a folder that its user names, and the random
+//! bytes that some are made of.
 //!
 //! Such a file is not encrypted. Only this user of the Mac can open it, but every program that they run can. The Keychain
 //! would ask again after each update while Banana's signature is a temporary one, and would not let the new Banana delete
