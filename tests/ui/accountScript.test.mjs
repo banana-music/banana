@@ -438,6 +438,30 @@ test('with Sync off, the card goes once its day is over, and Settings says that 
  assert.ok(p.card(), 'with Sync on the website says when it is over');
 });
 
+test('Settings shows a pending sign-out until the website confirms it', async () => {
+ const notice = "Signed out here. The website couldn't be reached, so the old sign-in still works there until Banana gets through.";
+ for (const origin of [PC, MAC]) {
+  const p = page(origin);
+  const show = async (signOutPending, problem) => {
+   p.status({ state: 'signedOut', sync: false, signOutPending, problem });
+   await p.tick();
+  };
+  await show(true);
+  assert.ok(p.settings().startsWith('Banana account ' + notice + ' See your plays'));
+  assert.match(p.settingsHtml(), /class="ksm" role="status">Signed out here/);
+  assert.match(p.settingsHtml(), /data-acct="signIn" aria-label="Sign in"/);
+  const draws = p.drawn();
+  await show(false);
+  assert.equal(p.drawn(), draws + 1);
+  assert.doesNotMatch(p.settingsHtml(), /Signed out here|class="ksm"/);
+  await show(true, 'offline');
+  assert.ok(p.settings().includes(notice));
+  await show(true, 'keyStays');
+  assert.match(p.settings(), /couldn't delete your sign-in from this Mac/);
+  assert.ok(p.settings().includes(notice));
+ }
+});
+
 test('signed out, Settings says what went wrong, and which file to delete when the sign-in is still on this Mac', () => {
  const p = page();
  const says = problem => {

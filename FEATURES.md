@@ -110,6 +110,7 @@
 
 ## Banana account
 - Add the songs you already like in Banana to your account when you sign in. Banana asks first.
+- Check Settings under Accounts to see if Banana is still trying to sign you out on the website.
 - Keep your likes the same in Banana and on the Banana website.
 - See your friends with their pictures and what they're listening to in the Friends panel. New friends and requests show there within seconds.
 - See your picture from the Banana website in Settings under Accounts.
