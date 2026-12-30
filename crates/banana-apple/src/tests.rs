@@ -915,9 +915,9 @@ fn every_page_is_told_the_quality_before_a_song_is_loaded_and_nothing_while_musi
     // The switch as the machine last heard it, and whether the page after a crash is told of the quality.
     for (heard, told) in [
         (&[true][..], true),
-        (&[false, true], true),
-        (&[true, false], false),
-        (&[], false),
+        (&[false, true][..], true),
+        (&[true, false][..], false),
+        (&[][..], false),
     ] {
         let mut m = ready_machine(secs(86_400));
         for highest in heard {

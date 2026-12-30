@@ -271,7 +271,7 @@ fn high_quality_streaming_reaches_the_add_on_from_the_saved_choice_and_from_the_
     core.send(CoreMsg::Addons(Box::new(addons))).unwrap();
     page("setAddonEnabled", json!({"id": "sp", "enabled": true}));
     heard(&[160]);
-    for (on, expected) in [(true, &[160, 320][..]), (false, &[160, 320, 160])] {
+    for (on, expected) in [(true, &[160, 320][..]), (false, &[160, 320, 160][..])] {
         page(
             "setSetting",
             json!({"key": "highQualityStreaming", "value": on}),

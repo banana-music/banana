@@ -628,7 +628,8 @@ fn high_quality_streaming_is_saved_once_and_apple_hears_only_what_changes_for_it
     assert_eq!(on.stream_quality.spotify_kbps(), 320);
 
     // Off when Banana starts: Apple's player hears nothing at all, as before there was a switch.
-    let mut next = Router::with_preferences(HostMode::Live, off);
+    let (mut next, _) = self::router();
+    next.set_preferences(off);
     assert!(next.enable_apple());
     assert_eq!(told(&mut next), [false; 0]);
 }

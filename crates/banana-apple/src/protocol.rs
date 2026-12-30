@@ -723,6 +723,7 @@ impl Command {
             }
             Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
+            | Self::Quality { .. }
             | Self::SignOut
             | Self::Play
             | Self::Pause
