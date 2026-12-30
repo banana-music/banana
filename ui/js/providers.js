@@ -195,7 +195,7 @@ export function songServiceFor(playlist, song) {
  const source = playlistSource(playlist);
  return playlist && SERVICES.includes(source) ? source : null;
 }
-/* An Apple Music song on a Mac, which has no Apple Music yet. Its like is kept like any other, and nothing there plays it. */
+/* An Apple Music song in a Mac build without the Apple Music helper. Its like is kept like any other, and nothing there plays it. */
 export const appleNotHere = song => !!(song && song.apple) && isMacPlatform() && !hasOp('appleSearch');
 export function isSongPlayable(playlist, song) {
  if (!song || song.unplayable || appleNotHere(song)) return false;
