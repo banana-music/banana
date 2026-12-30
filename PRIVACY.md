@@ -174,7 +174,7 @@ The website also sees your IP address and your version of Banana, and it knows t
 - **Turn on Pause history** on the website. Banana stops counting plays the next time it asks, which can take 15 minutes, and the website drops any play that started during the pause. Your friends stop seeing your song right away. Likes are still sent.
 - **Sign out** in Banana. This deletes everything that waits and cancels the key on the website. If the website can't be reached, the key stays in Windows Credential Manager until Banana has cancelled it, and Banana keeps trying, also after a restart. Songs that came from your likes on the website stay in Liked songs.
 
-If the website stops accepting the key, for example because you disconnected this PC at https://bananatunes.com/settings/listening or deleted your account, Banana deletes the key and everything that waits.
+If the website stops accepting the key, for example because you disconnected this PC at https://bananatunes.com/settings/listening or deleted your account, Banana signs you out in the same way.
 
 ### Mash
 

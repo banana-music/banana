@@ -270,7 +270,6 @@ pub(super) fn call(
 /// The site gives the same receipt for a key it has already forgotten.
 pub fn key_is_over(status: u16, body: &str) -> bool {
     #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
     struct Receipt {
         revoked: bool,
     }

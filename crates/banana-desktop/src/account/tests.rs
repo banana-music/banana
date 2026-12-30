@@ -700,6 +700,7 @@ fn only_the_sites_revoke_receipt_ends_the_wait() {
     );
     assert!(net::key_is_over(200, REVOKED));
     assert!(net::key_is_over(200, r#"{ "revoked": true }"#));
+    assert!(net::key_is_over(200, r#"{"revoked":true,"error":1}"#));
     for status in [0, 201, 204, 302, 307, 401, 500] {
         assert!(!net::key_is_over(status, REVOKED));
     }
@@ -710,8 +711,8 @@ fn only_the_sites_revoke_receipt_ends_the_wait() {
         "[true]",
         r#"{"revoked":false}"#,
         r#"{"revoked":"true"}"#,
-        r#"{"revoked":true,"error":1}"#,
         r#"{"revoked":false,"revoked":true}"#,
+        r#"{"revoked":true,"revoked":true}"#,
         r#"{"revoked":true}!"#,
     ] {
         assert!(!net::key_is_over(200, body), "{body}");
@@ -721,6 +722,33 @@ fn only_the_sites_revoke_receipt_ends_the_wait() {
 fn sign_out_pending(account: &mut Account) -> bool {
     let status: serde_json::Value = serde_json::from_str(&account.take_status().unwrap()).unwrap();
     status["signOutPending"].as_bool().unwrap()
+}
+
+#[test]
+fn a_401_signs_out_but_only_the_receipt_cancels_the_key() {
+    for confirmed in [true, false] {
+        let (mut account, jobs) = signed_in();
+        let mut router = router();
+        answer(&mut account, &mut router, Kind::State, 401, "");
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
+        assert!(!sign_out_pending(&mut account));
+        account.step(&mut router, Instant::now());
+        assert_eq!(key_to_cancel(&jobs).as_deref(), Some("key"));
+        if confirmed {
+            account.leaving.cancelled("key");
+            answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
+            assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
+            assert!(!account.sign_out_pending);
+            assert!(account.next_try.is_none());
+        } else {
+            answer(&mut account, &mut router, Kind::Revoke, 401, "");
+            assert!(account.leaving.waits("key"));
+            assert!(account.next_try.is_some());
+            assert_eq!(account.problem, Some(Problem::Offline));
+            assert!(sign_out_pending(&mut account));
+        }
+    }
 }
 
 #[test]
@@ -3268,8 +3296,12 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         answer(&mut account, &mut router, Kind::State, 401, "");
         assert_eq!(account.phase, Phase::SignedOut);
         assert_eq!(account.problem, Some(Problem::KeyStays));
-        // The site made it, so there is nothing to ask of it.
-        assert!(account.leaving.is_empty());
+        assert!(account.leaving.waits(KEY));
+        let (mut again, _jobs) = folder.open();
+        assert_eq!(again.problem, Some(Problem::KeyStays));
+        assert!(again.leaving.waits(KEY));
+        again.leaving.cancelled(KEY);
+        answer(&mut again, &mut router, Kind::Revoke, 200, REVOKED);
         folder.opens_signed_out_with_the_notice();
         folder.unlock();
         folder.opens_signed_out_and_clean();
@@ -3278,6 +3310,10 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         let (mut account, _jobs) = folder.open();
         sign_in(&mut account);
         answer(&mut account, &mut router, Kind::State, 401, "");
+        assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
+        assert!(account.leaving.waits(KEY));
+        account.leaving.cancelled(KEY);
+        answer(&mut account, &mut router, Kind::Revoke, 200, REVOKED);
         assert_eq!(account.problem, Some(Problem::SignedOutOnSite));
         folder.opens_signed_out_and_clean();
     }
