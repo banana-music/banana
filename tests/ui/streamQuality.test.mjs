@@ -108,6 +108,22 @@ test('while Soloist can not start, the add-on plays and is the one that is asked
   soloist(null);
 });
 
+test('the card on the open Audio quality page follows Soloist as it starts and stops to play', () => {
+  addons([addon('spotify', { quality: true })]);
+  soloist(null);
+  host({ [KEY]: true });
+  const dialog = document.querySelector('#settings');
+  dialog.querySelector = selector => selector === '.sbody' ? { scrollTop: 0 } : null;
+  settings.openSettingsAt('audio');
+  const shown = () => /id="lbl-highQualityStreaming".*?aria-label="([^"]*)"/s.exec(dialog.innerHTML)?.[1];
+  assert.match(shown(), /^When on, asks Spotify for 320 kbps/);
+  soloist(PLAYS);
+  assert.match(shown(), /^Soloist chooses the quality by itself/);
+  soloist(null);
+  assert.match(shown(), /^When on, asks Spotify for 320 kbps/);
+  settings.closeSettings();
+});
+
 test('nothing of Spotify is in the card until its add-on is installed, and then it is, signed in or not', () => {
   apple({ state: 'connected' });
   host({ [KEY]: true });
