@@ -540,6 +540,8 @@ esac`;
 [ -z "$ELSEWHERE" ] || exit 0
 mkdir -p '${target}/release'
 cc -g $CPPFLAGS -c -o '${dir}/library.o' '${library}'
+# Without the joined page, the real one builds in the page as it is in the checkout.
+[ -n "$BANANA_JOINED_UI" ] || PAGE='<link rel=\\"modulepreload\\">'
 cat >'${dir}/helper.c' <<EOF
 const char page[] = "\${PAGE-$(cat "$BANANA_JOINED_UI/index.html")}";
 const char server[] = "\${OTHER_SERVER-$BANANA_APPLE_TOKEN_SERVER}";
