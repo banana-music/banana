@@ -1703,6 +1703,28 @@ fn soloist_going_away_under_a_paused_song_fails_it() {
     assert_eq!(setup.runs.count(), ran);
 }
 
+#[test]
+fn soloist_is_paused_when_the_queue_goes_on_to_another_service() {
+    let setup = setup("route-other-service");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    let paused = |command: &String| command.contains(r#""command":"pause""#);
+    let mut count = 3;
+    assert!(!heard(&fake, count).iter().any(paused));
+    addons.0.clear();
+    route.player(&PlayerCommand::ResetSession, &mut addons, Instant::now());
+    assert_eq!(addons.0, [PlayerCommand::ResetSession]);
+    // More may be on its way from the start of the song. `heard` gives up when no pause comes.
+    while !heard(&fake, count).iter().any(paused) {
+        count += 1;
+    }
+}
+
 /// A playing song on a ready Soloist, at 42 s.
 fn playing_at_42(name: &str) -> (Setup, SpotifyRoute, AddonSide) {
     let setup = setup(name);
