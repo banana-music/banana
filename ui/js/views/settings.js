@@ -34,9 +34,11 @@ export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
 // What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
-const MAC_OFF = ['exclusive', 'mediaKeys', 'discord'];
+const MAC_OFF = ['exclusive', 'mediaKeys'];
 // A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
 const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
+// The Mac app offers to open at login when it is in a place that is still there at the next login, not on the disk image.
+const MAC_LOGIN_NOTE = 'Move Banana to your Applications folder first.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 // The artwork choice is the host's. A host that does not send it (an older one) or no host at all (the demo) keeps the cover
 // inside the file first, and the control says so instead of pretending to change it.
@@ -117,6 +119,7 @@ export const lockOf = k => {
   if (!HOST_KEYS.includes(k)) return {value: false, note: LATER_NOTE};
   // The host lists a key it cannot change on this PC; an older host does not send the startup state at all.
   const cannot = (Array.isArray(H.settings.locked) && H.settings.locked.includes(k)) || ((k === 'openAtStartup' || k === 'autoUpdate') && typeof H.settings[k] !== 'boolean');
+  if (cannot && k === 'openAtStartup' && isMacPlatform()) return {value: false, note: MAC_LOGIN_NOTE};
   return cannot ? unavailable() : null;
  }
  return {value: LOCKED[k], note: LOCK_NOTE};

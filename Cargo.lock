@@ -160,6 +160,7 @@ name = "banana-api"
 version = "0.2.6"
 dependencies = [
  "banana-core",
+ "banana-win32",
  "icu_normalizer",
  "serde",
  "serde_json",

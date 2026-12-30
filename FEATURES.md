@@ -248,6 +248,8 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
 - Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.
+- Get a notice when a newer release is available for Mac and open its release page. You can turn off automatic checks or press **Check now** in Settings under System.
+- Open Banana when you log in by turning on **Open Banana when you log in** in Settings under System. It's off by default.
 - Open the menu of the song or playlist in focus with Control+Return.
 - Press Cmd where this list says Ctrl, and Option where it says Alt.
 - Mash goes over the internet only, also for two people on one network.
@@ -262,11 +264,7 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 - Add-ons, and with them Spotify, Last.fm and searching SoundCloud.
 - Apple Music.
 - Choosing a sample rate or bit depth. Banana follows your Mac's output rate.
-- Discord.
 - Exclusive mode.
 - Media keys and Control Center.
-- Notices of a newer version.
 - Seeing when another app holds your sound output for itself.
 - SoundCloud links.
-- Starting Banana when you log in.
-- Theme gallery. Your own themes work.

@@ -434,7 +434,7 @@ cc -g $CPPFLAGS -c -o '${dir}/library.o' '${library}'
 cc -o '${target}/release/banana' '${dir}/library.o'`);
     const build = (text, env, held) => {
       fs.writeFileSync(library, source(text, held));
-      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, ...cargo, ...env });
+      return pack(['--out', out], { HOME: dir, CARGO_HOME: '', CARGO_TARGET_DIR: target, BANANA_DISCORD_CLIENT_ID: '24681357', ...cargo, ...env });
     };
 
     const built = build('__FILE__');
@@ -455,6 +455,14 @@ cc -o '${target}/release/banana' '${dir}/library.o'`);
     assert.deepEqual(fs.readdirSync(resources).sort(), ['Banana.icns', ...legal].sort());
     assert.match(fs.readFileSync(path.join(resources, 'THIRD-PARTY-LICENSES.txt'), 'utf8'), /^Third-party software in Banana\.app\n[^]*Text of a/);
     assert.doesNotMatch(built.stderr, /Warning/);
+    assert.doesNotMatch(built.stdout + built.stderr, /24681357/);
+
+    // Without Discord's number the app is made all the same, and the script says what it lacks, as the one for the Windows installer does.
+    for (const missing of [undefined, '']) {
+      const quiet = build('__FILE__', { BANANA_DISCORD_CLIENT_ID: missing });
+      assert.equal(quiet.status, 0, quiet.stderr);
+      assert.deepEqual(quiet.stderr.match(/^Warning: .*/gm), ['Warning: BANANA_DISCORD_CLIENT_ID is not set. Discord status will show as unavailable in this build.']);
+    }
 
     fs.rmSync(path.join(dir, 'a/LICENSE'));
     const files = contents(path.join(out, 'Banana.app'));

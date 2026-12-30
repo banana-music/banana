@@ -70,4 +70,81 @@ mod tests {
         ipv4_first(&mut addrs);
         assert_eq!(addrs, before);
     }
+
+    /// `localhost` is an IPv6 and an IPv4 address on a Mac, and macOS names the IPv6 one first.
+    #[cfg(target_os = "macos")]
+    mod on_a_mac {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{TcpListener, ToSocketAddrs};
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::time::Duration;
+
+        use ureq::{Agent, Proxy};
+
+        /// Answers everything it is asked, also a proxy's CONNECT, and tells which address was called.
+        fn answer(listener: TcpListener, called: Sender<bool>) {
+            std::thread::spawn(move || {
+                let is_ipv4 = listener.local_addr().unwrap().is_ipv4();
+                for stream in listener.incoming().flatten() {
+                    let _ = called.send(is_ipv4);
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    // One answer for each empty line, which ends a request.
+                    while let Some(Ok(line)) = lines.next() {
+                        if line.is_empty() {
+                            let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                            let _ = (&stream).write_all(ok);
+                        }
+                    }
+                }
+            });
+        }
+
+        /// A port of `localhost` that answers on IPv6, and on IPv4 too when `both`.
+        fn localhost(both: bool) -> (u16, Receiver<bool>) {
+            let (called, calls) = channel();
+            loop {
+                let ipv4 = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = ipv4.local_addr().unwrap().port();
+                // Another program can have the same port there.
+                let Ok(ipv6) = TcpListener::bind(("::1", port)) else {
+                    continue;
+                };
+                answer(ipv6, called.clone());
+                if both {
+                    answer(ipv4, called);
+                }
+                return (port, calls);
+            }
+        }
+
+        fn agent() -> Agent {
+            let config = Agent::config_builder()
+                .proxy(None)
+                .timeout_global(Some(Duration::from_secs(20)));
+            super::super::http_agent(config.build())
+        }
+
+        #[test]
+        fn a_call_goes_to_ipv4_first_and_to_ipv6_when_only_that_answers() {
+            for both in [true, false] {
+                let (port, calls) = localhost(both);
+                let first = ("localhost", port).to_socket_addrs().unwrap().next();
+                assert!(first.unwrap().is_ipv6(), "macOS names IPv6 first");
+                let url = format!("http://localhost:{port}/");
+                agent().get(&url).call().unwrap();
+                assert_eq!(calls.try_iter().collect::<Vec<_>>(), [both]);
+            }
+        }
+
+        /// The proxy is set for one request, as Banana does on a Mac. Its own name is looked up the same way.
+        #[test]
+        fn a_proxy_is_called_on_ipv4_first_too() {
+            let (port, calls) = localhost(true);
+            let proxy = Proxy::new(&format!("http://localhost:{port}")).unwrap();
+            let request = agent().get("http://song.test/");
+            let request = request.config().proxy(Some(proxy)).build();
+            request.call().unwrap();
+            assert_eq!(calls.try_iter().collect::<Vec<_>>(), [true]);
+        }
+    }
 }

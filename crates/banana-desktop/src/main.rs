@@ -41,7 +41,6 @@ mod desktop {
     use banana_desktop::soundcloud::{WidgetSignal, WidgetTransport, windows::WidgetView};
     use banana_desktop::start_watch::{LATE_MESSAGE, StartLog, StartWatch};
     use banana_desktop::{
-        addons::install::{GitHub, Releases},
         addons::{Addons, SignInWindowCommand, covers::Covers, launch::SandboxLauncher},
         app_icon,
         art::{self, ArtReader, ArtSources, MemoryArt},
@@ -846,22 +845,6 @@ mod desktop {
     }
 
     /// The hidden SoundCloud player with number `id`; what it says comes back as `SoundCloudSignal`.
-    /// Where the theme gallery's list comes from, or `None` while the gallery is off. A test build can point it at a
-    /// stand-in server on this PC with `BANANA_TEST_THEME_GALLERY=http://127.0.0.1:<port>`.
-    fn gallery_source(diag: &DiagLog) -> Option<Arc<dyn Releases>> {
-        #[cfg(feature = "cdp-test")]
-        if let Some(stand_in) = std::env::var("BANANA_TEST_THEME_GALLERY")
-            .ok()
-            .and_then(|base| theme_gallery::StandIn::new(&base))
-        {
-            return Some(Arc::new(stand_in));
-        }
-        theme_gallery::PUBLIC.then(|| {
-            let github = GitHub::with_timeout(Duration::from_secs(30)).logging_to(diag.clone());
-            Arc::new(github) as Arc<dyn Releases>
-        })
-    }
-
     fn open_soundcloud(
         id: u32,
         target: &EventLoopWindowTarget<UserEvent>,
@@ -1166,7 +1149,7 @@ mod desktop {
         let _ = core.enable_update_check(check);
 
         // The theme gallery, while it is switched on. It asks for nothing until the listener opens it.
-        let gallery = gallery_source(&diag);
+        let gallery = theme_gallery::source(&diag);
         let gallery_on = gallery.is_some();
         if let Some(releases) = gallery {
             let _ = core.enable_theme_gallery(releases);
