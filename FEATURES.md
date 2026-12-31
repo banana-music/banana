@@ -54,7 +54,7 @@
 - Play a queued song by choosing it in Up next.
 - Retry or skip a song that couldn't play.
 - Keep listening when a song can't play. Banana skips it, tells you why and leaves it in Up next so you can try again.
-- See when another app holds your sound output for itself, for songs on this PC and Spotify songs. Pick another output in Windows, then press Retry. Spotify songs need an add-on release that says so.
+- See when another app holds your sound output for itself, for songs on this PC and Spotify songs. Pick another output in Windows, then press Retry. Spotify songs need an add-on release that says so. On a Mac this works only for your own files, and you pick the output in System Settings.
 - See how many more songs follow when Up next is too long to show them all.
 - Skip SoundCloud songs that only play as a preview. Banana says so before the song starts.
 - Spot songs Autoplay added by the sparkle beside them in Up next.
@@ -261,7 +261,7 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - The Christmas logo shows in the window, the Dock and the menu bar while Banana is open. When Banana is closed, the Dock shows the usual icon.
 - With **Match source**, your files play at the rate your Mac's output has. With another sample rate, macOS converts the sound to that rate. Only exclusive mode changes the rate and bits of the device. Banana puts them back when you pause, quit or choose another output, and after a crash the next time it starts.
 - While Banana plays in exclusive mode, macOS can move the sound of other apps to another output.
-- If Banana loses the output while a song plays in exclusive mode, it opens your chosen output, or the system default, again at the same second. When another app holds the output you chose, Banana tries shared mode and Settings says why, but you may not hear the song.
+- If Banana loses the output while a song plays in exclusive mode, it opens your chosen output, or the system default, again at the same second. When another app holds the output you chose, the song plays on the system default and Settings says so.
 - Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
 
 ### Not on a Mac yet
@@ -269,6 +269,5 @@ Banana hides these on a Mac, greys them out or says they aren't there yet:
 
 - Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and Spotify doesn't play on a Mac yet.
 - Searching SoundCloud and signing in to it.
-- Seeing when another app holds your sound output for itself.
 - SoundCloud links.
 - Spotify.
