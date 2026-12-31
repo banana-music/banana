@@ -52,7 +52,8 @@ test('a Mac enables Apple Music operations after the first status', () => {
     const before = other.filter(op => !hasOp(op));
     assert.ok(apple.length > 10);
     assert.ok(apple.every(op => !hasOp(op)));
-    assert.ok(before.includes('artistLook'));
+    // Artist art on Spotify and SoundCloud pages asks Apple without the player.
+    for (const op of ['artistLook', 'artistLookMotion']) assert.ok(other.includes(op) && !before.includes(op), op);
     for (const state of STATES) {
       start();
       status(state);
@@ -111,12 +112,12 @@ test('Apple Music can be picked for a search on a Mac', () => {
       searchAction('findSource', { getAttribute: () => 'false', setAttribute() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }) });
       env.el('#menu')._onPick(id);
     };
-    assert.doesNotMatch(sectionHtml('integrations'), /appleArtistLook/);
+    assert.match(sectionHtml('integrations'), /data-set="appleArtistLook"/);
     status('signedOut', { click: 1 });
     pick('apple');
     assert.equal(searchSource(), 'apple');
     pick('all');
-    assert.doesNotMatch(sectionHtml('integrations'), /data-set="appleArtistLook"/);
+    assert.match(sectionHtml('integrations'), /data-set="appleArtistLook"/);
     for (const [id] of SECTIONS) assert.doesNotMatch(sectionHtml(id), /Windows|LOCALAPPDATA|\bPC\b/, id);
   });
 });

@@ -341,8 +341,6 @@ export function onBridge(m) {
 const NOT_ON_MAC = new Set([
  // SoundCloud's shelves on Home
  'providerHome',
- // Apple Music's art on the pages of their artists
- 'artistLook', 'artistLookMotion',
  // Banana can't install its own update there
  'installUpdate'
 ]);

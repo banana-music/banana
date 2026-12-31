@@ -107,7 +107,7 @@ test('on a Mac the page takes what the app does not do yet for missing, and on W
   for (const op of ['installAddon', 'uninstallAddon', 'setAddonEnabled', 'addonAccount', 'openAddonSignIn', 'checkAddonUpdates']) assert.equal(onMac(() => hasOp(op)), true, op);
   for (const op of ops) {
     assert.equal(hasOp(op), true, op + ' on Windows');
-    assert.equal(onMac(() => hasOp(op)), !missing.test(op) && !op.startsWith('artistLook'), op + ' on a Mac');
+    assert.equal(onMac(() => hasOp(op)), !missing.test(op), op + ' on a Mac');
   }
   // What goes to an add-on also goes by its service. The one for SoundCloud can do nothing on a Mac yet.
   for (const op of ['addonAccount', 'openAddonSignIn', 'providerLibrary', 'providerSearch', 'providerRelated']) {
@@ -620,12 +620,18 @@ test('a Mac has the theme gallery, asks for nothing before it is opened, and bla
   assert.match(galleryHtml(true), /Windows would not change the themes folder\./);
 });
 
-test('a Mac has no switch for artist art before it has a page to show it on', () => {
+test('the switch for artist art is on a Mac as it is on Windows, off until the listener says yes', () => {
+  const rows = () => rowNamed(sectionHtml('integrations'), 'Apple Music artist art').map(row => row.html);
   for (const answer of [null, true, false]) {
     settings({ ...MAC_APP, appleArtistLook: answer });
-    const [row] = rowNamed(sectionHtml('integrations'), 'Apple Music artist art');
-    assert.match(row?.html || '', /class="ktile applemusic"[^]*data-set="appleArtistLook"/, answer + ' on Windows');
-    assert.doesNotMatch(onMac(() => sectionHtml('integrations')), /appleArtistLook|applemusic|artist art/, answer + ' on a Mac');
+    const mac = onMac(rows);
+    assert.equal(mac.length, 1, answer + ' on a Mac');
+    assert.match(mac[0], new RegExp('class="ktile applemusic"[^]*role="switch" data-set="appleArtistLook" aria-checked="' + (answer === true) + '"'));
+    assert.doesNotMatch(mac[0], / disabled|data-locked/);
+    assert.deepEqual(mac, rows(), answer + ' on Windows');
+    env.take();
+    onMac(() => settingControl({ dataset: { set: 'appleArtistLook' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} }));
+    assert.deepEqual(env.take(), [['setSetting', { key: 'appleArtistLook', value: answer !== true }]]);
   }
 });
 
