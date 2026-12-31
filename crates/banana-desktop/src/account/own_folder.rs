@@ -5,7 +5,10 @@
 //! it saves anything there. A folder that can't be closed takes no key to sign in with. What a sign-out leaves goes in all
 //! the same ([`OwnFolder::for_sign_out`]).
 
-use crate::addons::mac_data::{made, private, real};
+use crate::{
+    addons::mac_data::{made, private, real},
+    mac_secret::clear_moved,
+};
 use std::{
     fs,
     io::{self, ErrorKind, Read as _},
@@ -34,6 +37,9 @@ pub struct OwnFolder {
     data_dir: PathBuf,
     chmod: PathBuf,
     tmutil: PathBuf,
+    /// The user's folder for temporary files, as macOS names it.
+    temp: PathBuf,
+    rename: fn(&Path, &Path) -> io::Result<()>,
     /// `tmutil` is being asked already.
     asking: Arc<AtomicBool>,
     user: fn() -> io::Result<u32>,
@@ -46,6 +52,8 @@ impl OwnFolder {
             data_dir: data_dir.to_owned(),
             chmod: "/bin/chmod".into(),
             tmutil: "/usr/bin/tmutil".into(),
+            temp: std::env::temp_dir(),
+            rename: |from, to| fs::rename(from, to),
             asking: Arc::default(),
             user: super::vault::user,
             log: crate::core_thread::log_line,
@@ -64,6 +72,18 @@ impl OwnFolder {
         Self { chmod, ..self }
     }
 
+    /// With another folder for temporary files.
+    #[cfg(test)]
+    pub fn with_temp(self, temp: PathBuf) -> Self {
+        Self { temp, ..self }
+    }
+
+    /// With `rename` in place of the one that moves a file here from the folder for temporary files.
+    #[cfg(test)]
+    pub fn with_rename(self, rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
+        Self { rename, ..self }
+    }
+
     #[cfg(test)]
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
@@ -76,10 +96,13 @@ impl OwnFolder {
     }
 
     /// Sees to the folder when it is there. Its files have permissions of their own, so a key in there still counts when this
-    /// can't close it.
+    /// can't close it. What a Banana that ended too soon left in the folder for temporary files goes.
     pub fn check(&self) {
         if let Ok(folder) = self.path() {
             let _ = self.see_to(folder);
+        }
+        if let Ok(temp) = self.temp() {
+            clear_moved(&temp);
         }
     }
 
@@ -92,9 +115,31 @@ impl OwnFolder {
 
     /// The same for the keys that wait to be cancelled and for the note about a sign-out, also when the folder can't be
     /// closed. A waiting key that is lost stays valid on the site, and nothing here knows it any more. Its file has
-    /// permissions of its own. They don't help against an access list of the folder that its files inherit.
+    /// permissions of its own. They don't help against an access list of the folder that its files inherit, so the file is
+    /// made in [`Self::temp`] and moved.
     pub fn for_sign_out(&self) -> io::Result<PathBuf> {
         self.seen_to().map(|(folder, _)| folder)
+    }
+
+    /// The user's folder for temporary files. It is an error when it is a link, belongs to another user, or lets others put
+    /// something in there.
+    pub fn temp(&self) -> io::Result<PathBuf> {
+        // macOS names it with a slash at the end, which would lead through a link.
+        let named: PathBuf = self.temp.components().collect();
+        if named.is_symlink() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let temp = self.of_user(real(fs::canonicalize(named)?)?)?;
+        if fs::symlink_metadata(&temp)?.mode() & 0o022 == 0 {
+            Ok(temp)
+        } else {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    /// What moves a file from there.
+    pub fn rename(&self) -> fn(&Path, &Path) -> io::Result<()> {
+        self.rename
     }
 
     /// The user's own folder, made if it is missing, and whether it is closed now. Time Machine is asked either way.

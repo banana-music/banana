@@ -19,6 +19,9 @@ const MAX_BYTES: u64 = 10 * 512 + 9;
 /// From `fcntl.h`: a link in place of the file is an error, and a pipe there does not hold Banana up.
 const NO_LINK: i32 = 0x0100;
 const NO_WAIT: i32 = 0x0004;
+/// How the name of an empty file in the folder for temporary files starts. The rest is random.
+#[cfg(feature = "accounts")]
+const EMPTY: &str = "banana-account-key-";
 /// The random source of macOS.
 pub const RANDOM: &str = "/dev/urandom";
 
@@ -76,9 +79,56 @@ pub fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
 }
 
 pub fn write(path: &Path, key: &[u8]) -> io::Result<()> {
+    write_to(path, key, new_file)
+}
+
+/// The same for a folder that can have an access list. A file that is made in there inherits the list, and one that is moved
+/// there does not. So the file is made in `temp` and moved with `rename`, and gets the key only then: no key is ever in
+/// `temp`. Without `temp`, or when the file can't be moved, as from another disk, it is made in the folder all the same.
+#[cfg(feature = "accounts")]
+pub fn write_moved(
+    path: &Path,
+    key: &[u8],
+    temp: Option<&Path>,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    write_to(path, key, |part| {
+        temp.and_then(|temp| moved_file(temp, part, rename).ok())
+            .map_or_else(|| new_file(part), Ok)
+    })
+}
+
+/// Deletes the empty files that a Banana left in `temp` because it ended before it moved them.
+#[cfg(feature = "accounts")]
+pub fn clear_moved(temp: &Path) {
+    let (Ok(entries), Ok(user)) = (fs::read_dir(temp), user()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        // What the entry says of a link is about the link itself.
+        if entry.file_name().to_string_lossy().starts_with(EMPTY)
+            && entry
+                .metadata()
+                .is_ok_and(|file| is_private(&file, user) && file.len() == 0)
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn write_to(
+    path: &Path,
+    key: &[u8],
+    make: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     let part = part(path);
     remove(&part)?;
-    let written = write_new(&part, key).and_then(|()| fs::rename(&part, path));
+    let written = make(&part)
+        .and_then(|mut file| {
+            file.write_all(key)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&part, path));
     if written.is_err() {
         let _ = fs::remove_file(&part);
     }
@@ -86,14 +136,30 @@ pub fn write(path: &Path, key: &[u8]) -> io::Result<()> {
 }
 
 /// Only this user can open it from its first moment on, and a file that is already there is an error.
-fn write_new(part: &Path, key: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new()
+fn new_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(part)?;
-    file.write_all(key)?;
-    file.sync_all()
+        .open(path)
+}
+
+/// An empty file that was made in `temp` and is at `part` now.
+#[cfg(feature = "accounts")]
+fn moved_file(
+    temp: &Path,
+    part: &Path,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<File> {
+    let random = random_from::<16>(RANDOM.as_ref()).ok_or(ErrorKind::NotFound)?;
+    let name = u128::from_ne_bytes(*random);
+    let made = temp.join(format!("{EMPTY}{name:032x}"));
+    let file = new_file(&made)?;
+    if let Err(error) = rename(&made, part) {
+        let _ = fs::remove_file(&made);
+        return Err(error);
+    }
+    Ok(file)
 }
 
 pub fn delete(path: &Path) -> io::Result<()> {
