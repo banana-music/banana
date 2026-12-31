@@ -11,7 +11,7 @@ pub(super) use crate::mac_secret::is_private;
 #[cfg(target_os = "macos")]
 pub(super) use crate::mac_secret::user;
 #[cfg(target_os = "macos")]
-use crate::mac_secret::{delete, read, write};
+use crate::mac_secret::{delete, read, write, write_moved};
 #[cfg(target_os = "macos")]
 use std::{
     fs::OpenOptions,
@@ -126,7 +126,8 @@ impl Vault {
     }
 
     /// Keeps what a sign-out leaves: the keys that wait to be cancelled, or the note about one that could not be deleted. On a
-    /// Mac also in a folder that can't be closed, so no key is forgotten before the site has cancelled it.
+    /// Mac also in a folder that can't be closed, so no key is forgotten before the site has cancelled it. The file does not
+    /// take over who else that folder's access list lets in, unless there is no other way to keep it.
     pub(super) fn write_for_sign_out(
         &self,
         target: &str,
@@ -137,7 +138,12 @@ impl Vault {
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write(&folder.for_sign_out()?.join(target), text.as_bytes())
+            write_moved(
+                &folder.for_sign_out()?.join(target),
+                text.as_bytes(),
+                folder.temp().ok().as_deref(),
+                folder.rename(),
+            )
         }
         #[cfg(not(target_os = "macos"))]
         self.write(target, comment, text)
