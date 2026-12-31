@@ -2707,8 +2707,197 @@ mod on_a_mac {
 
     /// Has the account use `chmod` from here on.
     fn use_chmod(account: &mut Account, folder: &Folder, chmod: PathBuf) {
-        account.vault = Vault::with(OwnFolder::new(&folder.0).with_chmod(chmod));
+        use_folder(account, OwnFolder::new(&folder.0).with_chmod(chmod));
+    }
+
+    fn use_folder(account: &mut Account, own: OwnFolder) {
+        account.vault = Vault::with(own);
         account.leaving = Leaving::new(REVOKE_TARGET.to_owned(), account.vault.clone());
+    }
+
+    /// Lets everybody read a folder and each file that is made in it.
+    const INHERITED: [&str; 2] = ["+a", "everyone allow list,search,read,file_inherit"];
+
+    /// Whether `path` has an access list, as `ls` shows it.
+    fn has_list(path: &Path) -> bool {
+        let _guard = banana_win32::spawn_guard();
+        let shown = Command::new("/bin/ls").arg("-lde").arg(path).output();
+        let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+        assert!(!shown.is_empty(), "nothing at {path:?}");
+        shown.lines().count() > 1
+    }
+
+    /// Signs in and out with an access list on the folder that stays there. `with` changes how Banana sees the folder. Gives
+    /// whether the file with the key that waits has the list too.
+    fn waits_with_list(folder: &Folder, with: impl FnOnce(OwnFolder) -> OwnFolder) -> bool {
+        let elsewhere = Folder::new();
+        let [fails, _] = broken_chmods(&elsewhere);
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        assert!(run("/bin/chmod", &INHERITED, &folder.keys()));
+        let own = OwnFolder::new(&folder.0).with_chmod(fails);
+        use_folder(&mut account, with(own));
+        account.sign_out(&mut router(), true);
+        assert!(has_list(&folder.keys()));
+        // However it got there, the key waits in a file of the user's own and is the only thing there.
+        assert_eq!(folder.names(), [REVOKE_TARGET]);
+        let kept = folder.keys().join(REVOKE_TARGET);
+        assert_eq!(fs::read(&kept).unwrap(), KEY.as_bytes());
+        let about = fs::metadata(&kept).unwrap();
+        assert_eq!((about.mode() & 0o7777, about.nlink()), (0o600, 1));
+        let list = has_list(&kept);
+        assert!(folder.open().0.leaving.waits(KEY));
+        list
+    }
+
+    /// Nothing is in `temp`.
+    fn is_empty(temp: &Folder) -> bool {
+        fs::read_dir(&temp.0).unwrap().next().is_none()
+    }
+
+    /// A folder for temporary files as macOS makes it.
+    fn temp_folder() -> Folder {
+        let temp = Folder::new();
+        fs::set_permissions(&temp.0, Permissions::from_mode(0o700)).unwrap();
+        temp
+    }
+
+    #[test]
+    fn a_waiting_key_does_not_inherit_the_access_list_of_its_folder() {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        let list = waits_with_list(&folder, |own| own.with_temp(temp.0.clone()));
+        assert!(!list, "others can read the key");
+        assert!(is_empty(&temp));
+
+        // The note about a key that can't be deleted goes the same way. Opening Banana took the list off the folder.
+        assert!(run("/bin/chmod", &INHERITED, &folder.keys()));
+        let own = OwnFolder::new(&folder.0)
+            .with_chmod("/no/chmod".into())
+            .with_temp(temp.0.clone());
+        Vault::with(own)
+            .write_for_sign_out(SIGNED_OUT_TARGET, "", "note")
+            .unwrap();
+        assert!(has_list(&folder.keys()));
+        assert!(!has_list(&folder.keys().join(SIGNED_OUT_TARGET)));
+
+        // The folder that macOS has for this user will do.
+        let _guard = banana_win32::spawn_guard();
+        let named = Command::new("/usr/bin/getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output();
+        let named = String::from_utf8(named.unwrap().stdout).unwrap();
+        let own = OwnFolder::new(&folder.0).with_temp(named.trim_end().into());
+        assert!(own.temp().is_ok(), "{named}");
+    }
+
+    #[test]
+    fn a_waiting_key_is_kept_when_the_temporary_folder_is_on_another_disk() {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        let list = waits_with_list(&folder, |own| {
+            own.with_temp(temp.0.clone()).with_rename(|made, _| {
+                // It has no key in it, also when it can't be moved.
+                assert_eq!(fs::metadata(made).unwrap().len(), 0);
+                Err(std::io::ErrorKind::CrossesDevices.into())
+            })
+        });
+        assert!(list, "made in the folder itself");
+        assert!(is_empty(&temp));
+    }
+
+    /// With a real second disk. It takes a folder there in `BANANA_TEST_OTHER_DISK`.
+    #[test]
+    #[ignore = "needs a second disk"]
+    fn a_waiting_key_is_kept_with_a_real_second_disk() {
+        let temp = PathBuf::from(std::env::var_os("BANANA_TEST_OTHER_DISK").unwrap());
+        let folder = Folder::new();
+        let disk = |path: &Path| fs::metadata(path).unwrap().dev();
+        assert_ne!(disk(&temp), disk(&folder.0));
+        assert!(
+            OwnFolder::new(&folder.0)
+                .with_temp(temp.clone())
+                .temp()
+                .is_ok()
+        );
+        assert!(waits_with_list(&folder, |own| own.with_temp(temp.clone())));
+        assert!(fs::read_dir(&temp).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_waiting_key_is_kept_without_a_temporary_folder_that_is_the_users_own() {
+        let place = Folder::new();
+        let elsewhere = temp_folder();
+        let link = place.0.join("link");
+        symlink(&elsewhere.0, &link).unwrap();
+        // With the slash at the end that macOS puts there.
+        let mut slashed = link.clone().into_os_string();
+        slashed.push("/");
+        let file = place.0.join("file");
+        fs::write(&file, "a file").unwrap();
+        let shared = place.0.join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
+        for temp in [
+            link,
+            slashed.into(),
+            file,
+            shared.clone(),
+            place.0.join("missing"),
+            // It belongs to the system.
+            "/usr".into(),
+        ] {
+            let folder = Folder::new();
+            let own = OwnFolder::new(&folder.0).with_temp(temp.clone());
+            assert!(own.temp().is_err(), "{temp:?}");
+            let list = waits_with_list(&folder, |own| {
+                own.with_temp(temp.clone())
+                    .with_rename(|made, _| panic!("{made:?} was made"))
+            });
+            assert!(list, "{temp:?}");
+        }
+        assert!(is_empty(&elsewhere));
+        assert!(fs::read_dir(shared).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn what_a_banana_that_ended_too_soon_left_in_the_temporary_folder_goes_at_the_next_start() {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        // Banana ends right before the file is moved.
+        let ends = OwnFolder::new(&folder.0)
+            .with_temp(temp.0.clone())
+            .with_rename(|_, _| panic!("Banana ends here"));
+        let ended = std::panic::catch_unwind(|| {
+            Vault::with(ends).write_for_sign_out(REVOKE_TARGET, "", KEY)
+        });
+        assert!(ended.is_err());
+        let left: Vec<_> = fs::read_dir(&temp.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left.len(), 1);
+        let about = fs::metadata(&left[0]).unwrap();
+        assert_eq!((about.mode() & 0o7777, about.len()), (0o600, 0));
+
+        // What only looks like it stays.
+        let named = |end: &str| temp.0.join(format!("banana-account-key-{end}"));
+        fs::write(named("full"), "something").unwrap();
+        fs::set_permissions(named("full"), Permissions::from_mode(0o600)).unwrap();
+        symlink(&folder.0, named("link")).unwrap();
+        fs::create_dir(named("folder")).unwrap();
+        for (path, mode) in [
+            (temp.0.join("another"), 0o600),
+            (named("twice"), 0o600),
+            (named("open"), 0o644),
+        ] {
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        }
+        fs::hard_link(named("twice"), temp.0.join("second name")).unwrap();
+        Vault::with(OwnFolder::new(&folder.0).with_temp(temp.0.clone())).check();
+        assert!(!left[0].exists());
+        for end in ["full", "link", "folder", "twice", "open"] {
+            assert!(fs::symlink_metadata(named(end)).is_ok(), "{end}");
+        }
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 7);
     }
 
     #[test]
@@ -2858,11 +3047,13 @@ mod on_a_mac {
         let folder = Folder::new();
         let (mut account, _jobs) = folder.open();
         sign_in(&mut account);
-        let list = ["+a", "everyone allow list,search,read,file_inherit"];
-        assert!(run("/bin/chmod", &list, &folder.keys()));
-        use_chmod(&mut account, &folder, fails);
+        assert!(run("/bin/chmod", &INHERITED, &folder.keys()));
+        // There is no folder for temporary files, so the file is made in the folder with the list.
+        let own = OwnFolder::new(&folder.0).with_chmod(fails);
+        use_folder(&mut account, own.with_temp("/nowhere".into()));
         account.sign_out(&mut router(), true);
         let kept = folder.keys().join(REVOKE_TARGET);
+        assert!(has_list(&kept));
         // Without any permission its user can read it only because of the list.
         fs::set_permissions(&kept, Permissions::from_mode(0o000)).unwrap();
         assert_eq!(fs::read(&kept).unwrap(), KEY.as_bytes());
