@@ -1,6 +1,8 @@
-use super::{
-    WidgetAccess, WidgetCommand, WidgetError, WidgetEvent, WidgetMember, windows::WidgetView,
-};
+#[cfg(target_os = "macos")]
+use super::mac::WidgetView;
+#[cfg(windows)]
+use super::windows::WidgetView;
+use super::{WidgetAccess, WidgetCommand, WidgetError, WidgetEvent, WidgetMember};
 use banana_api::soundcloud::public_thumbnail;
 use banana_core::sound::listener_level;
 use banana_core::{
@@ -32,6 +34,11 @@ const REST_TIME: Duration = Duration::from_secs(10 * 60);
 /// that it isn't paused. SoundCloud's player says nothing by itself when the network is gone. A playing song names a place
 /// about five times a second, and the answer comes after every place that was on its way.
 const STILL_TICKS: u8 = 2;
+
+/// WebKit on a Mac starts no sound in a hidden page long after a click, and SoundCloud's player needs a second to load. It
+/// then pauses by itself. A Play that comes from Banana itself counts as a click, so the player gets it again this many times
+/// for each Play of the listener. After that the song counts as one that does not play.
+const PLAYS_AGAIN: u8 = 3;
 
 /// How long before the end of a song the player of the next one is loaded, until the host asks for more time. SoundCloud's
 /// player takes one to three seconds.
@@ -91,13 +98,26 @@ struct Load {
     ended: bool,
     /// The player was lost once during this song and started again. A second time ends the song.
     recovered: bool,
+    /// The song has moved in the player that it has now, so it was heard.
+    heard: bool,
     /// The song has moved since its player last said play. Before that it still starts, and silence is right.
     moved: bool,
     /// The host was told that the song stands still. Its next move starts it again.
     still: bool,
+    /// The player got Play and has not said play since. A pause before that word is older than this Play.
+    asked: bool,
+    /// How often the player got Play again because it paused by itself before the song moved.
+    plays_again: u8,
+    /// It paused by itself after the last of those too.
+    refused: bool,
 }
 
 impl Load {
+    /// Nobody asked for this pause: the song should play, and it has not moved yet in this player.
+    fn paused_by_itself(&self) -> bool {
+        self.playing && !self.ended && !self.heard && !self.asked
+    }
+
     /// The song should play and doesn't move. Says so once.
     fn stand_still(&mut self) -> Option<PlayerReport> {
         if !self.playing || self.ended || !self.moved || self.still {
@@ -123,6 +143,8 @@ pub struct WidgetTransport<V = WidgetView> {
     bridge_deadline: Option<Instant>,
     last_id: u32,
     current: Option<Load>,
+    /// Whether a player that pauses by itself before its song moves gets Play again. Only WebKit does that.
+    plays_again: bool,
     failed_entry: Option<EntryId>,
     /// The listener's volume in percent, zero when muted, and how much of it the player gets, in thousandths.
     volume: u8,
@@ -154,6 +176,7 @@ impl<V: Player> WidgetTransport<V> {
             bridge_deadline: None,
             last_id: 0,
             current: None,
+            plays_again: cfg!(target_os = "macos"),
             failed_entry: None,
             volume: if muted { 0 } else { volume.min(100) },
             gain: FULL_GAIN,
@@ -165,6 +188,43 @@ impl<V: Player> WidgetTransport<V> {
             output: WebOutput::default(),
             output_status: None,
         }
+    }
+
+    /// There is a page: somebody listens to SoundCloud.
+    pub fn is_open(&self) -> bool {
+        self.view.is_some()
+    }
+
+    /// Whether [`Self::tick`] has something to look after now. On a Mac the loop sleeps on when it has not.
+    pub fn needs_ticks(&self) -> bool {
+        self.listing.is_some()
+            || self.bridge_deadline.is_some()
+            || self.should_sound()
+            || self.current.as_ref().is_some_and(|load| load.refused)
+    }
+
+    /// How long a page with nothing to do may still wait for [`Self::tick`], which closes it after [`REST_TIME`]. That time
+    /// begins with a tick, so until then this is zero. `None` while the page is needed, or when there is none.
+    pub fn rest_wait(&self) -> Option<Duration> {
+        (self.view.is_some() && !self.has_work())
+            .then(|| self.idle_since.map_or(Duration::ZERO, |_| REST_TIME))
+    }
+
+    /// Whether the page has a song that was heard, also when it is paused now, or one that fades out. WebKit shows it in
+    /// Control Center from its first sound until it leaves the page.
+    pub fn has_heard_song(&self) -> bool {
+        self.tail.is_some()
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|load| load.sent && load.heard)
+    }
+
+    /// The player has a song that should be heard now.
+    fn should_sound(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|load| load.sent && load.playing && !load.ended)
     }
 
     /// `open` makes the hidden view with the number it is given.
@@ -221,8 +281,12 @@ impl<V: Player> WidgetTransport<V> {
                     prepared: None,
                     ended: false,
                     recovered: false,
+                    heard: false,
                     moved: false,
                     still: false,
+                    asked: false,
+                    plays_again: 0,
+                    refused: false,
                 });
                 if self.view.is_none() {
                     return self.open_view(open);
@@ -254,6 +318,9 @@ impl<V: Player> WidgetTransport<V> {
                 load.ended = false;
                 load.moved = false;
                 load.still = false;
+                load.asked = true;
+                load.plays_again = 0;
+                load.refused = false;
                 self.quiet_ticks = 0;
                 self.silent_ticks = 0;
                 WidgetCommand::Play
@@ -262,6 +329,7 @@ impl<V: Player> WidgetTransport<V> {
                 let load = self.current.as_mut()?;
                 load.playing = false;
                 load.still = false;
+                load.refused = false;
                 WidgetCommand::Pause
             }
             PlayerCommand::Seek { position_ms } => {
@@ -508,8 +576,13 @@ impl<V: Player> WidgetTransport<V> {
         }
         if let WidgetEvent::Progress { position_ms, .. } = event {
             let moves = load.position_ms != position_ms;
+            let goes_forward = position_ms > load.position_ms;
             load.position_ms = position_ms;
             load.moved |= moves;
+            // The bar also moves in a song that is paused. And a song that should play can name a place without a sound: where it
+            // starts, or zero before a new player has jumped to its place.
+            load.heard |= load.playing && goes_forward;
+            load.refused &= !goes_forward;
             let goes_on = moves && std::mem::take(&mut load.still);
             self.prepare_next();
             if goes_on {
@@ -519,6 +592,10 @@ impl<V: Player> WidgetTransport<V> {
         }
         let silent = self.silent_ticks >= STILL_TICKS;
         let load = self.current.as_mut()?;
+        if let WidgetEvent::Play { .. } = event {
+            load.asked = false;
+            load.refused = false;
+        }
         Some(match event {
             WidgetEvent::BridgeReady {} | WidgetEvent::Output { .. } => return None,
             WidgetEvent::Ready { .. } => PlayerReport::Accepted {
@@ -545,6 +622,17 @@ impl<V: Player> WidgetTransport<V> {
                 entry,
                 position_ms: load.position_ms,
             },
+            // The player says each of its own pauses twice. One Play answers both: a second one would stop the first.
+            WidgetEvent::Pause { .. } if self.plays_again && load.paused_by_itself() => {
+                if load.plays_again == PLAYS_AGAIN {
+                    load.refused = true;
+                } else {
+                    load.plays_again += 1;
+                    load.asked = true;
+                    self.send(&WidgetCommand::Play);
+                }
+                return None;
+            }
             WidgetEvent::Finish { .. } => {
                 load.ended = true;
                 load.still = false;
@@ -562,23 +650,13 @@ impl<V: Player> WidgetTransport<V> {
                 permalink,
             },
             WidgetEvent::Error { reason, .. } => {
-                self.current = None;
-                self.failed_entry = Some(entry);
-                if !self.send(&WidgetCommand::Clear) {
-                    self.drop_view();
-                }
-                PlayerReport::Failed {
-                    entry,
-                    reason: match reason {
-                        WidgetError::Preview => UnavailableReason::SoundCloudPreview,
-                        WidgetError::WidgetUnavailable
-                        | WidgetError::WidgetTimeout
-                        | WidgetError::WidgetError
-                        | WidgetError::IncompletePlayback => {
-                            UnavailableReason::SoundCloudUnavailable
-                        }
-                    },
-                }
+                return self.clear_failed(match reason {
+                    WidgetError::Preview => UnavailableReason::SoundCloudPreview,
+                    WidgetError::WidgetUnavailable
+                    | WidgetError::WidgetTimeout
+                    | WidgetError::WidgetError
+                    | WidgetError::IncompletePlayback => UnavailableReason::SoundCloudUnavailable,
+                });
             }
             _ => return None,
         })
@@ -599,16 +677,25 @@ impl<V: Player> WidgetTransport<V> {
         if self.bridge_deadline.is_some_and(|deadline| now >= deadline) {
             return self.fail();
         }
+        if let Some(load) = self.current.as_mut().filter(|load| load.refused) {
+            // The song stops first and fails on the next tick. One that fails while it should play makes way for the next one,
+            // and WebKit would refuse that one just the same.
+            if !std::mem::take(&mut load.playing) {
+                return self.clear_failed(UnavailableReason::SoundCloudUnavailable);
+            }
+            let report = PlayerReport::PausedElsewhere {
+                entry: load.entry,
+                position_ms: load.position_ms,
+            };
+            self.send(&WidgetCommand::Pause);
+            return Some(report);
+        }
         if self.view.is_none() || self.has_work() {
             self.idle_since = None;
         } else if now.saturating_duration_since(*self.idle_since.get_or_insert(now)) >= REST_TIME {
             self.drop_view();
         }
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|load| load.sent && load.playing && !load.ended)
-        {
+        if self.should_sound() {
             self.quiet_ticks = self.quiet_ticks.saturating_add(1);
             self.silent_ticks = self.silent_ticks.saturating_add(1);
             // A playing song spoke since the last tick, so only from the second one is there something to ask.
@@ -640,6 +727,7 @@ impl<V: Player> WidgetTransport<V> {
         }
         load.recovered = true;
         load.sent = false;
+        load.refused = false;
         load.prepared = None;
         if load.ended {
             load.ended = false;
@@ -709,6 +797,10 @@ impl<V: Player> WidgetTransport<V> {
             && (!load.playing || self.send(&WidgetCommand::Play));
         if loaded && let Some(load) = &mut self.current {
             load.sent = true;
+            load.heard = false;
+            load.asked = load.playing;
+            load.plays_again = 0;
+            load.refused = false;
             self.quiet_ticks = 0;
             self.silent_ticks = 0;
         }
@@ -758,6 +850,16 @@ impl<V: Player> WidgetTransport<V> {
         self.bridge_ready = false;
         self.tail = None;
         self.wanted = None;
+    }
+
+    /// The song can't play. The page stays, with the song that fades out behind it.
+    fn clear_failed(&mut self, reason: UnavailableReason) -> Option<PlayerReport> {
+        let entry = self.current.take()?.entry;
+        self.failed_entry = Some(entry);
+        if !self.send(&WidgetCommand::Clear) {
+            self.drop_view();
+        }
+        Some(PlayerReport::Failed { entry, reason })
     }
 
     fn fail(&mut self) -> Option<PlayerReport> {
@@ -1301,6 +1403,386 @@ mod tests {
         assert_eq!(t.event(1, WidgetEvent::Alive { load_id: 2 }), None);
     }
 
+    /// A song whose player is up and got Play, on a Mac.
+    fn starting() -> (Transport, Views) {
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        t.plays_again = true;
+        t.command(window(1, true), |id| views.open(id));
+        t.event(1, WidgetEvent::BridgeReady {});
+        t.event(1, WidgetEvent::Ready { load_id: 1 });
+        (t, views)
+    }
+
+    /// WebKit refuses the sound: the player says play, and a moment later pauses, which it says twice.
+    fn refuse(t: &mut Transport, load_id: u32) {
+        assert!(matches!(
+            t.event(1, WidgetEvent::Play { load_id }),
+            Some(PlayerReport::Started { .. })
+        ));
+        for _ in 0..2 {
+            assert_eq!(t.event(1, WidgetEvent::Pause { load_id }), None);
+        }
+    }
+
+    fn plays(views: &Views) -> usize {
+        let last = views.last();
+        let plays = last.iter().filter(|sent| **sent == WidgetCommand::Play);
+        plays.count()
+    }
+
+    fn stopped(entry: u64, position_ms: u32) -> Option<PlayerReport> {
+        Some(PlayerReport::PausedElsewhere {
+            entry: EntryId::from_raw(entry),
+            position_ms,
+        })
+    }
+
+    #[test]
+    fn a_song_that_pauses_by_itself_before_it_moves_gets_play_once_more() {
+        let (mut t, views) = starting();
+        assert_eq!(plays(&views), 1);
+        refuse(&mut t, 1);
+        assert_eq!(plays(&views), 2, "one Play for both words");
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Play));
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, progress(1, 250));
+        // From here on the song is its own: a pause that comes now is left alone.
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        assert_eq!(t.event(1, WidgetEvent::Pause { load_id: 1 }), None);
+        t.event(1, progress(1, 1_000));
+        assert_eq!(t.event(1, WidgetEvent::Pause { load_id: 1 }), None);
+        assert_eq!(plays(&views), 2);
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+        assert_eq!(views.count(), 1);
+    }
+
+    #[test]
+    fn a_place_that_stands_still_is_no_sound_at_the_start_of_a_song() {
+        let (mut t, views) = starting();
+        for again in 1..=PLAYS_AGAIN {
+            t.event(1, WidgetEvent::Play { load_id: 1 });
+            t.event(1, progress(1, 0));
+            assert!(!t.has_heard_song());
+            for _ in 0..2 {
+                assert_eq!(t.event(1, WidgetEvent::Pause { load_id: 1 }), None);
+            }
+            assert_eq!(plays(&views), 1 + usize::from(again));
+        }
+        // Nor does it take back that the last one was refused.
+        refuse(&mut t, 1);
+        t.event(1, progress(1, 0));
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), stopped(1, 0));
+    }
+
+    #[test]
+    fn a_place_that_stands_still_is_no_sound_in_the_middle_of_a_song() {
+        // The new player may name its start before it has jumped to the place of the song.
+        for before_the_jump in [false, true] {
+            let (mut t, views) = playing();
+            t.plays_again = true;
+            t.lost(1, |id| views.open(id));
+            t.event(2, WidgetEvent::BridgeReady {});
+            t.event(2, WidgetEvent::Ready { load_id: 1 });
+            t.event(2, WidgetEvent::Play { load_id: 1 });
+            if before_the_jump {
+                t.event(2, progress(1, 0));
+            }
+            let seeked = WidgetEvent::Seeked {
+                load_id: 1,
+                position_ms: 60_020,
+            };
+            t.event(2, seeked);
+            t.event(2, progress(1, 60_020));
+            assert!(!t.has_heard_song());
+            for _ in 0..2 {
+                assert_eq!(t.event(2, WidgetEvent::Pause { load_id: 1 }), None);
+            }
+            assert_eq!(plays(&views), 2, "{before_the_jump}");
+            t.event(2, WidgetEvent::Play { load_id: 1 });
+            t.event(2, progress(1, 60_250));
+            assert!(t.has_heard_song());
+            t.event(2, WidgetEvent::Pause { load_id: 1 });
+            assert_eq!(plays(&views), 2, "it was heard");
+        }
+    }
+
+    #[test]
+    fn a_song_that_never_starts_stops_and_fails_after_a_few_plays() {
+        let (mut t, views) = starting();
+        for again in 1..=PLAYS_AGAIN {
+            refuse(&mut t, 1);
+            assert_eq!(plays(&views), 1 + usize::from(again));
+        }
+        refuse(&mut t, 1);
+        assert_eq!(plays(&views), 1 + usize::from(PLAYS_AGAIN), "no more");
+        // First it stops, so the queue does not take the next song, and then it says why.
+        assert!(t.needs_ticks());
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), stopped(1, 0));
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Pause));
+        assert!(t.needs_ticks());
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), failed(1));
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Clear));
+        assert!(!t.needs_ticks());
+        assert_eq!(views.count(), 1);
+    }
+
+    #[test]
+    fn a_song_that_starts_after_all_does_not_fail() {
+        let last_refusal = || {
+            let (mut t, views) = starting();
+            for _ in 0..=PLAYS_AGAIN {
+                refuse(&mut t, 1);
+            }
+            (t, views)
+        };
+        let (mut t, views) = last_refusal();
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, progress(1, 250));
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+
+        // Play in between starts anew, with as many tries.
+        let (mut t, views) = last_refusal();
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), stopped(1, 0));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        let before = plays(&views);
+        refuse(&mut t, 1);
+        assert_eq!(plays(&views), before + 1);
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+
+        // The next song does not take over the end of this one.
+        let (mut t, views) = last_refusal();
+        t.command(window(2, true), |id| views.open(id));
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+        refuse(&mut t, 2);
+        assert_eq!(views.last().last(), Some(&WidgetCommand::Play));
+    }
+
+    /// The button, a media key, Control Center and Mash all end in the same command.
+    #[test]
+    fn a_pause_that_was_asked_for_stays() {
+        // While the song loads, and after its player was refused.
+        for refused in [false, true] {
+            let (mut t, views) = starting();
+            if refused {
+                refuse(&mut t, 1);
+            }
+            t.event(1, WidgetEvent::Play { load_id: 1 });
+            t.command(PlayerCommand::Pause, |id| views.open(id));
+            let before = plays(&views);
+            for _ in 0..2 {
+                assert!(matches!(
+                    t.event(1, WidgetEvent::Pause { load_id: 1 }),
+                    Some(PlayerReport::Paused { .. })
+                ));
+            }
+            assert_eq!(plays(&views), before);
+            // Play again at once: the late word of that pause is not one of its own.
+            t.command(PlayerCommand::Play, |id| views.open(id));
+            assert_eq!(t.event(1, WidgetEvent::Pause { load_id: 1 }), None);
+            assert_eq!(plays(&views), before + 1);
+        }
+        // After the last try as well: it is paused, and no failure.
+        let (mut t, views) = starting();
+        for _ in 0..=PLAYS_AGAIN {
+            refuse(&mut t, 1);
+        }
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        assert!(!t.needs_ticks());
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+        // A song that is put there paused has nothing to start.
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        t.plays_again = true;
+        t.command(window(1, false), |id| views.open(id));
+        t.event(1, WidgetEvent::BridgeReady {});
+        t.event(1, WidgetEvent::Ready { load_id: 1 });
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), 0);
+    }
+
+    /// Headphones that are pulled out, the end of a song and one that is only a preview.
+    #[test]
+    fn a_song_that_was_heard_ended_or_failed_gets_no_play() {
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        let before = plays(&views);
+        for _ in 0..2 {
+            assert_eq!(t.event(1, WidgetEvent::Pause { load_id: 1 }), None);
+        }
+        assert_eq!(plays(&views), before, "in the middle");
+        // It goes on after a pause: its player was heard before, so WebKit has nothing to refuse.
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), before + 1);
+
+        let (mut t, views) = starting();
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, WidgetEvent::Finish { load_id: 1 });
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), 1, "at the end");
+
+        let (mut t, views) = starting();
+        let preview = WidgetEvent::Error {
+            load_id: 1,
+            reason: WidgetError::Preview,
+        };
+        assert!(t.event(1, preview).is_some());
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(
+            views.last().last(),
+            Some(&WidgetCommand::Clear),
+            "a preview"
+        );
+    }
+
+    #[test]
+    fn a_new_player_and_a_song_behind_a_blend_may_be_refused_too() {
+        // In the middle of a song, when its player was lost.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.lost(1, |id| views.open(id));
+        t.event(2, WidgetEvent::BridgeReady {});
+        t.event(2, WidgetEvent::Ready { load_id: 1 });
+        t.event(2, WidgetEvent::Play { load_id: 1 });
+        t.event(2, WidgetEvent::Pause { load_id: 1 });
+        t.event(2, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), 2);
+
+        // The song before fades out. Its own words do nothing, and it goes on when the next one never starts.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.fade(SoundCloudFade::Tail, |id| views.open(id));
+        t.command(window(2, true), |id| views.open(id));
+        t.event(1, WidgetEvent::Ready { load_id: 2 });
+        let before = plays(&views);
+        t.event(1, WidgetEvent::Play { load_id: 2 });
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), before);
+        for _ in 0..=PLAYS_AGAIN {
+            refuse(&mut t, 2);
+        }
+        assert_eq!(plays(&views), before + usize::from(PLAYS_AGAIN));
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), stopped(2, 0));
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), failed(2));
+        assert_eq!(views.count(), 1, "the page stays for the end of the blend");
+        assert!(t.tail.is_some());
+    }
+
+    /// The first place after a jump may be the old one, or a little before the new one. Once the song goes on from there it
+    /// was heard, and a pause is no longer one of WebKit's.
+    fn heard_within(t: &mut Transport, views: &Views, load_id: u32, places: &[u32], most: usize) {
+        let view = views.count();
+        let needed = places.iter().position(|place| {
+            t.event(view, progress(load_id, *place));
+            t.current.as_ref().unwrap().heard
+        });
+        assert!(needed.is_some_and(|at| at < most), "{places:?}: {needed:?}");
+        assert!(t.has_heard_song());
+        let before = plays(views);
+        for _ in 0..2 {
+            t.event(view, WidgetEvent::Pause { load_id });
+        }
+        assert_eq!(plays(views), before, "{places:?}");
+        assert!(!t.current.as_ref().unwrap().refused);
+    }
+
+    #[test]
+    fn a_song_that_really_plays_counts_as_heard_at_its_first_or_second_place() {
+        let started = || {
+            let (mut t, views) = starting();
+            t.event(1, WidgetEvent::Play { load_id: 1 });
+            (t, views)
+        };
+        for (places, most) in [(&[180][..], 1), (&[0, 180], 2)] {
+            let (mut t, views) = started();
+            heard_within(&mut t, &views, 1, places, most);
+        }
+        // A jump right after the start, with the player's word for it or without.
+        for to in [0, 500, 90_000] {
+            for told in [false, true] {
+                let (mut t, views) = started();
+                t.current.as_mut().unwrap().position_ms = 60_000;
+                t.command(PlayerCommand::Seek { position_ms: to }, |id| views.open(id));
+                if told {
+                    let position_ms = to + 20;
+                    let seeked = WidgetEvent::Seeked {
+                        load_id: 1,
+                        position_ms,
+                    };
+                    t.event(1, seeked);
+                }
+                heard_within(&mut t, &views, 1, &[to + 20, to + 220, to + 420], 2);
+            }
+        }
+        // The place from before the jump still comes after it.
+        let (mut t, views) = started();
+        t.current.as_mut().unwrap().position_ms = 60_000;
+        t.command(PlayerCommand::Seek { position_ms: 500 }, |id| {
+            views.open(id)
+        });
+        t.event(1, progress(1, 400));
+        heard_within(&mut t, &views, 1, &[520, 720], 2);
+        // A new player in the middle of a song starts a little before the saved place.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.lost(1, |id| views.open(id));
+        t.event(2, WidgetEvent::BridgeReady {});
+        t.event(2, WidgetEvent::Ready { load_id: 1 });
+        t.event(2, WidgetEvent::Play { load_id: 1 });
+        heard_within(&mut t, &views, 1, &[59_100, 59_300], 2);
+        // The next song of a blend. The last words of the one before do not count for it.
+        let (mut t, views) = playing();
+        t.plays_again = true;
+        t.fade(SoundCloudFade::Tail, |id| views.open(id));
+        t.command(window(2, true), |id| views.open(id));
+        t.event(1, WidgetEvent::Ready { load_id: 2 });
+        t.event(1, WidgetEvent::Play { load_id: 2 });
+        t.event(1, progress(1, 190_000));
+        assert!(!t.current.as_ref().unwrap().heard);
+        heard_within(&mut t, &views, 2, &[150], 1);
+    }
+
+    #[test]
+    fn a_jump_does_not_take_back_that_a_song_was_heard() {
+        let (mut t, views) = starting();
+        t.event(1, WidgetEvent::Play { load_id: 1 });
+        t.event(1, progress(1, 5_000));
+        t.command(PlayerCommand::Seek { position_ms: 0 }, |id| views.open(id));
+        t.event(1, progress(1, 0));
+        let before = plays(&views);
+        t.event(1, WidgetEvent::Pause { load_id: 1 });
+        assert_eq!(plays(&views), before);
+    }
+
+    #[test]
+    fn only_a_place_further_on_takes_back_that_the_last_play_was_refused() {
+        for (place, stops) in [(59_000, true), (60_300, false)] {
+            let (mut t, views) = starting();
+            t.current.as_mut().unwrap().position_ms = 60_000;
+            for _ in 0..=PLAYS_AGAIN {
+                refuse(&mut t, 1);
+            }
+            t.event(1, progress(1, place));
+            let report = t.tick(Instant::now(), |id| views.open(id));
+            assert_eq!(report.is_some(), stops, "{place}");
+        }
+    }
+
+    /// WebView2 starts a hidden song. A pause there is what it was before.
+    #[test]
+    fn windows_sends_no_second_play() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(Transport::new(40, false).plays_again, mac);
+        let (mut t, views) = starting();
+        t.plays_again = false;
+        for _ in 0..5 {
+            refuse(&mut t, 1);
+        }
+        assert_eq!(plays(&views), 1);
+        assert_eq!(t.tick(Instant::now(), |id| views.open(id)), None);
+    }
+
     #[test]
     fn a_player_that_answers_but_never_plays_on_is_replaced_once_and_then_fails() {
         let (mut t, views) = playing();
@@ -1555,6 +2037,81 @@ mod tests {
         let ends = sent.iter().filter(|sent| **sent == WidgetCommand::TailEnd);
         assert_eq!(ends.count(), 1);
         assert_eq!(sent.last(), Some(&WidgetCommand::TailEnd));
+    }
+
+    /// Control Center on a Mac has the song of the page for that long, and Banana's own before and after it.
+    #[test]
+    fn a_song_counts_as_heard_from_its_first_sound_until_it_leaves_the_page() {
+        let (mut t, views) = (Transport::new(40, false), Views::default());
+        let load = |t: &mut Transport, entry, playing| {
+            t.command(window(entry, playing), |id| views.open(id));
+        };
+        let says = |t: &mut Transport, event| t.event(views.count(), event);
+        load(&mut t, 1, true);
+        for event in [
+            WidgetEvent::BridgeReady {},
+            WidgetEvent::Ready { load_id: 1 },
+            WidgetEvent::Play { load_id: 1 },
+        ] {
+            assert!(!t.has_heard_song(), "{event:?}");
+            says(&mut t, event);
+        }
+        assert!(!t.has_heard_song(), "it plays, still without a sound");
+        says(&mut t, progress(1, 300));
+        assert!(t.has_heard_song());
+        t.command(PlayerCommand::Pause, |id| views.open(id));
+        says(&mut t, WidgetEvent::Pause { load_id: 1 });
+        assert!(t.has_heard_song(), "it is still in the page");
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        says(&mut t, WidgetEvent::Finish { load_id: 1 });
+        assert!(t.has_heard_song());
+
+        // The next one is silent at first, and the last words of this one do not count for it.
+        load(&mut t, 2, true);
+        says(&mut t, progress(1, 188_000));
+        assert!(!t.has_heard_song());
+        says(&mut t, progress(2, 300));
+        assert!(t.has_heard_song());
+        // In a blend this one is heard until the next one is, and longer.
+        t.fade(SoundCloudFade::Tail, |id| views.open(id));
+        load(&mut t, 3, true);
+        assert!(t.has_heard_song());
+        t.fade(SoundCloudFade::TailEnd, |id| views.open(id));
+        assert!(!t.has_heard_song(), "the next one is late");
+        says(&mut t, progress(3, 300));
+
+        // A new player starts in silence, also in the middle of a song.
+        t.lost(1, |id| views.open(id));
+        assert!(!t.has_heard_song());
+        says(&mut t, WidgetEvent::BridgeReady {});
+        assert!(!t.has_heard_song());
+        says(&mut t, progress(3, 600));
+        assert!(t.has_heard_song());
+        t.command(PlayerCommand::ResetSession, |id| views.open(id));
+        assert!(!t.has_heard_song());
+
+        // The bar of a paused song moves without a sound.
+        load(&mut t, 4, false);
+        says(&mut t, progress(4, 90_000));
+        assert!(!t.has_heard_song());
+        t.command(PlayerCommand::Play, |id| views.open(id));
+        // Nor does a seek make one, also when the song should play.
+        says(
+            &mut t,
+            WidgetEvent::Seeked {
+                load_id: 4,
+                position_ms: 90_020,
+            },
+        );
+        assert!(!t.has_heard_song());
+        says(&mut t, progress(4, 90_300));
+        assert!(t.has_heard_song());
+        let error = WidgetEvent::Error {
+            load_id: 4,
+            reason: WidgetError::WidgetError,
+        };
+        assert_eq!(says(&mut t, error), failed(4));
+        assert!(!t.has_heard_song());
     }
 
     #[test]

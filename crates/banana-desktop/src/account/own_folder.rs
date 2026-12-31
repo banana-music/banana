@@ -2,7 +2,8 @@
 //!
 //! The files are not encrypted (`mac_secret.rs` says why), so the folder keeps them from the other users of the Mac and out of
 //! the backups of Time Machine. Somebody can change both at any time, so Banana sees to them again when it opens and before
-//! it saves a key.
+//! it saves anything there. A folder that can't be closed takes no key to sign in with. What a sign-out leaves goes in all
+//! the same ([`OwnFolder::for_sign_out`]).
 
 use crate::addons::mac_data::{made, private, real};
 use std::{
@@ -35,6 +36,7 @@ pub struct OwnFolder {
     tmutil: PathBuf,
     /// `tmutil` is being asked already.
     asking: Arc<AtomicBool>,
+    user: fn() -> io::Result<u32>,
     log: fn(&str),
 }
 
@@ -45,6 +47,7 @@ impl OwnFolder {
             chmod: "/bin/chmod".into(),
             tmutil: "/usr/bin/tmutil".into(),
             asking: Arc::default(),
+            user: super::vault::user,
             log: crate::core_thread::log_line,
         }
     }
@@ -53,6 +56,12 @@ impl OwnFolder {
     #[cfg(test)]
     pub fn with_tmutil(self, tmutil: PathBuf) -> Self {
         Self { tmutil, ..self }
+    }
+
+    /// With another program in place of `chmod`.
+    #[cfg(test)]
+    pub fn with_chmod(self, chmod: PathBuf) -> Self {
+        Self { chmod, ..self }
     }
 
     #[cfg(test)]
@@ -78,10 +87,23 @@ impl OwnFolder {
     /// The folder, made if it is missing, for a key that goes in next. It is an error when others could open it. Whether Time
     /// Machine leaves it out is not known yet then.
     pub fn ready(&self) -> io::Result<PathBuf> {
+        let (folder, closed) = self.seen_to()?;
+        closed.map(|()| folder)
+    }
+
+    /// The same for the keys that wait to be cancelled and for the note about a sign-out, also when the folder can't be
+    /// closed. A waiting key that is lost stays valid on the site, and nothing here knows it any more. Its file has
+    /// permissions of its own. They don't help against an access list of the folder that its files inherit.
+    pub fn for_sign_out(&self) -> io::Result<PathBuf> {
+        self.seen_to().map(|(folder, _)| folder)
+    }
+
+    /// The user's own folder, made if it is missing, and whether it is closed now. Time Machine is asked either way.
+    fn seen_to(&self) -> io::Result<(PathBuf, io::Result<()>)> {
         let folder = self.of_user(made(&fs::canonicalize(&self.data_dir)?, NAME)?)?;
-        self.close(&folder)?;
+        let closed = self.close(&folder);
         self.leave_out(folder.clone());
-        Ok(folder)
+        Ok((folder, closed))
     }
 
     /// Has Time Machine asked and waits for how that ends, so no key is there before. It can take seconds, so this is for the
@@ -103,7 +125,7 @@ impl OwnFolder {
     }
 
     fn of_user(&self, folder: PathBuf) -> io::Result<PathBuf> {
-        if fs::symlink_metadata(&folder)?.uid() == super::vault::user()? {
+        if fs::symlink_metadata(&folder)?.uid() == (self.user)()? {
             Ok(folder)
         } else {
             Err(ErrorKind::PermissionDenied.into())
@@ -290,6 +312,24 @@ esac"#;
     }
 
     #[test]
+    fn a_sign_out_closes_a_folder_that_others_could_open() {
+        let scratch = Scratch::new("sign-out");
+        let folder = scratch.folder();
+        fs::create_dir(scratch.place()).unwrap();
+        fs::set_permissions(scratch.place(), Permissions::from_mode(0o755)).unwrap();
+        change(
+            "/bin/chmod",
+            &["+a", "everyone allow list"],
+            &scratch.place(),
+        );
+        assert!(has_list(&scratch.place()));
+        assert_eq!(folder.for_sign_out().unwrap(), scratch.place());
+        assert_eq!(mode(&scratch.place()), 0o700);
+        assert!(!has_list(&scratch.place()));
+        settle(&folder);
+    }
+
+    #[test]
     fn it_is_made_closed_to_others_and_left_out_of_time_machine() {
         let scratch = Scratch::new("made");
         let folder = scratch.folder();
@@ -359,6 +399,12 @@ esac"#;
                 ..folder.clone()
             };
             assert!(folder.ready().is_err(), "{name}");
+            // What a sign-out leaves has its place there all the same, and Time Machine is asked for it too.
+            settle(&folder);
+            fs::write(scratch.0.join("tmutil.list"), "").unwrap();
+            assert_eq!(folder.for_sign_out().unwrap(), place, "{name}");
+            settle(&folder);
+            assert!(folder.is_left_out(&place), "{name}");
             assert!(started.elapsed() < Duration::from_secs(limit), "{name}");
         }
         settle(&folder);
@@ -375,16 +421,36 @@ esac"#;
             symlink(target, scratch.place()).unwrap();
             folder.check();
             assert!(folder.path().is_err() && folder.ready().is_err());
+            assert!(folder.for_sign_out().is_err());
             assert!(fs::symlink_metadata(scratch.place()).unwrap().is_symlink());
             fs::remove_file(scratch.place()).unwrap();
         }
         fs::write(scratch.place(), "a file").unwrap();
         folder.check();
         assert!(folder.path().is_err() && folder.ready().is_err());
+        assert!(folder.for_sign_out().is_err());
         assert_eq!(fs::read_to_string(scratch.place()).unwrap(), "a file");
         assert_eq!(mode(&elsewhere), 0o755);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         assert!(scratch.asked().is_empty(), "Time Machine follows a link");
+    }
+
+    #[test]
+    fn a_folder_of_another_user_is_refused_and_stays_as_it_is() {
+        let scratch = Scratch::new("owner");
+        let folder = scratch.folder();
+        fs::create_dir(scratch.place()).unwrap();
+        fs::set_permissions(scratch.place(), Permissions::from_mode(0o755)).unwrap();
+        // Banana runs as somebody else than the one who made it.
+        let other = OwnFolder {
+            user: || super::super::vault::user().map(|me| me + 1),
+            ..folder
+        };
+        other.check();
+        assert!(other.path().is_err() && other.ready().is_err());
+        assert!(other.for_sign_out().is_err());
+        assert_eq!(mode(&scratch.place()), 0o755);
+        assert!(scratch.asked().is_empty());
     }
 
     #[test]

@@ -350,12 +350,13 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
                 control: press("notOld", "Not now", "x") + press("addOld", "Add them", "check", { kind: "yes" }) }));
         } else {
             const waiting = status.state === "waiting";
+            const pending = status.signOutPending && "Signed out here. The website couldn't be reached, so the old sign-in still works there until Banana gets through.";
             rows.push(k.row({ k: "acct-main", tile: true, name: "Banana account", status: true,
                 // Only test builds against a server on this PC send it: they open no browser, the test does.
                 attrs: waiting && typeof status.connectUrl === "string" ? ' data-connect-url="' + k.esc(status.connectUrl) + '"' : "",
                 leadHtml: k.tileHtml("Banana account", k.ic("artist"), { plain: true, cls: "who" }),
                 marks: [{ kind: "send", text: "See your plays and likes on the Banana website. " + SENDS }],
-                line: waiting ? "Finish in your browser." : PROBLEMS[status.problem] || "",
+                line: waiting ? "Finish in your browser." : [PROBLEMS[status.problem], pending].filter(Boolean).join(" "),
                 control: waiting ? press("cancel", "Cancel", "x") : press("signIn", "Sign in", "log-in", { kind: "yes" }) }));
         }
         return '<div class="acct-banana">' + k.card("Banana account", rows) + "</div>";
@@ -363,7 +364,7 @@ body:has(#updateNotice:not([hidden])) #acctLeave[data-keep="tooOld"]{bottom:calc
     // Settings draws the card with the rest of its window. It is drawn again only when something in the card changed.
     let cardKey = "";
     function drawGroup() {
-        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.pic, status.sync, status.askOld, status.problem, status.deletion, status.connectUrl, syncLine()]);
+        const key = JSON.stringify([status.available, status.state, status.name, status.handle, status.pic, status.sync, status.askOld, status.problem, status.signOutPending, status.deletion, status.connectUrl, syncLine()]);
         const tab = document.querySelector("#tab-accounts");
         if (key === cardKey && document.querySelector("#settings .acct-banana")) return;
         cardKey = key;
