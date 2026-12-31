@@ -2883,11 +2883,21 @@ mod on_a_mac {
         fs::set_permissions(named("full"), Permissions::from_mode(0o600)).unwrap();
         symlink(&folder.0, named("link")).unwrap();
         fs::create_dir(named("folder")).unwrap();
-        fs::write(temp.0.join("another"), "").unwrap();
-        fs::set_permissions(temp.0.join("another"), Permissions::from_mode(0o600)).unwrap();
+        for (path, mode) in [
+            (temp.0.join("another"), 0o600),
+            (named("twice"), 0o600),
+            (named("open"), 0o644),
+        ] {
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        }
+        fs::hard_link(named("twice"), temp.0.join("second name")).unwrap();
         Vault::with(OwnFolder::new(&folder.0).with_temp(temp.0.clone())).check();
         assert!(!left[0].exists());
-        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 4);
+        for end in ["full", "link", "folder", "twice", "open"] {
+            assert!(fs::symlink_metadata(named(end)).is_ok(), "{end}");
+        }
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 7);
     }
 
     #[test]
