@@ -4,13 +4,12 @@
 //! SoundCloud plays from a link, in a page of its own that nobody sees. The Apple Music helper starts only in builds that
 //! include it. Spotify songs can go to Soloist, Spotify's own player, as on Windows. It is shown only beside the add-on for
 //! Spotify. The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the
-//! Dock. The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here starts
-//! it: the sign-in window of SoundCloud's add-on.
+//! Dock. The add-ons run as on Windows, each in a sandbox, and SoundCloud's can ask for its sign-in window.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
-    addons::{Addons, EventSink, covers::Covers, mac_launch::SandboxLauncher},
+    addons::{Addons, EventSink, SignInWindowCommand, covers::Covers, mac_launch::SandboxLauncher},
     art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
@@ -30,6 +29,7 @@ use banana_desktop::{
     mac_menu,
     mac_mini::MiniWindow,
     mac_soundcloud::{SoundCloudEvent, SoundCloudPlayer},
+    mac_soundcloud_signin::{SessionFile, SignInEvent, SignInView, SoundCloudSignIn},
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
     media::SystemMediaControls,
     responses::PageFiles,
@@ -151,7 +151,9 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::SoundCloudFade(steps) => soundcloud(SoundCloudEvent::Fade(steps)),
         CoreEvent::SoundCloudOutput(output) => soundcloud(SoundCloudEvent::Output(output)),
         CoreEvent::SoundCloudList(request) => soundcloud(SoundCloudEvent::List(request)),
-        CoreEvent::SoundCloudSignIn(_) => None,
+        CoreEvent::SoundCloudSignIn(command) => {
+            Some(UserEvent::SoundCloudSignIn(SignInEvent::Command(command)))
+        }
         CoreEvent::PickSoloist => Some(UserEvent::PickSoloist),
         // A press in the Soloist guide. It names the page; the address is fixed (config::soloist_page).
         CoreEvent::OpenSoloistPage(page) => Some(UserEvent::OpenSoloistPage(page)),
@@ -312,8 +314,7 @@ fn addons(
         Ok(launcher) => {
             let mut addons = Addons::new(data_dir, Box::new(launcher), sink)
                 .with_covers(Covers::new(art))
-                // The switch for automatic checks is about Banana itself here.
-                .without_auto_checks();
+                .with_sessions(Box::new(SessionFile::new(data_dir)));
             // It only reads what it saved. Without the add-on for Spotify it starts nothing and the page shows nothing of it.
             match KeeperLauncher::new() {
                 Ok(soloist) => {
@@ -441,6 +442,18 @@ fn open_soundcloud(
     });
     page.map_err(|error| log(&format!("soundcloud player failed: {error:?}")))
         .ok()
+}
+
+/// Opens the window for the sign-in to SoundCloud. What its pages say comes as events.
+fn open_sign_in(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    number: u64,
+) -> Result<SignInView, String> {
+    let proxy = proxy.clone();
+    SignInView::open(target, TAKES_FOCUS, number, move |event| {
+        let _ = proxy.send_event(UserEvent::SoundCloudSignIn(event));
+    })
 }
 
 /// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
@@ -672,6 +685,13 @@ fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, 
         },
         diag.clone(),
     );
+    let (sign_in_core, sign_in_proxy) = (core.clone(), proxy.clone());
+    let mut sign_in = SoundCloudSignIn::new(
+        move |message| {
+            let _ = sign_in_core.send(message);
+        },
+        diag.clone(),
+    );
     let ipc = Rc::new(IpcBridge::default());
     let screen = Screen {
         window,
@@ -755,10 +775,21 @@ fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, 
                 log(&format!("media error {error:?}"));
             }
         }
+        sign_in.turn(&event, target, elapsed_ms(clock), |number| {
+            open_sign_in(target, &sign_in_proxy, number)
+        });
+        // A click in the Dock brings the sign-in back too.
+        let raise = matches!(event, Event::Reopen { .. }) && sign_in.is_open();
         if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
             life.window_mut().mini.ensure(target);
         }
         let next = life.turn(event).no_later_than(soundcloud.next_ms());
+        let next = next.no_later_than(sign_in.next_ms());
+        // After Banana's own window, which has just asked to be shown, so it comes in front of that.
+        if raise {
+            let raise = SignInEvent::Command(SignInWindowCommand::Raise);
+            let _ = sign_in_proxy.send_event(UserEvent::SoundCloudSignIn(raise));
+        }
         *control_flow = next.control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
@@ -791,6 +822,7 @@ fn saved_settings(data_dir: &Path) -> (FileBackend, Preferences, bool) {
 fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
     let roots_store = roots_backend(data_dir.join(config::LIBRARY_FILE));
     let (roots, reset) = saved_roots(&roots_store);
+    let engine_dir = data_dir.to_owned();
     let library = LibrarySetup {
         roots,
         roots_store: Box::new(roots_store),
@@ -802,7 +834,7 @@ fn saved_library(data_dir: &Path, prefs: &Preferences) -> (LibrarySetup, bool) {
         scan_options: ScanOptions {
             prefer_embedded: prefs.prefer_embedded_art,
         },
-        engine: Box::new(|indexes| native_engine(indexes)),
+        engine: Box::new(move |indexes| native_engine(indexes, &engine_dir)),
     };
     (library, reset)
 }
@@ -1001,7 +1033,10 @@ fn elapsed_ms(clock: Instant) -> u64 {
 mod tests {
     use super::*;
     use banana_core::{player::PlayerCommand, session::QueueSnapshot};
-    use banana_desktop::{addons::SignInWindowCommand, core_thread::SignInWindowInfo};
+    use banana_desktop::{
+        addons::install::{Installer, Releases, Reply},
+        core_thread::SignInWindowInfo,
+    };
     use banana_host::{ListRequest, SoundCloudFade};
     use banana_os::{MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
@@ -1130,7 +1165,6 @@ mod tests {
         ));
 
         for event in [
-            CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
             // An address that is not Spotify's never opens by itself.
             CoreEvent::SignInWindow(Some(SignInWindowInfo {
@@ -1141,6 +1175,16 @@ mod tests {
         ] {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
+        }
+        for command in [
+            SignInWindowCommand::Open("soundcloud-web".into()),
+            SignInWindowCommand::Raise,
+            SignInWindowCommand::Close,
+        ] {
+            assert!(matches!(
+                from_core(CoreEvent::SoundCloudSignIn(command.clone())),
+                Some(UserEvent::SoundCloudSignIn(SignInEvent::Command(there))) if there == command
+            ));
         }
         let pressed = CoreEvent::OpenSignIn("https://example.com/".into());
         assert!(matches!(
@@ -1349,10 +1393,10 @@ mod tests {
         assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
     }
 
-    /// The sign-in to SoundCloud waits for a window that a Mac does not have yet, so no part of it is here. Soloist's route is,
-    /// because Spotify refuses the songs of some accounts through the add-on and Soloist is Spotify's own way around that.
+    /// The session of SoundCloud is kept, so nobody signs in again at every start. Soloist's route is there because Spotify
+    /// refuses the songs of some accounts through the add-on and Soloist is Spotify's own way around that.
     #[test]
-    fn the_add_ons_are_there_without_a_sign_in_window_or_banana_opens_without_them() {
+    fn the_add_ons_are_there_with_what_they_need_or_banana_opens_without_them() {
         let scratch = Scratch::new("add-ons");
         let start = |launcher| {
             let mut lines = Vec::new();
@@ -1371,11 +1415,99 @@ mod tests {
         assert!(!route.view().soloist.program && !route.view().refused);
         assert!(!scratch.0.join(banana_desktop::soloist::FOLDER).exists());
         route.shutdown();
-        assert!(!source().contains("with_sessions("));
+        assert!(source().contains(".with_sessions(Box::new(SessionFile::new(data_dir)))"));
 
         let (there, lines) = start(Err(io::Error::other("no program")));
         assert!(there.is_none());
         assert_eq!(lines, ["add-ons are off: no program"]);
+    }
+
+    /// Stands in for GitHub, which can't be reached, and says which address was asked for.
+    struct Asked(Mutex<mpsc::Sender<String>>);
+
+    impl Releases for Asked {
+        fn get(&self, url: &str, _accept: &str) -> io::Result<Reply> {
+            let _ = self.0.lock().unwrap().send(url.to_owned());
+            Err(io::Error::other("offline"))
+        }
+    }
+
+    /// Runs the core with the add-ons of a Mac and no window, turns the switch for automatic checks over after a while, and
+    /// tells which addresses of the Last.fm add-on were asked for before and after that.
+    fn asks_about_lastfm(tag: &str, installed: bool, at_first: bool) -> [Vec<String>; 2] {
+        let scratch = Scratch::new(tag);
+        if installed {
+            let folder = scratch.0.join("addons/lastfm");
+            fs::create_dir_all(&folder).unwrap();
+            // It can't start, and Banana still looks for a newer one.
+            fs::write(folder.join("addon.json"), "{}").unwrap();
+        }
+        let (sender, urls) = mpsc::channel();
+        let github = Arc::new(Asked(Mutex::new(sender)));
+        let (beat, beats) = mpsc::channel();
+        let (core, worker) = CoreHandle::spawn_with_prefs(
+            HostMode::Demo,
+            Preferences {
+                auto_update: at_first,
+                ..Preferences::default()
+            },
+            Box::new(MemoryPrefsBackend::default()),
+            |_| true,
+            move |_| {
+                let _ = beat.send(());
+            },
+        )
+        .unwrap();
+        core.enable_update_check(github.clone()).unwrap();
+        let launcher = SandboxLauncher::new(&scratch.0);
+        let art = Arc::new(MemoryArt::default());
+        let there = addons(&scratch.0, launcher, core.addon_sink(), art, |_| {}).unwrap();
+        let there = there.with_installer(Installer::new(github, |_, _| false));
+        core.send(CoreMsg::Addons(Box::new(there))).unwrap();
+
+        // A check starts at once or in the next tick, on a thread of its own. Four ticks are enough to see that none does.
+        let asked = |expected: bool| {
+            let about_lastfm = |url: &String| url.contains("/banana-lastfm/");
+            let mut asked = Vec::new();
+            while expected && asked.is_empty() {
+                asked.extend(Some(urls.recv_timeout(PATIENCE).unwrap()).filter(about_lastfm));
+            }
+            beats.try_iter().for_each(drop);
+            for _ in 0..4 {
+                beats.recv_timeout(PATIENCE).unwrap();
+            }
+            asked.extend(urls.try_iter().filter(about_lastfm));
+            asked
+        };
+        let before = asked(installed && at_first);
+        let turned = json!({"key": "autoUpdate", "value": !at_first});
+        let message =
+            json!({"v": 1, "id": 1, "sender": "ui", "op": "setSetting", "payload": turned});
+        IpcBridge::new().receive(config::INITIAL_URL, &message.to_string(), &core);
+        let after = asked(installed && !at_first);
+        assert!(core.save_and_stop(PATIENCE));
+        worker.join().unwrap();
+        [before, after]
+    }
+
+    #[test]
+    fn the_core_looks_for_newer_add_ons_by_itself_only_while_the_switch_is_on() {
+        let once = ["https://github.com/banana-music/banana-lastfm/releases/latest"];
+        let [start, turned_off] = asks_about_lastfm("checks-on", true, true);
+        assert_eq!(start, once, "on, at the start");
+        assert!(turned_off.is_empty(), "{turned_off:?}");
+
+        let [start, turned_on] = asks_about_lastfm("checks-off", true, false);
+        assert!(start.is_empty(), "{start:?}");
+        assert_eq!(turned_on, once, "turned on, in the next tick");
+    }
+
+    #[test]
+    fn without_an_add_on_the_core_asks_nothing_about_them() {
+        for at_first in [true, false] {
+            let asked = asks_about_lastfm(&format!("checks-none-{at_first}"), false, at_first);
+            assert!(asked.iter().all(Vec::is_empty), "{asked:?}");
+        }
     }
 
     #[test]
@@ -2048,6 +2180,38 @@ mod tests {
         assert!(!saved_settings(&scratch.0).1.close_to_tray);
     }
 
+    /// The page once showed these switched off on a Mac, whatever was saved. Now what was saved counts, from the first start.
+    #[test]
+    fn exclusive_mode_and_a_rate_saved_before_a_mac_had_them_are_used() {
+        use banana_core::sound::{BitDepthChoice, SampleRateChoice};
+        let scratch = Scratch::new("saved-output");
+        fs::write(
+            scratch.0.join("prefs.json"),
+            r#"{"schema":1,"outputQuality":{"exclusive":true,"sampleRate":"96000","bitDepth":"24"}}"#,
+        )
+        .unwrap();
+        let saved = saved_settings(&scratch.0).1.output_quality;
+        assert!(saved.exclusive);
+        assert_eq!(saved.sample_rate, SampleRateChoice::Hz96000);
+        assert_eq!(saved.bit_depth, BitDepthChoice::Bits24);
+        assert!(
+            !saved_settings(&Scratch::new("no-output").0)
+                .1
+                .output_quality
+                .exclusive
+        );
+    }
+
+    /// The file has the ID of a device in it. Without the file exclusive mode is refused.
+    #[test]
+    fn the_format_to_put_back_is_kept_in_bananas_folder() {
+        assert!(source().contains("let engine_dir = data_dir.to_owned();"));
+        assert!(source().contains("native_engine(indexes, &engine_dir)"));
+        let worker = include_str!("library_worker.rs");
+        assert!(worker.contains("let notes = data_dir.join(crate::config::OUTPUT_FILE);"));
+        assert_eq!(config::OUTPUT_FILE, "output-format.txt");
+    }
+
     #[test]
     fn settings_that_cannot_be_read_are_reported_and_leave_a_copy() {
         let scratch = Scratch::new("settings");
@@ -2293,8 +2457,9 @@ mod tests {
                 "addons( data_dir, SandboxLauncher::new(data_dir), core.addon_sink(), Arc::clone(&memory_art),",
             ),
             (
-                "they keep their covers with Banana's, and only the button looks for a newer one",
-                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) .without_auto_checks();",
+                "they keep their covers with Banana's, and SoundCloud's session in its file",
+                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) \
+                 .with_sessions(Box::new(SessionFile::new(data_dir)));",
             ),
             (
                 "with Soloist's route beside them",
@@ -2331,9 +2496,31 @@ mod tests {
                  if let Some(error) = media.set_page_shows_song(shows, elapsed_ms(clock)) {",
             ),
             (
-                "the window hears of everything and says how the loop goes on, and SoundCloud can ask for less sleep",
+                "the window hears of everything and says how the loop goes on, and SoundCloud and the sign-in to it can ask \
+                 for less sleep",
                 "let next = life.turn(event).no_later_than(soundcloud.next_ms()); \
-                 *control_flow = next.control_flow(clock);",
+                 let next = next.no_later_than(sign_in.next_ms());",
+            ),
+            (
+                "which the loop does",
+                "} *control_flow = next.control_flow(clock);",
+            ),
+            (
+                "the sign-in window hears of everything, and what it says comes back",
+                "sign_in.turn(&event, target, elapsed_ms(clock), |number| { \
+                 open_sign_in(target, &sign_in_proxy, number) });",
+            ),
+            (
+                "and the core hears of it",
+                "let _ = sign_in_core.send(message);",
+            ),
+            (
+                "a click in the Dock brings that window back, in front of Banana's own",
+                "let raise = matches!(event, Event::Reopen { .. }) && sign_in.is_open();",
+            ),
+            (
+                "once Banana's own has asked to be shown",
+                "if raise { let raise = SignInEvent::Command(SignInWindowCommand::Raise);",
             ),
             (
                 "and the song to macOS, whatever the page and the window do",
@@ -2438,6 +2625,9 @@ mod tests {
             source.find("life.turn(event)"),
         );
         assert!(soundcloud.is_some() && soundcloud < window);
+        // A window that is left there for as long would only be in the way.
+        let sign_in = source.find("sign_in.turn(&event, target,");
+        assert!(sign_in.is_some() && sign_in < window);
     }
 
     /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the

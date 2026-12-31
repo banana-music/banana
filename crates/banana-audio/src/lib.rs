@@ -16,11 +16,13 @@ mod decode;
 mod dsp;
 mod fade;
 mod loudness;
+#[cfg(target_os = "macos")]
+mod mac_output;
 mod meter;
 mod opus;
 mod output;
-// Only exclusive mode writes a device's own sample format, and Banana has that mode only on Windows.
-#[cfg(any(windows, test))]
+// Only the streams Banana opens without cpal write a sample format themselves.
+#[cfg(any(windows, target_os = "macos", test))]
 mod pcm;
 mod worker;
 
@@ -113,6 +115,9 @@ pub struct NativeEngine {
     sought_ms: u32,
     controls: Arc<output::Controls>,
     output_settings: Option<Arc<std::sync::Mutex<OutputSettings>>>,
+    /// Closed when the decoder thread has ended, and with it the output.
+    #[cfg(target_os = "macos")]
+    ended: Receiver<()>,
 }
 
 impl std::fmt::Debug for NativeEngine {
@@ -124,10 +129,31 @@ impl std::fmt::Debug for NativeEngine {
 impl NativeEngine {
     /// Spawns the decoder and output workers. Device discovery runs asynchronously.
     pub fn new(resolver: Arc<dyn PathResolver + Send + Sync>, sink: SinkFactory) -> Self {
+        Self::start(resolver, sink, output::Controls::default())
+    }
+
+    /// [`Self::new`] with exclusive mode, for a Mac. `notes` is the file where Banana writes the format of a device before it
+    /// changes it, to put it back after a crash.
+    #[cfg(target_os = "macos")]
+    pub fn with_notes(
+        resolver: Arc<dyn PathResolver + Send + Sync>,
+        sink: SinkFactory,
+        notes: PathBuf,
+    ) -> Self {
+        let controls = output::Controls::default();
+        let _ = controls.mac.notes.set(notes);
+        Self::start(resolver, sink, controls)
+    }
+
+    fn start(
+        resolver: Arc<dyn PathResolver + Send + Sync>,
+        sink: SinkFactory,
+        controls: output::Controls,
+    ) -> Self {
         let (commands, command_rx) = channel();
         let (report_tx, reports) = channel();
         let (device_tx, device_rx) = channel();
-        let controls = Arc::new(output::Controls::default());
+        let controls = Arc::new(controls);
 
         let output_settings = if matches!(&sink, SinkFactory::Cpal) {
             Some(Arc::new(std::sync::Mutex::new(OutputSettings::default())))
@@ -150,9 +176,17 @@ impl NativeEngine {
         let decoder_settings = output_settings.clone();
         let decoder_controls = controls.clone();
         let failure_controls = controls.clone();
+        #[cfg(target_os = "macos")]
+        let (running, ended) = channel::<()>();
         if thread::Builder::new()
             .name("banana-decode".into())
             .spawn(move || {
+                #[cfg(target_os = "macos")]
+                let _running = running;
+                #[cfg(target_os = "macos")]
+                if decoder_settings.is_some() {
+                    mac_output::at_start(&decoder_controls);
+                }
                 worker::run(
                     resolver,
                     decoder_controls,
@@ -174,6 +208,8 @@ impl NativeEngine {
             sought_ms: 0,
             controls,
             output_settings,
+            #[cfg(target_os = "macos")]
+            ended,
         }
     }
 }
@@ -279,6 +315,11 @@ impl PlaybackEngine for NativeEngine {
 impl Drop for NativeEngine {
     fn drop(&mut self) {
         self.controls.stop.store(true, Ordering::Release);
+        // Banana may end right after this, and a Mac's device would keep the format of the last song.
+        #[cfg(target_os = "macos")]
+        if self.controls.mac.took.load(Ordering::Acquire) {
+            let _ = self.ended.recv_timeout(mac_output::QUIT_WAIT);
+        }
     }
 }
 

@@ -7,7 +7,7 @@
 use super::{AddonProxy, ThisPc, for_addon, proxy_at};
 use std::{
     io::Read as _,
-    net::Ipv6Addr,
+    net::{Ipv4Addr, Ipv6Addr},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Mutex, OnceLock, PoisonError, mpsc},
     thread,
@@ -155,6 +155,55 @@ pub(super) fn addon_proxy(settings: &str, this_mac: ThisPc<'_>) -> Option<AddonP
     for_addon(&proxy(settings)?, exceptions(settings), this_mac)
 }
 
+/// The IPv4 addresses that programs on a Mac take `host` for when it isn't written in the usual four plain parts: one to
+/// four parts, where the last one fills what is left, each decimal, octal after `0` or hexadecimal after `0x`. The resolver
+/// of macOS reads four parts with zeros in front as decimal, and `inet_aton` reads them as octal, so there can be two.
+pub(super) fn loose_addresses(host: &str) -> Vec<Ipv4Addr> {
+    let decimal = || {
+        let parts: Vec<u8> = host.split('.').map(decimal).collect::<Option<_>>()?;
+        Some(Ipv4Addr::from(<[u8; 4]>::try_from(parts).ok()?))
+    };
+    [decimal(), inet_aton(host)].into_iter().flatten().collect()
+}
+
+fn decimal(part: &str) -> Option<u8> {
+    // `parse` takes a plus sign.
+    part.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| part.parse().ok())?
+}
+
+fn inet_aton(host: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<u64> = host.split('.').map(number).collect::<Option<_>>()?;
+    let (&last, first) = parts.split_last()?;
+    if first.is_empty() {
+        // Only its last 32 bits count.
+        return Some(Ipv4Addr::from(last as u32));
+    }
+    let left = 32 - 8 * u32::try_from(first.len()).ok().filter(|&count| count < 4)?;
+    if last >> left != 0 || first.iter().any(|&part| part > 0xff) {
+        return None;
+    }
+    let first = first.iter().fold(0, |sum, part| sum << 8 | part);
+    u32::try_from(first << left | last).ok().map(Ipv4Addr::from)
+}
+
+/// A part of an address. A number too big for 64 bits counts as the biggest one, as in C.
+fn number(part: &str) -> Option<u64> {
+    let hexadecimal = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X"));
+    let (digits, radix) = match (hexadecimal, part) {
+        (Some(digits), _) => (digits, 16),
+        (None, "0") => ("0", 10),
+        (None, _) => part
+            .strip_prefix('0')
+            .map_or((part, 10), |digits| (digits, 8)),
+    };
+    if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(radix)) {
+        return None;
+    }
+    Some(u64::from_str_radix(digits, radix).unwrap_or(u64::MAX))
+}
+
 /// The value of `name` in the outermost dictionary, whose lines are indented by two spaces. macOS adds one for each network
 /// further in, which only counts for a program that chose that network.
 fn value<'a>(settings: &'a str, name: &str) -> Option<&'a str> {
@@ -178,7 +227,7 @@ fn exceptions(settings: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, fs, path::Path};
+    use std::{cell::Cell, fs, net::ToSocketAddrs as _, path::Path};
 
     thread_local! {
         /// How often this thread has asked for the settings of macOS.
@@ -233,6 +282,7 @@ mod tests {
         let this_mac = ThisPc {
             name: None,
             has_address: &|address| address.to_string() == "192.168.1.20",
+            loose: loose_addresses,
         };
         let told = |settings: &str| addon_proxy(settings, this_mac).map(|proxy| proxy.https_proxy);
         let elsewhere = https("proxy.corp", "8080");
@@ -240,8 +290,77 @@ mod tests {
         for host in ["127.0.0.1", "localhost", "192.168.1.20"] {
             assert_eq!(told(&https(host, "3128")), None, "{host}");
         }
+        // This Mac in other forms: loopback, no address and its own one in the network.
+        for host in [
+            "127.1",
+            "127.0.1",
+            "2130706433",
+            "0x7f.1",
+            "0X7F000001",
+            "0177.1",
+            "0177.0.0.1",
+            "127.0.0.01",
+            "0",
+            "0x0",
+            "192.168.276",
+            "3232235796",
+            "0xc0.0xa8.1.024",
+            "192.168.001.020",
+        ] {
+            assert_eq!(told(&https(host, "3128")), None, "{host}");
+        }
+        // Other computers, and names that only look like a number.
+        for host in ["192.168.277", "10.1", "0x0a.1", "127.example", "0x7f.corp"] {
+            assert!(told(&https(host, "3128")).is_some(), "{host}");
+        }
         assert_eq!(told(&elsewhere.replace("*.local", "*")), None);
         assert_eq!(told(&printed(&["HTTPSEnable : 0"])), None);
+    }
+
+    #[test]
+    fn a_loose_address_is_read_as_macos_reads_it() {
+        for (host, mut read) in [
+            ("127.1", vec![[127, 0, 0, 1]]),
+            ("127.0.1", vec![[127, 0, 0, 1]]),
+            ("127.256", vec![[127, 0, 1, 0]]),
+            ("127.16777215", vec![[127, 255, 255, 255]]),
+            ("2130706433", vec![[127, 0, 0, 1]]),
+            ("6425673729", vec![[127, 0, 0, 1]]),
+            ("0x7f000001", vec![[127, 0, 0, 1]]),
+            ("017700000001", vec![[127, 0, 0, 1]]),
+            ("0177.0.0.1", vec![[177, 0, 0, 1], [127, 0, 0, 1]]),
+            ("010.0.0.1", vec![[10, 0, 0, 1], [8, 0, 0, 1]]),
+            ("127.0.08.1", vec![[127, 0, 8, 1]]),
+        ] {
+            let read: Vec<_> = read.drain(..).map(Ipv4Addr::from).collect();
+            let ours = loose_addresses(host);
+            assert_eq!(ours, read, "{host}");
+            // The resolver itself, which asks nobody about a number.
+            let theirs = (host, 80).to_socket_addrs().unwrap().next().unwrap();
+            assert_eq!(theirs.ip(), ours[0], "{host}");
+        }
+        for host in [
+            "",
+            ".",
+            "127..1",
+            "127.1.",
+            "0x",
+            "0x.1",
+            "08.1",
+            "127.0x",
+            "+127.1",
+            "127.+0.0.1",
+            "256.1",
+            "1.2.3.256",
+            "127.16777216",
+            "1.2.3.4.5",
+            "0b1.1",
+            "0x7g.1",
+            "proxy.corp",
+            "abc",
+        ] {
+            assert!(loose_addresses(host).is_empty(), "{host}");
+        }
     }
 
     #[test]
@@ -408,5 +527,17 @@ mod tests {
     fn macos_answers() {
         let settings = settings().expect("scutil answers");
         assert!(settings.starts_with("<dictionary> {\n") && settings.ends_with("}\n"));
+    }
+
+    #[test]
+    fn an_add_on_asks_macos_for_its_proxy() {
+        let this_mac = ThisPc {
+            name: None,
+            has_address: &|_| false,
+            loose: loose_addresses,
+        };
+        let before = QUESTIONS.get();
+        super::super::os_addon_proxy(this_mac);
+        assert_eq!(QUESTIONS.get(), before + 1);
     }
 }

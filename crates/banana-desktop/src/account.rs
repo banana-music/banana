@@ -508,6 +508,7 @@ struct Status<'a> {
     pic: Option<String>,
     sync: bool,
     history_paused: bool,
+    sign_out_pending: bool,
     waiting_plays: usize,
     dropped_plays: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -552,6 +553,8 @@ pub struct Account {
     key_target: String,
     /// Keys the site still has to cancel, also after a restart.
     leaving: Leaving,
+    /// Show a warning after a failed attempt or a restart, not while the first call is on its way.
+    sign_out_pending: bool,
     signed_out_target: String,
     file: Option<PathBuf>,
     jobs: Option<mpsc::Sender<net::Job>>,
@@ -712,6 +715,7 @@ impl Account {
                 }
             }
         }
+        self.sign_out_pending = !self.leaving.is_empty();
         self.token = self.vault.read(&self.key_target);
         let key = self.token.as_ref().map(|token| key_check(token));
         let waits = self
@@ -759,6 +763,7 @@ impl Account {
             vault: vault.clone(),
             key_target: format!("{KEY_TARGET}{suffix}"),
             leaving: Leaving::new(format!("{REVOKE_TARGET}{suffix}"), vault),
+            sign_out_pending: false,
             signed_out_target: format!("{SIGNED_OUT_TARGET}{suffix}"),
             file: data_dir.map(|dir| dir.join(STATE_FILE)),
             phase: Phase::SignedOut,
@@ -1105,8 +1110,7 @@ impl Account {
         }
     }
 
-    /// Sign-out here (`ask_site`) cancels the key on the site too; a sign-out the site already made does not. What
-    /// waited belonged to that account and goes.
+    /// Queue the key for cancellation before removing it from this computer when `ask_site` is set.
     fn sign_out(&mut self, router: &mut Router, ask_site: bool) {
         if let Some(id) = self.tracker.take() {
             router.stop_listening(id);
@@ -1160,7 +1164,9 @@ impl Account {
         }
         self.problem = Some(Problem::KeyStays);
         if let Some(check) = check {
-            let _ = self.vault.write(&self.signed_out_target, "", check);
+            let _ = self
+                .vault
+                .write_for_sign_out(&self.signed_out_target, "", check);
         }
     }
 
@@ -1348,7 +1354,7 @@ impl Account {
         let sent = std::mem::take(&mut self.sent_batch);
         if kind == Kind::Revoke {
             // The account's thread has taken the key out when it's over.
-            if net::key_is_over(status) {
+            if net::key_is_over(status, body) {
                 self.no_wait();
                 if self.clear_open_files() {
                     self.problem = Some(Problem::KeyOpen);
@@ -1361,18 +1367,28 @@ impl Account {
                     self.problem = Some(Problem::KeyOpen);
                 }
             }
+            self.sign_out_pending = !self.leaving.is_empty();
             return;
         }
         if !self.signed_in() {
             return;
         }
-        if kind == Kind::FriendBlock && status == 401 {
-            // A site from before the app could block says this to any key. The state call tells whether this one still
-            // counts, so nobody is signed out by asking to block.
-            self.next_state = Some(now);
-            return self.friend_answer(kind, status, body, etag, now);
-        }
-        if !matches!(status, 401 | 426)
+        let status = if status == 401 {
+            if net::key_rejected(body) {
+                self.sign_out(router, true);
+                self.tell(Problem::SignedOutOnSite);
+                return;
+            }
+            if kind == Kind::FriendBlock {
+                // Older sites only let the browser block a friend. Check the key on the state call.
+                self.next_state = Some(now);
+            }
+            // Treat an unfamiliar 401 like an unreachable site, including for Friends and Mash.
+            0
+        } else {
+            status
+        };
+        if status != 426
             && matches!(
                 kind,
                 Kind::NowPut
@@ -1395,11 +1411,6 @@ impl Account {
         }
         match status {
             200..=299 => {}
-            401 => {
-                self.sign_out(router, false);
-                self.tell(Problem::SignedOutOnSite);
-                return;
-            }
             426 => {
                 self.problem = Some(Problem::TooOld);
                 self.next_try = Some(now + LONGEST_WAIT);
@@ -2207,6 +2218,7 @@ impl Account {
             name: &self.saved.name,
             sync: self.saved.sync,
             history_paused: self.history_paused,
+            sign_out_pending: self.phase == Phase::SignedOut && self.sign_out_pending,
             waiting_plays: self.saved.outbox.waiting_plays(),
             dropped_plays: self.saved.outbox.dropped_plays(),
             problem: self.problem.map(|p| match p {

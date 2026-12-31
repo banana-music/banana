@@ -82,8 +82,8 @@ test('the Mac app asks only for places that hold music and for the local network
     'NSNetworkVolumesUsageDescription',
     'NSFileProviderDomainUsageDescription',
   ]);
-  // Only the local network has another reason, and only this one.
-  const network = '\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>The Spotify app finds Banana on your network, so that you can pair it with Soloist.</string>\n';
+  // Only the local network has another reason: a Mash, and the pairing of Soloist.
+  const network = '\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>Banana finds a Mash on your network. The Spotify app finds Banana there, so that you can pair it with Soloist.</string>\n';
   assert.equal(script.split(network).length, 2);
   assert.equal(script.match(/<key>NS/g).length, keys.length + 1);
 });
@@ -309,7 +309,7 @@ esac`;
       NSRemovableVolumesUsageDescription: music('on external drives'),
       NSNetworkVolumesUsageDescription: music('on network drives'),
       NSFileProviderDomainUsageDescription: music('in iCloud Drive or another cloud folder'),
-      NSLocalNetworkUsageDescription: 'The Spotify app finds Banana on your network, so that you can pair it with Soloist.',
+      NSLocalNetworkUsageDescription: 'Banana finds a Mash on your network. The Spotify app finds Banana there, so that you can pair it with Soloist.',
     });
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
     const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);

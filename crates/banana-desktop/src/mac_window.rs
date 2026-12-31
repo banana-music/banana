@@ -12,6 +12,7 @@ use crate::{
     diag_log::DiagLog,
     mac_folder::FolderPicker,
     mac_soundcloud::SoundCloudEvent,
+    mac_soundcloud_signin::SignInEvent,
     shell::{EXIT_FATAL, StartupError},
     start_watch::{StartLog, StartWatch},
 };
@@ -91,6 +92,8 @@ pub enum UserEvent {
     OpenSignIn(String),
     /// For the SoundCloud player, or from it (mac_soundcloud.rs).
     SoundCloud(SoundCloudEvent),
+    /// For the sign-in window of SoundCloud, or from it (mac_soundcloud_signin.rs).
+    SoundCloudSignIn(SignInEvent),
     /// The keyboard, the headphones or Control Center asked for this.
     MediaKey(MediaKey),
     /// The bar in Control Center was moved to this place in the song, in milliseconds.
@@ -634,8 +637,8 @@ impl<W: Window> Lifecycle<W> {
         None
     }
 
-    /// `window` is the one that `event` is about. tao tells of every window, also of the one that SoundCloud's player
-    /// has.
+    /// `window` is the one that `event` is about. tao tells of every window, also of those that SoundCloud's player and
+    /// the sign-in to it have.
     fn window_event(&mut self, window: &W::Id, event: &WindowEvent<'_>) -> Option<u8> {
         let mini = self.window.mini_id().is_some_and(|id| id == *window);
         if !mini && *window != self.window.id() {
@@ -3149,6 +3152,21 @@ mod tests {
             "{took:?}"
         );
         drop(telling);
+    }
+
+    #[test]
+    fn the_wait_for_the_website_starts_at_the_save_also_when_the_core_hangs() {
+        let (stuck, waits) = mpsc::channel::<()>();
+        let mut run = Run::new();
+        run.page_comes();
+        let telling = run.has_somebody_to_tell();
+        run.life.worker = Some(thread::spawn(move || {
+            let _ = waits.recv();
+        }));
+        let start = Instant::now();
+        run.turn(Event::LoopDestroyed);
+        assert!(start.elapsed() < CORE_END_LIMIT + LAST_WORD_LIMIT / 2);
+        drop((stuck, telling));
     }
 
     /// tao calls the loop for this event without the guard that it has for every other one. Showing the window there can

@@ -34,7 +34,7 @@ The script refuses to build from a checkout with uncommitted changes, as on Wind
 - The page is built as one file with the same pinned esbuild version as on Windows. A program supplied with `--binary` keeps the page it was built with.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
 - `Info.plist` has the scheme of the invite links to a Mash, `banana-music`, so macOS opens them with Banana. With more than one copy of the app on a Mac, macOS chooses which one gets them.
-- macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them. Don't add one for something Banana doesn't use.
+- macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them, and one for the local network, which a Mash on one network and the pairing of Soloist use. Don't add one for something Banana doesn't use.
 - Leave `NSSupportsSuddenTermination` out of `Info.plist`. With it, macOS may end Banana without a word, before its last save.
 
 ## The Apple Music helper
@@ -127,7 +127,7 @@ Banana can tell you when a newer release has a disk image for Mac. **Open releas
 
 What Banana has saved for the listener is not in the app, so it stays, and the next install finds it again. To delete that too, remove these after Banana has quit:
 
-- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data, the log and, while you're signed in to a Banana account, its key. Its `apple-player` profile can hold your Apple Music sign-in. The music files are not in it.
+- `~/Library/Application Support/Banana`, Banana's own folder. It has the settings, the list of music folders, likes, playlists, play counts, the scan cache, covers, color themes, add-ons with their data, the log and, while you're signed in to SoundCloud or a Banana account, the sign-in and the key of the account. Its `apple-player` profile can hold your Apple Music sign-in. The music files are not in it.
 - `~/Library/WebKit/io.github.banana-music.banana`. macOS makes this folder for the page and keeps a list of Apple's web privacy rules in it. `WebsiteDataStore` in it has the cookies and the cache of SoundCloud's player, from the last time it was used.
 - `~/Library/Preferences/io.github.banana-music.banana.plist`. macOS makes this file too. It has the version of that list, the size of the folder dialog and the last folder the dialog showed.
 - The folders with `io.github.banana-music.banana` in their name, in the folder that `getconf DARWIN_USER_CACHE_DIR` prints. macOS keeps compiled graphics code for the page there.
