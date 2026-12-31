@@ -2712,6 +2712,34 @@ mod on_a_mac {
     }
 
     #[test]
+    fn what_a_sign_out_leaves_does_not_go_where_a_link_took_the_folders_place() {
+        // The key that waits to be cancelled, then the note about one that can't be deleted.
+        for cancels in [true, false] {
+            let (folder, elsewhere, programs) = (Folder::new(), Folder::new(), Folder::new());
+            let (mut account, _jobs) = folder.open();
+            sign_in(&mut account);
+            if !cancels {
+                folder.lock();
+            }
+            let chmod = programs.0.join("swaps");
+            let script = format!(
+                "#!/bin/sh\n/bin/mv \"$3\" \"$3.old\"\n/bin/ln -s \"{}\" \"$3\"\nexit 1\n",
+                elsewhere.0.display()
+            );
+            fs::write(&chmod, script).unwrap();
+            fs::set_permissions(&chmod, Permissions::from_mode(0o700)).unwrap();
+            use_chmod(&mut account, &folder, chmod);
+            account.sign_out(&mut router(), cancels);
+            assert!(fs::symlink_metadata(folder.keys()).unwrap().is_symlink());
+            assert!(elsewhere.names().is_empty(), "{:?}", elsewhere.names());
+            // This Banana still knows what it could not write down, and that the key's file is not deleted.
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert_eq!(account.leaving.waits(KEY), cancels);
+            assert_eq!(account.problem, Some(Problem::KeyStays));
+        }
+    }
+
+    #[test]
     fn a_key_that_waits_to_be_cancelled_is_kept_in_a_folder_that_cannot_be_closed() {
         let elsewhere = Folder::new();
         for chmod in broken_chmods(&elsewhere) {
