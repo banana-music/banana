@@ -178,6 +178,41 @@ test('with Reduce animations, in Banana or in macOS, a Mac asks for the still pi
   } finally { end(); }
 }));
 
+test('Reduce animations turned on while the video plays on a Mac lets the video go and leaves the still picture', () => onMac(() => {
+  const { videos, sync, end } = stage();
+  try {
+    open(true);
+    answer({ motion: true });
+    sync();
+    onBridge({ op: 'artistLookMotion', payload: { request: AM.request, still: art(4), video: VIDEO } });
+    sync();
+    assert.equal(videos[0].log.at(-1), 'play');
+    store.settings.reduceMotion = true;
+    applyMotion();
+    // At once, before the page is drawn again: it stops, and its clip and its place on the page are gone.
+    assert.deepEqual(videos[0].log.slice(-3), ['pause', 'unset src', 'remove']);
+    assert.equal(AM.player, null);
+    sync();
+    assert.equal(videos.length, 1, 'no other video is made');
+    assert.equal(mode(), 'motion apple');
+    assert.ok(viewSpotifyArtist(BAND).includes('src="' + art(4) + '"'));
+  } finally { store.settings.reduceMotion = false; applyMotion(); end(); }
+}));
+
+test('turning it off on a Mac forgets what Apple answered, so turning it on asks again', () => onMac(() => {
+  open(true);
+  answer({ banner: art(1), logo: art(2, 'png') });
+  assert.equal(mode(), 'banner apple');
+  assert.equal(LK.looks.size, 1);
+  settings(false);
+  assert.equal(LK.looks.size, 0);
+  asked = [];
+  settings(true);
+  viewSpotifyArtist(BAND);
+  assert.deepEqual(calls('artistLook'), [ASKED]);
+  assert.notEqual(mode(), 'banner apple', 'nothing of the old answer shows');
+}));
+
 test('turning it off on a Mac takes Apple\'s art away, lets the video go and asks nothing more', () => onMac(() => {
   const { videos, sync, end } = stage();
   try {

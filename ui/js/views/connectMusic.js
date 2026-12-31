@@ -1,4 +1,4 @@
-import {addonSetUp, addonsPending, offersMusicAddons} from '../addons.js';
+import {addonSetUp, addonsPending, canInstallAddons} from '../addons.js';
 import {AP} from '../apple.js';
 import {BROWSE_LINES} from '../logic/appleText.js';
 import {CONNECT_LINES as C, connectLine, emptyLine} from '../logic/connectText.js';
@@ -15,7 +15,7 @@ export const appleNeverUsed = () => !store.appleUsed && (!AP.status || ['signedO
 /* The listener never had a service, and both the Apple player and the add-ons have said where they stand. */
 const firstSetup = () => appleNeverUsed() && !addonsPending() && !addonSetUp();
 
-const offer = () => firstSetup() ? {apple: AP.status?.state === 'signedOut', addons: offersMusicAddons()} : {apple: false, addons: false, installed: addonSetUp() && offersMusicAddons()};
+const offer = () => firstSetup() ? {apple: AP.status?.state === 'signedOut', addons: canInstallAddons()} : {apple: false, addons: false, installed: addonSetUp() && canInstallAddons()};
 const accountsButton = '<button class="btn ghost" data-act="appleSettings" data-fk="set">' + esc(C.openAccounts) + '</button>';
 
 /* The block under the first local section of Home. */

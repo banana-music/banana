@@ -283,15 +283,18 @@ test('a release with no files for a Mac says so, and the switch can be tried aga
  env.take();
  assert.equal(lastfmSwitch(true), true);
  assert.deepEqual(sent(), [['installAddon', {id: ID}]]);
+ show(lastfm({state: 'installing'}));
+ show(lastfm({state: 'available', problem: 'oldDataNotRemoved'}));
+ assert.match(line(), /restart your Mac first\.$/);
  resetAddons();
 }));
 
-test('on a Mac, Last.fm being there offers no Spotify or SoundCloud on Home or in a search', () => {
+test('with only Last.fm there, Home and a search on a Mac offer to connect a service, as on Windows', () => {
  resetAddons();
  show(lastfm({account: {state: 'signedIn', display: 'made-up-listener'}}));
  const pages = () => viewHome() + noServiceSearchHtml();
- assert.match(pages(), /connect a service[^]*data-act="appleSettings"/, 'Windows offers a service');
- assert.doesNotMatch(onMac(pages), /service|Spotify|SoundCloud|data-act="appleSettings"/);
+ assert.match(onMac(pages), /connect a service[^]*data-act="appleSettings"/);
+ assert.equal(onMac(pages).replaceAll('this Mac', 'this PC'), pages());
  env.take();
  resetAddons();
 });
