@@ -1182,16 +1182,32 @@ fn default_output_refused() -> bool {
 /// Whether another app can play on the device `id` now. A device that another program holds for itself refuses the
 /// stream. The stream opened here is dropped at once and carries only silence.
 pub(crate) fn takes_shared_stream(id: &str) -> bool {
-    takes_shared_stream_on(cfg!(target_os = "macos"), || {
-        open_shared(Some(id), 0, false, &Arc::new(Controls::default())).is_some()
-    })
+    takes_shared_stream_on(
+        cfg!(target_os = "macos"),
+        || held_by_another_app(id),
+        || open_shared(Some(id), 0, false, &Arc::new(Controls::default())).is_some(),
+    )
 }
 
-/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is always yes and nothing is
-/// opened, because a stream switches the device on, even with nothing to play. So a web player is also given a device that
-/// another program holds for itself.
-fn takes_shared_stream_on(mac: bool, opens: impl FnOnce() -> bool) -> bool {
-    mac || opens()
+/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There nothing is opened, because a stream switches the
+/// device on, even with nothing to play, and because macOS would not refuse it. Banana asks who holds the device instead.
+fn takes_shared_stream_on(
+    mac: bool,
+    held: impl FnOnce() -> bool,
+    opens: impl FnOnce() -> bool,
+) -> bool {
+    if mac { !held() } else { opens() }
+}
+
+#[cfg(target_os = "macos")]
+fn held_by_another_app(id: &str) -> bool {
+    crate::mac_output::output_busy(&crate::mac_output::System, Some(id))
+}
+
+/// Only a Mac asks this.
+#[cfg(not(target_os = "macos"))]
+fn held_by_another_app(_: &str) -> bool {
+    false
 }
 
 /// Fills an exclusive-mode buffer from `render`, in the device's sample format. Every stream that Banana opens on a Mac
@@ -1705,13 +1721,15 @@ mod tests {
         );
     }
 
-    /// The question comes at start and as Settings opens, so on a Mac it must leave the device alone. Elsewhere the device is
-    /// asked, because another program may hold it for itself.
+    /// The question comes at start and as Settings opens, so on a Mac it must leave the device alone: Banana only asks who
+    /// holds it. Elsewhere the device is opened, and refuses when another program holds it for itself.
     #[test]
     fn a_mac_answers_for_the_web_players_without_opening_the_device() {
-        assert!(takes_shared_stream_on(true, || panic!("it was opened")));
-        for opens in [true, false] {
-            assert_eq!(takes_shared_stream_on(false, || opens), opens);
+        for yes in [true, false] {
+            let on_a_mac = takes_shared_stream_on(true, || !yes, || panic!("it was opened"));
+            assert_eq!(on_a_mac, yes);
+            let elsewhere = takes_shared_stream_on(false, || panic!("a Mac's question"), || yes);
+            assert_eq!(elsewhere, yes);
         }
         // What the engine asks follows the system it runs on. No device has this id, so opening it fails.
         let answer = takes_shared_stream("no such device");
