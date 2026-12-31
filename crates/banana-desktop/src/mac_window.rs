@@ -11,6 +11,7 @@ use crate::{
     core_thread::{CoreHandle, CoreMsg},
     diag_log::DiagLog,
     mac_folder::FolderPicker,
+    mac_soundcloud::SoundCloudEvent,
     shell::{EXIT_FATAL, StartupError},
     start_watch::{StartLog, StartWatch},
 };
@@ -30,8 +31,8 @@ use tao::{
 };
 use wry::WebView;
 
-/// How often the page is asked whether it still runs, the same as on Windows.
-const BEAT_MS: u64 = 2_000;
+/// How often the page is asked whether it still runs, the same as on Windows. SoundCloud's player too, while it plays.
+pub(crate) const BEAT_MS: u64 = 2_000;
 /// How long the last save may hold up the end of Banana, the same as on Windows.
 const LAST_SAVE_LIMIT: Duration = Duration::from_secs(3);
 /// How long the core may hold it up after that. An add-on that does not end by itself takes it one or two seconds.
@@ -83,6 +84,8 @@ pub enum UserEvent {
     OpenLink(String),
     /// The address where the listener signs in to an add-on. They pressed Open link for it, or it is Last.fm's own.
     OpenSignIn(String),
+    /// For the SoundCloud player, or from it (mac_soundcloud.rs).
+    SoundCloud(SoundCloudEvent),
     /// The keyboard, the headphones or Control Center asked for this.
     MediaKey(MediaKey),
     /// The bar in Control Center was moved to this place in the song, in milliseconds.
@@ -207,6 +210,15 @@ impl Next {
             Self::Wait => ControlFlow::Wait,
             Self::WakeAt(ms) => ControlFlow::WaitUntil(clock + Duration::from_millis(ms)),
             Self::Exit(code) => ControlFlow::ExitWithCode(code.into()),
+        }
+    }
+
+    /// The same, but it sleeps no longer than to `ms`, when another part of Banana asks for that.
+    pub fn no_later_than(self, ms: Option<u64>) -> Self {
+        match (self, ms) {
+            (Self::Wait, Some(ms)) => Self::WakeAt(ms),
+            (Self::WakeAt(first), Some(ms)) => Self::WakeAt(first.min(ms)),
+            (next, _) => next,
         }
     }
 }
@@ -594,13 +606,14 @@ impl<W: Window> Lifecycle<W> {
                 ..
             } => self.keep_playing_when_closed = keep_playing_when_closed,
             UserEvent::Quit => return Some(0),
-            // From a page that is gone or does not listen yet, or for the media controls (mac.rs).
+            // From a page that is gone or does not listen yet, or for the media controls or SoundCloud (mac.rs).
             _ => {}
         }
         None
     }
 
-    /// `window` is the one that `event` is about. tao tells of both.
+    /// `window` is the one that `event` is about. tao tells of every window, also of the one that SoundCloud's player
+    /// has.
     fn window_event(&mut self, window: &W::Id, event: &WindowEvent<'_>) -> Option<u8> {
         let mini = self.window.mini_id().is_some_and(|id| id == *window);
         if !mini && *window != self.window.id() {
@@ -2991,6 +3004,21 @@ mod tests {
         drop(telling);
     }
 
+    #[test]
+    fn the_wait_for_the_website_starts_at_the_save_also_when_the_core_hangs() {
+        let (stuck, waits) = mpsc::channel::<()>();
+        let mut run = Run::new();
+        run.page_comes();
+        let telling = run.has_somebody_to_tell();
+        run.life.worker = Some(thread::spawn(move || {
+            let _ = waits.recv();
+        }));
+        let start = Instant::now();
+        run.turn(Event::LoopDestroyed);
+        assert!(start.elapsed() < CORE_END_LIMIT + LAST_WORD_LIMIT / 2);
+        drop((stuck, telling));
+    }
+
     /// tao calls the loop for this event without the guard that it has for every other one. Showing the window there can
     /// make macOS call back into the loop, which then waits for itself.
     #[test]
@@ -3057,6 +3085,18 @@ mod tests {
         assert_eq!(stands(&mut run), "minimized focused=yes");
         run.close();
         assert_eq!(stands(&mut run), "hidden focused=yes");
+    }
+
+    #[test]
+    fn the_loop_wakes_up_for_whoever_asks_for_it_first() {
+        let (soon, later) = (Next::WakeAt(300), Next::WakeAt(2_000));
+        assert_eq!(later.no_later_than(Some(300)), soon);
+        assert_eq!(soon.no_later_than(Some(2_000)), soon);
+        assert_eq!(Next::Wait.no_later_than(Some(300)), soon);
+        for next in [Next::Wait, soon, Next::Exit(7)] {
+            assert_eq!(next.no_later_than(None), next, "nobody else asks");
+        }
+        assert_eq!(Next::Exit(7).no_later_than(Some(300)), Next::Exit(7));
     }
 
     #[test]
@@ -3819,6 +3859,33 @@ mod tests {
             assert_eq!((exit, run.stands()), (None, (Which::Bananas, true)));
             let exit = (run.life).window_event(&Which::Bananas, &WindowEvent::CloseRequested);
             assert_eq!(exit, Some(0));
+        }
+
+        /// SoundCloud's player has a window too, which nobody sees, and tao tells of it in the same way.
+        #[test]
+        fn what_another_window_does_changes_nothing_for_banana_s_own() {
+            for mini in [false, true] {
+                let mut run = Run::new();
+                run.resized(Which::Another);
+                assert_eq!(run.stands(), (Which::Bananas, true));
+                // The player's page is made while Banana's window is on its way out of full screen.
+                run.screen.full_screen.set(true);
+                if mini {
+                    run.mode(true, false);
+                } else {
+                    run.close();
+                }
+                run.style_comes();
+                run.resized(Which::Another);
+                run.moved(Which::Another);
+                run.window(Which::Another, &WindowEvent::Focused(true));
+                assert_eq!(run.stands(), (Which::Bananas, true));
+                assert!(!run.screen.is_resizable());
+                run.resized(Which::Bananas);
+                let then = if mini { Which::Mini } else { Which::Bananas };
+                assert_eq!(run.stands(), (then, mini));
+                assert!(run.screen.is_resizable());
+            }
         }
 
         /// Only tao can make the event that holds one of a window, so this reads the code. A close can also end Banana.

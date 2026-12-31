@@ -278,8 +278,20 @@ test("SoundCloud drops a player loaded ahead when it fails, is not next any more
   assert.ok(last.frame.removed && host.widgets[4].frame.removed);
 });
 
+test("SoundCloud's page works at the address it has on Windows and at the one on a Mac", () => {
+  for (const location of ["https://banana-soundcloud.localhost/", "banana-soundcloud://localhost/"]) {
+    const host = page({ location });
+    host.ready();
+    host.send({ type: "load", loadId: 1, permalink, volume: 0 });
+    assert.deepEqual(host.messages, [{ type: "bridgeReady" }], location);
+    assert.equal(host.widgets.length, 1, location);
+  }
+});
+
 test("SoundCloud fails closed outside the local page or without the official script", () => {
-  assert.equal(page({ location: "https://w.soundcloud.com/player/" }).send, undefined);
+  for (const location of ["https://w.soundcloud.com/player/", "banana://localhost/", "banana-soundcloud://localhost/?a", "banana-soundcloud://localhost/player.css"]) {
+    assert.equal(page({ location }).send, undefined, location);
+  }
   const host = page({ widgetAvailable: false });
   host.ready();
   host.send({ type: "load", loadId: 1, permalink, volume: 0 });
@@ -679,4 +691,155 @@ test("SoundCloud moves both songs of a blend to a newly chosen output, and the c
   assert.equal(host.messages.filter(m => m.type === "output").length, 0);
   host.fromFrame(second.frame, { banana: "outputStatus", seq: 5, ok: true });
   assert.deepEqual(host.messages.filter(m => m.type === "output"), [{ type: "output", seq: 5, ok: true }]);
+});
+
+const seekFix = readFileSync(new URL("../../crates/banana-desktop/assets/soundcloud/seek.js", import.meta.url), "utf8");
+
+/** A page that gets the script for jumps, with WebKit's media element as far as the script needs it. */
+function songPage({ origin = "https://w.soundcloud.com", framed = true } = {}) {
+  let now = 0;
+  class HTMLMediaElement {
+    seeking = false;
+    jumps = [];
+    get currentTime() { return this.jumps.at(-1) ?? 0; }
+    set currentTime(seconds) { this.jumps.push(seconds); this.seeking = true; }
+  }
+  const window = {};
+  window.parent = framed ? {} : window;
+  runInNewContext(seekFix, { window, location: { origin }, HTMLMediaElement, performance: { now: () => now } });
+  return { Song: HTMLMediaElement, wait: ms => { now += ms; } };
+}
+
+test("SoundCloud's player on a Mac jumps once when it asks for the same jump again and again", () => {
+  const { Song, wait } = songPage();
+  const [song, next] = [new Song(), new Song()];
+  const ask = (media, seconds) => { for (let n = 0; n < 5; n++) { wait(100); media.currentTime = seconds + n / 1e6; } };
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90]);
+  assert.equal(song.currentTime, 90, "the player still reads where the song is");
+  // The listener does not wait for the first jump, goes on, and comes back.
+  ask(song, 91);
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90, 91, 90]);
+  // The song that comes next jumps too, and neither one's repeats count for the other.
+  ask(next, 30);
+  ask(song, 90.00001);
+  assert.deepEqual([song.jumps.length, next.jumps], [3, [30]]);
+  // The song is there. The same jump once more is a new one.
+  song.seeking = false;
+  ask(song, 90);
+  assert.deepEqual(song.jumps, [90, 91, 90, 90]);
+});
+
+test("SoundCloud's player on a Mac may ask again for a jump that takes too long", () => {
+  const { Song, wait } = songPage();
+  const song = new Song();
+  song.currentTime = 90;
+  wait(2_999);
+  song.currentTime = 90.000001;
+  assert.deepEqual(song.jumps, [90]);
+  wait(1);
+  song.currentTime = 90.000002;
+  assert.deepEqual(song.jumps, [90, 90.000002]);
+  wait(2_999);
+  song.currentTime = 90.000003;
+  assert.equal(song.jumps.length, 2, "the wait starts over");
+});
+
+test("the script for SoundCloud's jumps leaves every page but the player's own frame alone", () => {
+  for (const place of [{ origin: "banana-soundcloud://localhost" }, { origin: "null" }, { origin: "https://w.soundcloud.com.example.com" }, { framed: false }]) {
+    const song = new (songPage(place).Song)();
+    song.currentTime = 90;
+    song.currentTime = 90;
+    assert.deepEqual(song.jumps, [90, 90], JSON.stringify(place));
+  }
+});
+
+const keys = readFileSync(new URL("../../crates/banana-desktop/assets/soundcloud/keys.js", import.meta.url), "utf8");
+
+/** A page that gets the script for the media keys. `press` does what WebKit does with a key that macOS gives to the page. */
+function keyPage({ origin = "https://w.soundcloud.com", framed = true } = {}) {
+  const taken = new Map();
+  const posted = [];
+  class MediaSession {
+    setActionHandler(action, handler) { taken.set(action, handler); }
+  }
+  const window = {};
+  window.parent = framed ? { postMessage: (data, to) => posted.push([data, to]) } : window;
+  const navigator = { mediaSession: new MediaSession() };
+  runInNewContext(keys, { window, location: { origin }, navigator, MediaSession });
+  return { taken, posted, session: navigator.mediaSession, press: (action, details) => taken.get(action)({ action, ...details }) };
+}
+
+test("the media keys that SoundCloud's player on a Mac gets go to Banana, whatever the player asks for later", () => {
+  const { taken, posted, session, press } = keyPage();
+  assert.deepEqual([...taken.keys()], ["play", "pause", "nexttrack", "previoustrack", "seekto"]);
+  let player = 0;
+  for (const action of ["play", "pause", "seekforward", "seekbackward"]) session.setActionHandler(action, () => { player++; });
+  session.setActionHandler("pause", null);
+  assert.equal(taken.size, 5, "the player gets no key of its own");
+  for (const action of ["play", "pause", "nexttrack", "previoustrack"]) press(action);
+  press("seekto", { seekTime: 90.5 });
+  assert.equal(player, 0);
+  assert.deepEqual(posted.map(([data]) => [data.banana, data.key]), [...taken.keys()].map(key => ["mediaKey", key]));
+  assert.ok(posted.every(([, to]) => to === "banana-soundcloud://localhost"), "nobody else can read them");
+  assert.equal(posted.at(-1)[0].positionMs, 90_500);
+});
+
+test("the script for the media keys leaves every page but the player's own frame alone", () => {
+  for (const place of [{ origin: "banana-soundcloud://localhost" }, { origin: "null" }, { origin: "https://w.soundcloud.com.example.com" }, { framed: false }]) {
+    const { taken, session } = keyPage(place);
+    assert.equal(taken.size, 0, JSON.stringify(place));
+    session.setActionHandler("play", () => {});
+    assert.equal(taken.size, 1, JSON.stringify(place));
+  }
+});
+
+test("SoundCloud passes on a media key only from the frame of a song, only one that it knows, and only on a Mac", () => {
+  const host = page({ location: "banana-soundcloud://localhost/" });
+  host.ready();
+  const frames = () => host.widgets.map(widget => widget.frame);
+  const heard = () => host.messages.splice(0).filter(({ type }) => type.startsWith("media"));
+  const press = (frame, key, positionMs, origin) => host.fromFrame(frame, { banana: "mediaKey", key, positionMs }, origin);
+  host.send({ type: "load", loadId: 1, permalink, volume: 25 });
+  const [song] = frames();
+  for (const key of ["play", "pause", "nexttrack", "previoustrack"]) press(song, key, NaN);
+  press(song, "seekto", 90_500.4);
+  assert.deepEqual(heard(), [
+    { type: "mediaKey", key: "play" }, { type: "mediaKey", key: "pause" },
+    { type: "mediaKey", key: "nexttrack" }, { type: "mediaKey", key: "previoustrack" },
+    { type: "mediaSeek", positionMs: 90_500 },
+  ]);
+
+  for (const key of ["stop", "Play", "", undefined, null, 1, ["play"], { play: 1 }, "constructor"]) press(song, key, 1);
+  for (const place of [NaN, -1, Infinity, "90", null, undefined, 8 * 24 * 60 * 60 * 1000]) press(song, "seekto", place);
+  for (const data of [null, "play", { key: "play" }, { banana: "mediakey", key: "play" }]) host.fromFrame(song, data);
+  for (const origin of ["https://example.test", "banana-soundcloud://localhost", "null", ""]) press(song, "play", NaN, origin);
+  assert.deepEqual(heard(), [], "a strange word, place or origin");
+
+  // Neither the song that waits nor a playlist that is read plays anything.
+  host.send({ type: "prepare", permalink: "https://soundcloud.com/artist/next" });
+  host.send({ type: "list", listId: 1, permalink });
+  const [, next, list] = frames();
+  for (const frame of [next, list, { contentWindow: {} }]) press(frame, "play", NaN);
+  assert.deepEqual(heard(), [], "a frame that does not play");
+
+  // Both songs of a blend play, until the first one is gone.
+  host.send({ type: "tail" });
+  host.send({ type: "load", loadId: 2, permalink: "https://soundcloud.com/artist/next", volume: 0 });
+  for (const frame of [song, next]) press(frame, "pause", NaN);
+  assert.equal(heard().length, 2);
+  host.send({ type: "tailEnd" });
+  press(song, "pause", NaN);
+  assert.deepEqual(heard(), []);
+  host.send({ type: "clear" });
+  press(next, "pause", NaN);
+  assert.deepEqual(heard(), []);
+
+  const windows = page();
+  windows.ready();
+  windows.send({ type: "load", loadId: 1, permalink, volume: 25 });
+  windows.fromFrame(windows.widgets[0].frame, { banana: "mediaKey", key: "pause" });
+  windows.fromFrame(windows.widgets[0].frame, { banana: "mediaKey", key: "seekto", positionMs: 1 });
+  assert.deepEqual(windows.messages, [{ type: "bridgeReady" }]);
 });

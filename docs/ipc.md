@@ -91,7 +91,7 @@ When `prefs.json` is there but can't be read or parsed, the host starts with the
 
 ## Output device
 
-`setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the system default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong.
+`setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the system default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong. On a Mac SoundCloud plays only on the system default, so it is listed once its player has opened while another device is chosen.
 
 Those two players are web pages and cannot take a Windows device id, so the router names the device (`WebOutput` in `banana-playback`): its Windows name and its place among devices with the same name. Before that it opens a shared stream on the device, and a device that refuses (one another program holds for itself) is not handed on, because Chromium would report success and stay on the default. On a Mac it opens nothing, because that would start the device, so a device that another program holds is handed on too. The Apple helper takes it as its `output` command and SoundCloud's player page passes it into the song frame. Both run `apps/apple-player/web/output.js` and answer whether they use the device.
 
