@@ -181,9 +181,9 @@ export function integrationsHtml() {
  return card('Discord', [discord, body]) + card('Other services', [lastfmHtml(), appleArtHtml()]);
 }
 
-/* Apple Music artist art: a host this build can't ask Apple with leaves the setting out, and then there is no row. A Mac
-   has none until it has the artist pages. The listener's answer to the question on the first Spotify or SoundCloud artist
-   page shows here too. */
+/* Apple Music artist art: a host this build can't ask Apple with leaves the setting out, and then there is no row. The
+   listener's answer to the question on the first Spotify or SoundCloud artist page shows here too. It needs no Apple Music
+   account and no helper, so a Mac without the helper has the row too. */
 export const APPLE_ART = {
  title: 'Apple Music artist art',
  line: 'Asks Apple about the Spotify and SoundCloud artists you open.',
