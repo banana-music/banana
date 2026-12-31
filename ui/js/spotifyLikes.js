@@ -4,7 +4,7 @@
    gets the request, and Liked songs keeps its line for it. Like SoundCloud's lists, they stay in the page's memory: nothing
    of them is saved, and they go when the account changes or the add-on stops. */
 import {ADDONS} from './addons.js';
-import {hasServiceOp, send} from './host.js';
+import {hasOp, send} from './host.js';
 import {artPath} from './logic/clean.js';
 import {cleanCredits} from './logic/spotify.js';
 import {route} from './router.js';
@@ -25,7 +25,7 @@ export const SPL = {key: null, round: 0, ...idle()};
 
 /* The running Spotify add-on that could list the signed-in account's library, whether or not the listener lets it. */
 export function spotifyLibraryAddon() {
- if (!hasServiceOp('providerLibrary', 'spotify')) return null;
+ if (!hasOp('providerLibrary')) return null;
  return ADDONS.list.find(a => a.state === 'on' && a.source === 'spotify' && a.capabilities.includes('library') && a.account?.state === 'signedIn') || null;
 }
 /* "Show my Spotify library": the host keeps the choice, and holds the requests back while it is off. */

@@ -1,5 +1,5 @@
 import {ADDONS, dropPages} from './addons.js';
-import {hasServiceOp, send} from './host.js';
+import {hasOp, send} from './host.js';
 import {artPath, scLink} from './logic/clean.js';
 import {fallbackCover} from './logic/color.js';
 import {libState, likedState} from './logic/appleLibrary.js';
@@ -37,7 +37,7 @@ export const SCL = {key: null, leaving: false, lists: new Map(), queue: [], busy
 /* The running add-on that can list its account's library, or null. An older release never lists the capability, and then nothing
    about it shows anywhere. */
 export function scLibraryAddon() {
- if (!hasServiceOp('providerLibrary', 'soundcloud')) return null;
+ if (!hasOp('providerLibrary')) return null;
  return ADDONS.list.find(a => a.state === 'on' && a.source === 'soundcloud' && a.account && a.capabilities.includes('library')) || null;
 }
 /* `off` (nothing to show), `checking`, `signedOut` or `ready`. */
