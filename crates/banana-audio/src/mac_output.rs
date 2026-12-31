@@ -45,6 +45,9 @@ const DEFAULT_RETURNS: Duration = Duration::from_secs(1);
 /// How often Banana asks whether a device it plays through is still its own. macOS says nothing when it is not, and that may
 /// be so after the Mac slept.
 const ASK_HOLDER: Duration = Duration::from_secs(1);
+/// How soon Banana asks again when another app has just taken the device that plays. macOS moves the system default away from
+/// a device that an app takes, and the stream follows it, so the first answer may be of the moment before that.
+const ASK_TAKER: Duration = Duration::from_millis(200);
 /// How many times in a row macOS may not say who holds the device that plays before it counts as lost. Asked once a second,
 /// so about five seconds: longer than the two that macOS gives a driver to change its format, and one unanswered question
 /// must not cut the song. The stream is then opened again, in shared mode when macOS still does not answer.
@@ -71,7 +74,7 @@ fn lock(mutex: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
 /// The Mac's part of [`Controls`].
 pub(crate) struct MacControls {
     /// macOS, or the made-up devices of a test.
-    hal: Arc<dyn Hal>,
+    pub(crate) hal: Arc<dyn Hal>,
     /// The file that keeps the formats to put back (see [`Notes`]).
     pub(crate) notes: OnceLock<PathBuf>,
     /// Exclusive mode was asked for, so quitting waits until the device is given back.
@@ -204,6 +207,8 @@ pub(crate) struct Offer {
 pub(crate) trait Hal: Send + Sync {
     /// The device cpal calls `id`, or the system default: its name in cpal and its number in macOS.
     fn find(&self, id: Option<&str>) -> Option<(String, u32)>;
+    /// The number of the system default.
+    fn default_device(&self) -> Option<u32>;
     fn is_default(&self, device: u32) -> bool;
     /// The process that holds the device for itself, or [`NOBODY`].
     fn holder(&self, device: u32) -> Option<i32>;
@@ -242,11 +247,19 @@ impl Hal for System {
         })
     }
 
+    fn default_device(&self) -> Option<u32> {
+        get_default_device_id(false)
+    }
+
     fn is_default(&self, device: u32) -> bool {
-        get_default_device_id(false) == Some(device)
+        self.default_device() == Some(device)
     }
 
     fn holder(&self, device: u32) -> Option<i32> {
+        // A test must not end another way because an app holds an output of the Mac it runs on.
+        if cfg!(test) {
+            return None;
+        }
         get_hogging_pid(device).ok()
     }
 
@@ -473,6 +486,66 @@ pub(crate) fn repair(controls: &Controls) {
 
 fn own() -> i32 {
     i32::try_from(std::process::id()).unwrap_or(0)
+}
+
+/// Whether an app other than Banana holds the device for itself. When macOS does not say, it counts as free.
+fn another_app_holds(hal: &dyn Hal, device: u32) -> bool {
+    hal.holder(device)
+        .is_some_and(|holder| holder != NOBODY && holder != own())
+}
+
+/// Whether another app holds the device `id`, or the system default, for itself. Windows refuses a stream on such a device.
+/// macOS opens one all the same, so Banana asks first. The question only reads: it takes nothing and starts no device.
+pub(crate) fn output_busy(hal: &dyn Hal, id: Option<&str>) -> bool {
+    let device = match id {
+        Some(id) => hal.find(Some(id)).map(|(_, device)| device),
+        None => hal.default_device(),
+    };
+    device.is_some_and(|device| another_app_holds(hal, device))
+}
+
+/// Notices that another app takes the device a shared stream plays on. Windows ends the stream then, and macOS says nothing.
+pub(crate) struct Watch {
+    hal: Arc<dyn Hal>,
+    /// None for the system default, which the stream follows.
+    device: Option<u32>,
+    /// When macOS was last asked who holds the device.
+    asked: Cell<Instant>,
+    /// The last answer was another app.
+    seen: Cell<bool>,
+}
+
+impl Watch {
+    /// None when the device `id` is gone by now. The stream says that itself.
+    pub(crate) fn new(controls: &Controls, id: Option<&str>) -> Option<Self> {
+        let hal = controls.mac.hal.clone();
+        let device = match id {
+            Some(id) => Some(hal.find(Some(id))?.1),
+            None => None,
+        };
+        Some(Self {
+            hal,
+            device,
+            asked: Cell::new(Instant::now()),
+            seen: Cell::new(false),
+        })
+    }
+
+    /// Whether another app holds the device, by two answers in a row.
+    pub(crate) fn taken(&self) -> bool {
+        let wait = if self.seen.get() {
+            ASK_TAKER
+        } else {
+            ASK_HOLDER
+        };
+        if self.asked.get().elapsed() < wait {
+            return false;
+        }
+        self.asked.set(Instant::now());
+        let device = self.device.or_else(|| self.hal.default_device());
+        let taken = device.is_some_and(|device| another_app_holds(&*self.hal, device));
+        self.seen.replace(taken) && taken
+    }
 }
 
 /// Who holds the device, asked again for a moment when macOS does not say. Banana may hold it then, and must neither forget

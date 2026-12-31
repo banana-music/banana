@@ -818,6 +818,9 @@ pub(crate) struct LiveStream {
     /// A stream that Banana opened without cpal, in place of `stream`.
     #[cfg(target_os = "macos")]
     mac: Option<crate::mac_output::MacStream>,
+    /// Watches whether another app takes the device of a shared stream.
+    #[cfg(target_os = "macos")]
+    pub(crate) watch: Option<crate::mac_output::Watch>,
     #[cfg(test)]
     _alive: Option<Alive>,
     #[cfg(test)]
@@ -843,6 +846,8 @@ impl LiveStream {
             _exclusive: None,
             #[cfg(target_os = "macos")]
             mac: None,
+            #[cfg(target_os = "macos")]
+            watch: None,
             _alive: None,
             device: None,
             failed: Arc::new(AtomicBool::new(false)),
@@ -882,7 +887,10 @@ impl LiveStream {
 
     pub(crate) fn failed(&self) -> bool {
         #[cfg(target_os = "macos")]
-        if self.mac.as_ref().is_some_and(|stream| stream.failed()) {
+        if self.mac.as_ref().is_some_and(|stream| stream.failed())
+            // While the device rests nothing is lost, and the first question after that comes at once.
+            || (!self.resting && self.watch.as_ref().is_some_and(|watch| watch.taken()))
+        {
             return true;
         }
         self.failed.load(Ordering::Acquire)
@@ -916,6 +924,7 @@ impl LiveStream {
         Self {
             stream: None,
             mac: Some(stream),
+            watch: None,
             #[cfg(test)]
             _alive: None,
             #[cfg(test)]
@@ -983,11 +992,36 @@ pub(crate) fn open_output(
     rest: bool,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
-    let open = |id: Option<&str>| open_on(id, request, rest, controls);
+    open_free(request.device.as_deref(), allow_fallback, controls, |id| {
+        open_on(id, request, rest, controls)
+    })
+}
+
+/// [`open_output`] with `open` for one device. On a Mac a device that another app holds for itself is passed over, as if it
+/// did not open, and a shared stream watches for an app that takes its device later. Windows does both by itself.
+pub(crate) fn open_free(
+    preferred: Option<&str>,
+    allow_fallback: bool,
+    controls: &Controls,
+    mut open: impl FnMut(Option<&str>) -> Option<(LiveStream, Pipe)>,
+) -> Option<(LiveStream, Pipe)> {
+    #[cfg(target_os = "macos")]
+    let mut open = |id: Option<&str>| {
+        if crate::mac_output::output_busy(&*controls.mac.hal, id) {
+            return None;
+        }
+        let (mut stream, pipe) = open(id)?;
+        if !stream.is_exclusive() {
+            stream.watch = crate::mac_output::Watch::new(controls, id);
+        }
+        Some((stream, pipe))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = controls;
     let ((mut stream, pipe), fallback) = if allow_fallback {
-        prefer(request.device.as_deref(), open)
+        prefer(preferred, open)
     } else {
-        open(request.device.as_deref()).map(|output| (output, false))
+        open(preferred).map(|output| (output, false))
     }?;
     stream.fallback = fallback;
     Some((stream, pipe))
@@ -1035,6 +1069,8 @@ fn open_on(
             _exclusive: None,
             #[cfg(target_os = "macos")]
             mac: None,
+            #[cfg(target_os = "macos")]
+            watch: None,
             #[cfg(test)]
             _alive: None,
             #[cfg(test)]
@@ -1107,10 +1143,23 @@ fn open_shared(
 
 /// Whether another app holds the system default output for itself, so that Windows refuses every shared stream on it:
 /// cpal reads `AUDCLNT_E_DEVICE_IN_USE` (0x8889000A) as [`cpal::ErrorKind::DeviceBusy`]. The stream tried here is never
-/// started and carries no sound.
-// Tests set the answer themselves (`test_output_busy`).
+/// started and carries no sound. A Mac opens such a stream and says nothing, so there Banana asks who holds the device and
+/// opens none.
+// Tests set the answer themselves (`test_output_busy`), on a Mac also with made-up devices.
 #[cfg_attr(test, allow(dead_code))]
-pub(crate) fn default_output_busy() -> bool {
+pub(crate) fn default_output_busy(controls: &Controls) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac_output::output_busy(&*controls.mac.hal, None);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = controls;
+        default_output_refused()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[cfg_attr(test, allow(dead_code))]
+fn default_output_refused() -> bool {
     let Some(device) = cpal::default_host().default_output_device() else {
         return false;
     };

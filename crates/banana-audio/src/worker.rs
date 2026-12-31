@@ -54,7 +54,14 @@ fn open_output(
     {
         let open = settings.lock().unwrap().test_output.clone();
         if let Some(open) = open {
-            return open(request, controls).map(|(stream, pipe)| (stream.opened(rest), pipe));
+            let open = |id: Option<&str>| {
+                let request = OutputRequest {
+                    device: id.map(str::to_owned),
+                    ..request.clone()
+                };
+                open(&request, controls).map(|(stream, pipe)| (stream.opened(rest), pipe))
+            };
+            return output::open_free(request.device.as_deref(), allow_fallback, controls, open);
         }
     }
     #[cfg(not(test))]
@@ -64,13 +71,15 @@ fn open_output(
 
 /// Why no output opened: another app holds the system default for itself, or there is none to use. The system default
 /// is the one tried last, because a chosen device that fails falls back to it.
-fn output_failure(settings: &Mutex<OutputSettings>) -> UnavailableReason {
+fn output_failure(settings: &Mutex<OutputSettings>, controls: &Controls) -> UnavailableReason {
+    // Outside a Mac the question opens the real device, which a test must not do.
     #[cfg(test)]
-    let busy = settings.lock().unwrap().test_output_busy;
+    let busy = settings.lock().unwrap().test_output_busy
+        || (cfg!(target_os = "macos") && output::default_output_busy(controls));
     #[cfg(not(test))]
     let busy = {
         let _ = settings;
-        output::default_output_busy()
+        output::default_output_busy(controls)
     };
     if busy {
         UnavailableReason::OutputBusy
@@ -939,7 +948,7 @@ impl Worker {
             self.retry = Some((Instant::now() + Duration::from_millis(ms), attempt + 1));
         } else {
             self.retry = None;
-            let reason = output_failure(&settings);
+            let reason = output_failure(&settings, &self.controls);
             self.decode_failed(entry, reason);
         }
         false
