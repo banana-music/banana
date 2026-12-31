@@ -2,14 +2,14 @@
 //! Nothing here opens an output of the Mac the tests run on.
 
 use super::*;
-use crate::output::{LiveStream, default_output_busy, open_free};
+use crate::output::{LiveStream, Render, default_output_busy, open_free};
 use crate::tests::{Fixtures, RATE, resolver, slot, wait, wav};
 use crate::{NativeEngine, SinkFactory};
 use banana_core::player::{
     PlayerCommand, PlayerReport, PlayerWindow, UnavailableReason, WindowRev,
 };
 use banana_playback::PlaybackEngine;
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 
 const SPEAKERS: u32 = DEVICE + 1;
 
@@ -162,14 +162,23 @@ fn a_resting_stream_does_not_mind_who_holds_its_output() {
     assert!(!a_second_later(&stream) && a_second_later(&stream));
 }
 
-/// The whole way of a song: the chosen output is held, then the default too, and at last both are free again.
-#[test]
-fn a_song_moves_to_the_default_and_then_says_that_another_app_holds_the_output() {
-    let scratch = Scratch::new();
-    let (fake, controls) = two_outputs(&scratch);
-    hold(&fake, DEVICE, ANOTHER_APP);
-    let files = Fixtures::new();
-    let song = files.write("held.wav", &wav(RATE, RATE * 3, |_| 1000));
+fn window(rev: u64) -> PlayerCommand {
+    PlayerCommand::LoadWindow(PlayerWindow {
+        rev: WindowRev(rev),
+        current: Some(slot(1)),
+        next: [None, None],
+        playing: true,
+        position_ms: 0,
+    })
+}
+
+/// Plays a song of `seconds` with [`NAME`] chosen, and tells which output is opened, each time one is.
+fn play(
+    files: &Fixtures,
+    controls: Controls,
+    seconds: u32,
+) -> (NativeEngine, Receiver<(Option<String>, Render)>) {
+    let song = files.write("held.wav", &wav(RATE, RATE * seconds, |_| 1000));
     let mut engine = NativeEngine::start(resolver([(1, song)]), SinkFactory::Cpal, controls);
     let (send, opened) = channel();
     {
@@ -181,24 +190,27 @@ fn a_song_moves_to_the_default_and_then_says_that_another_app_holds_the_output()
             Some((stream, pipe))
         }));
     }
-    let window = |rev| {
-        PlayerCommand::LoadWindow(PlayerWindow {
-            rev: WindowRev(rev),
-            current: Some(slot(1)),
-            next: [None, None],
-            playing: true,
-            position_ms: 0,
-        })
-    };
     engine.apply(&window(1)).unwrap();
+    (engine, opened)
+}
+
+fn falls_back(engine: &NativeEngine) -> bool {
+    let path = engine.native_output().unwrap().path;
+    path.is_some_and(|path| path.used_system_fallback)
+}
+
+/// The whole way of a song: the chosen output is held, then the default too, and at last both are free again.
+#[test]
+fn a_song_moves_to_the_default_and_then_says_that_another_app_holds_the_output() {
+    let scratch = Scratch::new();
+    let (fake, controls) = two_outputs(&scratch);
+    hold(&fake, DEVICE, ANOTHER_APP);
+    let files = Fixtures::new();
+    let (mut engine, opened) = play(&files, controls, 3);
     let (device, mut render) = opened.recv_timeout(crate::tests::PATIENCE).unwrap();
     assert_eq!(device, None);
     wait(|| engine.controls.playing.load(Ordering::Acquire));
     render.write(&mut vec![0.0_f32; RATE as usize / 4], Duration::ZERO);
-    let falls_back = |engine: &NativeEngine| {
-        let path = engine.native_output().unwrap().path;
-        path.is_some_and(|path| path.used_system_fallback)
-    };
     wait(|| falls_back(&engine));
 
     hold(&fake, SPEAKERS, ANOTHER_APP);
@@ -217,4 +229,29 @@ fn a_song_moves_to_the_default_and_then_says_that_another_app_holds_the_output()
     engine.apply(&window(2)).unwrap();
     let (device, _render) = opened.recv_timeout(crate::tests::PATIENCE).unwrap();
     assert_eq!(device.as_deref(), Some(NAME));
+}
+
+/// The stream on the default watches the default. One that watched the chosen output, which stays held, would end about every
+/// second, and the output would open again and again.
+#[test]
+fn a_song_stays_on_the_default_while_another_app_holds_the_chosen_output() {
+    let scratch = Scratch::new();
+    let (fake, controls) = two_outputs(&scratch);
+    hold(&fake, DEVICE, ANOTHER_APP);
+    let files = Fixtures::new();
+    let (engine, opened) = play(&files, controls, 6);
+    let (device, mut render) = opened.recv_timeout(crate::tests::PATIENCE).unwrap();
+    assert_eq!(device, None);
+    wait(|| engine.controls.playing.load(Ordering::Acquire));
+
+    // Three seconds of the song, as long as they last: enough for two answers in a row, twice over.
+    for _ in 0..12 {
+        render.write(&mut vec![0.0_f32; RATE as usize / 4], Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(250));
+        let again = opened.try_recv().map(|(device, _)| device);
+        assert!(again.is_err(), "it opened again: {again:?}");
+    }
+    assert!(falls_back(&engine));
+    assert!(engine.controls.playing.load(Ordering::Acquire));
+    assert!(fake.done().is_empty(), "nothing is taken or changed");
 }
