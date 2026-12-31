@@ -61,10 +61,14 @@ use crate::{
 // either off alone fails them.
 pub(crate) const SOUNDCLOUD_ATTRIBUTION_READY: bool = true;
 
-/// SoundCloud links resolve only behind the attribution gate, on Windows (the
-/// widget transport), and with the desktop art store for their artwork.
+/// SoundCloud links resolve only behind the attribution gate, on Windows and
+/// on a Mac (the widget transport), and with the desktop art store for their
+/// artwork.
 pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
-    SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
+    SOUNDCLOUD_ATTRIBUTION_READY
+        && cfg!(any(windows, target_os = "macos"))
+        && has_library
+        && has_art
 }
 
 /// Banana knows where Discord listens on Windows and on a Mac. The switch stays locked on another system, and in a build
@@ -1122,7 +1126,7 @@ pub(crate) fn pump_addons(
             reports = route.from_addons(reports, supervisor.take_spotify_news(), now);
             reports.extend(route.take_reports());
         } else {
-            // Only the route reads them. Without it, as on a Mac, there would be one more with every song.
+            // Only the route reads them. Without it there would be one more with every song.
             supervisor.take_spotify_news();
         }
         if commands.is_empty() && reports.is_empty() {

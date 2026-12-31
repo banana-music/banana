@@ -46,10 +46,6 @@ use adds::{Adds, Outcome};
 use party::{Gone, Party};
 use titles::Titles;
 
-/// Whether two Bananas on one network find each other here. macOS asks the listener before a program may look around their
-/// network, and Banana for Mac has no words for that question yet, so there a session goes over the internet only.
-const HOME_NETWORK: bool = !cfg!(target_os = "macos");
-
 /// The panel and its styles, run in the main page next to the bridge. `panel.js` is a function of the page's origin and of
 /// whether this is a Mac; the script ends with its call.
 pub fn panel_script() -> String {
@@ -544,6 +540,9 @@ struct Status {
     /// The service of the song, when it plays from one: `spotify` or `soundcloud`.
     #[serde(skip_serializing_if = "Option::is_none")]
     service: Option<&'static str>,
+    /// Banana can't reach the local network, so nobody can find this session or be found yet. Only a Mac says it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    blocked: bool,
     /// How far apart the players were last, in ms (positive: guest ahead).
     #[serde(skip_serializing_if = "Option::is_none")]
     off_ms: Option<i64>,
@@ -1012,6 +1011,7 @@ fn reason(end: End) -> &'static str {
         End::NotFound => "notFound",
         End::WrongCode => "wrongCode",
         End::PortBusy => "portBusy",
+        End::Blocked => "blocked",
         End::Failed => "failed",
     }
 }
@@ -1021,6 +1021,8 @@ struct Leading {
     party: Party,
     over_internet: bool,
     joined: bool,
+    /// See [`Event::Blocked`].
+    blocked: bool,
     /// Song number and the queue entry it stands for.
     n: u32,
     entry: Option<EntryId>,
@@ -1051,6 +1053,8 @@ struct Following {
     guest: net::Guest,
     over_internet: bool,
     joined: bool,
+    /// See [`Event::Blocked`].
+    blocked: bool,
     offset: Offset,
     pings: Vec<(u32, u64)>,
     next_ping: u32,
@@ -1121,6 +1125,7 @@ fn following(guest: net::Guest) -> Following {
         guest,
         over_internet: false,
         joined: false,
+        blocked: false,
         offset: Offset::default(),
         pings: Vec::new(),
         next_ping: 1,
@@ -1616,6 +1621,8 @@ pub struct Listen {
     back: mpsc::Sender<CoreMsg>,
     /// Banana's server, for a session over the internet. None in a test build without a server on this PC.
     place: Option<internet::Place>,
+    /// The listener's own network, for a session without that server.
+    lan: net::Lan,
     /// The number of the current session; events of an earlier one are dropped.
     session: u32,
     /// The last code a link brought, and when, so the same link twice within a second counts once.
@@ -1797,6 +1804,12 @@ impl Listen {
         Self {
             back,
             place: internet::Place::from_build(),
+            // No test asks the network: macOS would show its question.
+            lan: if cfg!(test) {
+                net::Lan::loopback(0)
+            } else {
+                net::Lan::here()
+            },
             session: 0,
             offer: None,
             role: Role::Off,
@@ -1964,6 +1977,7 @@ impl Listen {
                         party: Party::new(host),
                         over_internet: on_server.is_some(),
                         joined: false,
+                        blocked: false,
                         n: 0,
                         entry: None,
                         announced: false,
@@ -1999,11 +2013,11 @@ impl Listen {
                         sink(&self.back, session, ListenMsg::Guest),
                     ),
                     None => {
-                        let Some(code) = Code::parse(&typed).filter(|_| HOME_NETWORK) else {
+                        let Some(code) = Code::parse(&typed) else {
                             self.role = Role::Ended("guest", End::WrongCode);
                             return;
                         };
-                        net::join(code, sink(&self.back, session, ListenMsg::Guest))
+                        net::join(&self.lan, code, sink(&self.back, session, ListenMsg::Guest))
                     }
                 };
                 self.role = match joined {
@@ -2028,8 +2042,7 @@ impl Listen {
         };
         match self.place.as_ref().filter(|_| internet) {
             Some(place) => relay::host(internet::introducer(place), sink),
-            None if !HOME_NETWORK => Err(End::Failed),
-            None => net::host(sink),
+            None => net::host(&self.lan, sink),
         }
     }
 
@@ -2148,6 +2161,7 @@ impl Listen {
                 }
             }
             Event::WrongTry { left } => leading.wrong_left = Some(left),
+            Event::Blocked(blocked) => leading.blocked = blocked,
             Event::Message(ToHost::Ping { id }) => {
                 let at = self.micros(Instant::now());
                 if let Role::Leading(leading) = &mut self.role {
@@ -2308,6 +2322,10 @@ impl Listen {
             }
             Event::Message(ToGuest::Code { code }) => {
                 following.more = Some((code, Instant::now()));
+                return Vec::new();
+            }
+            Event::Blocked(blocked) => {
+                following.blocked = blocked;
                 return Vec::new();
             }
             Event::Code(_)
@@ -2958,6 +2976,7 @@ impl Listen {
                 code: Some(leading.party.code().to_owned()),
                 connected: Some(0),
                 left: leading.wrong_left,
+                blocked: leading.blocked,
                 ..Status::default()
             },
             Role::Leading(leading) => Status {
@@ -2996,6 +3015,7 @@ impl Listen {
             Role::Following(following) if !following.joined => Status {
                 state: "joining",
                 role: Some("guest"),
+                blocked: following.blocked,
                 ..Status::default()
             },
             Role::Following(following) => {
@@ -4054,6 +4074,7 @@ mod tests {
             party: Party::new(party::tests::room()),
             over_internet,
             joined: false,
+            blocked: false,
             n: 0,
             entry: None,
             announced: false,
@@ -6030,6 +6051,7 @@ mod tests {
             End::NotFound,
             End::WrongCode,
             End::PortBusy,
+            End::Blocked,
             End::Failed,
         ] {
             assert!(!reason(end).is_empty());
@@ -6063,38 +6085,156 @@ mod tests {
         assert_eq!(origin.starts_with("banana:"), mac);
     }
 
-    /// Both would look around the network, and macOS would ask the listener about it.
-    #[cfg(target_os = "macos")]
+    /// The next message of a session, from the threads of its network.
+    fn hears(listen: &mut Listen, rx: &mpsc::Receiver<CoreMsg>, router: &mut Router) {
+        let Ok(CoreMsg::Listen(message)) = rx.recv_timeout(Duration::from_secs(60)) else {
+            panic!("nothing came");
+        };
+        listen.handle(message, router);
+    }
+
+    /// Goes on until the page would see `state`, and returns that status.
+    fn shows(
+        listen: &mut Listen,
+        rx: &mpsc::Receiver<CoreMsg>,
+        router: &mut Router,
+        state: &str,
+    ) -> serde_json::Value {
+        loop {
+            let status = serde_json::to_value(listen.status()).unwrap();
+            if status["state"] == state {
+                return status;
+            }
+            hears(listen, rx, router);
+        }
+    }
+
+    /// A UDP port on this computer that nobody uses.
+    fn free_port() -> u16 {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().port()
+    }
+
     #[test]
-    fn a_mac_opens_and_joins_nothing_on_its_own_network() {
-        let (tx, rx) = mpsc::channel();
-        let mut listen = Listen::new(tx, None);
-        for place in [None, Some(internet::Place::ThisPc(1))] {
-            listen.place = place;
-            assert!(Code::parse("ABC-DEF").is_some());
-            for (request, role, reason) in [
-                (PageRequest::Host { internet: false }, "host", "failed"),
-                (PageRequest::Join("ABC-DEF".into()), "guest", "wrongCode"),
-            ] {
-                listen.page(request);
-                let status: serde_json::Value =
-                    serde_json::from_str(&listen.take_status().unwrap()).unwrap();
-                assert_eq!(status["state"], "ended");
-                assert_eq!(status["role"], role);
-                assert_eq!(status["reason"], reason);
+    fn two_bananas_on_one_network_find_each_other_with_a_short_code() {
+        let port = free_port();
+        // Every socket that sends, and where to. Only what stays on this computer goes out.
+        let sockets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&sockets);
+        let lan = net::Lan::loopback_on_a_mac(
+            port,
+            std::sync::Arc::new(move |udp, bytes, to| {
+                seen.lock().unwrap().push((udp.local_addr()?, to));
+                if to.ip().is_loopback() {
+                    udp.send_to(bytes, to)
+                } else {
+                    Ok(bytes.len())
+                }
+            }),
+        );
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        let ((host_tx, host_rx), (guest_tx, guest_rx)) = (mpsc::channel(), mpsc::channel());
+        let (mut host, mut guest) = (Listen::new(host_tx, None), Listen::new(guest_tx, None));
+        for listen in [&mut host, &mut guest] {
+            // With a server too: the page's choice and the short code decide.
+            listen.place = Some(internet::Place::ThisPc(1));
+            listen.lan = lan.clone();
+        }
+        host.page(PageRequest::Host { internet: false });
+        let status = shows(&mut host, &host_rx, &mut router, "waiting");
+        assert_eq!(status.get("overInternet"), None);
+        assert_eq!(status.get("blocked"), None);
+        let code = status["code"].as_str().expect("a code").to_owned();
+        assert!(relay::parse_code(&code).is_none(), "{code}");
+        guest.page(PageRequest::Join(code));
+        for (listen, rx) in [(&mut host, &host_rx), (&mut guest, &guest_rx)] {
+            let status = shows(listen, rx, &mut router, "together");
+            assert_eq!(status.get("overInternet"), None);
+        }
+        // The host's socket sends to everybody, the guest's to the host. Neither listens to the network.
+        let sockets = sockets.lock().unwrap();
+        for guest in [false, true] {
+            let mut own = sockets
+                .iter()
+                .filter(|(_, to)| to.ip().is_loopback() == guest)
+                .peekable();
+            assert!(own.peek().is_some(), "guest: {guest}");
+            for (from, _) in own {
+                assert_eq!(from.ip(), std::net::Ipv4Addr::LOCALHOST, "guest: {guest}");
             }
         }
-        // Not even with a build that knows no server.
-        listen.place = None;
-        listen.page(PageRequest::Host { internet: true });
-        assert!(
-            listen
-                .take_status()
-                .unwrap()
-                .contains(r#""reason":"failed""#)
+    }
+
+    /// Both sides on a Mac whose macOS did not let Banana use the network yet, and then does.
+    #[test]
+    fn the_page_hears_that_macos_keeps_banana_off_the_network_and_when_it_stops() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let allowed = std::sync::Arc::new(AtomicBool::new(false));
+        let macos = std::sync::Arc::clone(&allowed);
+        let lan = net::Lan::loopback_on_a_mac(
+            free_port(),
+            std::sync::Arc::new(move |_, bytes, _| {
+                if macos.load(Ordering::Acquire) {
+                    Ok(bytes.len())
+                } else {
+                    Err(std::io::ErrorKind::HostUnreachable.into())
+                }
+            }),
         );
-        drop(listen);
-        assert!(rx.try_recv().is_err(), "no session was started");
+        let mut router = Router::new(banana_host::HostMode::Demo);
+        for (request, state) in [
+            (PageRequest::Host { internet: false }, "waiting"),
+            (PageRequest::Join("ABC-DEF".into()), "joining"),
+        ] {
+            allowed.store(false, Ordering::Release);
+            let (tx, rx) = mpsc::channel();
+            let mut listen = Listen::new(tx, None);
+            listen.lan = lan.clone();
+            listen.page(request);
+            hears(&mut listen, &rx, &mut router);
+            let status = shows(&mut listen, &rx, &mut router, state);
+            assert_eq!(status["blocked"], true, "{state}");
+            allowed.store(true, Ordering::Release);
+            hears(&mut listen, &rx, &mut router);
+            let status = shows(&mut listen, &rx, &mut router, state);
+            assert_eq!(status.get("blocked"), None, "{state}");
+        }
+    }
+
+    /// macOS would ask the listener of this computer, and others on the network could find the session.
+    #[test]
+    fn no_test_of_a_session_leaves_this_computer() {
+        let (tx, _rx) = mpsc::channel();
+        let lan = format!("{:?}", Listen::new(tx, None).lan);
+        assert_eq!(lan, format!("{:?}", net::Lan::loopback(0)));
+        assert!(!lan.contains("0.0.0.0") && !lan.contains("255"), "{lan}");
+    }
+
+    /// In a test build the session above never gets the listener's own network, so the lines that give it to the app are
+    /// read instead. Naming the network opens no socket.
+    #[test]
+    fn the_app_looks_for_a_session_on_the_listeners_own_network() {
+        let source = include_str!("listen.rs")
+            .split("mod tests {")
+            .next()
+            .unwrap();
+        let words: Vec<_> = source.split_whitespace().collect();
+        let words = words.join(" ");
+        assert!(
+            words.contains(
+                "lan: if cfg!(test) { net::Lan::loopback(0) } else { net::Lan::here() },"
+            )
+        );
+        assert_eq!(words.matches("Lan::").count(), 2, "nothing else picks one");
+        let here = format!("{:?}", net::Lan::here());
+        let port = net::DISCOVERY_PORT;
+        for part in [
+            "address: 0.0.0.0".to_owned(),
+            format!("255.255.255.255:{port}"),
+            format!("127.0.0.1:{port}"),
+        ] {
+            assert!(here.contains(&part), "{part} in {here}");
+        }
     }
 
     #[test]

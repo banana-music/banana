@@ -1,7 +1,7 @@
 // The Soloist setup guide, its part of Settings > Accounts and the warning before it is turned off.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv} from './env.mjs';
+import {installEnv, onMac} from './env.mjs';
 
 const env = installEnv();
 const {onBridge} = await import('../../ui/js/host.js');
@@ -155,14 +155,14 @@ test('Cancel in the warning works at once and changes nothing', () => {
 const part = () => s.soloistPart();
 const named = html => /aria-label="([^"]*)"/.exec(html)[1];
 // What Soloist's menu holds, read from the menu the button opens.
-const menuNow = () => {
+const menuNow = (what = 'id') => {
  const btn = {getAttribute: () => null, setAttribute() {}, focus() {}, getBoundingClientRect: () => ({left: 0, right: 0, top: 0, bottom: 0})};
  const menu = env.el('#menu'), real = document.querySelector;
  menu._items = null;
  globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
  document.querySelector = sel => sel === '#settings [data-act="solMenu"]' ? btn : real.call(document, sel);
  try { press('solMenu'); } finally { document.querySelector = real; }
- return (menu._items || []).map(i => i.id);
+ return (menu._items || []).map(i => i[what]);
 };
 const SET = {program: true, keySaved: true, paired: true};
 
@@ -286,4 +286,80 @@ test('a guide that opened by itself goes when a song plays after all, but not du
  say({needsSetup: true, program: true, keySaved: true, state: 'pairing'});
  say({refused: false, program: true, keySaved: true, state: 'pairing'});
  assert.equal(env.el('#soloist').open, true);
+});
+
+/* A Mac has its own download from Spotify, its own keys, and asks before an app may look around the local network. */
+const steps = () => [1, 2, 3, 4].map(step => { s.openGuide(step); return body(); });
+const WINDOWS = /Windows|\bPC\b|\.zip|\bzip\b|Ctrl/;
+
+test('on a Mac the guide names the Mac download and says that macOS may ask about the local network', () => {
+ reset();
+ onMac(() => {
+  say({needsSetup: true});
+  const [one, two, three, four] = steps();
+  for (const [name, html] of Object.entries({one, two, three, four})) assert.doesNotMatch(html, WINDOWS, name);
+  assert.match(one, /<b>Apple Silicon Mac<\/b>/);
+  assert.match(one, /<p class="solfile">soloist_release_osx_arm64\.tar\.gz<\/p>/);
+  assert.match(one, /<b>Safari unpacked it<\/b>, pick the file ending in <b>\.tar<\/b>, or <b>soloist<\/b> inside the new folder/);
+  assert.match(one, />Choose the file<\/button>/);
+  assert.match(three, /<b>Command\+V<\/b>/);
+  // Before the pairing starts, which is when macOS asks.
+  assert.match(three, /<b>Mac may ask<\/b>.*<b>local network<\/b>\. Press <b>Allow<\/b>/);
+  assert.match(four, /this <b>Mac<\/b>/);
+  assert.match(four, /<b>local network<\/b>, press <b>Allow<\/b>/);
+ });
+});
+
+test('on a Mac the errors and the Settings row are about the Mac', () => {
+ reset();
+ onMac(() => {
+  store.settings.soloistPageOpened = true;
+  say({});
+  s.openGuide(1);
+  say({problem: 'notSoloist'});
+  assert.match(body(), /That file <b>isn't Soloist for Mac<\/b>\. You need <b>soloist_release_osx_arm64\.tar\.gz<\/b>, from the row <b>Apple Silicon Mac<\/b>/);
+  say({program: true, keySaved: true, problem: 'pairFailed'});
+  s.openGuide(4);
+  assert.match(body(), /<b>Pairing didn't work\.<\/b>.*<b>Banana never showed up<\/b>.*<b>Privacy &amp; Security<\/b>, <b>Local Network<\/b>/);
+  // The program is checked each time it opens. A slow check says nothing about the file, the key or the pairing.
+  const slow = /role="alert">Your Mac <b>took too long to check<\/b> who made Soloist, so Banana didn't open it\. <b>Try again<\/b>/;
+  for (const step of [1, 3, 4]) {
+   s.openGuide(step);
+   say({program: true, keySaved: true, problem: 'checkSlow'});
+   assert.match(body(), slow, `step ${step}`);
+   assert.doesNotMatch(body(), /isn't signed|key is probably wrong/);
+  }
+  assert.deepEqual(menuNow(), ['solSetup', 'solRemove']);
+  say({...SET, state: 'stopped', problem: 'checkSlow'});
+  assert.match(part().line, /took too long to check/);
+  assert.ok(menuNow().includes('solRetry'));
+  say({program: true, problem: 'removeFailed'});
+  assert.match(part().line, /your key may still be on this Mac/);
+  say({...SET, state: 'stopped', daysLeft: 3});
+  assert.ok(menuNow('label').includes('Choose the new file'));
+  press('solRemove');
+  assert.match(part().line, /the pairing from this Mac\?/);
+  assert.doesNotMatch(part().line + part().button + menuNow('label'), WINDOWS);
+  press('solKeep');
+  s.setSpotifyInstalled(false);
+  say({problem: 'removeFailed'});
+  assert.match(part().line, /your key may still be on this Mac/);
+ });
+});
+
+test('on Windows the guide and its errors stay as they were', () => {
+ reset();
+ say({...SET, state: 'stopped', daysLeft: 3});
+ assert.ok(menuNow('label').includes('Choose the new zip'));
+ say({});
+ say({needsSetup: true});
+ const [one, , three, four] = steps();
+ assert.match(one, /<b>x86_64 Windows<\/b>.*soloist_release_windows_x86_64\.zip.*>Choose the zip<\/button>/);
+ assert.doesNotMatch(one, /Safari|\.tar/);
+ assert.match(three, /<b>Ctrl\+V<\/b>/);
+ assert.match(four, /this <b>PC<\/b>/);
+ assert.doesNotMatch(three + four, /local network|Mac/);
+ say({program: true, keySaved: true, problem: 'pairFailed'});
+ s.openGuide(4);
+ assert.doesNotMatch(body(), /Local Network|Banana never showed up/);
 });

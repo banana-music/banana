@@ -69,7 +69,7 @@ test('the Mac and Windows scripts refuse the same addresses of a backup token se
   ]) for (const script of [windows, mac]) assert.ok(script.includes(same), same);
 });
 
-test('the Mac app asks only for places that hold music, and macOS does not end it without a word', () => {
+test('the Mac app asks only for places that hold music and for the local network, and macOS does not end it without a word', () => {
   const script = read('tools/macos/package.sh');
   const keys = [...script.matchAll(/<key>(NS\w+)<\/key>\n\t<(?:true\/|string>Banana finds and plays the music you keep .+\.<\/string)>/g)];
   // With NSSupportsSuddenTermination, macOS could end Banana before its last save.
@@ -82,7 +82,10 @@ test('the Mac app asks only for places that hold music, and macOS does not end i
     'NSNetworkVolumesUsageDescription',
     'NSFileProviderDomainUsageDescription',
   ]);
-  assert.equal(script.match(/<key>NS/g).length, keys.length);
+  // Only the local network has another reason: a Mash, and the pairing of Soloist.
+  const network = '\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>Banana finds a Mash on your network. The Spotify app finds Banana there, so that you can pair it with Soloist.</string>\n';
+  assert.equal(script.split(network).length, 2);
+  assert.equal(script.match(/<key>NS/g).length, keys.length + 1);
 });
 
 test('macOS opens the links to a Mash with the Mac app, and links of no other kind', () => {
@@ -306,6 +309,7 @@ esac`;
       NSRemovableVolumesUsageDescription: music('on external drives'),
       NSNetworkVolumesUsageDescription: music('on network drives'),
       NSFileProviderDomainUsageDescription: music('in iCloud Drive or another cloud folder'),
+      NSLocalNetworkUsageDescription: 'Banana finds a Mash on your network. The Spotify app finds Banana there, so that you can pair it with Soloist.',
     });
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
     const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);

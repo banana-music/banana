@@ -20,28 +20,28 @@ export const SOLOIST_NAMES = {
 const WORKING = {checking: 'Checking the file...', savingKey: 'Saving your key...', pairing: 'Waiting for you to pick Banana in the Spotify app.', starting: 'Starting...'};
 
 /* The one button Soloist has, in the Spotify row. `v` is the host's view (soloist.js cleanSoloist), `installed` whether the Spotify
-   add-on is, signed in or not, and `soon` whether this Soloist is old or about to be. Null: no button.
+   add-on is, signed in or not, `soon` whether this Soloist is old or about to be, and `file` what Spotify's download is here. Null: no button.
    `press` is what it does: the setup guide or its menu. */
-export function soloistButton(v, {installed = false, soon = false} = {}) {
+export function soloistButton(v, {installed = false, soon = false, file = 'zip'} = {}) {
  if (!v || !installed) return null;
  const set = v.program && v.keySaved && v.paired, trouble = soon || v.state === 'expired' || v.state === 'noWebSocket' || !!v.problem;
  const b = {icon: 'mic-vocal', dashed: false, dot: trouble, badge: false, slash: false, busy: false, press: 'menu', menu: []};
  if (WORKING[v.state]) return {...b, icon: 'refresh-cw', busy: true, dot: false, press: 'guide', name: WORKING[v.state]};
  if (!set && !trouble) return {...b, dashed: true, dot: v.refused, press: 'guide', name: SOLOIST_NAMES[v.refused ? 'refused' : 'setup']};
- b.menu = soloistMenu(v, {set, soon});
+ b.menu = soloistMenu(v, {set, soon, file});
  if (!set) return {...b, dashed: true, name: SOLOIST_NAMES[v.refused ? 'refused' : 'setup']};
  return {...b, badge: v.useSoloist, slash: !v.useSoloist, name: SOLOIST_NAMES[v.useSoloist ? 'on' : 'off']};
 }
 
-function soloistMenu(v, {set, soon}) {
+function soloistMenu(v, {set, soon, file}) {
  const items = [], add = (act, label, icon, more = {}) => items.push({act, label, icon, ...more});
  if (set) add('solToggle', 'Use Soloist', 'mic-vocal', {checked: v.useSoloist});
  else add('solSetup', 'Continue setup', 'mic-vocal');
  if (soon || v.state === 'expired') {
   add('solOpenDownload', 'Open Spotify\'s page', 'external');
-  add('solPick', 'Choose the new zip', 'download');
+  add('solPick', 'Choose the new ' + file, 'download');
  }
- if (v.state === 'noWebSocket' || v.problem === 'ended' || v.problem === 'startFailed') add('solRetry', 'Try again', 'rotate-cw');
+ if (v.state === 'noWebSocket' || v.problem === 'ended' || v.problem === 'startFailed' || (set && v.problem === 'checkSlow')) add('solRetry', 'Try again', 'rotate-cw');
  if (set) add('solPairAgain', 'Pair again', 'link');
  if (v.program || v.keySaved) add('solRemove', 'Remove Soloist', 'trash-2');
  return items;

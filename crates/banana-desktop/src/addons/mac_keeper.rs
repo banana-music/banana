@@ -5,8 +5,12 @@
 //! place of standard error, is the lifeline. Banana writes on it what to open, and holds its end after that. However Banana
 //! ends, macOS closes that end, and then the keeper ends the add-on. A keeper that is killed along with Banana, as by
 //! `killall -9 Banana`, can't do that. Then only an add-on that ends when its standard input closes does not go on.
+//!
+//! The listener's Soloist has a keeper too, with another argument. It has no sandbox, and its keeper opens nothing that
+//! Spotify did not sign (`soloist/mac_launch.rs`).
 
 use super::mac_data;
+use crate::soloist::mac_launch;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     env,
@@ -20,11 +24,13 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The hidden argument. With it, Banana's program is a keeper and never opens a window.
 pub const ARGUMENT: &str = "--addon-keeper";
+/// The same for a keeper of Soloist.
+pub const SOLOIST_ARGUMENT: &str = "--soloist-keeper";
 /// The program of macOS that puts another one in a sandbox. Without it no add-on opens.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// What an add-on may do. It is part of the program, so nobody can give an add-on another one.
@@ -125,10 +131,14 @@ pub fn sandboxed(tool: &Path, profile: &str, request: &Request) -> io::Result<Co
 
 /// The first thing Banana's program does. `None` when it was not started as a keeper.
 pub fn run_if_asked() -> Option<ExitCode> {
-    if env::args_os().nth(1)? != ARGUMENT {
+    let first = env::args_os().nth(1)?;
+    let ended = if first == ARGUMENT {
+        keep(|request: &Request| sandboxed(Path::new(SANDBOX_EXEC), PROFILE, request))
+    } else if first == SOLOIST_ARGUMENT {
+        mac_launch::keep(mac_launch::REQUIREMENT, mac_launch::CHECK_LIMIT)
+    } else {
         return None;
-    }
-    let ended = keep(|request: &Request| sandboxed(Path::new(SANDBOX_EXEC), PROFILE, request));
+    };
     Some(ExitCode::from(ended.unwrap_or(1)))
 }
 
@@ -140,7 +150,7 @@ enum News {
     Quiet,
 }
 
-/// Opens the add-on and stays until it has ended. Gives its exit code. `open` makes the program of a request
+/// Opens the add-on, or Soloist, and stays until it has ended. Gives its exit code. `open` makes the program of a request
 /// ready to start, with the keeper's standard input and output. When Banana wants the end before that, it opens nothing and
 /// gives an error of the kind `BrokenPipe`.
 pub(crate) fn keep<R: Asked>(open: impl FnOnce(&R) -> io::Result<Command>) -> io::Result<u8> {
@@ -165,9 +175,10 @@ pub(crate) fn keep<R: Asked>(open: impl FnOnce(&R) -> io::Result<Command>) -> io
     })?;
     let mut addon = {
         let mut program = open(&request)?;
-        // macOS can hold the keeper itself back. A program that is opened after the lifeline was closed is killed at once, and
-        // Banana may delete it as soon as the keeper has ended, while macOS still checks it. So it is not opened any more. The
-        // millisecond is for the thread that tells of it, which may have only just started.
+        // `open` can take a while to check a signature, and macOS can hold the keeper itself back. A program that is opened after
+        // the lifeline was closed is killed at once, and Banana may delete it as soon as the keeper has ended, while macOS still
+        // checks it (`FIRST_OPENING_LIMIT` in `soloist/mac_launch.rs`). So it is not opened any more. The millisecond is for the
+        // thread that tells of it, which may have only just started.
         if matches!(news.recv_timeout(Duration::from_millis(1)), Ok(News::Over)) {
             return Err(ErrorKind::BrokenPipe.into());
         }
@@ -193,13 +204,15 @@ pub(crate) fn keep<R: Asked>(open: impl FnOnce(&R) -> io::Result<Command>) -> io
         .unwrap_or(1))
 }
 
-/// An add-on, by its keeper. Dropping it ends both.
+/// An add-on or Soloist, by its keeper. Dropping it ends both.
 #[derive(Debug)]
 pub(crate) struct Kept {
     /// `None` once it has ended.
     keeper: Option<Child>,
     /// The keeper ends what it keeps when this closes.
     lifeline: Option<PipeWriter>,
+    /// The exit code, once both have ended.
+    code: Option<i32>,
 }
 
 impl Kept {
@@ -228,6 +241,7 @@ impl Kept {
         let kept = Self {
             keeper: Some(keeper),
             lifeline: Some(lifeline),
+            code: None,
         };
         sent?;
         Ok((kept, stdin, stdout))
@@ -238,20 +252,46 @@ impl Kept {
         let Some(keeper) = &mut self.keeper else {
             return true;
         };
-        match keeper.try_wait() {
+        self.code = Some(match keeper.try_wait() {
             Ok(None) => return false,
-            // Somebody ended the keeper by force, and it ended nothing any more. The other one is in the same group.
-            Ok(Some(how)) if how.signal().is_some() => end_group(keeper.id()),
-            _ => {}
-        }
+            Ok(Some(how)) => {
+                if how.signal().is_some() {
+                    // Somebody ended the keeper by force, and it ended nothing any more. The other one is in the same group.
+                    end_group(keeper.id());
+                }
+                how.code().unwrap_or(-1)
+            }
+            Err(_) => -1,
+        });
         self.keeper = None;
         true
+    }
+
+    /// The exit code once both have ended.
+    pub(crate) fn code(&mut self) -> Option<i32> {
+        self.exited();
+        self.code
     }
 
     /// Has the keeper end what it keeps. It does not wait for that.
     pub(crate) fn end(&mut self) {
         self.lifeline = None;
         self.exited();
+    }
+
+    /// The same, and waits until both are gone. After `limit` it ends them by force.
+    pub(crate) fn end_and_wait(&mut self, limit: Duration) {
+        self.end();
+        let until = Instant::now() + limit;
+        while !self.exited() {
+            if Instant::now() >= until {
+                if let Some(keeper) = &self.keeper {
+                    end_group(keeper.id());
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
     }
 }
 

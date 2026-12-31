@@ -622,6 +622,20 @@ mod cover_tests {
         };
         assert_eq!(v.entry.track.identity, t.identity);
     }
+    /// Not by way of the queue: the SoundCloud song is played at once.
+    #[test]
+    fn a_soundcloud_song_played_over_one_from_spotify_stops_spotify() {
+        let mut r = router();
+        let (spotify, soundcloud) = (spotify_track(1), soundcloud_track(1));
+        r.allow_addon_track(&spotify);
+        r.allow_addon_track(&soundcloud);
+        play(&mut r, &spotify);
+        let loads = |command: &PlayerCommand| matches!(command, PlayerCommand::LoadWindow(w) if w.current.is_some());
+        assert!(r.take_addon_commands().iter().any(loads));
+        play(&mut r, &soundcloud);
+        assert_eq!(r.take_addon_commands(), [PlayerCommand::ResetSession]);
+        assert!(r.take_soundcloud_commands().iter().any(loads));
+    }
     fn current_art(r: &Router) -> Option<String> {
         match r.current_with_art() {
             QueueSnapshot::Open { current, .. } => current.unwrap().art_url,

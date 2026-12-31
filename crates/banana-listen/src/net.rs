@@ -48,6 +48,16 @@ const DISCOVERY_WAIT: Duration = Duration::from_millis(1_500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Discovery answers per second, at most: a host is no use for flooding the network.
 const ANSWERS_PER_SECOND: u32 = 20;
+/// A guest on a Mac that can't reach the local network goes on asking this long: enough to answer macOS, or to find the
+/// switch in System Settings.
+const BLOCKED_LIMIT: Duration = Duration::from_secs(120);
+/// A waiting host on a Mac knocks this often until a knock goes out, and then now and then, in case that changes.
+const KNOCK_BLOCKED: Duration = Duration::from_secs(1);
+const KNOCK_OPEN: Duration = Duration::from_secs(5);
+/// Sends to the network that fail in a row, for any reason, before the listener hears it: one lost send is no news.
+const FAILURES: u32 = 3;
+/// Port 9 throws away what comes.
+const KNOCK_AT: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, 9);
 
 /// Why a session or a try to join one ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +78,8 @@ pub enum End {
     WrongCode,
     /// The discovery port is taken: another session is open on this PC.
     PortBusy,
+    /// This Mac's Banana couldn't reach the local network until the guest gave up.
+    Blocked,
     /// The system refused a socket, a thread or randomness.
     Failed,
 }
@@ -82,6 +94,10 @@ pub enum Event<M> {
     WrongTry {
         left: u8,
     },
+    /// Banana can't reach the local network. macOS may still wait for the listener's answer, the answer may have been
+    /// no, or the connection may be the cause. `false` once a send goes out. Only a Mac says this, and only before
+    /// anybody joined.
+    Blocked(bool),
     Message(M),
     Ended(End),
 }
@@ -348,30 +364,139 @@ pub struct Host {
     pub code: String,
 }
 
-/// Opens a session: binds the discovery port and a TCP port and waits for one guest with the code. `sink` hears every
-/// event, from the threads of the session.
-pub fn host(sink: impl Fn(Event<ToHost>) + Send + Sync + 'static) -> Result<Host, End> {
-    host_on(DISCOVERY_PORT, Ipv4Addr::UNSPECIFIED, sink)
+/// Sends one datagram, as [`UdpSocket::send_to`] does. A test puts the refusal of macOS here.
+pub type SendTo = Arc<dyn Fn(&UdpSocket, &[u8], SocketAddrV4) -> io::Result<usize> + Send + Sync>;
+
+/// The network on which two Bananas find each other.
+///
+/// macOS asks the listener before an app may use the local network. Until the answer is yes, sending fails with "no route
+/// to host", also while the question is on screen, and what others send to everybody never arrives, without an error. So a
+/// guest hears it when it asks, and a waiting host has to send something of its own: an empty datagram that nobody reads.
+/// A missing connection can give the same error, so it doesn't prove that macOS refused.
+#[derive(Clone)]
+pub struct Lan {
+    address: Ipv4Addr,
+    port: u16,
+    /// Where a guest asks: the network first, and then this computer itself.
+    ask: Vec<SocketAddrV4>,
+    send: SendTo,
+    mac: bool,
+    /// How long a guest goes on asking while it can't reach the network.
+    patience: Duration,
 }
 
-/// [`host`] on another discovery port and address, for tests.
+impl std::fmt::Debug for Lan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Lan")
+            .field("address", &self.address)
+            .field("ask", &self.ask)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Lan {
+    /// The listener's own network.
+    pub fn here() -> Self {
+        Self {
+            address: Ipv4Addr::UNSPECIFIED,
+            port: DISCOVERY_PORT,
+            ask: vec![
+                SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, DISCOVERY_PORT),
+            ],
+            send: Arc::new(|udp, bytes, to| udp.send_to(bytes, to)),
+            mac: cfg!(target_os = "macos"),
+            patience: BLOCKED_LIMIT,
+        }
+    }
+
+    /// This computer alone, for tests: nothing leaves it, so macOS has nothing to ask.
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            address: Ipv4Addr::LOCALHOST,
+            port,
+            ask: vec![SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)],
+            mac: false,
+            ..Self::here()
+        }
+    }
+
+    /// [`Self::loopback`] as on a Mac, for tests. All that would go out goes to `send`.
+    pub fn loopback_on_a_mac(port: u16, send: SendTo) -> Self {
+        Self {
+            send,
+            mac: true,
+            ..Self::loopback(port)
+        }
+    }
+
+    /// Whether the listener closed the session, so that nothing more may go out. Elsewhere the search runs to its end.
+    fn silent(&self, stop: &AtomicBool) -> bool {
+        self.mac && stop.load(Ordering::Acquire)
+    }
+}
+
+/// What the sends to the network said so far. Only a Mac draws a conclusion from them.
+struct Reach {
+    mac: bool,
+    failed: u32,
+    blocked: bool,
+}
+
+impl Reach {
+    fn new(lan: &Lan) -> Self {
+        Self {
+            mac: lan.mac,
+            failed: 0,
+            blocked: false,
+        }
+    }
+
+    /// Whether Banana can't reach the local network, after one more send to it. The error of macOS counts at once, any
+    /// other when it repeats, and only a send that goes out ends it.
+    fn after(&mut self, sent: &io::Result<usize>) -> bool {
+        match sent {
+            Ok(_) => {
+                self.failed = 0;
+                self.blocked = false;
+            }
+            Err(error) => {
+                self.failed += 1;
+                self.blocked |= self.mac
+                    && (error.kind() == ErrorKind::HostUnreachable || self.failed >= FAILURES);
+            }
+        }
+        self.blocked
+    }
+}
+
+/// [`host`] on this computer alone, for tests.
 pub fn host_on(
     discovery_port: u16,
-    address: Ipv4Addr,
     sink: impl Fn(Event<ToHost>) + Send + Sync + 'static,
 ) -> Result<Host, End> {
+    host(&Lan::loopback(discovery_port), sink)
+}
+
+/// Opens a session: binds the discovery port and a TCP port and waits for one guest with the code. `sink` hears every
+/// event, from the threads of the session.
+pub fn host(lan: &Lan, sink: impl Fn(Event<ToHost>) + Send + Sync + 'static) -> Result<Host, End> {
     let code = Code::new().ok_or(End::Failed)?;
-    let udp = UdpSocket::bind(SocketAddrV4::new(address, discovery_port)).map_err(|e| {
+    let udp = UdpSocket::bind(SocketAddrV4::new(lan.address, lan.port)).map_err(|e| {
         if e.kind() == ErrorKind::AddrInUse {
             End::PortBusy
         } else {
             End::Failed
         }
     })?;
-    let listener = TcpListener::bind(SocketAddrV4::new(address, 0)).map_err(|_| End::Failed)?;
+    let listener = TcpListener::bind(SocketAddrV4::new(lan.address, 0)).map_err(|_| End::Failed)?;
     let tcp_port = listener.local_addr().map_err(|_| End::Failed)?.port();
     listener.set_nonblocking(true).map_err(|_| End::Failed)?;
     udp.set_read_timeout(Some(POLL)).map_err(|_| End::Failed)?;
+    if lan.mac {
+        udp.set_broadcast(true).map_err(|_| End::Failed)?;
+    }
     let (link, outgoing) = Link::new();
     let shown = code.display();
     let waiting = Arc::new(AtomicBool::new(true));
@@ -379,9 +504,20 @@ pub fn host_on(
 
     let answer_waiting = Arc::clone(&waiting);
     let answer_stop = Arc::clone(&link.stop);
+    let answer_sink = Arc::clone(&sink);
+    let door = lan.clone();
     thread::Builder::new()
         .name("banana-listen-find".into())
-        .spawn(move || answer_discovery(udp, tcp_port, &answer_waiting, &answer_stop))
+        .spawn(move || {
+            answer_discovery(
+                udp,
+                tcp_port,
+                &door,
+                &answer_waiting,
+                &answer_stop,
+                &answer_sink,
+            );
+        })
         .map_err(|_| End::Failed)?;
 
     let stop = Arc::clone(&link.stop);
@@ -418,14 +554,41 @@ pub fn host_on(
     Ok(Host { link, code: shown })
 }
 
-fn answer_discovery(udp: UdpSocket, tcp_port: u16, waiting: &AtomicBool, stop: &AtomicBool) {
+fn answer_discovery(
+    udp: UdpSocket,
+    tcp_port: u16,
+    lan: &Lan,
+    waiting: &AtomicBool,
+    stop: &AtomicBool,
+    sink: &Sink<ToHost>,
+) {
     let mut window = Instant::now();
     let mut answered = 0;
     let mut query = [0u8; 64];
+    let mut knock_at = lan.mac.then(Instant::now);
+    let mut blocked = false;
+    let mut reach = Reach::new(lan);
     while waiting.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+        if knock_at.is_some_and(|at| Instant::now() >= at) {
+            let knocked = (lan.send)(&udp, &[], KNOCK_AT);
+            let now_blocked = reach.after(&knocked);
+            if now_blocked != blocked {
+                blocked = now_blocked;
+                sink(Event::Blocked(blocked));
+            }
+            let again = if knocked.is_err() {
+                KNOCK_BLOCKED
+            } else {
+                KNOCK_OPEN
+            };
+            knock_at = Some(Instant::now() + again);
+        }
         let Ok((len, from)) = udp.recv_from(&mut query) else {
             continue;
         };
+        if lan.silent(stop) {
+            break;
+        }
         if len != QUERY.len() + NONCE_LEN || &query[..QUERY.len()] != QUERY {
             continue;
         }
@@ -547,28 +710,27 @@ pub struct Guest {
     pub link: Link<ToHost>,
 }
 
-/// Looks for a host on this network and pairs with the first one the code opens. `sink` hears `Joined` and then the
-/// host's messages, or `Ended` when no host took the code.
-pub fn join(
-    code: Code,
-    sink: impl Fn(Event<ToGuest>) + Send + Sync + 'static,
-) -> Result<Guest, End> {
-    join_on(
-        code,
-        vec![
-            SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),
-            SocketAddrV4::new(Ipv4Addr::LOCALHOST, DISCOVERY_PORT),
-        ],
-        sink,
-    )
-}
-
-/// [`join`] asking other addresses, for tests.
+/// [`join`] asking only `ask`, for tests.
 pub fn join_on(
     code: Code,
     ask: Vec<SocketAddrV4>,
     sink: impl Fn(Event<ToGuest>) + Send + Sync + 'static,
 ) -> Result<Guest, End> {
+    let lan = Lan {
+        ask,
+        ..Lan::loopback(0)
+    };
+    join(&lan, code, sink)
+}
+
+/// Looks for a host on this network and pairs with the first one the code opens. `sink` hears `Joined` and then the
+/// host's messages, or `Ended` when no host took the code.
+pub fn join(
+    lan: &Lan,
+    code: Code,
+    sink: impl Fn(Event<ToGuest>) + Send + Sync + 'static,
+) -> Result<Guest, End> {
+    let lan = lan.clone();
     let (link, outgoing) = Link::new();
     let stop = Arc::clone(&link.stop);
     let closing = Arc::clone(&link.closing);
@@ -577,7 +739,7 @@ pub fn join_on(
     thread::Builder::new()
         .name("banana-listen-guest".into())
         .spawn(move || {
-            let hosts = match discover(&ask) {
+            let hosts = match discover(&lan, &stop, &|blocked| sink(Event::Blocked(blocked))) {
                 Ok(hosts) => hosts,
                 Err(end) => {
                     sink(Event::Ended(end));
@@ -628,10 +790,10 @@ pub fn join_on(
     Ok(Guest { link })
 }
 
-/// Asks for open sessions and collects the TCP addresses that answered, in the order they answered.
-fn discover(ask: &[SocketAddrV4]) -> Result<Vec<SocketAddr>, End> {
-    let udp =
-        UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| End::Failed)?;
+/// Asks for open sessions and collects the TCP addresses that answered, in the order they answered. While a Mac can't
+/// reach the local network it goes on asking and `tell` hears it, so the search goes on by itself after an Allow.
+fn discover(lan: &Lan, stop: &AtomicBool, tell: &dyn Fn(bool)) -> Result<Vec<SocketAddr>, End> {
+    let udp = UdpSocket::bind(SocketAddrV4::new(lan.address, 0)).map_err(|_| End::Failed)?;
     udp.set_broadcast(true).map_err(|_| End::Failed)?;
     udp.set_read_timeout(Some(POLL)).map_err(|_| End::Failed)?;
     let mut nonce = [0u8; NONCE_LEN];
@@ -639,17 +801,46 @@ fn discover(ask: &[SocketAddrV4]) -> Result<Vec<SocketAddr>, End> {
     let mut query = Vec::with_capacity(QUERY.len() + NONCE_LEN);
     query.extend_from_slice(QUERY);
     query.extend_from_slice(&nonce);
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut asked = 0u32;
+    let mut reach = Reach::new(lan);
+    let mut blocked_since: Option<Instant> = None;
     let mut found: Vec<SocketAddr> = Vec::new();
     let mut answer = [0u8; 64];
     while started.elapsed() < DISCOVERY_WAIT {
         // Three rounds, in case a datagram is lost.
         if asked < 3 && started.elapsed() >= Duration::from_millis(u64::from(asked) * 400) {
-            for to in ask {
-                let _ = udp.send_to(&query, to);
+            for (place, to) in lan.ask.iter().enumerate() {
+                if lan.silent(stop) {
+                    return Err(End::Closed);
+                }
+                let sent = (lan.send)(&udp, &query, *to);
+                // What becomes of the question to this computer itself says nothing about the network.
+                if place == 0 {
+                    reach.after(&sent);
+                }
             }
             asked += 1;
+            if reach.blocked {
+                let since = *blocked_since.get_or_insert_with(|| {
+                    tell(true);
+                    Instant::now()
+                });
+                // A session on this Mac answers all the same.
+                if found.is_empty() {
+                    if since.elapsed() >= lan.patience {
+                        return Err(End::Blocked);
+                    }
+                    // The search doesn't run out meanwhile.
+                    started = Instant::now();
+                    asked = 1;
+                }
+            } else if blocked_since.take().is_some() {
+                tell(false);
+                // This round is the first of three again: the ones before it never left.
+                started = Instant::now();
+                asked = 1;
+            }
         }
         let Ok((len, from)) = udp.recv_from(&mut answer) else {
             continue;

@@ -1839,28 +1839,36 @@ fn with_automatic_checks_off_only_the_button_asks() {
     assert_eq!(looked_up(&github), before + 2);
 }
 
-/// The switch shows as off there, and the core still passes on the saved choice, which says on.
 #[test]
-fn a_banana_without_automatic_checks_makes_none_whatever_the_saved_choice_says() {
+fn with_automatic_checks_on_banana_looks_at_each_start_and_later() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);
-    let mut harness = harness("check-locked", &github);
-    harness.addons = harness.addons.without_auto_checks();
+    let mut harness = harness("check-start", &github);
     harness.installed(ID);
     harness.until(has_state(ID, AddonState::On));
     let before = looked_up(&github);
 
-    harness.addons.allow_auto_checks(true);
     harness.addons.start(harness.now);
-    harness.now += CHECK_EVERY + CHECK_SPREAD;
-    harness.addons.tick(harness.now);
-    harness.request(AddonRequest::Refresh);
-    assert!(!harness.addons.checking);
-    assert_eq!(looked_up(&github), before);
-
-    harness.request(AddonRequest::CheckUpdates);
     harness.finish_check();
     assert_eq!(looked_up(&github), before + 1);
+    harness.now += CHECK_EVERY + CHECK_SPREAD;
+    harness.addons.tick(harness.now);
+    harness.finish_check();
+    assert_eq!(looked_up(&github), before + 2);
+}
+
+#[test]
+fn without_an_official_add_on_no_check_asks_anything() {
+    let github = FakeGitHub::default();
+    let mut harness = harness("check-nothing", &github);
+    harness._scratch.addon("someone-elses", "elsewhere");
+    harness.addons.start(harness.now);
+    harness.request(AddonRequest::Refresh);
+    harness.now += CHECK_EVERY + CHECK_SPREAD;
+    harness.addons.tick(harness.now);
+    harness.request(AddonRequest::CheckUpdates);
+    assert!(!harness.addons.checking);
+    assert!(github.asked.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -2054,9 +2062,7 @@ fn uninstalling_the_spotify_add_on_asks_for_soloist_to_be_removed() {
         harness.addons.take_spotify_news(),
         [SpotifyNews::Uninstalled]
     );
-    // A Mac has no Soloist to remove, so the request for it must not stay there for good.
-    let asked = data_dir.join(crate::soloist::route::REMOVAL_FILE).exists();
-    assert_eq!(asked, !MAC);
+    assert!(data_dir.join(crate::soloist::route::REMOVAL_FILE).exists());
     std::fs::remove_dir_all(data_dir).unwrap();
     // Without Soloist's route nobody reads what the add-on says, so nothing of it is kept.
     harness.addons.spotify_news.push(SpotifyNews::Played);

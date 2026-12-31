@@ -56,6 +56,10 @@ pub mod mac_script;
 #[cfg(target_os = "macos")]
 mod mac_secret;
 #[cfg(target_os = "macos")]
+pub mod mac_soundcloud;
+#[cfg(target_os = "macos")]
+pub mod mac_soundcloud_signin;
+#[cfg(target_os = "macos")]
 mod mac_tray_icon;
 #[cfg(target_os = "macos")]
 pub mod mac_window;
@@ -74,6 +78,10 @@ pub mod soundcloud;
 pub mod soundcloud_pictures;
 #[cfg(windows)]
 pub mod soundcloud_signin;
+#[cfg(any(windows, target_os = "macos"))]
+mod soundcloud_signin_rules;
+#[cfg(any(windows, target_os = "macos"))]
+pub mod spotify_address;
 #[cfg(windows)]
 pub mod spotify_signin;
 pub mod start_watch;

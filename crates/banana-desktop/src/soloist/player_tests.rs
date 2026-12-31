@@ -1136,6 +1136,59 @@ fn an_account_that_played_before_is_marked_after_three_different_refused_songs_i
     assert!(!setup.dir.join(MARK_FILE).exists());
 }
 
+/// Banana's own files in its data folder on a Mac, with a link in the place of one.
+#[cfg(target_os = "macos")]
+mod mac_links {
+    use super::*;
+    use crate::soloist::route::{REMOVAL_FILE, ask_removal};
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+
+    /// Puts a link at `name` in Banana's data folder, and gives the file of somebody else that it leads to.
+    fn linked(setup: &Setup, name: &str) -> PathBuf {
+        let theirs = setup.dir.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        symlink(&theirs, setup.dir.join(name)).unwrap();
+        theirs
+    }
+
+    /// Whether `file` is a file and not a link, and only the user can open it.
+    fn is_ours(file: &Path) -> bool {
+        let about = fs::symlink_metadata(file).unwrap();
+        about.is_file() && about.permissions().mode() & 0o777 == 0o600
+    }
+
+    #[test]
+    fn the_mark_is_saved_and_a_link_named_as_the_new_one_leaves_its_file_alone() {
+        let setup = setup("route-link-mark");
+        let theirs = linked(&setup, "spotify-refused.json.tmp");
+        let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+        let refused = vec![refusal(1), refusal(2)];
+        route.from_addons(Vec::new(), refused, Instant::now());
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        assert!(is_ours(&setup.dir.join(MARK_FILE)));
+        let again = SpotifyRoute::new(&setup.dir, launcher(&setup));
+        assert!(again.view().refused);
+    }
+
+    #[test]
+    fn a_removal_is_noted_and_a_link_in_place_of_the_note_leaves_its_file_alone() {
+        let setup = setup("route-link-removal");
+        let _ = paired(&setup);
+        let theirs = linked(&setup, REMOVAL_FILE);
+        ask_removal(&setup.dir);
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        assert!(is_ours(&setup.dir.join(REMOVAL_FILE)));
+        // The next start removes Soloist and takes the note away.
+        let route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+        assert_eq!(route.view().soloist.state, State::NotSetUp);
+        assert!(!setup.dir.join(super::super::FOLDER).exists());
+        assert!(!setup.dir.join(REMOVAL_FILE).exists());
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+    }
+}
+
 #[test]
 fn nothing_is_written_before_a_song_plays_or_is_refused() {
     let setup = setup("route-quiet");
@@ -1648,6 +1701,28 @@ fn soloist_going_away_under_a_paused_song_fails_it() {
     route.poll(&mut AddonSide::default(), Instant::now());
     assert_eq!(route.view().soloist.state, State::Stopped);
     assert_eq!(setup.runs.count(), ran);
+}
+
+#[test]
+fn soloist_is_paused_when_the_queue_goes_on_to_another_service() {
+    let setup = setup("route-other-service");
+    let _ = paired(&setup);
+    let mut route = SpotifyRoute::new(&setup.dir, launcher(&setup));
+    let mut addons = AddonSide::default();
+    route.player(&load(window(1, 1, A, true)), &mut addons, Instant::now());
+    let fake = playing_soloist(Login::Done);
+    write_port(&setup, fake.port);
+    starts(&mut route, &mut addons, 1);
+    let paused = |command: &String| command.contains(r#""command":"pause""#);
+    let mut count = 3;
+    assert!(!heard(&fake, count).iter().any(paused));
+    addons.0.clear();
+    route.player(&PlayerCommand::ResetSession, &mut addons, Instant::now());
+    assert_eq!(addons.0, [PlayerCommand::ResetSession]);
+    // More may be on its way from the start of the song. `heard` gives up when no pause comes.
+    while !heard(&fake, count).iter().any(paused) {
+        count += 1;
+    }
 }
 
 /// A playing song on a ready Soloist, at 42 s.

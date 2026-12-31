@@ -14,10 +14,10 @@ import {onSpotifyCover, onSpotifyCoverArt, wantSpotifyCovers} from './spotifyCov
 import {noteSpotifyPlaylistCover, onSpotifyPlaylistsArt, resetSpotifyPlaylists, syncSpotifyPlaylists} from './spotifyPlaylists.js';
 import {RUN, onSpotifyPlaylistPage} from './spotifyRun.js';
 import {RECENT_SONGS} from './logic/recentSongs.js';
+import {MAC_UNAVAILABLE_NOTE} from './logic/settingsModel.js';
 import {cleanDate} from './logic/trackDates.js';
 import {runBus} from './scRunBus.js';
 import {H, Lib, forgetRecentSongs, store} from './state.js';
-import {MAC_UNAVAILABLE_NOTE} from './logic/settingsModel.js';
 import {isMacPlatform, pcOrMac} from './shortcuts.js';
 import {scSetLink, scUserLink} from './soundcloud.js';
 import {onScHomeArt, resetScHome, scHomeChoice, scHomeMoved, setScHome, syncScHome} from './views/scHome.js';
@@ -430,7 +430,7 @@ export function stoppedSearchAddon(source) {
    of these is it. */
 export function searchAddonNeed(source) {
  if (searchSignedOut(source)) return 'signedOut';
- if (!canInstallAddons() || !listed || !isOffered(source) || canProviderSearch(source)) return '';
+ if (!canInstallAddons() || !listed || !hasAddonFor(source) || canProviderSearch(source)) return '';
  const own = ADDONS.list.filter(a => a.source === source && a.state !== 'available' && a.state !== 'installing');
  return !own.length ? 'missing' : ['off', 'starting'].find(state => own.some(a => a.state === state)) || '';
 }
@@ -501,12 +501,14 @@ const forgetRecentOf = source => forgetRecentSongs(s => s?.identity?.addon?.sour
 /* Whether the listener set up an add-on: one is installed, also when it is off, stopped or signed out. */
 export const addonSetUp = () => ADDONS.list.some(a => a.state !== 'available' && a.state !== 'installing');
 export const canInstallAddons = () => hasOp('installAddon');
-/* The services whose add-on Banana for Mac does not offer yet: it could not play their songs. This is the one place to change
-   when it can. */
+/* The services whose add-on Banana for Mac does not offer to a listener who does not have it, because neither has a release for a
+   Mac yet. One that is installed works as on Windows. This is the one place to change. */
 const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
 const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
-/* Whether Banana offers an add-on that brings music. The one for Last.fm brings none. */
-export const offersMusicAddons = () => canInstallAddons() && ROW_SOURCES.some(isOffered);
+/* Whether there is an add-on for `source` on this system: one that Banana offers, or one that is installed. */
+export const hasAddonFor = source => isOffered(source) || ADDONS.list.some(a => a.source === source && a.state !== 'available');
+/* Whether there is an add-on that brings music. The one for Last.fm brings none. */
+export const offersMusicAddons = () => canInstallAddons() && ROW_SOURCES.some(hasAddonFor);
 /* The host has not named its add-ons yet, so nobody can say whether one is set up. */
 export const addonsPending = () => canInstallAddons() && !listed;
 
@@ -529,7 +531,7 @@ export function toggleAddon(id, enabled) {
 export function addonSignIn(id, trusted) {
  if (trusted !== true || !hasOp('addonAccount')) return false;
  const addon = ADDONS.list.find(a => a.id === id);
- if (addon?.account?.state !== 'signedOut' || !isOffered(addon.source)) return false;
+ if (addon?.account?.state !== 'signedOut') return false;
  send('addonAccount', {id: addon.id, action: 'signIn'});
  return true;
 }
@@ -694,7 +696,7 @@ export function serviceAddon(source) {
 // time. A host without add-ons does not decide this here, so the page keeps listing every service it always did.
 export function servicePlayable(source) {
  if (!hasOp('installAddon')) return true;
- return isOffered(source) && ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
+ return hasAddonFor(source) && ADDONS.list.some(addon => addon.source === source && addon.state === 'on'
   && (!addon.capabilities.includes('account') || addon.account?.state === 'signedIn'));
 }
 
@@ -745,12 +747,12 @@ function rowModel(addon, label) {
  const state = addon ? addon.state : 'available';
  const canInstall = hasOp('installAddon') && !!addon && addon.official === true;
  const update = !!addon && addon.update === true && addon.official === true && canInstall;
- // Copied in by hand, the add-on of a service that a Mac is not offered is just installed there, whatever it says of an account.
- const offered = isOffered(addon ? addon.source : label.toLowerCase());
- // `plain`: the tile says nothing of a connection where there is none to make.
- const model = {status: '', lines: [], main: [], menu: [], connected: offered && addon?.account?.state === 'signedIn', plain: !offered};
+ const source = addon ? addon.source : label.toLowerCase();
+ const model = {status: '', lines: [], main: [], menu: [], connected: addon?.account?.state === 'signedIn'};
  if (!addon || state === 'available') {
-  if (!offered) return {...model, status: MAC_UNAVAILABLE_NOTE};
+  // There is nothing to press where Banana has no add-on for the service yet. One that somebody copied in is known with the list.
+  // `plain`: the tile says nothing of a connection where there is none to make.
+  if (!hasAddonFor(source)) return {...model, plain: true, status: listed ? MAC_UNAVAILABLE_NOTE : 'Loading...'};
   model.status = rowProblem(addon?.problem) || (addon || listed ? 'Not installed' : 'Loading...');
   model.main = [{...rowBtn('installAddon', 'Install', id, {disabled: !canInstall}), name: 'Install ' + label}];
   return model;
@@ -805,7 +807,7 @@ function rowModel(addon, label) {
   return model;
  }
  // On.
- const account = offered ? addon.account : null;
+ const account = addon.account;
  if (account?.state === 'signingIn') {
   const part = signingInPart(addon, label);
   model.status = part.status;
@@ -818,7 +820,7 @@ function rowModel(addon, label) {
  let accountItem = null, libraryItem = null;
  const canAct = hasOp('addonAccount');
  if (!account) {
-  const asks = offered && addon.capabilities.includes('account');
+  const asks = addon.capabilities.includes('account');
   model.status = asks ? 'Checking your account...' : 'Installed';
   if (asks) accountMain = [waitBtn('Checking your account...', id)];
  } else if (account.state === 'checking') {
@@ -899,7 +901,9 @@ function checkRowHtml() {
 
 // The add-on rows of Music services, in order: Spotify, SoundCloud, any hand-copied add-on, then the update check.
 export function addonRowsHtml() {
- const rows = ROW_SOURCES.map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]));
+ // Where a service is not offered, its hand-copied add-on is the only row about it.
+ const hasRow = source => isOffered(source) || !hasAddonFor(source) || (serviceAddon(source)?.state ?? 'available') !== 'available';
+ const rows = ROW_SOURCES.filter(hasRow).map(source => rowHtml(serviceAddon(source), SERVICE_LABEL[source]));
  for (const addon of ADDONS.list) {
   if (addon.official === false) rows.push(rowHtml(addon, addon.name, true));
  }

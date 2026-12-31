@@ -125,13 +125,13 @@ test('the line about the output names Apple Music only when it is there, and Sou
   onMac(() => {
     start();
     const note = webFallback => { settings({ audioOutput: { selected: 'usb', devices: [{ id: 'usb', name: 'USB' }], webFallback } }); return outputNote(); };
-    const soundcloud = 'SoundCloud cannot use this device and plays on the system default. Another program may be holding it.';
+    const soundcloud = 'SoundCloud plays only on the system default on a Mac.', apple = 'Apple Music cannot use this device and plays on the system default. Another program may be holding it.';
     assert.equal(note(['appleMusic', 'soundcloud']), soundcloud);
     assert.equal(note(['appleMusic']), '');
     status('connected', { storefront: 'us' });
     assert.equal(note(['soundcloud']), soundcloud);
-    assert.equal(note(['appleMusic']), 'Apple Music cannot use this device and plays on the system default. Another program may be holding it.');
-    assert.equal(note(['appleMusic', 'soundcloud']), 'Apple Music and SoundCloud cannot use this device and play on the system default. Another program may be holding it.');
+    assert.equal(note(['appleMusic']), apple);
+    assert.equal(note(['appleMusic', 'soundcloud']), apple + ' ' + soundcloud);
     assert.equal(note([]), '');
   });
 });

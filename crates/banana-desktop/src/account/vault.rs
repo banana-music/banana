@@ -36,9 +36,9 @@ impl Vault {
     }
 
     #[cfg(all(test, target_os = "macos"))]
-    pub(super) fn with_tmutil(data_dir: &Path, tmutil: std::path::PathBuf) -> Self {
+    pub(super) fn with(folder: OwnFolder) -> Self {
         Self {
-            folder: Some(OwnFolder::new(data_dir).with_tmutil(tmutil)),
+            folder: Some(folder),
         }
     }
 
@@ -107,7 +107,8 @@ impl Vault {
             .then(|| Zeroizing::new(text.to_owned()))
     }
 
-    /// Keeps `key` as `target` instead of the one there. `comment` is what Windows shows next to it.
+    /// Keeps `key`, which signs in, as `target` instead of the one there. `comment` is what Windows shows next to it. On a Mac
+    /// it is an error when the folder can't be closed to others.
     pub fn write(&self, target: &str, comment: &str, key: &str) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
@@ -122,6 +123,24 @@ impl Vault {
         } else {
             banana_win32::write_generic_credential(target, comment, key.as_bytes())
         }
+    }
+
+    /// Keeps what a sign-out leaves: the keys that wait to be cancelled, or the note about one that could not be deleted. On a
+    /// Mac also in a folder that can't be closed, so no key is forgotten before the site has cancelled it.
+    pub(super) fn write_for_sign_out(
+        &self,
+        target: &str,
+        comment: &str,
+        text: &str,
+    ) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = comment;
+            let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
+            write(&folder.for_sign_out()?.join(target), text.as_bytes())
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.write(target, comment, text)
     }
 
     /// Deletes the key kept as `target`. After an error it may still be there.
