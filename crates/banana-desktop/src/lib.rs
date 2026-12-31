@@ -56,6 +56,8 @@ pub mod mac_script;
 #[cfg(target_os = "macos")]
 mod mac_secret;
 #[cfg(target_os = "macos")]
+pub mod mac_soundcloud;
+#[cfg(target_os = "macos")]
 mod mac_tray_icon;
 #[cfg(target_os = "macos")]
 pub mod mac_window;

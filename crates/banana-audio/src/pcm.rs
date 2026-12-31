@@ -7,6 +7,8 @@
 
 /// A sample layout in the device buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The Mac's exclusive mode writes only 16-bit and float samples.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(crate) enum PcmKind {
     I16,
     /// 24 bits in three bytes.
@@ -18,6 +20,7 @@ pub(crate) enum PcmKind {
 }
 
 impl PcmKind {
+    #[cfg(any(windows, test))]
     pub(crate) fn of(container_bits: u16, valid_bits: u16, float: bool) -> Option<Self> {
         Some(match (container_bits, valid_bits, float) {
             (16, 16, false) => Self::I16,

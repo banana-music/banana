@@ -35,10 +35,10 @@ pub struct OutputDevice {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OutputMode {
-    /// Through the Windows mixer, with every other app's sound.
+    /// Through the system's mixer, with every other app's sound.
     #[default]
     Shared,
-    /// WASAPI exclusive mode: Banana alone, and nothing mixes or converts the samples on the way.
+    /// Exclusive mode: Banana alone, and nothing mixes the samples on the way or converts them to other ones.
     Exclusive,
 }
 
@@ -46,7 +46,8 @@ pub enum OutputMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ExclusiveRefusal {
-    /// Windows is set not to let apps take this device ("Allow applications to take exclusive control" is off).
+    /// Windows is set not to let apps take this device ("Allow applications to take exclusive control" is off). A Mac has
+    /// no such setting.
     NotAllowed,
     /// Another app already has the device in exclusive mode.
     InUse,
@@ -58,7 +59,7 @@ pub enum ExclusiveRefusal {
     Unsupported,
 }
 
-/// What the engine knows about the stream the current local song plays through. Nothing here is a guess: what Windows
+/// What the engine knows about the stream the current local song plays through. Nothing here is a guess: what the system
 /// does not say is left out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,7 +76,7 @@ pub struct OutputPath {
     pub source_channels: Option<u16>,
     pub stream_channels: u16,
     pub mode: OutputMode,
-    /// The bits of each sample the device receives. Only known in exclusive mode: in shared mode Windows does not report
+    /// The bits of each sample the device receives. Only known in exclusive mode: in shared mode the system does not report
     /// what its mixer sends on.
     pub stream_bits: Option<u16>,
     /// The stream carries 32-bit floating point samples rather than integers.

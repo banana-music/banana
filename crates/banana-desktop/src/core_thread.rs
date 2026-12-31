@@ -61,10 +61,14 @@ use crate::{
 // either off alone fails them.
 pub(crate) const SOUNDCLOUD_ATTRIBUTION_READY: bool = true;
 
-/// SoundCloud links resolve only behind the attribution gate, on Windows (the
-/// widget transport), and with the desktop art store for their artwork.
+/// SoundCloud links resolve only behind the attribution gate, on Windows and
+/// on a Mac (the widget transport), and with the desktop art store for their
+/// artwork.
 pub(crate) const fn soundcloud_route(has_library: bool, has_art: bool) -> bool {
-    SOUNDCLOUD_ATTRIBUTION_READY && cfg!(windows) && has_library && has_art
+    SOUNDCLOUD_ATTRIBUTION_READY
+        && cfg!(any(windows, target_os = "macos"))
+        && has_library
+        && has_art
 }
 
 /// Banana knows where Discord listens on Windows and on a Mac. The switch stays locked on another system, and in a build
@@ -1317,6 +1321,37 @@ fn apply_queued_requests(
         .all(|request| apply_request(request, router, library, gate, sink))
 }
 
+/// The engine of local files while it closes, on a thread of its own. Dropped, it waits until the engine is closed.
+///
+/// A Mac's output keeps the format of the last song until the engine gives it back, and that can take most of the time
+/// that `mac_window.rs` leaves the core to end. So the engine starts to close first, and neither it nor an add-on that
+/// does not answer waits for the other. Windows takes a device back by itself when Banana ends, and the order there is as
+/// it always was.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ClosingEngine(Option<thread::JoinHandle<()>>);
+
+#[cfg(target_os = "macos")]
+impl ClosingEngine {
+    fn close(&mut self, router: &mut Router) {
+        let engine = router.take_local_engine();
+        // Without a thread it is closed right here.
+        self.0 = thread::Builder::new()
+            .name("banana-engine-end".into())
+            .spawn(move || drop(engine))
+            .ok();
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ClosingEngine {
+    fn drop(&mut self) {
+        if let Some(closing) = self.0.take() {
+            let _ = closing.join();
+        }
+    }
+}
+
 fn run(
     start: Startup,
     rx: mpsc::Receiver<CoreMsg>,
@@ -1418,6 +1453,10 @@ fn run(
     if artist_looks.is_some() {
         router.enable_artist_look();
     }
+    // Before the Apple side, Discord, the add-ons and Soloist, so it is dropped after them: they are told to end while the
+    // engine closes.
+    #[cfg(target_os = "macos")]
+    let mut closing_engine = ClosingEngine::default();
     // Decided once, here: the mode never follows the helper's status later.
     let mut apple =
         apple.map(|(start, tx)| start(tx, AppleLeft::from_preferences(router.preferences())));
@@ -2521,6 +2560,8 @@ fn run(
     #[cfg(feature = "accounts")]
     account.save_last(&mut router);
     drop(saving);
+    #[cfg(target_os = "macos")]
+    closing_engine.close(&mut router);
     // The window and the tray icon go now. The add-ons and the Apple helper close while the website is told: they can take
     // longer than Windows waits.
     if router.quit_requested() {

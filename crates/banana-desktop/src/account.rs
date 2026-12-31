@@ -1110,8 +1110,7 @@ impl Account {
         }
     }
 
-    /// Sign-out here (`ask_site`) cancels the key on the site too; a sign-out the site already made does not. What
-    /// waited belonged to that account and goes.
+    /// Queue the key for cancellation before removing it from this computer when `ask_site` is set.
     fn sign_out(&mut self, router: &mut Router, ask_site: bool) {
         if let Some(id) = self.tracker.take() {
             router.stop_listening(id);
@@ -1374,13 +1373,22 @@ impl Account {
         if !self.signed_in() {
             return;
         }
-        if kind == Kind::FriendBlock && status == 401 {
-            // A site from before the app could block says this to any key. The state call tells whether this one still
-            // counts, so nobody is signed out by asking to block.
-            self.next_state = Some(now);
-            return self.friend_answer(kind, status, body, etag, now);
-        }
-        if !matches!(status, 401 | 426)
+        let status = if status == 401 {
+            if net::key_rejected(body) {
+                self.sign_out(router, true);
+                self.tell(Problem::SignedOutOnSite);
+                return;
+            }
+            if kind == Kind::FriendBlock {
+                // Older sites only let the browser block a friend. Check the key on the state call.
+                self.next_state = Some(now);
+            }
+            // Treat an unfamiliar 401 like an unreachable site, including for Friends and Mash.
+            0
+        } else {
+            status
+        };
+        if status != 426
             && matches!(
                 kind,
                 Kind::NowPut
@@ -1403,11 +1411,6 @@ impl Account {
         }
         match status {
             200..=299 => {}
-            401 => {
-                self.sign_out(router, false);
-                self.tell(Problem::SignedOutOnSite);
-                return;
-            }
             426 => {
                 self.problem = Some(Problem::TooOld);
                 self.next_try = Some(now + LONGEST_WAIT);

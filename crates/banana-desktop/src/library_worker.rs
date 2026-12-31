@@ -140,8 +140,20 @@ impl PathResolver for Indexes {
 
 /// The audio engine for Local mode, resolving ids through the shared indexes.
 /// It looks for an output device on its own thread, so building it is cheap.
+#[cfg(not(target_os = "macos"))]
 pub fn native_engine(indexes: &Arc<Indexes>) -> Box<dyn PlaybackEngine + Send> {
     Box::new(NativeEngine::new(Arc::clone(indexes) as _, sink()))
+}
+
+/// The same on a Mac, with the file in `data_dir` that says how to put an output back after a crash.
+#[cfg(target_os = "macos")]
+pub fn native_engine(indexes: &Arc<Indexes>, data_dir: &Path) -> Box<dyn PlaybackEngine + Send> {
+    let notes = data_dir.join(crate::config::OUTPUT_FILE);
+    Box::new(NativeEngine::with_notes(
+        Arc::clone(indexes) as _,
+        sink(),
+        notes,
+    ))
 }
 
 #[cfg(not(feature = "cdp-test"))]
