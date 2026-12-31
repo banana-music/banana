@@ -2446,6 +2446,7 @@ fn a_key_is_in_no_debug_text() {
 #[cfg(target_os = "macos")]
 mod on_a_mac {
     use super::*;
+    use crate::account::own_folder::OwnFolder;
     use crate::mac_links::tests::FakeOpen;
     use banana_account::PlayRecord;
     use std::{
@@ -2693,6 +2694,155 @@ mod on_a_mac {
         assert_eq!(fs::metadata(folder.keys()).unwrap().mode() & 0o7777, 0o700);
     }
 
+    /// A `chmod` that fails and one that never ends, each in `place`.
+    fn broken_chmods(place: &Folder) -> [PathBuf; 2] {
+        // The second one ends by itself when nobody ends it.
+        [("fails", "exit 1"), ("hangs", "exec /bin/sleep 20")].map(|(name, script)| {
+            let program = place.0.join(name);
+            fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
+            program
+        })
+    }
+
+    /// Has the account use `chmod` from here on.
+    fn use_chmod(account: &mut Account, folder: &Folder, chmod: PathBuf) {
+        account.vault = Vault::with(OwnFolder::new(&folder.0).with_chmod(chmod));
+        account.leaving = Leaving::new(REVOKE_TARGET.to_owned(), account.vault.clone());
+    }
+
+    #[test]
+    fn a_key_that_waits_to_be_cancelled_is_kept_in_a_folder_that_cannot_be_closed() {
+        let elsewhere = Folder::new();
+        for chmod in broken_chmods(&elsewhere) {
+            let folder = Folder::new();
+            let (mut account, _jobs) = folder.open();
+            sign_in(&mut account);
+            use_chmod(&mut account, &folder, chmod.clone());
+            account.sign_out(&mut router(), true);
+            // The site can't be reached, and Settings says so.
+            answer(&mut account, &mut router(), Kind::Revoke, 0, "");
+            assert!(sign_out_pending(&mut account));
+            assert_eq!(folder.names(), [REVOKE_TARGET], "{chmod:?}");
+            let kept = folder.keys().join(REVOKE_TARGET);
+            assert_eq!(fs::metadata(kept).unwrap().mode() & 0o7777, 0o600);
+            drop(account);
+
+            // Opened again while the site is down, still with that `chmod`. The key goes on waiting.
+            let down = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let site = Site {
+                base: format!("http://{}", down.local_addr().unwrap()),
+                local: true,
+            };
+            drop(down);
+            let (back, answers) = mpsc::channel();
+            let mut account = Account::blank(Some(site.clone()), None, Some(&folder.0));
+            use_chmod(&mut account, &folder, chmod);
+            account.jobs = net::start(site, back, account.leaving.clone());
+            account.restore();
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert!(sign_out_pending(&mut account));
+            one_call(&mut account, &answers);
+            assert!(account.sign_out_pending);
+            assert!(account.leaving.waits(KEY));
+            assert_eq!(folder.names(), [REVOKE_TARGET]);
+            drop(account);
+
+            // And once more when the site is back.
+            let (site, server) = cancelling_site(1, folder.keys().join(REVOKE_TARGET));
+            let (mut account, answers) = open_online(&folder, site);
+            one_call(&mut account, &answers);
+            assert_eq!(server.join().unwrap(), [(KEY.to_owned(), true)]);
+            assert!(account.leaving.is_empty() && folder.names().is_empty());
+            assert!(!sign_out_pending(&mut account));
+        }
+    }
+
+    /// The site turns the key down with a 401, and it waits there too.
+    #[test]
+    fn a_key_that_the_site_turned_down_waits_in_a_folder_that_cannot_be_closed() {
+        let elsewhere = Folder::new();
+        for chmod in broken_chmods(&elsewhere) {
+            let folder = Folder::new();
+            let (mut account, _jobs) = folder.open();
+            sign_in(&mut account);
+            use_chmod(&mut account, &folder, chmod.clone());
+            answer(
+                &mut account,
+                &mut router(),
+                Kind::State,
+                401,
+                DEVICE_REVOKED,
+            );
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert_eq!(folder.names(), [REVOKE_TARGET], "{chmod:?}");
+            let kept = folder.keys().join(REVOKE_TARGET);
+            assert_eq!(fs::metadata(kept).unwrap().mode() & 0o7777, 0o600);
+            // Another 401 is no receipt.
+            answer(&mut account, &mut router(), Kind::Revoke, 401, "");
+            assert!(sign_out_pending(&mut account));
+            drop(account);
+
+            let (mut again, _jobs) = folder.open();
+            assert_eq!(again.phase, Phase::SignedOut);
+            assert!(again.leaving.waits(KEY));
+            assert!(sign_out_pending(&mut again));
+            again.leaving.cancelled(KEY);
+            answer(&mut again, &mut router(), Kind::Revoke, 200, REVOKED);
+            assert!(!sign_out_pending(&mut again));
+            assert!(folder.names().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_sign_out_is_noted_and_a_new_key_only_waits_in_a_folder_that_cannot_be_closed() {
+        let elsewhere = Folder::new();
+        for chmod in broken_chmods(&elsewhere) {
+            // The key can't be deleted, so the note has to say that it is signed out.
+            let folder = Folder::new();
+            let (mut account, _jobs) = folder.open();
+            sign_in(&mut account);
+            use_chmod(&mut account, &folder, chmod.clone());
+            folder.lock();
+            account.sign_out(&mut router(), false);
+            assert_eq!(folder.names(), [SIGNED_OUT_TARGET, KEY_TARGET], "{chmod:?}");
+            folder.opens_signed_out_with_the_notice();
+
+            // Nobody signs in. The key that the site gave is kept only to be cancelled.
+            let folder = Folder::new();
+            let (mut account, _jobs) = folder.open();
+            use_chmod(&mut account, &folder, chmod);
+            sign_in(&mut account);
+            assert_eq!(account.phase, Phase::SignedOut);
+            assert_eq!(account.problem, Some(Problem::SignInFailed));
+            assert_eq!(folder.names(), [REVOKE_TARGET]);
+            let (again, _jobs) = folder.open();
+            assert_eq!(again.phase, Phase::SignedOut);
+            assert!(again.leaving.waits(KEY));
+        }
+    }
+
+    /// The list opens the file whatever its permissions say. The next Banana still reads it, and closes the folder.
+    #[test]
+    fn a_waiting_key_with_an_inherited_access_list_is_still_read_to_be_cancelled() {
+        let elsewhere = Folder::new();
+        let [fails, _] = broken_chmods(&elsewhere);
+        let folder = Folder::new();
+        let (mut account, _jobs) = folder.open();
+        sign_in(&mut account);
+        let list = ["+a", "everyone allow list,search,read,file_inherit"];
+        assert!(run("/bin/chmod", &list, &folder.keys()));
+        use_chmod(&mut account, &folder, fails);
+        account.sign_out(&mut router(), true);
+        let kept = folder.keys().join(REVOKE_TARGET);
+        // Without any permission its user can read it only because of the list.
+        fs::set_permissions(&kept, Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), KEY.as_bytes());
+        fs::set_permissions(&kept, Permissions::from_mode(0o600)).unwrap();
+        let (again, _jobs) = folder.open();
+        assert!(again.leaving.waits(KEY));
+    }
+
     #[test]
     fn a_link_in_place_of_the_folder_is_not_followed() {
         let folder = Folder::new();
@@ -2762,7 +2912,7 @@ if [ -e "$0.done" ] && [ {refuses} = false ]; then echo "[Excluded]  $2"; else e
         };
         let (back, news) = mpsc::channel();
         let mut account = Account::blank(Some(site.clone()), None, Some(&folder.0));
-        account.vault = Vault::with_tmutil(&folder.0, tmutil.clone());
+        account.vault = Vault::with(OwnFolder::new(&folder.0).with_tmutil(tmutil.clone()));
         account.leaving = Leaving::new(REVOKE_TARGET.to_owned(), account.vault.clone());
         account.jobs = net::start(site, back, account.leaving.clone());
         let mut router = router();

@@ -4,6 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { installEnv } from './env.mjs';
+
+installEnv();
+const { AP } = await import('../../ui/js/apple.js');
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/listen/panel.js', import.meta.url), 'utf8');
 const LOAD = 'import(';
@@ -34,7 +38,7 @@ function element(tag) {
 }
 
 /** The page at `origin` with the script of an app built for `built`. */
-function page(origin, { built = origin, mac = built === MAC, account = false } = {}) {
+function page(origin, { built = origin, mac = built === MAC, account = false, modules = false, late = null } = {}) {
   const sent = [], asked = [], bar = element('div'), body = element('body');
   bar.querySelector = () => element('button');
   const listeners = {};
@@ -49,7 +53,14 @@ function page(origin, { built = origin, mac = built === MAC, account = false } =
     location: { origin }, document, addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, innerWidth: 1000,
     CSSStyleSheet: class { replaceSync() {} }, MutationObserver: class { observe() {} },
     ipc: { postMessage: text => sent.push(JSON.parse(text)) },
-    moduleAt: async address => { asked.push(address); throw new Error('no modules here'); }
+    moduleAt: async address => {
+      asked.push(address);
+      if (modules && address === origin + '/js/apple.js') {
+        await late;
+        return import('../../ui/js/apple.js');
+      }
+      throw new Error('no modules here');
+    }
   });
   Object.assign(window, { window, top: window });
   // The account script comes before the panel and leaves this.
@@ -61,6 +72,8 @@ function page(origin, { built = origin, mac = built === MAC, account = false } =
   return {
     window, sent, asked, document, listeners, button: () => bar.kids.find(kid => kid.id === 'ltBtn'),
     async hears(status) { window.__bananaListen(status); await settle(); },
+    settle,
+    find: tag => panel().all().find(node => node.tag === tag),
     async open() { this.button().on.click(); await settle(); },
     text: () => panel().textContent,
     buttons: () => panel().all().filter(node => node.tag === 'button').map(node => node.textContent),
@@ -102,28 +115,91 @@ test('on a Mac a Mash goes over the internet only, also before the first status'
   assert.deepEqual(plain(pc.press('On this network only')), { do: 'host' });
 });
 
-test('a guest on a Mac is never told to turn on Apple Music', async () => {
+/* The page knows of Apple Music only once the app has told where it stands (apple.js), which an app without the helper never
+   does on a Mac. Settings has no row for it then. */
+test('a guest on a Mac reads the lines of Windows for Apple Music, and without the helper is not sent to Settings', async t => {
+  t.after(() => { AP.status = null; });
   const guest = { state: 'together', role: 'guest', title: 'Neon Coast', artist: 'Band', missing: true };
-  const mac = page(MAC), pc = page(PC);
+  const mac = page(MAC, { modules: true }), pc = page(PC);
   await mac.open();
   await pc.open();
-  for (const why of ['noService', 'signedOut', 'notHere', 'failed']) {
-    await mac.hears({ ...guest, service: 'apple', why });
-    assert.match(mac.text(), /Apple Music isn't available on Mac yet/, why);
-    assert.doesNotMatch(mac.text(), /Settings/);
-    await mac.hears({ ...guest, service: 'apple', why, role: 'host' });
-    assert.match(mac.text(), /Your friend can't play this song/);
+  const lines = {
+    noService: /Turn on Apple Music in Settings\. It starts with the next song/,
+    signedOut: /Sign in to Apple Music in Settings, then join again/,
+    notHere: /This song can't play here/,
+    tooMany: /The host is changing songs quickly\. Banana waits a moment/,
+    slowDown: /Apple Music asked Banana to slow down\. Banana tries again later/,
+    failed: /Couldn't load this song/,
+    noRecording: /Couldn't find this version on your services/
+  };
+  for (const status of [null, { state: 'signedOut' }]) {
+    AP.status = status;
+    for (const [why, line] of Object.entries(lines)) {
+      const nowhere = !status && (why === 'noService' || why === 'signedOut');
+      await mac.hears({ ...guest, service: 'apple', why });
+      assert.match(mac.text(), nowhere ? /This copy of Banana doesn't have Apple Music/ : line, why);
+      if (!status) assert.doesNotMatch(mac.text(), /Settings/);
+      await pc.hears({ ...guest, service: 'apple', why });
+      assert.match(pc.text(), line, why);
+      await mac.hears({ ...guest, service: 'apple', why, role: 'host' });
+      assert.match(mac.text(), /Your friend can't play this song/);
+    }
   }
-  await pc.hears({ ...guest, service: 'apple', why: 'noService' });
-  assert.match(pc.text(), /Turn on Apple Music in Settings\. It starts with the next song/);
-  // The services that a Mac has keep their lines.
-  for (const [service, name] of [['spotify', 'Spotify'], ['soundcloud', 'SoundCloud']]) {
-    await mac.hears({ ...guest, service, why: 'noService' });
-    assert.match(mac.text(), new RegExp(`Turn on ${name} in Settings`));
+  // The app tells where Apple Music stands while the panel is open.
+  AP.status = null;
+  await mac.hears({ ...guest, service: 'apple', why: 'signedOut' });
+  assert.doesNotMatch(mac.text(), /Settings/);
+  AP.status = { state: 'signedOut' };
+  await mac.hears({ ...guest, service: 'apple', why: 'signedOut' });
+  assert.match(mac.text(), lines.signedOut);
+  // The other services keep their lines, with the helper and without it.
+  for (const status of [null, { state: 'connected' }]) {
+    AP.status = status;
+    for (const [service, name] of [['spotify', 'Spotify'], ['soundcloud', 'SoundCloud']]) {
+      await mac.hears({ ...guest, service, why: 'noService' });
+      assert.match(mac.text(), new RegExp(`Turn on ${name} in Settings`));
+    }
   }
   // The next song plays: the line goes.
   await mac.hears({ ...guest, title: 'Next', missing: false });
   assert.doesNotMatch(mac.text(), /Apple Music/);
+  // Windows never asks for that module.
+  assert.ok(mac.asked.includes(MAC + '/js/apple.js') && !pc.asked.some(address => address.endsWith('/js/apple.js')));
+});
+
+test('a typed code stays when the app first tells where Apple Music stands', async t => {
+  t.after(() => { AP.status = null; });
+  AP.status = null;
+  const mac = page(MAC, { modules: true });
+  await mac.open();
+  await mac.hears({ state: 'off' });
+  const field = mac.find('input');
+  field.value = 'ABCDE-FGHJKL';
+  AP.status = { state: 'signedOut' };
+  await mac.hears({ state: 'off' });
+  assert.equal(mac.find('input'), field);
+  assert.equal(field.value, 'ABCDE-FGHJKL');
+  // The line about a missing song does change, with the same status of the Mash.
+  AP.status = null;
+  const missing = { state: 'together', role: 'guest', title: 'Neon Coast', artist: 'Band', missing: true, service: 'apple', why: 'signedOut' };
+  await mac.hears(missing);
+  assert.match(mac.text(), /This copy of Banana doesn't have Apple Music/);
+  AP.status = { state: 'signedOut' };
+  await mac.hears(missing);
+  assert.match(mac.text(), /Sign in to Apple Music in Settings, then join again/);
+});
+
+test('the first drawing on a Mac waits until the page can say where Apple Music stands', async t => {
+  t.after(() => { AP.status = null; });
+  AP.status = { state: 'signedOut' };
+  let loaded;
+  const mac = page(MAC, { modules: true, late: new Promise(done => { loaded = done; }) });
+  await mac.open();
+  await mac.hears({ state: 'together', role: 'guest', title: 'Neon Coast', artist: 'Band', missing: true, service: 'apple', why: 'signedOut' });
+  assert.doesNotMatch(mac.text(), /This copy of Banana/);
+  loaded();
+  await mac.settle();
+  assert.match(mac.text(), /Sign in to Apple Music in Settings, then join again/);
 });
 
 test('the panel names the computer it is on, and says which codes a Mac takes', async () => {
