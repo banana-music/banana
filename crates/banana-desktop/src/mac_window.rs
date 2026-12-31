@@ -3007,6 +3007,21 @@ mod tests {
         drop(telling);
     }
 
+    #[test]
+    fn the_wait_for_the_website_starts_at_the_save_also_when_the_core_hangs() {
+        let (stuck, waits) = mpsc::channel::<()>();
+        let mut run = Run::new();
+        run.page_comes();
+        let telling = run.has_somebody_to_tell();
+        run.life.worker = Some(thread::spawn(move || {
+            let _ = waits.recv();
+        }));
+        let start = Instant::now();
+        run.turn(Event::LoopDestroyed);
+        assert!(start.elapsed() < CORE_END_LIMIT + LAST_WORD_LIMIT / 2);
+        drop((stuck, telling));
+    }
+
     /// tao calls the loop for this event without the guard that it has for every other one. Showing the window there can
     /// make macOS call back into the loop, which then waits for itself.
     #[test]

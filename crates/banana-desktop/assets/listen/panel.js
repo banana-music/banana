@@ -28,6 +28,7 @@
 .ltpanel .lt-warn{color:var(--accent-text)}
 .ltpanel .lt-what{margin:-4px 0 12px}
 .ltpanel .lt-warn+.btn{margin-top:8px}
+.ltpanel .lt-ask{margin:8px 0 0}
 .ltpanel .uprow{min-height:56px;margin:4px 0 2px;cursor:default;gap:12px}
 .ltpanel .uprow .art{width:56px;height:56px;border-radius:6px}
 .ltpanel .uprow .tl{font-size:15px;line-height:19px}
@@ -125,14 +126,19 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
 .uprow.mashrow .lt-qpic{width:22px;height:22px;font-size:10px;margin-right:4px}
 `;
 
+    // macOS asks once, on the first Mash on one network; after a No only this switch helps.
+    const SWITCH = "System Settings, Privacy & Security, Local Network, and turn on Banana.";
+    // The error is the same without a connection, so no line says that macOS refused.
+    const BLOCKED = "Banana can't reach the local network. Check your connection. If your Mac asks, press Allow. If not, open " + SWITCH;
     const reasons = {
         left: { host: "They left.", guest: "The host ended the Mash." },
         lost: "Lost the connection.",
         tooManyTries: "Too many wrong codes. Start again.",
         expired: "The code ran out. Start again.",
         notFound: "No Mash found. Check the code.",
-        wrongCode: "That code didn't work." + (mac ? " Codes for one network don't work on Mac yet." : ""),
+        wrongCode: "That code didn't work.",
         portBusy: "Another Mash is open on this " + (mac ? "Mac." : "PC."),
+        blocked: "Banana couldn't reach the local network. Check your connection. For local network access, open " + SWITCH,
         failed: "Couldn't start a Mash.",
     };
     const reasonText = (s) => {
@@ -143,7 +149,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     let nextId = 0x40000000;
     let status = { state: "off" };
     // Whether the host's status came yet: one sent while the page was still loading is dropped, and then the panel asks
-    // again, or it would offer only this network.
+    // again, or it would offer only this network. A Mac starts over the internet until then.
     let heard = false;
     // A code a link brought: it fills the join field once, and the listener still presses Join.
     let offered = null;
@@ -343,6 +349,10 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         page("/js/views/settingsKit.js"),
     ]).then(([state, cover, toast, zoom, art, color, mq, np, kit]) => (M = { state, cover, toast, zoom, art, color, mq, np, kit })));
     let M = null;
+    // The page hears of Apple Music only from an app that has it. A Mac app without the helper hides it, Settings included.
+    // Only a Mac asks: on Windows Settings always has its row.
+    let apple = null;
+    const askApple = async () => { if (mac && !apple) apple = await page("/js/apple.js").catch(() => null); };
 
     function send(payload) {
         const id = nextId;
@@ -572,12 +582,15 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                     break;
                 }
                 parts.push(el("div", "mh", "Your code"), codeRow(status.code));
+                if (status.blocked) parts.push(el("p", "lt-line lt-warn", BLOCKED));
                 if (typeof status.left === "number") parts.push(el("p", "lt-line lt-warn", `Wrong code tried. ${status.left} left.`));
                 parts.push(...friendsPart(), foot([iconBtn(DOOR, "End", () => send({ do: "leave" }))]));
                 break;
             }
             case "joining":
-                parts.push(el("div", "mh", "Mash"), foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
+                parts.push(el("div", "mh", "Mash"));
+                if (status.blocked) parts.push(el("p", "lt-line lt-warn", BLOCKED));
+                parts.push(foot([btn("Cancel", "ghost", () => send({ do: "leave" }))]));
                 break;
             case "together": {
                 const can = status.can || {};
@@ -604,12 +617,13 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 parts.push(el("p", "lt-line lt-what", "Listen to the same songs with a friend"));
                 if (status.state === "ended") parts.push(el("p", "lt-line lt-warn", reasonText(status)));
                 // Over the internet when this build can, through Banana's server; this network stays one click away.
-                // A Mac has the internet only: for this network macOS wants a permission that Banana does not ask for yet.
-                if (mac) parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })));
+                if (mac && !heard) parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })));
                 else if (status.internet) {
                     parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host", over: "internet" })),
                         btn("On this network only", "ghost wide", () => send({ do: "host" })));
                 } else parts.push(btn("Start a Mash", "primary wide", () => send({ do: "host" })));
+                // Before macOS asks, which it does for a Mash on this network, started here or joined with its code.
+                if (mac) parts.push(el("p", "lt-line lt-ask", "If your Mac asks about the local network, press Allow."));
                 parts.push(...friendsPart(), el("div", "lt-or"), joinForm());
             }
         }
@@ -620,7 +634,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     function missingText(host) {
         if (host) return "Your friend can't play this song";
         const name = {spotify: "Spotify", soundcloud: "SoundCloud", apple: "Apple Music"}[status.service] || null;
-        if (mac && status.service === "apple") return "Apple Music isn't available on Mac yet";
+        const settings = status.why === "noService" || status.why === "signedOut";
+        if (settings && mac && status.service === "apple" && !apple?.appleOn()) return "This copy of Banana doesn't have Apple Music";
         if (name && status.why === "noService") return "Turn on " + name + " in Settings. It starts with the next song";
         if (name && status.why === "signedOut") return "Sign in to " + name + " in Settings, then join again";
         if (name && status.why === "notHere") return "This song can't play here";
@@ -632,8 +647,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     }
 
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
+    // Where Apple Music stands counts only beside a missing song, the one line that reads it.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
-        status.missing, status.why, status.service, status.unshared, status.untitled, status.reason, status.connected,
+        status.missing, status.why, status.service, status.missing && !!apple?.appleOn(), status.unshared, status.untitled, status.reason, status.blocked, mac && heard, status.connected,
         status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding, codeTimer > 0, noCode,
         // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
@@ -657,7 +673,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
     }
 
     async function draw(force) {
-        const m = await load().catch(() => null);
+        const [m] = await Promise.all([load().catch(() => null), askApple()]);
         if (button) {
             button.classList.toggle("on", live());
             button.classList.toggle("live", live());
@@ -718,7 +734,9 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
             text = "Connected to the host";
         } else if (status.state === "together" && status.missing && !(before.missing && before.title === status.title)) {
             text = missingText(host);
-        } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired"].includes(status.reason)) {
+        } else if (status.blocked && !before.blocked) {
+            text = BLOCKED;
+        } else if (status.state === "ended" && before.state !== "ended" && ["left", "lost", "tooManyTries", "expired", "blocked"].includes(status.reason)) {
             text = reasonText(status);
         }
         if (text) say(text);

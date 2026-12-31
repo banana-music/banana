@@ -393,6 +393,8 @@ cat >"$contents/Info.plist" <<EOF
 	<string>Banana finds and plays the music you keep on network drives.</string>
 	<key>NSFileProviderDomainUsageDescription</key>
 	<string>Banana finds and plays the music you keep in iCloud Drive or another cloud folder.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Banana finds a Mash on your network.</string>
 </dict>
 </plist>
 EOF

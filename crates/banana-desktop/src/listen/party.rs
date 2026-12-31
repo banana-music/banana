@@ -357,7 +357,7 @@ pub(super) mod tests {
 
     pub(in crate::listen) fn room() -> net::Host {
         // Port 0: each test room gets its own discovery port, as a room over the internet needs none.
-        net::host_on(0, std::net::Ipv4Addr::LOCALHOST, |_| {}).expect("a room")
+        net::host_on(0, |_| {}).expect("a room")
     }
 
     #[test]

@@ -34,7 +34,7 @@ The script refuses to build from a checkout with uncommitted changes, as on Wind
 - The page is built as one file with the same pinned esbuild version as on Windows. A program supplied with `--binary` keeps the page it was built with.
 - macOS remembers what a listener allowed under the identifier `io.github.banana-music.banana`. Don't change it after a release. macOS would see another app and ask for everything again.
 - `Info.plist` has the scheme of the invite links to a Mash, `banana-music`, so macOS opens them with Banana. With more than one copy of the app on a Mac, macOS chooses which one gets them.
-- macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them. Don't add one for something Banana doesn't use.
+- macOS can ask before Banana reads the Desktop, Documents, Downloads, an external or network drive or a cloud folder. `Info.plist` has the sentence it shows for each of them, and one for the local network, which a Mash on one network uses. Don't add one for something Banana doesn't use.
 - Leave `NSSupportsSuddenTermination` out of `Info.plist`. With it, macOS may end Banana without a word, before its last save.
 
 ## The Apple Music helper

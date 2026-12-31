@@ -358,7 +358,7 @@ impl Worker {
     }
 
     /// An exclusive device is held only while a song plays. Paused, at the end of the queue, after a song that failed or
-    /// with a queue loaded paused, it goes back to Windows so other apps can play through it, and Play opens it again
+    /// with a queue loaded paused, it goes back to the system so other apps can play through it, and Play opens it again
     /// at the same second.
     fn release_idle_exclusive(&mut self) {
         if self.playing || !self.stream.as_ref().is_some_and(LiveStream::is_exclusive) {
