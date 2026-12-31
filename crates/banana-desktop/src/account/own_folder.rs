@@ -79,8 +79,7 @@ impl OwnFolder {
     /// can't close it.
     pub fn check(&self) {
         if let Ok(folder) = self.path() {
-            let _ = self.close(&folder);
-            self.leave_out(folder);
+            let _ = self.see_to(folder);
         }
     }
 
@@ -100,8 +99,14 @@ impl OwnFolder {
 
     /// The user's own folder, made if it is missing, and whether it is closed now. Time Machine is asked either way.
     fn seen_to(&self) -> io::Result<(PathBuf, io::Result<()>)> {
-        let folder = self.of_user(made(&fs::canonicalize(&self.data_dir)?, NAME)?)?;
+        self.see_to(self.of_user(made(&fs::canonicalize(&self.data_dir)?, NAME)?)?)
+    }
+
+    /// Closes `folder` and has Time Machine asked, and says whether it is closed now. `chmod` can take a second, and something
+    /// else can take the folder's place in the meantime, so the same path is looked at once more before anything uses it.
+    fn see_to(&self, folder: PathBuf) -> io::Result<(PathBuf, io::Result<()>)> {
         let closed = self.close(&folder);
+        let folder = self.of_user(real(folder)?)?;
         self.leave_out(folder.clone());
         Ok((folder, closed))
     }
@@ -433,6 +438,63 @@ esac"#;
         assert_eq!(mode(&elsewhere), 0o755);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         assert!(scratch.asked().is_empty(), "Time Machine follows a link");
+    }
+
+    #[test]
+    fn something_that_takes_its_place_while_it_is_closed_is_refused() {
+        thread_local! {
+            /// How often the user was asked for. Another one is there from the second time on.
+            static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let scratch = Scratch::new("swapped");
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, Permissions::from_mode(0o755)).unwrap();
+        let link = format!(r#"/bin/ln -s "{}" "$3""#, elsewhere.display());
+        for (name, takes) in [
+            ("a link", link.as_str()),
+            ("a file", r#"echo "a file" > "$3""#),
+            ("nothing", ""),
+            ("a folder of another user", r#"/bin/mkdir "$3""#),
+        ] {
+            for ends in [0, 1] {
+                let chmod = format!("/bin/mv \"$3\" \"$3.old\"\n{takes}\nexit {ends}");
+                let mut folder = OwnFolder {
+                    chmod: scratch.program("chmod", &chmod),
+                    ..scratch.folder()
+                };
+                if name == "a folder of another user" {
+                    folder.user = || {
+                        let turn = ASKED.get();
+                        ASKED.set(turn + 1);
+                        super::super::vault::user().map(|me| me + turn.min(1))
+                    };
+                }
+                for when in ["opens", "saves", "signs out"] {
+                    fs::create_dir(scratch.place()).unwrap();
+                    ASKED.set(0);
+                    let refused = match when {
+                        "opens" => {
+                            folder.check();
+                            true
+                        }
+                        "saves" => folder.ready().is_err(),
+                        _ => folder.for_sign_out().is_err(),
+                    };
+                    let case = format!("{name}, chmod ends with {ends}, Banana {when}");
+                    assert!(refused, "{case}");
+                    let old = scratch.0.join("Banana/account-key.old");
+                    assert!(old.is_dir(), "it was swapped: {case}");
+                    settle(&folder);
+                    assert!(scratch.asked().is_empty(), "Time Machine: {case}");
+                    fs::remove_dir(old).unwrap();
+                    let _ = fs::remove_file(scratch.place());
+                    let _ = fs::remove_dir(scratch.place());
+                }
+            }
+        }
+        assert_eq!(mode(&elsewhere), 0o755);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     #[test]
