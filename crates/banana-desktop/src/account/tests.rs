@@ -2767,7 +2767,13 @@ mod on_a_mac {
             let (mut account, _jobs) = folder.open();
             sign_in(&mut account);
             use_chmod(&mut account, &folder, chmod.clone());
-            answer(&mut account, &mut router(), Kind::State, 401, "");
+            answer(
+                &mut account,
+                &mut router(),
+                Kind::State,
+                401,
+                DEVICE_REVOKED,
+            );
             assert_eq!(account.phase, Phase::SignedOut);
             assert_eq!(folder.names(), [REVOKE_TARGET], "{chmod:?}");
             let kept = folder.keys().join(REVOKE_TARGET);
