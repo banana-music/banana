@@ -374,7 +374,7 @@ export function renderSettings(focusTab) {
 }
 export let settingsOpener = null;
 export const isSettingsShortcut = e => !!(e && (e.ctrlKey || e.metaKey) && e.key === ',');
-export function openSettings() { const d = $('#settings'); if (d.open) return; setListOpen(FORMAT_LIST, false); if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); focusQuiet($('#tab-' + settingsTab)); }
+export function openSettings() { const d = $('#settings'); if (d.open) return; setListOpen(FORMAT_LIST, false); if (!openedOnce) { openedOnce = true; settingsTab = 'accounts'; } resetDiscordPreview(); settingsOpener = document.activeElement; if ((settingsTab === 'audio' || settingsTab === 'accounts' || settingsTab === 'integrations') && hasOp('requestSettings')) send('requestSettings'); closeMenu(); renderSettings(true); d.showModal(); focusQuiet($('#tab-' + settingsTab)); }
 export function closeSettings() { setAsking(null); clearUninstallConfirm(); clearAddonNotices(); const d = $('#settings'); if (d.open) d.close(); }
 /* Re-renders the open dialog and puts focus back on the same control. */
 // A reply can arrive even before the first input event. Keep the native range

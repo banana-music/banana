@@ -6,16 +6,22 @@ use super::ADDONS_DIR;
 use banana_addon::is_addon_id;
 use std::{
     fs::{self, Permissions},
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Read as _},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// The folder in Banana's data folder that holds one folder for data per add-on.
 const DATA_DIR: &str = "addon-data";
 /// The folder for temporary files in the add-on's own.
 pub const TEMP_DIR: &str = "Temp";
+/// The program of macOS that changes permissions and access lists.
+const CHMOD: &str = "/bin/chmod";
+/// How long `chmod` may take for one folder. It takes a few milliseconds.
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
 /// The real path of the folder that add-on `id` came in.
 pub fn addon_folder(data_dir: &Path, id: &str) -> io::Result<PathBuf> {
@@ -84,8 +90,15 @@ pub(crate) fn made(parent: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// `folder`, closed to everybody but the user. This would follow a link, so it is only for a folder that [`real`] has seen.
 pub(crate) fn private(folder: PathBuf) -> io::Result<PathBuf> {
-    fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
+    close_to_others(&folder, CHMOD.as_ref())?;
     Ok(folder)
+}
+
+/// Only the user can open `folder` after this. An access list can let others in whatever the permissions say, and Rust has no
+/// call for it, so `chmod` takes it off.
+pub(crate) fn close_to_others(folder: &Path, chmod: &Path) -> io::Result<()> {
+    fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+    ask(chmod, &["-h", "-N"], folder, CLOSE_LIMIT).map(drop)
 }
 
 /// `path`, when a folder is there and this is its real path, which it is not when it is a link or leads through one.
@@ -95,6 +108,51 @@ pub(crate) fn real(path: PathBuf) -> io::Result<PathBuf> {
     } else {
         Err(io::Error::other("something else is in place of a folder"))
     }
+}
+
+/// What a program of macOS prints about `folder`. It is an error when it fails or has not ended after `limit`.
+pub(crate) fn ask(
+    program: &Path,
+    arguments: &[&str],
+    folder: &Path,
+    limit: Duration,
+) -> io::Result<String> {
+    let deadline = Instant::now() + limit;
+    let mut asked = {
+        let _guard = banana_win32::spawn_guard();
+        Command::new(program)
+            .args(arguments)
+            .arg(folder)
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?
+    };
+    let ended = loop {
+        match asked.try_wait() {
+            Ok(Some(ended)) => break ended,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
+            _ => {
+                let _ = asked.kill();
+                // Even now it may take its time to end, and nobody waits for that but this thread.
+                thread::spawn(move || asked.wait());
+                return Err(ErrorKind::TimedOut.into());
+            }
+        }
+    };
+    if !ended.success() {
+        return Err(io::Error::other("a program of macOS failed"));
+    }
+    // One short line, which fits in the pipe. A program that this one left behind could keep it open, so only what is there
+    // counts.
+    let mut answer = [0; 64];
+    let read = asked
+        .stdout
+        .take()
+        .map_or(Ok(0), |mut printed| printed.read(&mut answer))?;
+    Ok(String::from_utf8_lossy(&answer[..read]).into_owned())
 }
 
 /// Whether anything is at `path`, also a link that leads nowhere.
@@ -189,10 +247,7 @@ fn unlock(path: &Path) {
     if about.permissions().mode() & ALL != ALL && give_back() {
         return;
     }
-    for (program, change) in [
-        ("/usr/bin/chflags", "nouchg,nouappnd"),
-        ("/bin/chmod", "-N"),
-    ] {
+    for (program, change) in [("/usr/bin/chflags", "nouchg,nouappnd"), (CHMOD, "-N")] {
         let _guard = banana_win32::spawn_guard();
         // `-h` is for a link: it changes the link itself, and not the file it leads to.
         let _ = Command::new(program)
@@ -207,7 +262,7 @@ fn unlock(path: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
@@ -290,8 +345,29 @@ mod tests {
         assert!(done.unwrap().success(), "{changes:?} {path:?}");
     }
 
-    fn lock(path: &Path) {
+    pub(crate) fn lock(path: &Path) {
         change("/usr/bin/chflags", &["uchg"], path);
+    }
+
+    pub(crate) fn take_lock_off(path: &Path) {
+        change("/usr/bin/chflags", &["nouchg"], path);
+    }
+
+    /// Lets everybody into `folder` and change what is in it, whatever its permissions say.
+    pub(crate) fn add_list(folder: &Path) {
+        let rule =
+            "everyone allow list,search,add_file,delete_child,file_inherit,directory_inherit";
+        change(CHMOD, &["+a", rule], folder);
+        assert!(has_list(folder));
+    }
+
+    /// Whether `path` has an access list, as `ls` shows it.
+    pub(crate) fn has_list(path: &Path) -> bool {
+        let _guard = banana_win32::spawn_guard();
+        let shown = Command::new("/bin/ls").arg("-lde").arg(path).output();
+        let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+        assert!(!shown.is_empty(), "nothing at {path:?}");
+        shown.lines().count() > 1
     }
 
     fn close(path: &Path) {
@@ -331,6 +407,65 @@ mod tests {
         assert!(open(&scratch.banana(), ID).is_err());
         assert_eq!(mode(&data), 0o755);
         scratch.remove();
+    }
+
+    #[test]
+    fn an_access_list_that_lets_others_into_the_folders_goes() {
+        let scratch = Scratch::new("list");
+        let data = scratch.open();
+        let all = scratch.banana().join(DATA_DIR);
+        for folders in [&[&all][..], &[&data], &[&all, &data]] {
+            for folder in folders {
+                add_list(folder);
+                assert_eq!(mode(folder), 0o700, "the permissions say nothing of it");
+            }
+            scratch.open();
+            assert_eq!([&all, &data].map(|folder| has_list(folder)), [false; 2]);
+            assert_eq!([&all, &data].map(|folder| mode(folder)), [0o700; 2]);
+        }
+        scratch.remove();
+    }
+
+    #[test]
+    fn a_folder_that_keeps_its_access_list_is_an_error() {
+        let scratch = Scratch::new("list-stays");
+        let data = scratch.open();
+        let all = scratch.banana().join(DATA_DIR);
+        for folder in [&all, &data] {
+            add_list(folder);
+            lock(folder);
+            assert!(open(&scratch.banana(), ID).is_err(), "{folder:?}");
+            assert!(has_list(folder));
+            take_lock_off(folder);
+            scratch.open();
+        }
+        // The permissions can be set and the list can't be taken off.
+        add_list(&data);
+        assert!(close_to_others(&data, Path::new("/usr/bin/false")).is_err());
+        assert!(close_to_others(&data, Path::new("/nowhere")).is_err());
+        assert!(has_list(&data));
+        scratch.remove();
+    }
+
+    #[test]
+    fn what_a_link_in_place_of_a_folder_leads_to_keeps_its_access_list() {
+        let scratch = Scratch::new("list-link");
+        let all = scratch.banana().join(DATA_DIR);
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        open_to_all(&elsewhere);
+        add_list(&elsewhere);
+        let stays = || {
+            assert!(open(&scratch.banana(), ID).is_err());
+            assert!(has_list(&elsewhere));
+            assert_eq!(mode(&elsewhere), 0o755);
+            assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        };
+        symlink(&elsewhere, scratch.data()).unwrap();
+        stays();
+        fs::rename(&all, scratch.0.join("before")).unwrap();
+        symlink(&elsewhere, &all).unwrap();
+        stays();
     }
 
     #[test]

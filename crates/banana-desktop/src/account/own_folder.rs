@@ -6,15 +6,14 @@
 //! the same ([`OwnFolder::for_sign_out`]).
 
 use crate::{
-    addons::mac_data::{made, private, real},
-    mac_secret::clear_moved,
+    addons::mac_data::{ask, close_to_others, made, real},
+    mac_secret::{clear_moved, temp_folder},
 };
 use std::{
-    fs,
-    io::{self, ErrorKind, Read as _},
-    os::unix::fs::MetadataExt,
+    fs::{self, Permissions},
+    io::{self, ErrorKind},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -25,8 +24,6 @@ use std::{
 
 /// Its name in Banana's data folder. An update that changes it signs everybody out.
 const NAME: &str = "account-key";
-/// How long the core waits for `chmod`, which takes a few milliseconds.
-const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 /// How long each question to `tmutil` may take. The longest one takes about a second.
 const BACKUP_LIMIT: Duration = Duration::from_secs(5);
 /// The line for the log. It is a fixed one, without a path or a name.
@@ -138,20 +135,9 @@ impl OwnFolder {
         self.seen_to().map(|(folder, _)| folder)
     }
 
-    /// The user's folder for temporary files. It is an error when it is a link, belongs to another user, or lets others put
-    /// something in there.
+    /// The user's folder for temporary files, when it is one that [`temp_folder`] takes.
     pub fn temp(&self) -> io::Result<PathBuf> {
-        // macOS names it with a slash at the end, which would lead through a link.
-        let named: PathBuf = self.temp.components().collect();
-        if named.is_symlink() {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let temp = self.of_user(real(fs::canonicalize(named)?)?)?;
-        if fs::symlink_metadata(&temp)?.mode() & 0o022 == 0 {
-            Ok(temp)
-        } else {
-            Err(ErrorKind::PermissionDenied.into())
-        }
+        temp_folder(&self.temp, (self.user)()?)
     }
 
     /// What moves a file from there.
@@ -169,7 +155,7 @@ impl OwnFolder {
     /// Another folder of this user's there can have an access list of its own, so it doesn't count as closed.
     fn see_to(&self, folder: PathBuf) -> io::Result<(PathBuf, io::Result<Identity>)> {
         let before = identity(&folder)?;
-        let closed = self.close(&folder);
+        let closed = close_to_others(&folder, &self.chmod);
         let folder = self.of_user(real(folder)?)?;
         let now = identity(&folder)?;
         self.leave_out(folder.clone(), now);
@@ -196,7 +182,7 @@ impl OwnFolder {
 
     /// Gives the user their own permissions for the folder back, so that a file in there can be deleted.
     pub fn unlock(&self, folder: &Path) {
-        let _ = private(folder.to_owned());
+        let _ = fs::set_permissions(folder, Permissions::from_mode(0o700));
     }
 
     fn of_user(&self, folder: PathBuf) -> io::Result<PathBuf> {
@@ -205,13 +191,6 @@ impl OwnFolder {
         } else {
             Err(ErrorKind::PermissionDenied.into())
         }
-    }
-
-    /// Only the user can open `folder` after this. An access list can let others in whatever the permissions say, and Rust has
-    /// no call for it.
-    fn close(&self, folder: &Path) -> io::Result<()> {
-        private(folder.to_owned())?;
-        ask(&self.chmod, &["-h", "-N"], folder, CLOSE_LIMIT).map(drop)
     }
 
     /// Has Time Machine leave `folder` out, on a thread of its own: `tmutil` takes a second for it. The mark is on the folder
@@ -255,54 +234,10 @@ fn another_folder() -> io::Error {
     io::Error::other("another folder took its place")
 }
 
-/// What a program of macOS prints about `folder`. It is an error when it fails or has not ended after `limit`.
-fn ask(program: &Path, arguments: &[&str], folder: &Path, limit: Duration) -> io::Result<String> {
-    let deadline = Instant::now() + limit;
-    let mut asked = {
-        let _guard = banana_win32::spawn_guard();
-        Command::new(program)
-            .args(arguments)
-            .arg(folder)
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?
-    };
-    let ended = loop {
-        match asked.try_wait() {
-            Ok(Some(ended)) => break ended,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(1)),
-            _ => {
-                let _ = asked.kill();
-                // Even now it may take its time to end, and nobody waits for that but this thread.
-                thread::spawn(move || asked.wait());
-                return Err(ErrorKind::TimedOut.into());
-            }
-        }
-    };
-    if !ended.success() {
-        return Err(io::Error::other("a program of macOS failed"));
-    }
-    // One short line, which fits in the pipe. A program that this one left behind could keep it open, so only what is there
-    // counts.
-    let mut answer = [0; 64];
-    let read = asked
-        .stdout
-        .take()
-        .map_or(Ok(0), |mut printed| printed.read(&mut answer))?;
-    Ok(String::from_utf8_lossy(&answer[..read]).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs::Permissions,
-        os::unix::fs::{PermissionsExt, symlink},
-        sync::atomic::AtomicUsize,
-    };
+    use std::{os::unix::fs::symlink, process::Command, sync::atomic::AtomicUsize};
 
     /// How often the log was told, in all of the tests that use [`count`].
     static TOLD: AtomicUsize = AtomicUsize::new(0);

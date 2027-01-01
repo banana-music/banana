@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installEnv} from './env.mjs';
+import {installEnv, onMac} from './env.mjs';
 
 const env = installEnv({retried: true});
 // The menu places itself in the window.
@@ -26,7 +26,7 @@ const {
 } = await import('../../ui/js/addons.js');
 const {onBridge} = await import('../../ui/js/host.js');
 const {H} = await import('../../ui/js/state.js');
-const {bandEnd, bandInput, closeSettings, eqDragging, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
+const {SECTIONS, bandEnd, bandInput, closeSettings, eqDragging, openSettings, openSettingsAt, sectionHtml, setSettingsTab} = await import('../../ui/js/views/settings.js');
 
 const SC = 'soundcloud-web';
 const SP = 'spotify-librespot';
@@ -635,6 +635,39 @@ test('the add-on list is cleaned: unknown fields, states and update values are d
  assert.equal(ADDONS.list.length, 2);
  assert.equal(ADDONS.list[0].update, false);
  assert.equal(ADDONS.list[1].update, true);
+});
+
+// The host looks for newer add-ons when it is asked for the settings, so the pages that show add-ons ask.
+test('Settings opened straight at a page with add-ons asks the host once, and at any other page not at all', () => {
+ const savedSettings = H.settings, dlg = globalThis.document.querySelector('#settings');
+ const asked = () => sentOps().filter(([op]) => op === 'requestSettings').length;
+ const opened = () => {
+  for (const [tab] of SECTIONS) {
+   const wanted = ['accounts', 'audio', 'integrations'].includes(tab) ? 1 : 0;
+   openSettingsAt(tab);
+   assert.equal(asked(), wanted, tab);
+   closeSettings();
+   assert.equal(asked(), 0, tab + ', closed');
+   // Settings comes back at the page it was closed on.
+   openSettings();
+   assert.equal(asked(), wanted, tab + ', again');
+   openSettings();
+   assert.equal(asked(), 0, tab + ', open already');
+   closeSettings();
+  }
+ };
+ dlg.open = false;
+ env.take();
+ try {
+  H.settings = {mode: 'local', keepInTray: true, mediaKeys: true, folders: []};
+  opened();
+  onMac(opened);
+ } finally {
+  closeSettings();
+  H.settings = savedSettings;
+  setSettingsTab('accounts');
+  env.take();
+ }
 });
 
 test('Accounts asks the host for fresh settings on open and tab switch, and an add-on list waits for an equalizer drag', () => {
