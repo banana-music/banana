@@ -646,12 +646,19 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         return "You don't have this song";
     }
 
+    // The panel's only text field. A typed code lives nowhere else, and goes when a Mash starts or the panel closes.
+    const codeField = () => panel && panel.querySelector("input");
+    function dropCode() {
+        const field = codeField();
+        if (field) field.value = "";
+    }
+
     // What the panel shows; it is drawn again only when this changes, so a typed code and the focus stay put.
     // Where Apple Music stands counts only beside a missing song, the one line that reads it.
     const drawKey = (m) => JSON.stringify([status.state, status.role, status.code, status.left, status.title, status.artist, status.internet,
         status.missing, status.why, status.service, status.missing && !!apple?.appleOn(), status.unshared, status.untitled, status.reason, status.blocked, mac && heard, status.connected,
         status.own, status.hostSong, status.people, status.rules, status.can, status.more, rulesOpen, adding, codeTimer > 0, noCode,
-        // The song is drawn only in a running session; elsewhere a song change must not redraw (and empty) the code field.
+        // The song is drawn only in a running session; elsewhere a song change must not redraw the code field.
         status.state === "together" ? m && m.state.curSong()?.id : null,
         // Whether friends show at all; what they show is drawn by drawFriends alone.
         !!mash]);
@@ -684,17 +691,29 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         if (!force && key === drawn) return;
         drawn = key;
         const focusedInside = panel.contains(document.activeElement);
-        const was = focusedInside ? document.activeElement.getAttribute("aria-label") || document.activeElement.dataset.rule || null : null;
+        // A code in the field goes over to the new one, unless a link just brought another.
+        const field = codeField();
+        const code = field ? field.value : "";
+        const caret = code && document.activeElement === field ? [field.selectionStart, field.selectionEnd, field.selectionDirection] : null;
+        const nameOf = (b) => b.getAttribute("aria-label") || b.dataset.rule || (code && b.textContent) || null;
+        const was = focusedInside ? nameOf(document.activeElement) : null;
         panel.replaceChildren(...content(m));
+        const fresh = codeField();
+        const kept = !!code && !!fresh && !fresh.dataset.offered;
+        if (kept) fresh.value = code;
         syncSplit();
         place(m);
         // Focus goes into the panel: the panel itself after a link filled the code, so a key meant for the page can't press
-        // Join; else the code field when there is one, else the panel (Tab reaches its buttons).
+        // Join; else where it was; else the code field when there is one, else the panel (Tab reaches its buttons). Beside a
+        // kept code it is the panel too, unless the field had the focus.
         const filled = panel.querySelector('input[data-offered="1"]');
+        const again = was && [...panel.querySelectorAll("button")].find((b) => nameOf(b) === was);
         if (filled) panel.focus();
-        else if (was && [...panel.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === was || b.dataset.rule === was)) {
-            [...panel.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === was || b.dataset.rule === was).focus();
-        } else if (focusedInside || force) (panel.querySelector("input") || panel).focus();
+        else if (kept && caret) {
+            fresh.focus();
+            fresh.setSelectionRange(...caret);
+        } else if (again) again.focus();
+        else if (focusedInside || force) ((!kept && fresh) || panel).focus();
     }
 
     // Something the panel can't show above: the mini player, or a dialog.
@@ -713,6 +732,7 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
         if (!isOpen()) return;
         const inside = panel.contains(document.activeElement);
         panel.hidden = true;
+        dropCode();
         drawn = "";
         rulesOpen = false;
         adding = false;
@@ -829,6 +849,8 @@ html.mini-mode .mashcard .btn:last-child{border-radius:0 8px 8px 0}
                 status = next;
                 keepCover();
                 heard = true;
+                // Joining, or in a Mash: the typed code is used, even when this ends before the panel is drawn again.
+                if (status.state !== "off" && status.state !== "ended") dropCode();
                 if (status.more || status.state !== "together") codeSettled();
                 const offer = next.offer;
                 if (offer && typeof offer.n === "number" && offer.n !== lastOffer && typeof offer.code === "string" && /^[2-9A-HJ-NP-Z]{5}-[2-9A-HJ-NP-Z]{6}$/.test(offer.code)) {
