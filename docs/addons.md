@@ -327,7 +327,7 @@ Closing the window by hand cancels the sign-in with no problem shown. A window t
 On a Mac (`mac_soundcloud_signin.rs`) the same rules (`soundcloud_signin_rules.rs`) hold for a window of WebKit, except for this:
 
 - The window and its popup share a private session that is only in memory, so there is no profile folder. It goes when the window closes.
-- The library that Banana uses for WebKit doesn't say whether an address is for the window or for a frame in it, and SoundCloud's page can have frames of other sites, such as the check for robots. Both may go to any HTTPS host. When the window itself ends up outside `soundcloud.com`, Banana loads the sign-in page again, and the fourth time it ends the sign-in with `signInFailed`.
+- The library that Banana uses for WebKit doesn't say whether an address is for the window or for a frame in it, and SoundCloud's page can have frames of other sites, such as the check for robots. Both may go to any HTTPS host. The first time the window itself ends up outside `soundcloud.com`, it closes and the sign-in ends with `signInFailed`.
 - The library doesn't tell when a page closes its window either. While a popup is open, Banana asks its page ten times a second. Until it knows, another popup is refused.
 - Reading cookies runs a macOS event loop inside the call. So Banana reads them in WebKit's answer to a script, and not while it handles an event. Otherwise a click in the Dock could freeze it.
 - When macOS ends the process of the window's page, the sign-in ends with `signInFailed`.
