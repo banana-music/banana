@@ -23,8 +23,8 @@ Banana brings your own music files, Apple Music and SoundCloud links into one fa
 
 - **Your files, as they are.** FLAC, ALAC, WAV, AIFF, MP3, AAC, Ogg Vorbis and Opus, played straight from your folders.
 - **A queue that keeps up.** Up next, shuffle, repeat, autoplay and playlists, all in one place.
-- **Sound you can tune.** A 10-band equalizer, loudness normalization, optional WASAPI exclusive mode, and sample rate, bit depth and resampler controls.
-- **Feels at home on Windows.** Dark and light themes, accent colors from the album art, zoom, keyboard shortcuts, media keys, tray playback and launch at startup.
+- **Sound you can tune.** A 10-band equalizer, loudness normalization, optional exclusive mode, and sample rate, bit depth and resampler controls.
+- **Feels at home on Windows and Mac.** Dark and light themes, accent colors from the album art, zoom, keyboard shortcuts, media keys, music that plays on with the window closed, and opening at login.
 - **A library that stays current.** Optionally watches your music folders for changes, and lets you prefer embedded cover art over folder images.
 - **SoundCloud links.** Plays public SoundCloud links through SoundCloud's own embedded player, with credit and a link back to the track.
 

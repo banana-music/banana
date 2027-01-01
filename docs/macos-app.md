@@ -138,6 +138,6 @@ The Finder hides the Library folder. Choose **Go**, then **Go to Folder**, and p
 
 A Banana started with `cargo run` is not in an app, so macOS uses the program's name instead: `~/Library/WebKit/banana` and `~/Library/Preferences/banana.plist`. Banana's own folder is the same.
 
-## Not tried yet
+## Other Macs
 
-- Other Macs. The automatic tests run on macOS 15. The app itself has only been opened on macOS 27.
+The automatic tests run on macOS 15. The app itself has only been opened on macOS 27.
