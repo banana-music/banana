@@ -5,7 +5,7 @@
 //! would ask again after each update while Banana's signature is a temporary one, and would not let the new Banana delete
 //! the secret. Once Banana is signed with an Apple certificate, only this file has to change for it.
 
-use crate::config;
+use crate::{addons::mac_data::real, config};
 use std::{
     fs::{self, File, Metadata, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -20,8 +20,7 @@ const MAX_BYTES: u64 = 10 * 512 + 9;
 const NO_LINK: i32 = 0x0100;
 const NO_WAIT: i32 = 0x0004;
 /// How the name of an empty file in the folder for temporary files starts. The rest is random.
-#[cfg(feature = "accounts")]
-const EMPTY: &str = "banana-account-key-";
+const EMPTY: &str = "banana-secret-";
 /// The random source of macOS.
 pub const RANDOM: &str = "/dev/urandom";
 
@@ -86,7 +85,6 @@ pub fn write(path: &Path, key: &[u8]) -> io::Result<()> {
 /// there does not. So the file is made in `temp` and moved with `rename`, and gets the key only then: no key is ever in
 /// `temp`. Without `temp`, or when the file can't be moved, as from another disk, it is made in the folder all the same.
 /// `check` is asked when the empty file is there. After an error from it the file goes and no key is written.
-#[cfg(feature = "accounts")]
 pub fn write_moved(
     path: &Path,
     key: &[u8],
@@ -102,8 +100,24 @@ pub fn write_moved(
     })
 }
 
+/// The folder for temporary files that is `named`, for [`write_moved`]. It is an error when it is a link, doesn't belong to
+/// `user`, or lets others put something in there.
+pub fn temp_folder(named: &Path, user: u32) -> io::Result<PathBuf> {
+    // macOS names it with a slash at the end, which would lead through a link.
+    let named: PathBuf = named.components().collect();
+    if named.is_symlink() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let temp = real(fs::canonicalize(named)?)?;
+    let about = fs::symlink_metadata(&temp)?;
+    if about.uid() == user && about.mode() & 0o022 == 0 {
+        Ok(temp)
+    } else {
+        Err(ErrorKind::PermissionDenied.into())
+    }
+}
+
 /// Deletes the empty files that a Banana left in `temp` because it ended before it moved them.
-#[cfg(feature = "accounts")]
 pub fn clear_moved(temp: &Path) {
     let (Ok(entries), Ok(user)) = (fs::read_dir(temp), user()) else {
         return;
@@ -149,7 +163,6 @@ fn new_file(path: &Path) -> io::Result<File> {
 }
 
 /// An empty file that was made in `temp` and is at `part` now.
-#[cfg(feature = "accounts")]
 fn moved_file(
     temp: &Path,
     part: &Path,

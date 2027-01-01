@@ -3011,7 +3011,7 @@ mod on_a_mac {
         assert_eq!((about.mode() & 0o7777, about.len()), (0o600, 0));
 
         // What only looks like it stays.
-        let named = |end: &str| temp.0.join(format!("banana-account-key-{end}"));
+        let named = |end: &str| temp.0.join(format!("banana-secret-{end}"));
         fs::write(named("full"), "something").unwrap();
         fs::set_permissions(named("full"), Permissions::from_mode(0o600)).unwrap();
         symlink(&folder.0, named("link")).unwrap();

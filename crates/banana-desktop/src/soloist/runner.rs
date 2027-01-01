@@ -23,6 +23,8 @@ use zeroize::Zeroizing;
 use super::protocol::{self, Command, Event};
 use super::unpack;
 use super::ws::{Connection, Incoming};
+#[cfg(target_os = "macos")]
+use crate::addons::mac_data::private;
 
 /// The name the listener picks in the Spotify app.
 pub const DEVICE_NAME: &str = "Banana";
@@ -876,7 +878,9 @@ impl Soloist {
         args: &[OsString],
         keep_output: bool,
     ) -> Result<Box<dyn Process>, Problem> {
+        // Before the launcher checks the signature: until the folders are closed, somebody else could still change the program.
         self.check_folders()
+            .and_then(|()| close_folders([&self.dir, &self.program_dir()]))
             .map_err(LaunchError::Failed)
             .and_then(|()| self.launcher.launch(exe, args, keep_output))
             .map_err(|error| self.not_started(error))
@@ -967,10 +971,28 @@ fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
 /// can look into them, also when they were there already.
 #[cfg(target_os = "macos")]
 fn own_folders(folders: [&Path; 2]) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     for folder in folders {
         fs::create_dir_all(folder)?;
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+        private(folder.to_owned())?;
+    }
+    Ok(())
+}
+
+/// Only a Mac closes the two folders again before each start.
+#[cfg(not(target_os = "macos"))]
+fn close_folders(_folders: [&Path; 2]) -> io::Result<()> {
+    Ok(())
+}
+
+/// Closes the two folders to everybody else once more, after [`real_folders`]: somebody can have opened them since the program
+/// was taken in. One that is missing stays missing, and then there is no program to start.
+#[cfg(target_os = "macos")]
+fn close_folders(folders: [&Path; 2]) -> io::Result<()> {
+    for folder in folders {
+        match private(folder.to_owned()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            closed => drop(closed?),
+        }
     }
     Ok(())
 }
