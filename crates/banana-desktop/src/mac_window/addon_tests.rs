@@ -114,6 +114,12 @@ impl Window for Rc<Screen> {
     fn pick_folder(&self, _: Vec<String>, _: impl Fn() + Send + Sync + 'static) -> FolderPicker {
         unreachable!("no test asks for a folder")
     }
+    fn pick_soloist(&self, _: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+        unreachable!("no test asks for Soloist")
+    }
+    fn open_soloist_page(&mut self, _: SoloistPage) -> io::Result<()> {
+        unreachable!("no test asks for Soloist")
+    }
     fn open_link(&mut self, link: &str) -> io::Result<()> {
         self.links.borrow_mut().push(link.to_owned());
         Ok(())

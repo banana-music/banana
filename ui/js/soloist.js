@@ -7,17 +7,19 @@ import {soloistButton} from './logic/accountRows.js';
 import {save, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
+import {isMacPlatform, pcOrMac} from './shortcuts.js';
 import {closeMenu, openMenu} from './ui/menu.js';
 import {toast} from './ui/toast.js';
 import {refreshSettings, settingsTab} from './views/settings.js';
 import {btnHtml, ic, offIcon} from './views/settingsKit.js';
 
 const STATES = ['notSetUp', 'notPaired', 'checking', 'savingKey', 'pairing', 'starting', 'ready', 'expired', 'stopped', 'noWebSocket'];
-const PROBLEMS = ['notFound', 'notSoloist', 'notSpotify', 'keyInvalid', 'keyNotSaved', 'pairFailed', 'startFailed', 'ended', 'removeFailed'];
+const PROBLEMS = ['notFound', 'notSoloist', 'notSpotify', 'checkSlow', 'keyInvalid', 'keyNotSaved', 'pairFailed', 'startFailed', 'ended', 'removeFailed'];
 // The step a problem belongs to. `notFound` is a file that can't be read, so it is step 1's.
 const PROBLEM_STEP = {notFound: 1, notSoloist: 1, notSpotify: 1, keyInvalid: 3, keyNotSaved: 3, pairFailed: 4, startFailed: 4, ended: 4};
 export const STEP_NAMES = ['Get Soloist', 'Get your key', 'Paste the key', 'Pick Banana in Spotify'];
 export const ZIP_NAME = 'soloist_release_windows_x86_64.zip';
+export const MAC_NAME = 'soloist_release_osx_arm64.tar.gz';
 export const OFF_WARNING = 'Spotify may <b>refuse to play your songs</b> without it, mostly on accounts <b>less than a year old</b>.';
 export const OFF_WAIT_SECONDS = 5;
 // A build stops after 90 days; the warning starts this many days before.
@@ -34,6 +36,15 @@ const PROBLEM_TEXT = {
  ended: 'Soloist <b>closed by itself</b>.',
  removeFailed: 'Banana <b>couldn\'t remove Soloist</b>, so your key may still be on this PC. <b>Press Remove again</b>.'
 };
+// What a Mac says differently. There the download is another file, and macOS can keep Banana off the local network, so
+// that Spotify never finds it.
+const MAC_PROBLEM_TEXT = {
+ checkSlow: 'Your Mac <b>took too long to check</b> who made Soloist, so Banana didn\'t open it. <b>Try again</b>.',
+ notSoloist: 'That file <b>isn\'t Soloist for Mac</b>. You need <b>' + MAC_NAME + '</b>, from the row <b>Apple Silicon Mac</b>.',
+ pairFailed: PROBLEM_TEXT.pairFailed + ' If <b>Banana never showed up</b> in Spotify, open <b>System Settings</b>, <b>Privacy &amp; Security</b>, <b>Local Network</b>, and turn on <b>Banana</b>.',
+ removeFailed: 'Banana <b>couldn\'t remove Soloist</b>, so your key may still be on this Mac. <b>Press Remove again</b>.'
+};
+const problemText = problem => (isMacPlatform() && MAC_PROBLEM_TEXT[problem]) || PROBLEM_TEXT[problem];
 
 // `view` is the host's last answer; `installed` is whether the Spotify add-on is; `removing` is Settings asking before it
 // deletes.
@@ -126,23 +137,28 @@ const inDays = n => n <= 0 ? 'today' : n === 1 ? 'tomorrow' : 'in ' + n + ' days
 
 /* ---------- The guide ---------- */
 const solBtn = (act, label, opts = {}) => '<button type="button" class="btn ' + (opts.main ? 'primary' : 'ghost') + '" data-act="' + act + '"' + (opts.disabled ? ' disabled' : '') + (opts.describedBy ? ' aria-describedby="' + opts.describedBy + '"' : '') + '>' + label + '</button>';
-const problemHtml = (v, step) => v.problem && PROBLEM_STEP[v.problem] === step ? '<p class="solproblem" role="alert">' + PROBLEM_TEXT[v.problem] + '</p>' : '';
+// The program is checked each time it opens, so a slow check shows at the step the listener is at.
+const problemHtml = (v, step) => v.problem && (v.problem === 'checkSlow' || PROBLEM_STEP[v.problem] === step) ? '<p class="solproblem" role="alert">' + problemText(v.problem) + '</p>' : '';
 const doneLine = text => '<p class="soldone">' + icon('check', 2.2) + '<span>' + text + '</span></p>';
 
 function stepOne(v) {
  const done = stepDone(v, 1), opened = store.settings.soloistPageOpened === true;
  const locked = !opened && !v.program;
  const checking = v.state === 'checking';
+ const mac = isMacPlatform();
  let html = expired(v)
   ? '<p>Your Soloist is <b>too old</b> and has <b>stopped working</b>. Get the <b>new one</b> from Spotify. Your key and pairing stay.</p>'
   : '';
- html += '<p>On Spotify\'s page, find the row <b>x86_64 Windows</b> and click this file:</p><p class="solfile">' + ZIP_NAME + '</p>' +
-  '<p id="solPickHint">Then press <b>Choose the zip</b>. It\'s usually in <b>Downloads</b>.' + (locked ? ' It unlocks after you open Spotify\'s page.' : '') + '</p>';
+ const pick = mac ? 'Choose the file' : 'Choose the zip';
+ // Safari may unpack a download by itself.
+ const unpacked = mac ? ' If <b>Safari unpacked it</b>, pick the file ending in <b>.tar</b>, or <b>soloist</b> inside the new folder.' : '';
+ html += '<p>On Spotify\'s page, find the row <b>' + (mac ? 'Apple Silicon Mac' : 'x86_64 Windows') + '</b> and click this file:</p><p class="solfile">' + (mac ? MAC_NAME : ZIP_NAME) + '</p>' +
+  '<p id="solPickHint">Then press <b>' + pick + '</b>. It\'s usually in <b>Downloads</b>.' + unpacked + (locked ? ' It unlocks after you open Spotify\'s page.' : '') + '</p>';
  html += problemHtml(v, 1);
  if (checking) html += '<p role="status">Checking the file...</p>';
  else if (done) html += doneLine('Banana has Soloist. Press <b>Next</b>.');
  return html + '<div class="solacts">' + solBtn('solOpenDownload', 'Open Spotify\'s page', {main: !done && !opened}) +
-  solBtn('solPick', 'Choose the zip', {main: !done && opened, disabled: locked || !can('soloistPick'), describedBy: 'solPickHint'}) + '</div>';
+  solBtn('solPick', pick, {main: !done && opened, disabled: locked || !can('soloistPick'), describedBy: 'solPickHint'}) + '</div>';
 }
 
 function stepTwo() {
@@ -161,16 +177,20 @@ function stepThree(v) {
  const saving = v.state === 'savingKey';
  // Saving the key while the file is still being checked would cut the check short.
  const busy = saving || v.state === 'checking';
- let html = '<p>Click the box, <b>paste</b> your key with <b>Ctrl+V</b>, then press <b>Save the key</b>.</p>' +
+ const mac = isMacPlatform();
+ let html = '<p>Click the box, <b>paste</b> your key with <b>' + (mac ? 'Command+V' : 'Ctrl+V') + '</b>, then press <b>Save the key</b>.</p>' +
   '<label class="sr" for="solKey">Soloist key</label><input class="solkey" id="solKey" type="password" placeholder="Paste your key here" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="4096"' + (saving ? ' disabled' : '') + '>';
  html += problemHtml(v, 3);
  if (saving) html += '<p role="status">Saving your key...</p>';
  else if (v.keySaved && !v.problem) html += doneLine('Key saved. Press <b>Next</b>.');
+ // Said before step 4: the pairing starts as soon as that step is there, and macOS asks then.
+ if (mac) html += '<p>Next, your <b>Mac may ask</b> if <b>Banana</b> can find devices on your <b>local network</b>. Press <b>Allow</b>, or Spotify won\'t find Banana.</p>';
  return html + '<div class="solacts">' + solBtn('solSaveKey', 'Save the key', {main: !v.keySaved, disabled: busy || !v.program}) + '</div>';
 }
 
 function stepFour(v) {
- let html = '<p>Open the <b>Spotify app</b> on your <b>phone</b> or this <b>PC</b>, on the <b>same network</b>. Play any song, press <b>Devices</b> and pick <b>Banana</b>.</p>';
+ let html = '<p>Open the <b>Spotify app</b> on your <b>phone</b> or this <b>' + pcOrMac() + '</b>, on the <b>same network</b>. Play any song, press <b>Devices</b> and pick <b>Banana</b>.</p>';
+ if (isMacPlatform()) html += '<p>If your <b>Mac asks</b> about the <b>local network</b>, press <b>Allow</b>.</p>';
  if (expired(v)) return html + '<p class="solproblem" role="alert">Your Soloist is <b>too old</b>. Go back to <b>step 1</b> and get the new one.</p>';
  html += problemHtml(v, 4);
  if (v.state === 'pairing') return html + '<p role="status">Waiting for you to pick <b>Banana</b>...</p><div class="solacts">' + solBtn('solCancelPair', 'Cancel') + '</div>';
@@ -307,7 +327,7 @@ const trouble = v => {
 };
 const endsSoon = v => v.program && v.daysLeft !== null && v.daysLeft <= WARN_DAYS;
 const statusLine = html => '<span class="ksm addonproblem" role="status">' + html + '</span>';
-const buttonNow = () => soloistButton(SOLOIST.view, {installed: SOLOIST.installed, soon: !!SOLOIST.view && endsSoon(SOLOIST.view)});
+const buttonNow = () => soloistButton(SOLOIST.view, {installed: SOLOIST.installed, soon: !!SOLOIST.view && endsSoon(SOLOIST.view), file: isMacPlatform() ? 'file' : 'zip'});
 
 /* Soloist's part of the Spotify row: its button, and a line only when something is wrong or asked. `asks`: the row holds a
    question, so nothing else in it can be pressed. Null when there is nothing of Soloist to show: it goes with the add-on
@@ -316,11 +336,11 @@ export function soloistPart(gone = false) {
  const v = SOLOIST.view;
  if (!v || !can('soloistPick')) return null;
  const removeBtn = () => btnHtml('solRemoveYes', 'Remove', 'trash-2');
- if (!SOLOIST.installed || gone) return v.problem === 'removeFailed' ? {asks: false, line: statusLine(PROBLEM_TEXT.removeFailed), button: removeBtn()} : null;
- if (SOLOIST.removing) return {asks: true, line: statusLine('Remove Soloist, your key and the pairing from this PC?'), button: btnHtml('solKeep', 'Keep', 'x') + removeBtn()};
+ if (!SOLOIST.installed || gone) return v.problem === 'removeFailed' ? {asks: false, line: statusLine(problemText('removeFailed')), button: removeBtn()} : null;
+ if (SOLOIST.removing) return {asks: true, line: statusLine('Remove Soloist, your key and the pairing from this ' + pcOrMac() + '?'), button: btnHtml('solKeep', 'Keep', 'x') + removeBtn()};
  const b = buttonNow();
  // Settings shows a problem of its own steps; the guide shows it while it is open.
- const line = [trouble(v) && esc(trouble(v)), v.problem && PROBLEM_TEXT[v.problem]].filter(Boolean).map(statusLine).join('');
+ const line = [trouble(v) && esc(trouble(v)), v.problem && problemText(v.problem)].filter(Boolean).map(statusLine).join('');
  const face = b.busy ? ic(b.icon).replace('<svg', '<svg class="spin"') : b.slash ? offIcon(b.icon) : ic(b.icon);
  const button = btnHtml(b.press === 'menu' ? 'solMenu' : 'solSetup', b.name, b.icon, {kind: b.dashed ? 'dash' : '', dot: b.dot, badge: b.badge, iconHtml: face, attrs: b.press === 'menu' ? ' aria-haspopup="menu" aria-expanded="false"' : ''});
  return {asks: false, line, button};

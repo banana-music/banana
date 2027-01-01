@@ -2,14 +2,14 @@
 //! files from memory and its messages go to the core once they are checked, as on Windows.
 //!
 //! SoundCloud plays from a link, in a page of its own that nobody sees. The Apple Music helper starts only in builds that
-//! include it. The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of
-//! the Dock. The add-ons run as on Windows, each in a sandbox. What a Mac does not have yet stays off because nothing here
-//! starts it: the sign-in window of SoundCloud's add-on and Soloist.
+//! include it. Spotify songs can go to Soloist, Spotify's own player, as on Windows. It is shown only beside the add-on for
+//! Spotify. The tray of Windows is an icon in the menu bar here, and the buttons in its taskbar are lines in the menu of the
+//! Dock. The add-ons run as on Windows, each in a sandbox, and SoundCloud's can ask for its sign-in window.
 
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
-    addons::{Addons, EventSink, covers::Covers, mac_launch::SandboxLauncher},
+    addons::{Addons, EventSink, SignInWindowCommand, covers::Covers, mac_launch::SandboxLauncher},
     art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
@@ -29,14 +29,17 @@ use banana_desktop::{
     mac_menu,
     mac_mini::MiniWindow,
     mac_soundcloud::{SoundCloudEvent, SoundCloudPlayer},
+    mac_soundcloud_signin::{SessionFile, SignInEvent, SignInView, SoundCloudSignIn},
     mac_window::{self, Lifecycle, Start, UserEvent, log, log_both},
     media::SystemMediaControls,
     responses::PageFiles,
     shell::{MediaPipeline, StartupError, TrayRoute, route_tray},
+    soloist::{KeeperLauncher, SpotifyRoute},
     soundcloud::{
         WidgetEvent, WidgetKey, WidgetSignal, WidgetTransport,
         mac::{WidgetView, clear_folders},
     },
+    spotify_address::allowed_navigation,
     start_watch::{StartLog, StartWatch},
     theme_gallery,
     themes::{self, InstalledThemes},
@@ -44,7 +47,7 @@ use banana_desktop::{
     update_check,
 };
 use banana_host::HostMode;
-use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, Outbound, PROTOCOL_VERSION, Sender};
+use banana_ipc::{BRIDGE_INIT_SCRIPT, OpName, Outbound, PROTOCOL_VERSION, Sender, SoloistPage};
 use banana_library::ScanOptions;
 use banana_os::{Frame, MediaControls, MediaKey, OsError, TrayAction};
 use banana_store::{FileBackend, ListenerStart, Preferences, load_prefs, roots_backend};
@@ -123,6 +126,17 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::Quit => Some(UserEvent::Quit),
         // The listener pressed Open link, or the signed add-on for Last.fm has its own page to show.
         CoreEvent::OpenSignIn(address) => Some(UserEvent::OpenSignIn(address)),
+        // The waiting address of the signed add-on for Spotify opens by itself, the same path Open link uses, and only an HTTPS
+        // Spotify address does. As on Windows.
+        CoreEvent::SignInWindow(Some(info)) if allowed_navigation(&info.url) => {
+            Some(UserEvent::OpenSignIn(info.url))
+        }
+        CoreEvent::SignInWindow(Some(_)) => {
+            log("spotify sign-in address refused");
+            None
+        }
+        // The sign-in is over. There is no window to close.
+        CoreEvent::SignInWindow(None) => None,
         CoreEvent::OpenReleasePage(version) => {
             update_check::release_page(&version).map(UserEvent::OpenLink)
         }
@@ -137,11 +151,12 @@ fn from_core(event: CoreEvent) -> Option<UserEvent> {
         CoreEvent::SoundCloudFade(steps) => soundcloud(SoundCloudEvent::Fade(steps)),
         CoreEvent::SoundCloudOutput(output) => soundcloud(SoundCloudEvent::Output(output)),
         CoreEvent::SoundCloudList(request) => soundcloud(SoundCloudEvent::List(request)),
-        CoreEvent::SoundCloudSignIn(_)
-        // The page has the address and Open link, and Windows shows this one only for Spotify.
-        | CoreEvent::SignInWindow(_)
-        | CoreEvent::PickSoloist
-        | CoreEvent::OpenSoloistPage(_) => None,
+        CoreEvent::SoundCloudSignIn(command) => {
+            Some(UserEvent::SoundCloudSignIn(SignInEvent::Command(command)))
+        }
+        CoreEvent::PickSoloist => Some(UserEvent::PickSoloist),
+        // A press in the Soloist guide. It names the page; the address is fixed (config::soloist_page).
+        CoreEvent::OpenSoloistPage(page) => Some(UserEvent::OpenSoloistPage(page)),
         #[cfg(feature = "listen-together")]
         CoreEvent::Listen(status) => Some(UserEvent::Listen(status)),
         #[cfg(feature = "accounts")]
@@ -286,8 +301,8 @@ fn page_load(generation: u64, event: &PageLoadEvent, url: &str) -> Option<UserEv
     })
 }
 
-/// The add-ons, with their covers in `art`, where the page's pictures are read. `None` when none can start here: Banana opens
-/// all the same, without them.
+/// The add-ons, with their covers in `art`, where the page's pictures are read, and Soloist's route beside them. `None` when
+/// none can start here: Banana opens all the same, without them.
 fn addons(
     data_dir: &Path,
     launcher: io::Result<SandboxLauncher>,
@@ -296,9 +311,20 @@ fn addons(
     log: impl FnOnce(&str),
 ) -> Option<Box<Addons>> {
     match launcher {
-        Ok(launcher) => Some(Box::new(
-            Addons::new(data_dir, Box::new(launcher), sink).with_covers(Covers::new(art)),
-        )),
+        Ok(launcher) => {
+            let mut addons = Addons::new(data_dir, Box::new(launcher), sink)
+                .with_covers(Covers::new(art))
+                .with_sessions(Box::new(SessionFile::new(data_dir)));
+            // It only reads what it saved. Without the add-on for Spotify it starts nothing and the page shows nothing of it.
+            match KeeperLauncher::new() {
+                Ok(soloist) => {
+                    addons =
+                        addons.with_spotify_route(SpotifyRoute::new(data_dir, Box::new(soloist)));
+                }
+                Err(error) => log(&format!("soloist is off: {error}")),
+            }
+            Some(Box::new(addons))
+        }
         Err(error) => {
             log(&format!("add-ons are off: {error}"));
             None
@@ -416,6 +442,18 @@ fn open_soundcloud(
     });
     page.map_err(|error| log(&format!("soundcloud player failed: {error:?}")))
         .ok()
+}
+
+/// Opens the window for the sign-in to SoundCloud. What its pages say comes as events.
+fn open_sign_in(
+    target: &EventLoopWindowTarget<UserEvent>,
+    proxy: &EventLoopProxy<UserEvent>,
+    number: u64,
+) -> Result<SignInView, String> {
+    let proxy = proxy.clone();
+    SignInView::open(target, TAKES_FOCUS, number, move |event| {
+        let _ = proxy.send_event(UserEvent::SoundCloudSignIn(event));
+    })
 }
 
 /// When the loop wakes up. The watch and the test script each ask for a time, and the earlier one counts.
@@ -647,6 +685,13 @@ fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, 
         },
         diag.clone(),
     );
+    let (sign_in_core, sign_in_proxy) = (core.clone(), proxy.clone());
+    let mut sign_in = SoundCloudSignIn::new(
+        move |message| {
+            let _ = sign_in_core.send(message);
+        },
+        diag.clone(),
+    );
     let ipc = Rc::new(IpcBridge::default());
     let screen = Screen {
         window,
@@ -730,10 +775,21 @@ fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, 
                 log(&format!("media error {error:?}"));
             }
         }
+        sign_in.turn(&event, target, elapsed_ms(clock), |number| {
+            open_sign_in(target, &sign_in_proxy, number)
+        });
+        // A click in the Dock brings the sign-in back too.
+        let raise = matches!(event, Event::Reopen { .. }) && sign_in.is_open();
         if let Event::UserEvent(UserEvent::WindowMode(WindowMode { mini: true, .. })) = &event {
             life.window_mut().mini.ensure(target);
         }
         let next = life.turn(event).no_later_than(soundcloud.next_ms());
+        let next = next.no_later_than(sign_in.next_ms());
+        // After Banana's own window, which has just asked to be shown, so it comes in front of that.
+        if raise {
+            let raise = SignInEvent::Command(SignInWindowCommand::Raise);
+            let _ = sign_in_proxy.send_event(UserEvent::SoundCloudSignIn(raise));
+        }
         *control_flow = next.control_flow(clock);
         #[cfg(feature = "cdp-test")]
         if let (Some(script), Some((page, loaded))) = (&mut test_script, life.page()) {
@@ -948,8 +1004,16 @@ impl mac_window::Window for Screen {
         FolderPicker::open(self.active(), roots, closed)
     }
 
+    fn pick_soloist(&self, closed: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+        FolderPicker::open_soloist(self.active(), closed)
+    }
+
     fn open_link(&mut self, link: &str) -> io::Result<()> {
         self.links.open(link)
+    }
+
+    fn open_soloist_page(&mut self, page: SoloistPage) -> io::Result<()> {
+        self.links.open_soloist_page(page)
     }
 
     fn open_themes_folder(&mut self) -> io::Result<()> {
@@ -970,14 +1034,10 @@ mod tests {
     use super::*;
     use banana_core::{player::PlayerCommand, session::QueueSnapshot};
     use banana_desktop::{
-        addons::{
-            SignInWindowCommand,
-            install::{Installer, Releases, Reply},
-        },
+        addons::install::{Installer, Releases, Reply},
         core_thread::SignInWindowInfo,
     };
     use banana_host::{ListRequest, SoundCloudFade};
-    use banana_ipc::SoloistPage;
     use banana_os::{MediaPlayback, NowPlayingMeta};
     use banana_playback::{FakePlaybackEngine, FakeScript, WebOutput};
     use banana_store::{MemoryPrefsBackend, PrefsBackend};
@@ -1047,6 +1107,16 @@ mod tests {
             Some(UserEvent::PickFolder(saved)) if saved == roots
         ));
         assert!(matches!(
+            from_core(CoreEvent::PickSoloist),
+            Some(UserEvent::PickSoloist)
+        ));
+        for asked in [SoloistPage::Download, SoloistPage::Key] {
+            assert!(matches!(
+                from_core(CoreEvent::OpenSoloistPage(asked)),
+                Some(UserEvent::OpenSoloistPage(page)) if page == asked
+            ));
+        }
+        assert!(matches!(
             from_core(CoreEvent::OpenThemesFolder),
             Some(UserEvent::OpenThemesFolder)
         ));
@@ -1095,24 +1165,41 @@ mod tests {
         ));
 
         for event in [
-            CoreEvent::SoundCloudSignIn(SignInWindowCommand::Raise),
             CoreEvent::SignInWindow(None),
-            // The waiting address and code. Nothing opens for them by itself.
+            // An address that is not Spotify's never opens by itself.
             CoreEvent::SignInWindow(Some(SignInWindowInfo {
                 url: "https://example.com/".into(),
                 code: Some("ABCD-1234".into()),
             })),
             CoreEvent::OpenReleasePage("0.2.0?x=1".into()),
-            CoreEvent::PickSoloist,
-            CoreEvent::OpenSoloistPage(SoloistPage::Key),
         ] {
             let name = format!("{event:?}");
             assert!(from_core(event).is_none(), "{name}");
+        }
+        for command in [
+            SignInWindowCommand::Open("soundcloud-web".into()),
+            SignInWindowCommand::Raise,
+            SignInWindowCommand::Close,
+        ] {
+            assert!(matches!(
+                from_core(CoreEvent::SoundCloudSignIn(command.clone())),
+                Some(UserEvent::SoundCloudSignIn(SignInEvent::Command(there))) if there == command
+            ));
         }
         let pressed = CoreEvent::OpenSignIn("https://example.com/".into());
         assert!(matches!(
             from_core(pressed),
             Some(UserEvent::OpenSignIn(address)) if address == "https://example.com/"
+        ));
+        // Spotify's own opens before anybody pressed Open link.
+        let pair = "https://www.spotify.com/pair?code=ABCD-1234";
+        let waiting = CoreEvent::SignInWindow(Some(SignInWindowInfo {
+            url: pair.into(),
+            code: Some("ABCD-1234".into()),
+        }));
+        assert!(matches!(
+            from_core(waiting),
+            Some(UserEvent::OpenSignIn(address)) if address == pair
         ));
     }
 
@@ -1306,10 +1393,10 @@ mod tests {
         assert_eq!(TAKES_FOCUS, !cfg!(feature = "cdp-test"));
     }
 
-    /// The sign-in to SoundCloud waits for a window that a Mac does not have yet, so no part of it is here, and no part of
-    /// Soloist.
+    /// The session of SoundCloud is kept, so nobody signs in again at every start. Soloist's route is there because Spotify
+    /// refuses the songs of some accounts through the add-on and Soloist is Spotify's own way around that.
     #[test]
-    fn the_add_ons_are_there_without_a_sign_in_window_or_banana_opens_without_them() {
+    fn the_add_ons_are_there_with_what_they_need_or_banana_opens_without_them() {
         let scratch = Scratch::new("add-ons");
         let start = |launcher| {
             let mut lines = Vec::new();
@@ -1319,11 +1406,16 @@ mod tests {
             (there, lines)
         };
         let (there, lines) = start(SandboxLauncher::new(&scratch.0));
-        assert!(there.unwrap().take_spotify_route().is_none());
+        let mut route = there
+            .unwrap()
+            .take_spotify_route()
+            .expect("Soloist's route");
         assert!(lines.is_empty());
-        for later in ["with_sessions(", "with_spotify_route("] {
-            assert!(!source().contains(later), "{later}");
-        }
+        // Nothing of Soloist is made or started just because Banana opens.
+        assert!(!route.view().soloist.program && !route.view().refused);
+        assert!(!scratch.0.join(banana_desktop::soloist::FOLDER).exists());
+        route.shutdown();
+        assert!(source().contains(".with_sessions(Box::new(SessionFile::new(data_dir)))"));
 
         let (there, lines) = start(Err(io::Error::other("no program")));
         assert!(there.is_none());
@@ -2365,8 +2457,13 @@ mod tests {
                 "addons( data_dir, SandboxLauncher::new(data_dir), core.addon_sink(), Arc::clone(&memory_art),",
             ),
             (
-                "they keep their covers with Banana's",
-                "Addons::new(data_dir, Box::new(launcher), sink).with_covers(Covers::new(art)),",
+                "they keep their covers with Banana's, and SoundCloud's session in its file",
+                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) \
+                 .with_sessions(Box::new(SessionFile::new(data_dir)));",
+            ),
+            (
+                "with Soloist's route beside them",
+                "addons.with_spotify_route(SpotifyRoute::new(data_dir, Box::new(soloist)));",
             ),
             (
                 "they go to the core with the first page, and Banana waits for the core at its end",
@@ -2399,9 +2496,31 @@ mod tests {
                  if let Some(error) = media.set_page_shows_song(shows, elapsed_ms(clock)) {",
             ),
             (
-                "the window hears of everything and says how the loop goes on, and SoundCloud can ask for less sleep",
+                "the window hears of everything and says how the loop goes on, and SoundCloud and the sign-in to it can ask \
+                 for less sleep",
                 "let next = life.turn(event).no_later_than(soundcloud.next_ms()); \
-                 *control_flow = next.control_flow(clock);",
+                 let next = next.no_later_than(sign_in.next_ms());",
+            ),
+            (
+                "which the loop does",
+                "} *control_flow = next.control_flow(clock);",
+            ),
+            (
+                "the sign-in window hears of everything, and what it says comes back",
+                "sign_in.turn(&event, target, elapsed_ms(clock), |number| { \
+                 open_sign_in(target, &sign_in_proxy, number) });",
+            ),
+            (
+                "and the core hears of it",
+                "let _ = sign_in_core.send(message);",
+            ),
+            (
+                "a click in the Dock brings that window back, in front of Banana's own",
+                "let raise = matches!(event, Event::Reopen { .. }) && sign_in.is_open();",
+            ),
+            (
+                "once Banana's own has asked to be shown",
+                "if raise { let raise = SignInEvent::Command(SignInWindowCommand::Raise);",
             ),
             (
                 "and the song to macOS, whatever the page and the window do",
@@ -2506,6 +2625,9 @@ mod tests {
             source.find("life.turn(event)"),
         );
         assert!(soundcloud.is_some() && soundcloud < window);
+        // A window that is left there for as long would only be in the way.
+        let sign_in = source.find("sign_in.turn(&event, target,");
+        assert!(sign_in.is_some() && sign_in < window);
     }
 
     /// The core tells them its first song. At the end nothing plays any more while Banana waits for the last save, for the
@@ -2617,6 +2739,8 @@ mod tests {
             "self.window.is_resizable()",
             "self.window.set_resizable(resizable)",
             "FolderPicker::open(self.active(), roots, closed)",
+            "FolderPicker::open_soloist(self.active(), closed)",
+            "self.links.open_soloist_page(page)",
             "self.links.open(link)",
             "self.links.open_sign_in(address)",
             "self.links.open_themes_folder(&self.data_dir)",

@@ -3,6 +3,8 @@ use banana_core::sound::BitDepthChoice;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicUsize;
 
+mod busy;
+
 const DEVICE: u32 = 80;
 const NAME: &str = "coreaudio:Some DAC, 2nd one";
 const ANOTHER_APP: i32 = 1;
@@ -158,6 +160,10 @@ impl Hal for Fake {
             .iter()
             .find(|(_, device)| id.is_none_or(|id| device.name == id))
             .map(|(number, device)| (device.name.clone(), *number))
+    }
+
+    fn default_device(&self) -> Option<u32> {
+        Some(self.state.lock().unwrap().default)
     }
 
     fn is_default(&self, device: u32) -> bool {

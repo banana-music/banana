@@ -3,7 +3,7 @@
 
 use super::protocol::{Command, Event, Status};
 use super::runner::*;
-use super::unpack::tests::zip;
+use super::unpack::tests::download;
 use super::ws::server;
 use crate::tests::PATIENCE;
 use std::ffi::OsString;
@@ -22,11 +22,15 @@ const SIGNED: &[u8] = b"MZ signed by Spotify";
 
 #[derive(Debug, Default)]
 pub(crate) struct FakeRun {
+    /// The program that was opened.
+    pub exe: PathBuf,
     pub args: Vec<String>,
     pub stdin: Vec<u8>,
     pub output: Vec<u8>,
     pub exit: Option<i32>,
     pub killed: bool,
+    /// Whether the program's file was still there then.
+    pub there_when_killed: bool,
 }
 
 #[derive(Debug)]
@@ -56,7 +60,9 @@ impl Process for FakeProcess {
         if run.killed { Some(1) } else { run.exit }
     }
     fn kill(&mut self) {
-        self.0.lock().unwrap().killed = true;
+        let mut run = self.0.lock().unwrap();
+        run.killed = true;
+        run.there_when_killed = run.exe.exists();
     }
 }
 
@@ -94,6 +100,7 @@ impl Launcher for FakeLauncher {
         match std::fs::read(exe) {
             Err(_) => Err(LaunchError::NotFound),
             Ok(bytes) if bytes == SIGNED => Ok(()),
+            Ok(bytes) if bytes == b"slow" => Err(LaunchError::Slow),
             Ok(_) => Err(LaunchError::NotSpotify),
         }
     }
@@ -105,6 +112,7 @@ impl Launcher for FakeLauncher {
     ) -> Result<Box<dyn Process>, LaunchError> {
         self.check(exe)?;
         let run = Arc::new(Mutex::new(FakeRun {
+            exe: exe.to_owned(),
             args: args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -118,8 +126,8 @@ impl Launcher for FakeLauncher {
 
 pub(crate) struct Setup {
     pub dir: PathBuf,
-    /// The zip the listener downloaded.
-    pub zip: PathBuf,
+    /// What the listener downloaded.
+    pub download: PathBuf,
     pub runs: Runs,
 }
 
@@ -133,18 +141,12 @@ pub(crate) fn setup(name: &str) -> Setup {
     let dir = std::env::temp_dir().join(format!("banana-soloist-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let zip_path = dir.join("soloist_release_windows_x86_64.zip");
-    std::fs::write(
-        &zip_path,
-        zip(&[
-            ("CHANGELOG.md", b"# Soloist", true),
-            ("soloist.exe", SIGNED, true),
-        ]),
-    )
-    .unwrap();
+    let file = dir.join("soloist_release");
+    let holds = [("CHANGELOG.md", &b"# Soloist"[..]), (PROGRAM, SIGNED)];
+    std::fs::write(&file, download(&holds)).unwrap();
     Setup {
         dir,
-        zip: zip_path,
+        download: file,
         runs: Runs::default(),
     }
 }
@@ -165,10 +167,12 @@ pub(crate) fn soloist(setup: &Setup) -> Soloist {
     )
 }
 
-/// Guide step 1: the zip is taken in and `--version` answers.
+/// Guide step 1: the download is taken in and `--version` answers.
 fn taken_in(setup: &Setup) -> Soloist {
     let mut soloist = soloist(setup);
-    soloist.take_download(&setup.zip, Instant::now()).unwrap();
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
     setup.runs.end_last(0);
     soloist.poll(Instant::now());
     soloist
@@ -414,12 +418,10 @@ fn nothing_is_set_up_at_first_and_soloist_is_wanted_by_default() {
 fn the_download_is_taken_in_and_its_build_date_read() {
     let setup = setup("download");
     let mut soloist = soloist(&setup);
-    soloist.take_download(&setup.zip, Instant::now()).unwrap();
-    let program = setup
-        .dir
-        .join("Soloist")
-        .join("program")
-        .join("soloist.exe");
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
+    let program = setup.dir.join("Soloist").join("program").join(PROGRAM);
     assert_eq!(std::fs::read(&program).unwrap(), SIGNED);
     assert_eq!(soloist.state(), State::Checking);
     assert_eq!(setup.runs.args(), ["--version"]);
@@ -450,18 +452,69 @@ fn the_download_is_taken_in_and_its_build_date_read() {
     );
 }
 
+/// A Mac that is slow to say who signed Soloist has not said that it was somebody else, and nothing is wrong with the key.
+#[test]
+fn a_check_that_takes_too_long_says_so_and_nothing_else() {
+    let setup = setup("slow");
+    let mut soloist = soloist(&setup);
+    let now = Instant::now();
+    let slow = setup.dir.join("slow.zip");
+    std::fs::write(&slow, download(&[(PROGRAM, b"slow")])).unwrap();
+    assert_eq!(soloist.take_download(&slow, now), Err(Problem::CheckSlow));
+    assert!(!soloist.view().program);
+
+    soloist.take_download(&setup.download, now).unwrap();
+    setup.runs.last().lock().unwrap().exit = Some(0);
+    soloist.poll(now);
+    let answer = |soloist: &mut Soloist, exit| {
+        setup.runs.last().lock().unwrap().exit = Some(exit);
+        soloist.poll(now);
+        soloist.view().problem
+    };
+    let slow = super::runner::SLOW_CHECK;
+    soloist.save_key(Zeroizing::new(KEY.into()), now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    soloist.save_key(Zeroizing::new(KEY.into()), now).unwrap();
+    assert_eq!(answer(&mut soloist, 0), None);
+    soloist.pair(now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    assert!(soloist.view().key_saved);
+    soloist.pair(now).unwrap();
+    assert_eq!(answer(&mut soloist, 0), None);
+    soloist.start(now).unwrap();
+    assert_eq!(answer(&mut soloist, slow), Some(Problem::CheckSlow));
+    assert!(soloist.view().paired);
+}
+
+/// The same when the Mac is slow before Banana opens a Soloist that it took in earlier: nothing opens, nothing is lost.
+#[test]
+fn a_check_that_takes_too_long_before_a_start_opens_nothing() {
+    let setup = setup("slow-start");
+    let mut soloist = paired(&setup);
+    let program = setup.dir.join("Soloist").join("program").join(PROGRAM);
+    std::fs::write(program, b"slow").unwrap();
+    let (opened, now) = (setup.runs.count(), Instant::now());
+    let key = Zeroizing::new(KEY.into());
+    assert_eq!(soloist.save_key(key, now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.pair(now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.start(now), Err(Problem::CheckSlow));
+    assert_eq!(soloist.view().problem, Some(Problem::CheckSlow));
+    assert_eq!(setup.runs.count(), opened);
+    assert!(soloist.is_set_up());
+}
+
 #[test]
 fn only_soloist_signed_by_spotify_is_taken_in() {
     let setup = setup("signed");
     let mut soloist = soloist(&setup);
     let unsigned = setup.dir.join("unsigned.zip");
-    std::fs::write(&unsigned, zip(&[("soloist.exe", b"MZ someone else", true)])).unwrap();
+    std::fs::write(&unsigned, download(&[(PROGRAM, b"MZ someone else")])).unwrap();
     assert_eq!(
         soloist.take_download(&unsigned, Instant::now()),
         Err(Problem::NotSpotify)
     );
     let other = setup.dir.join("other.zip");
-    std::fs::write(&other, zip(&[("readme.txt", b"hi", false)])).unwrap();
+    std::fs::write(&other, download(&[("readme.txt", b"hi")])).unwrap();
     assert_eq!(
         soloist.take_download(&other, Instant::now()),
         Err(Problem::NotSoloist)
@@ -478,10 +531,245 @@ fn only_soloist_signed_by_spotify_is_taken_in() {
             .dir
             .join("Soloist")
             .join("program")
-            .join("soloist.exe")
+            .join(PROGRAM)
             .exists()
     );
     assert_eq!(setup.runs.count(), 0);
+}
+
+/// The folders for Soloist on a Mac, which are only the user's.
+#[cfg(target_os = "macos")]
+mod mac_folders {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn open_to_all(folder: &Path) {
+        fs::set_permissions(folder, Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn mode(folder: &Path) -> u32 {
+        fs::metadata(folder).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The names in `folder`, in order.
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn only_the_user_can_open_the_folders_also_when_they_were_there_before() {
+        let setup = setup("private");
+        let mut soloist = soloist(&setup);
+        let folder = setup.dir.join("Soloist");
+        let folders = [folder.clone(), folder.join("program")];
+        for what in ["new", "there before"] {
+            soloist
+                .take_download(&setup.download, Instant::now())
+                .unwrap();
+            for folder in &folders {
+                assert_eq!(mode(folder), 0o700, "{what}: {folder:?}");
+                open_to_all(folder);
+            }
+        }
+    }
+
+    /// Puts a link at `place` that leads to a folder of somebody else, and has Banana take in a download.
+    fn a_link_is_refused(setup: &Setup, place: &Path) {
+        // It has the names that Banana would close, delete or write, one level down as well.
+        let theirs = setup.dir.join("theirs");
+        let inner = theirs.join("program");
+        fs::create_dir_all(&inner).unwrap();
+        for folder in [&theirs, &inner] {
+            fs::write(folder.join("soloist.new"), "theirs").unwrap();
+            open_to_all(folder);
+        }
+        symlink(&theirs, place).unwrap();
+
+        let refused = soloist(setup).take_download(&setup.download, Instant::now());
+        assert_eq!(refused, Err(Problem::StartFailed));
+        assert_eq!(setup.runs.count(), 0);
+        assert_eq!(fs::read_link(place).unwrap(), theirs);
+        assert_eq!(names(&theirs), ["program", "soloist.new"]);
+        assert_eq!(names(&inner), ["soloist.new"]);
+        for folder in [&theirs, &inner] {
+            assert_eq!(mode(folder), 0o755, "{folder:?}");
+            let file = folder.join("soloist.new");
+            assert_eq!(fs::read_to_string(file).unwrap(), "theirs");
+        }
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_folder_is_refused_and_what_it_leads_to_stays() {
+        let setup = setup("link");
+        a_link_is_refused(&setup, &setup.dir.join("Soloist"));
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_folder_of_the_program_is_refused_before_anything_changes() {
+        let setup = setup("link-program");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        open_to_all(&folder);
+        a_link_is_refused(&setup, &folder.join("program"));
+        assert_eq!(names(&folder), ["program"]);
+        assert_eq!(mode(&folder), 0o755);
+    }
+
+    #[test]
+    fn a_file_in_place_of_a_folder_is_refused_before_anything_changes() {
+        let setup = setup("file");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        open_to_all(&folder);
+        fs::write(folder.join("program"), "a file").unwrap();
+        let refused = soloist(&setup).take_download(&setup.download, Instant::now());
+        assert_eq!(refused, Err(Problem::StartFailed));
+        assert_eq!(names(&folder), ["program"]);
+        assert_eq!(fs::read(folder.join("program")).unwrap(), b"a file");
+        assert_eq!(mode(&folder), 0o755);
+    }
+
+    /// The four folders, each of which somebody can put a link in the place of.
+    const PLACES: [&str; 4] = [
+        "Soloist",
+        "Soloist/program",
+        "Soloist/data",
+        "Soloist/cache",
+    ];
+
+    /// Puts a link at `place`, also when something is there, and gives the folder of somebody else that it leads to. That
+    /// one has a program that would start, and the names that Banana would write or delete, one level down as well.
+    fn linked(setup: &Setup, place: &Path) -> PathBuf {
+        let theirs = setup.dir.join("theirs");
+        let inner = theirs.join("program");
+        fs::create_dir_all(&inner).unwrap();
+        for folder in [&theirs, &inner] {
+            fs::write(folder.join(PROGRAM), SIGNED).unwrap();
+            for name in ["soloist.json", "soloist.json.tmp", "ws.port", "ws.addr"] {
+                fs::write(folder.join(name), "theirs").unwrap();
+            }
+            open_to_all(folder);
+        }
+        if place.exists() {
+            fs::rename(place, setup.dir.join("before")).unwrap();
+        }
+        symlink(&theirs, place).unwrap();
+        theirs
+    }
+
+    /// Everything in `folder`, with its permissions and what each file holds.
+    fn all_of(folder: &Path) -> Vec<(PathBuf, u32, Vec<u8>)> {
+        let mut all = vec![(folder.to_owned(), mode(folder), Vec::new())];
+        for name in names(folder) {
+            let path = folder.join(name);
+            if path.is_dir() {
+                all.extend(all_of(&path));
+            } else {
+                all.push((path.clone(), mode(&path), fs::read(&path).unwrap()));
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_new_settings_goes_and_what_it_leads_to_stays() {
+        let setup = setup("link-settings");
+        let folder = setup.dir.join("Soloist");
+        fs::create_dir(&folder).unwrap();
+        let theirs = setup.dir.join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        let link = || symlink(&theirs, folder.join("soloist.json.tmp")).unwrap();
+        let saved = |what: &str| {
+            assert_eq!(fs::read(&theirs).unwrap(), b"theirs", "{what}");
+            assert_eq!(names(&folder), ["program", "soloist.json"], "{what}");
+            let file = folder.join("soloist.json");
+            assert!(fs::symlink_metadata(&file).unwrap().is_file(), "{what}");
+            assert_eq!(mode(&file), 0o600, "{what}");
+            super::soloist(&setup).view()
+        };
+        let mut soloist = soloist(&setup);
+
+        link();
+        soloist
+            .take_download(&setup.download, Instant::now())
+            .unwrap();
+        assert!(saved("a download").program);
+
+        link();
+        soloist.set_use(false);
+        assert!(!saved("the choice").use_soloist);
+    }
+
+    #[test]
+    fn with_a_link_in_place_of_a_folder_nothing_starts_and_what_it_leads_to_stays() {
+        for place in PLACES {
+            let setup = setup(&format!("links-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let link = setup.dir.join(place);
+            let theirs = linked(&setup, &link);
+            let (before, runs) = (all_of(&theirs), setup.runs.count());
+            let stays = |what: &str| {
+                assert_eq!(all_of(&theirs), before, "{place}: {what}");
+                assert_eq!(fs::read_link(&link).unwrap(), theirs, "{place}: {what}");
+                assert_eq!(setup.runs.count(), runs, "{place}: {what}");
+            };
+            let refused = Err(Problem::StartFailed);
+            let now = Instant::now();
+
+            assert_eq!(soloist.start(now), refused, "{place}");
+            stays("a start");
+            assert_eq!(soloist.state(), State::Stopped, "{place}");
+            assert_eq!(soloist.pair(now), refused, "{place}");
+            stays("a pairing");
+            let key = Zeroizing::new(KEY.into());
+            assert_eq!(soloist.save_key(key, now), refused, "{place}");
+            stays("a key");
+            let download = soloist.take_download(&setup.download, now);
+            assert_eq!(download, refused, "{place}");
+            stays("a download");
+            soloist.set_use(false);
+            stays("the choice");
+            assert!(!soloist.wanted(), "{place}");
+        }
+    }
+
+    #[test]
+    fn remove_deletes_a_link_in_place_of_a_folder_and_not_what_it_leads_to() {
+        for place in PLACES {
+            let setup = setup(&format!("unlink-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let theirs = linked(&setup, &setup.dir.join(place));
+            fs::create_dir(theirs.join("data")).unwrap();
+            fs::write(theirs.join("data").join("key"), "theirs").unwrap();
+            let before = all_of(&theirs);
+            soloist.remove().unwrap();
+            assert_eq!(all_of(&theirs), before, "{place}");
+            let left = fs::symlink_metadata(setup.dir.join("Soloist"));
+            assert_eq!(left.unwrap_err().kind(), io::ErrorKind::NotFound, "{place}");
+            assert_eq!(soloist.state(), State::NotSetUp, "{place}");
+        }
+    }
+
+    #[test]
+    fn remove_keeps_the_choice_in_a_folder_of_its_own_where_a_link_was() {
+        let setup = setup("unlink-choice");
+        let mut soloist = paired(&setup);
+        soloist.set_use(false);
+        let folder = setup.dir.join("Soloist");
+        let theirs = linked(&setup, &folder);
+        let before = all_of(&theirs);
+        soloist.remove().unwrap();
+        assert_eq!(all_of(&theirs), before);
+        assert!(fs::symlink_metadata(&folder).unwrap().is_dir());
+        assert_eq!(names(&folder), ["soloist.json"]);
+        assert!(!super::soloist(&setup).view().use_soloist);
+    }
 }
 
 #[test]
@@ -766,6 +1054,22 @@ fn remove_deletes_the_program_key_and_session_and_keeps_the_choice() {
     assert!(!setup.dir.join("Soloist").join("program").exists());
     let view = self::soloist(&setup).view();
     assert!(!view.program && !view.key_saved && !view.paired && !view.use_soloist);
+}
+
+/// On a Mac, ending a program also waits until macOS has checked it, which has to come before its file goes away.
+#[test]
+fn remove_deletes_the_program_only_after_it_has_ended_it() {
+    let setup = setup("remove-order");
+    let mut soloist = soloist(&setup);
+    soloist
+        .take_download(&setup.download, Instant::now())
+        .unwrap();
+    assert_eq!(soloist.state(), State::Checking);
+    soloist.remove().unwrap();
+    let version = setup.runs.last();
+    let version = version.lock().unwrap();
+    assert!(version.killed && version.there_when_killed);
+    assert!(!version.exe.exists());
 }
 
 #[cfg(windows)]

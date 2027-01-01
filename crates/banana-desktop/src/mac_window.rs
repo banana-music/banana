@@ -12,10 +12,11 @@ use crate::{
     diag_log::DiagLog,
     mac_folder::FolderPicker,
     mac_soundcloud::SoundCloudEvent,
+    mac_soundcloud_signin::SignInEvent,
     shell::{EXIT_FATAL, StartupError},
     start_watch::{StartLog, StartWatch},
 };
-use banana_ipc::{Outbound, to_ui_script};
+use banana_ipc::{Outbound, SoloistPage, to_ui_script};
 use banana_os::{Frame, MediaKey};
 use std::{
     fmt,
@@ -78,14 +79,21 @@ pub enum UserEvent {
     PickFolder(Vec<String>),
     /// The folder dialog closed; the picker has the answer.
     FolderDialogClosed,
+    /// The page asked for Soloist's download.
+    PickSoloist,
+    /// The listener asked for one of Spotify's two pages for Soloist.
+    OpenSoloistPage(SoloistPage),
     /// The listener asked for the folder of their own color themes.
     OpenThemesFolder,
     /// A checked page link or the release page of a newer Banana.
     OpenLink(String),
-    /// The address where the listener signs in to an add-on. They pressed Open link for it, or it is Last.fm's own.
+    /// The address where the listener signs in to an add-on. They pressed Open link for it, or it is Last.fm's or Spotify's
+    /// own.
     OpenSignIn(String),
     /// For the SoundCloud player, or from it (mac_soundcloud.rs).
     SoundCloud(SoundCloudEvent),
+    /// For the sign-in window of SoundCloud, or from it (mac_soundcloud_signin.rs).
+    SoundCloudSignIn(SignInEvent),
     /// The keyboard, the headphones or Control Center asked for this.
     MediaKey(MediaKey),
     /// The bar in Control Center was moved to this place in the song, in milliseconds.
@@ -184,8 +192,12 @@ pub trait Window {
         roots: Vec<String>,
         closed: impl Fn() + Send + Sync + 'static,
     ) -> FolderPicker;
+    /// Opens the dialog for Soloist's download. `closed` runs when it has an answer.
+    fn pick_soloist(&self, closed: impl Fn() + Send + Sync + 'static) -> FolderPicker;
     /// Opens a link in the listener's browser.
     fn open_link(&mut self, link: &str) -> io::Result<()>;
+    /// The same for one of Spotify's two pages for Soloist.
+    fn open_soloist_page(&mut self, page: SoloistPage) -> io::Result<()>;
     /// The same for the address of a sign-in, which an add-on chose and which is checked in its own way.
     fn open_sign_in(&mut self, address: &str) -> io::Result<()>;
     /// Shows the themes folder in the Finder.
@@ -285,6 +297,8 @@ pub struct Lifecycle<W: Window> {
     folders_reset: bool,
     /// The open folder dialog.
     dialog: Option<FolderPicker>,
+    /// The dialog for Soloist's download. The core asks for each of the two on its own.
+    soloist_dialog: Option<FolderPicker>,
     takes_focus: bool,
     keep_playing_when_closed: bool,
     core: CoreHandle,
@@ -326,6 +340,7 @@ impl<W: Window> Lifecycle<W> {
             settings_reset: start.settings_reset,
             folders_reset: start.folders_reset,
             dialog: None,
+            soloist_dialog: None,
             takes_focus: start.takes_focus,
             keep_playing_when_closed: start.keep_playing_when_closed,
             core: start.core,
@@ -579,7 +594,17 @@ impl<W: Window> Lifecycle<W> {
                 let closed = move || send(UserEvent::FolderDialogClosed);
                 self.dialog = Some(self.window.pick_folder(roots, closed));
             }
+            UserEvent::PickSoloist if self.soloist_dialog.is_none() => {
+                let send = Arc::clone(&self.send);
+                let closed = move || send(UserEvent::FolderDialogClosed);
+                self.soloist_dialog = Some(self.window.pick_soloist(closed));
+            }
             UserEvent::FolderDialogClosed => self.folder_dialog_closed(),
+            UserEvent::OpenSoloistPage(page) => {
+                if let Err(error) = self.window.open_soloist_page(page) {
+                    log(&format!("link open failed: {error}"));
+                }
+            }
             UserEvent::OpenThemesFolder => {
                 if let Err(error) = self.window.open_themes_folder() {
                     log(&format!("themes folder open failed: {error}"));
@@ -612,8 +637,8 @@ impl<W: Window> Lifecycle<W> {
         None
     }
 
-    /// `window` is the one that `event` is about. tao tells of every window, also of the one that SoundCloud's player
-    /// has.
+    /// `window` is the one that `event` is about. tao tells of every window, also of those that SoundCloud's player and
+    /// the sign-in to it have.
     fn window_event(&mut self, window: &W::Id, event: &WindowEvent<'_>) -> Option<u8> {
         let mini = self.window.mini_id().is_some_and(|id| id == *window);
         if !mini && *window != self.window.id() {
@@ -804,15 +829,17 @@ impl<W: Window> Lifecycle<W> {
     }
 
     fn folder_dialog_closed(&mut self) {
-        let Some(answer) = self.dialog.as_mut().and_then(FolderPicker::poll) else {
-            return;
-        };
-        self.dialog = None;
-        for message in answer {
-            if let CoreMsg::RootRefused(reason) = &message {
-                log(&format!("folder not added reason={reason:?}"));
+        for dialog in [&mut self.dialog, &mut self.soloist_dialog] {
+            let Some(answer) = dialog.as_mut().and_then(FolderPicker::poll) else {
+                continue;
+            };
+            *dialog = None;
+            for message in answer {
+                if let CoreMsg::RootRefused(reason) = &message {
+                    log(&format!("folder not added reason={reason:?}"));
+                }
+                let _ = self.core.send(message);
             }
-            let _ = self.core.send(message);
         }
     }
 
@@ -1069,12 +1096,15 @@ mod addon_tests;
 mod tests {
     use super::*;
     use crate::{
+        addons::{Launched, Launcher},
         bridge::{REBUILD_WINDOW_MS, RebuildReason},
         config::INITIAL_URL,
         core_thread::CoreEvent,
         library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache},
         mac_folder::tests::FakeDialog,
+        soloist::{LaunchError, Launcher as SoloistLauncher, Process, SpotifyRoute},
     };
+    use banana_addon::Discovered;
     use banana_core::ids::EntryId;
     use banana_host::HostMode;
     use banana_ipc::Sender;
@@ -1085,7 +1115,7 @@ mod tests {
     use std::{
         cell::{Cell, RefCell},
         fs,
-        path::PathBuf,
+        path::{Path, PathBuf},
         rc::Rc,
         sync::{
             Mutex,
@@ -1174,6 +1204,12 @@ mod tests {
             _: impl Fn() + Send + Sync + 'static,
         ) -> FolderPicker {
             unreachable!("these tests open no dialog")
+        }
+        fn pick_soloist(&self, _: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+            unreachable!("these tests open no dialog")
+        }
+        fn open_soloist_page(&mut self, _: SoloistPage) -> io::Result<()> {
+            unreachable!("these tests open no link")
         }
         fn open_link(&mut self, _: &str) -> io::Result<()> {
             unreachable!("these tests open no link")
@@ -1446,6 +1482,12 @@ mod tests {
             _: impl Fn() + Send + Sync + 'static,
         ) -> FolderPicker {
             unreachable!("this test opens no dialog")
+        }
+        fn pick_soloist(&self, _: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+            unreachable!("this test opens no dialog")
+        }
+        fn open_soloist_page(&mut self, _: SoloistPage) -> io::Result<()> {
+            unreachable!("this test opens no link")
         }
         fn open_link(&mut self, _: &str) -> io::Result<()> {
             unreachable!("this test opens no link")
@@ -1946,7 +1988,10 @@ mod tests {
         no_pages: Cell<bool>,
         pages: RefCell<Vec<Rc<Sheet>>>,
         dialogs: RefCell<Vec<(Vec<String>, FakeDialog)>>,
+        soloist_dialogs: RefCell<Vec<FakeDialog>>,
+        soloist_pages: RefCell<Vec<SoloistPage>>,
         links: RefCell<Vec<String>>,
+        sign_ins: RefCell<Vec<String>>,
         /// How often the themes folder was asked for.
         themes_folders: Cell<u32>,
     }
@@ -2069,14 +2114,27 @@ mod tests {
             FolderPicker::watch(dialog, roots, closed)
         }
 
+        fn pick_soloist(&self, closed: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+            let dialog = FakeDialog::default();
+            self.soloist_dialogs.borrow_mut().push(dialog.clone());
+            FolderPicker::watch_soloist(dialog, closed)
+        }
+
         fn open_link(&mut self, link: &str) -> io::Result<()> {
             self.links.borrow_mut().push(link.to_owned());
             Ok(())
         }
 
-        fn open_sign_in(&mut self, _: &str) -> io::Result<()> {
-            unreachable!("the add-ons have tests of their own")
+        fn open_soloist_page(&mut self, page: SoloistPage) -> io::Result<()> {
+            self.soloist_pages.borrow_mut().push(page);
+            Ok(())
         }
+
+        fn open_sign_in(&mut self, address: &str) -> io::Result<()> {
+            self.sign_ins.borrow_mut().push(address.to_owned());
+            Ok(())
+        }
+
         fn open_themes_folder(&mut self) -> io::Result<()> {
             self.themes_folders.set(self.themes_folders.get() + 1);
             Ok(())
@@ -2190,6 +2248,8 @@ mod tests {
                     let event = match event {
                         CoreEvent::Deliver(messages) => UserEvent::Deliver(messages),
                         CoreEvent::PickFolder { roots } => UserEvent::PickFolder(roots),
+                        CoreEvent::PickSoloist => UserEvent::PickSoloist,
+                        CoreEvent::OpenSoloistPage(page) => UserEvent::OpenSoloistPage(page),
                         CoreEvent::OpenThemesFolder => UserEvent::OpenThemesFolder,
                         // It has saved by now, and has told nobody yet that Banana ends.
                         CoreEvent::Quit => {
@@ -2944,6 +3004,96 @@ mod tests {
         open(&mut run, 4);
     }
 
+    struct NoPrograms;
+
+    impl Launcher for NoPrograms {
+        fn launch(&mut self, _: &Discovered, _: &Path, _: bool) -> io::Result<Launched> {
+            unreachable!("no add-on is installed")
+        }
+
+        fn remove_sandbox(&mut self, _: &str) -> io::Result<()> {
+            unreachable!("no add-on is installed")
+        }
+    }
+
+    /// A Soloist that takes no program. The core reads what was picked before it asks this one.
+    struct NoSoloist;
+
+    impl SoloistLauncher for NoSoloist {
+        fn check(&mut self, _: &Path) -> Result<(), LaunchError> {
+            Err(LaunchError::NotFound)
+        }
+
+        fn launch(
+            &mut self,
+            _: &Path,
+            _: &[std::ffi::OsString],
+            _: bool,
+        ) -> Result<Box<dyn Process>, LaunchError> {
+            Err(LaunchError::NotFound)
+        }
+    }
+
+    /// The core asks for Soloist's download only once, until it hears the answer, and the two dialogs don't wait for each
+    /// other.
+    #[test]
+    fn the_answer_of_soloists_dialog_goes_to_the_core() {
+        let folder = Scratch::new();
+        let data = folder.0.clone();
+        let mut run = Run::with(|start| {
+            let addons = Addons::with_store(
+                data.join("addons"),
+                Box::new(MemoryPrefsBackend::default()),
+                Box::new(NoPrograms),
+                start.core.addon_sink(),
+            );
+            start.addons = Some(Box::new(
+                addons.with_spotify_route(SpotifyRoute::new(&data, Box::new(NoSoloist))),
+            ));
+        });
+        run.page_comes();
+        run.settle();
+        let screen = Rc::clone(&run.screen);
+        let opened = || screen.soloist_dialogs.borrow().len();
+        let says = |problem: &str| {
+            let problem = format!("\"problem\":\"{problem}\"");
+            let scripts = screen.page().scripts.borrow().clone();
+            scripts.iter().any(|script| script.contains(&problem))
+        };
+
+        run.asks("soloistPick", json!({}));
+        run.hear(UserEvent::PickSoloist);
+        assert_eq!(opened(), 1);
+        // A music folder can be asked for meanwhile.
+        run.asks("addFolder", json!({}));
+        assert_eq!(screen.dialogs.borrow().len(), 1);
+
+        // Closed without a file: nothing is wrong, and it can be asked for again.
+        let dialog = screen.soloist_dialogs.borrow()[0].clone();
+        dialog.close(None);
+        run.settle();
+        assert!(!says("notSoloist"));
+        run.asks("soloistPick", json!({}));
+        assert_eq!(opened(), 2);
+
+        let other = data.join("other.txt");
+        fs::write(&other, "not Soloist").unwrap();
+        let dialog = screen.soloist_dialogs.borrow()[1].clone();
+        dialog.close(Some(other));
+        run.settle();
+        assert!(says("notSoloist"));
+        run.asks("soloistPick", json!({}));
+        assert_eq!(opened(), 3);
+
+        for page in ["download", "key"] {
+            run.asks("openSoloistPage", json!({ "page": page }));
+        }
+        assert_eq!(
+            *screen.soloist_pages.borrow(),
+            [SoloistPage::Download, SoloistPage::Key]
+        );
+    }
+
     /// `LoopDestroyed` is the only event that comes on every way out, Quit in the menu and a log out too.
     #[test]
     fn the_last_save_comes_on_every_way_out() {
@@ -3048,6 +3198,11 @@ mod tests {
         let page = run.screen.page();
         let link = "https://soundcloud.com/some-artist/some-song";
         run.hear(UserEvent::OpenLink(link.to_owned()));
+        assert_eq!(*run.screen.links.borrow(), [link]);
+        assert!(run.screen.sign_ins.borrow().is_empty());
+        let address = "https://sign-in.example.com/pair?code=ABCD-1234";
+        run.hear(UserEvent::OpenSignIn(address.to_owned()));
+        assert_eq!(*run.screen.sign_ins.borrow(), [address]);
         assert_eq!(*run.screen.links.borrow(), [link]);
         run.hear(UserEvent::WindowTheme(Frame::Light));
         assert_eq!(
@@ -3353,6 +3508,14 @@ mod tests {
                 _: impl Fn() + Send + Sync + 'static,
             ) -> FolderPicker {
                 unreachable!("no test here opens a dialog")
+            }
+
+            fn pick_soloist(&self, _: impl Fn() + Send + Sync + 'static) -> FolderPicker {
+                unreachable!("no test here opens a dialog")
+            }
+
+            fn open_soloist_page(&mut self, _: SoloistPage) -> io::Result<()> {
+                Ok(())
             }
 
             fn open_link(&mut self, _: &str) -> io::Result<()> {

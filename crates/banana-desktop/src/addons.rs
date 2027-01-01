@@ -142,8 +142,8 @@ pub fn offers_sign_in_window(id: &str, version: &str) -> bool {
 }
 
 /// Where the web session captured in the sign-in window is kept between runs. On Windows that is Credential Manager
-/// under the add-on's own target (`soundcloud_signin::CredentialSessions`); tests use a fake, and without one nothing is
-/// kept.
+/// under the add-on's own target (`soundcloud_signin::CredentialSessions`), on a Mac a file in Banana's data folder
+/// (`mac_soundcloud_signin::SessionFile`); tests use a fake, and without one nothing is kept.
 pub trait SessionStore: Send {
     /// Keeps `token` after the add-on said it signed in with it.
     fn save(&mut self, token: &AccountToken) -> io::Result<()>;
@@ -2684,10 +2684,7 @@ impl Addons {
         // Soloist goes with the last Spotify add-on.
         let left = self.found.iter().any(|one| self.is_spotify(&one.id));
         if spotify && !left {
-            // A Mac has no Soloist, so nothing there would ever take the request back.
-            if !cfg!(target_os = "macos")
-                && let Some(data_dir) = self.dir.parent()
-            {
+            if let Some(data_dir) = self.dir.parent() {
                 ask_removal(data_dir);
             }
             self.spotify_news.push(SpotifyNews::Uninstalled);

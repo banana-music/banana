@@ -32,6 +32,9 @@ const BACKUP_LIMIT: Duration = Duration::from_secs(5);
 /// The line for the log. It is a fixed one, without a path or a name.
 const NOT_LEFT_OUT: &str = "account: Time Machine could not be told to leave the key out";
 
+/// The disk and the number of a folder there, which tell it from another one at the same path.
+type Identity = (u64, u64);
+
 #[derive(Clone, Debug)]
 pub struct OwnFolder {
     data_dir: PathBuf,
@@ -109,8 +112,22 @@ impl OwnFolder {
     /// The folder, made if it is missing, for a key that goes in next. It is an error when others could open it. Whether Time
     /// Machine leaves it out is not known yet then.
     pub fn ready(&self) -> io::Result<PathBuf> {
+        self.ready_for_key().map(|(folder, _)| folder)
+    }
+
+    /// The same, with what tells the folder from another one that takes its place after this ([`Self::still`]).
+    pub fn ready_for_key(&self) -> io::Result<(PathBuf, Identity)> {
         let (folder, closed) = self.seen_to()?;
-        closed.map(|()| folder)
+        closed.map(|seen| (folder, seen))
+    }
+
+    /// An error when `folder` is not the one any more that was `seen` there.
+    pub fn still(&self, folder: &Path, seen: Identity) -> io::Result<()> {
+        if self.path()? == folder && identity(folder)? == seen {
+            Ok(())
+        } else {
+            Err(another_folder())
+        }
     }
 
     /// The same for the keys that wait to be cancelled and for the note about a sign-out, also when the folder can't be
@@ -143,23 +160,23 @@ impl OwnFolder {
     }
 
     /// The user's own folder, made if it is missing, and whether it is closed now. Time Machine is asked either way.
-    fn seen_to(&self) -> io::Result<(PathBuf, io::Result<()>)> {
+    fn seen_to(&self) -> io::Result<(PathBuf, io::Result<Identity>)> {
         self.see_to(self.of_user(made(&fs::canonicalize(&self.data_dir)?, NAME)?)?)
     }
 
     /// Closes `folder` and has Time Machine asked, and says whether it is closed now. `chmod` can take a second, and something
     /// else can take the folder's place in the meantime, so the same path is looked at once more before anything uses it.
     /// Another folder of this user's there can have an access list of its own, so it doesn't count as closed.
-    fn see_to(&self, folder: PathBuf) -> io::Result<(PathBuf, io::Result<()>)> {
+    fn see_to(&self, folder: PathBuf) -> io::Result<(PathBuf, io::Result<Identity>)> {
         let before = identity(&folder)?;
         let closed = self.close(&folder);
         let folder = self.of_user(real(folder)?)?;
         let now = identity(&folder)?;
         self.leave_out(folder.clone(), now);
         let closed = if now == before {
-            closed
+            closed.map(|()| now)
         } else {
-            Err(io::Error::other("another folder took its place"))
+            Err(another_folder())
         };
         Ok((folder, closed))
     }
@@ -201,7 +218,7 @@ impl OwnFolder {
     /// itself, so it covers every file that is put in there, and a folder that is made again has none. `seen` is its
     /// [`identity`]. `tmutil` would follow a link, and the first question takes a while, so what is there is looked at again
     /// before anything gets the mark.
-    fn leave_out(&self, folder: PathBuf, seen: (u64, u64)) {
+    fn leave_out(&self, folder: PathBuf, seen: Identity) {
         if self.asking.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -209,12 +226,8 @@ impl OwnFolder {
         let started = thread::Builder::new()
             .name("account-backup".to_owned())
             .spawn(move || {
-                let same = || {
-                    this.path().is_ok_and(|now| now == folder)
-                        && identity(&folder).is_ok_and(|now| now == seen)
-                };
                 let done = this.is_left_out(&folder)
-                    || (same()
+                    || (this.still(&folder, seen).is_ok()
                         && ask(&this.tmutil, &["addexclusion"], &folder, BACKUP_LIMIT).is_ok()
                         && this.is_left_out(&folder));
                 this.asking.store(false, Ordering::SeqCst);
@@ -234,9 +247,12 @@ impl OwnFolder {
     }
 }
 
-/// The disk and the number of `folder` there, which tell it from another one at the same path.
-fn identity(folder: &Path) -> io::Result<(u64, u64)> {
+fn identity(folder: &Path) -> io::Result<Identity> {
     fs::symlink_metadata(folder).map(|about| (about.dev(), about.ino()))
+}
+
+fn another_folder() -> io::Error {
+    io::Error::other("another folder took its place")
 }
 
 /// What a program of macOS prints about `folder`. It is an error when it fails or has not ended after `limit`.

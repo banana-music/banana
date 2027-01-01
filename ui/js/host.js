@@ -339,13 +339,8 @@ export function onBridge(m) {
 /* What Banana for Mac does not do yet. The bridge is the same on both systems and offers all of it there too, so on a Mac the
    page takes these for missing, and hides or locks whatever needs them. A name leaves the list when the Mac app can do it. */
 const NOT_ON_MAC = new Set([
- // What the add-ons for Spotify and SoundCloud bring (addons.js says which add-ons a Mac is offered)
- 'providerSearch', 'providerSearchCatalog', 'providerArtist', 'providerCollection', 'providerArtistTracks', 'providerRelated',
- 'providerLibrary', 'providerHome', 'providerLookup',
  // Apple Music's art on the pages of their artists
  'artistLook', 'artistLookMotion',
- // Soloist
- 'soloistState', 'soloistPick', 'soloistKey', 'soloistPair', 'soloistCancel', 'soloistRemove', 'setUseSoloist', 'soloistGuideClosed', 'openSoloistPage',
  // Banana can't install its own update there
  'installUpdate'
 ]);

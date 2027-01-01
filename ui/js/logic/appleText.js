@@ -131,9 +131,9 @@ export const BROWSE_LINES = {
 };
 /* Apple Music on Library and Liked songs. */
 export const LIBRARY_LINES = {
- sources: {pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
+ sources: {get pc() { return 'On this ' + pcOrMac(); }, apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sections: {songs: 'Songs', albums: 'Albums', artists: 'Artists', playlists: 'Playlists'},
- filters: {all: 'All', pc: 'On this PC', apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
+ filters: {all: 'All', get pc() { return 'On this ' + pcOrMac(); }, apple: 'Apple Music', soundcloud: 'SoundCloud', spotify: 'Spotify'},
  sourceLabel: 'Library source',
  sectionLabel: 'Apple Music library',
  filterLabel: 'Liked songs source',
@@ -154,7 +154,7 @@ export const LIBRARY_LINES = {
  libraryUnavailable: 'Your Apple Music library isn\'t available in Banana.',
  notConnected: 'Apple Music isn\'t connected.',
  openSettings: 'Open Settings',
- localEmpty: 'Songs you like on this PC show up here.',
+ get localEmpty() { return 'Songs you like on this ' + pcOrMac() + ' show up here.'; },
  kindAlbum: 'Album',
  kindPlaylist: 'Playlist',
  kindCollection: 'Collection',

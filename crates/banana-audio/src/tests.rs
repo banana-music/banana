@@ -12,7 +12,7 @@ use std::time::Instant;
 mod chapters;
 mod opus;
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 
 /// How long a test waits for something that must arrive. It only keeps a broken test from hanging forever, so it is
 /// far longer than a slow computer needs. A test that proves speed has its own limit.
@@ -21,10 +21,10 @@ static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
 /// Files the decoder takes for ones whose content is only in the cloud, by their full path.
 pub(crate) static IN_CLOUD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-struct Fixtures(PathBuf);
+pub(crate) struct Fixtures(PathBuf);
 
 impl Fixtures {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let base = std::env::temp_dir();
         loop {
             let n = TEMP_ID.fetch_add(1, Ordering::Relaxed);
@@ -37,7 +37,7 @@ impl Fixtures {
         }
     }
 
-    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         fs::write(&path, bytes).unwrap();
         path
@@ -56,7 +56,7 @@ impl Drop for Fixtures {
     }
 }
 
-struct Paths(HashMap<LocalId, PathBuf>);
+pub(crate) struct Paths(HashMap<LocalId, PathBuf>);
 
 impl PathResolver for Paths {
     fn resolve(&self, id: &LocalId) -> Option<PathBuf> {
@@ -68,7 +68,7 @@ fn id(entry: u64) -> LocalId {
     LocalId::from_bytes(u128::from(entry).to_be_bytes())
 }
 
-fn resolver(entries: impl IntoIterator<Item = (u64, PathBuf)>) -> Arc<Paths> {
+pub(crate) fn resolver(entries: impl IntoIterator<Item = (u64, PathBuf)>) -> Arc<Paths> {
     Arc::new(Paths(
         entries
             .into_iter()
@@ -77,7 +77,7 @@ fn resolver(entries: impl IntoIterator<Item = (u64, PathBuf)>) -> Arc<Paths> {
     ))
 }
 
-fn slot(entry: u64) -> WindowSlot {
+pub(crate) fn slot(entry: u64) -> WindowSlot {
     WindowSlot {
         entry: EntryId::from_raw(entry),
         track: TrackMeta {
@@ -91,7 +91,7 @@ fn slot(entry: u64) -> WindowSlot {
     }
 }
 
-fn wav(rate: u32, frames: u32, sample: impl Fn(u32) -> i16) -> Vec<u8> {
+pub(crate) fn wav(rate: u32, frames: u32, sample: impl Fn(u32) -> i16) -> Vec<u8> {
     let size = frames * 2;
     let mut bytes = Vec::with_capacity((44 + size) as usize);
     bytes.extend_from_slice(b"RIFF");
@@ -112,7 +112,7 @@ fn wav(rate: u32, frames: u32, sample: impl Fn(u32) -> i16) -> Vec<u8> {
     bytes
 }
 
-fn wait(mut check: impl FnMut() -> bool) {
+pub(crate) fn wait(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + PATIENCE;
     while !check() {
         assert!(Instant::now() < deadline, "timed out waiting for playback");

@@ -10,6 +10,7 @@ import {providerLikedIds} from '../providers.js';
 import {SPL, ensureSpotifyLikes, spotifyLibraryAddon, spotifyLibraryAsk, spotifyLikesCapped, spotifyLikesMore} from '../spotifyLikes.js';
 import {Lib, appleLikedIds, ensureAppleLikeSongs, isLocal, scLikedIds, song, store, totalMs} from '../state.js';
 import {route} from '../router.js';
+import {pcOrMac} from '../shortcuts.js';
 import {$, esc} from '../ui/dom.js';
 import {icon} from '../ui/icons.js';
 import {appleListActionButtons, appleFavoritesBody, appleFavoritesMeta, appleLibraryBody, appleLibraryMeta, appleSections, activeLibSection, favoritesInfo, likedFilterHtml, likedListHtml, sectionTabsHtml, sourceTabsHtml} from './appleLibrary.js';
@@ -150,7 +151,7 @@ export function viewLiked(r) {
   : '<button class="btn primary" data-act="playCtx" data-ctx="liked:pc" data-fk="liked:top:play">' + icon('play') + 'Play all</button><button class="btn ghost" data-act="shuffleCtx" data-ctx="liked:pc" data-fk="liked:top:shuffle">' + icon('shuffle') + 'Shuffle</button>';
  let meta = '', acts = '', body = '', lists = '';
  if (filter === 'pc') {
-  if (local.length) { acts = localActs(false); meta = metaFor(local.length); body = localTable('Liked songs on this PC'); }
+  if (local.length) { acts = localActs(false); meta = metaFor(local.length); body = localTable('Liked songs on this ' + pcOrMac()); }
   else body = '<div class="empty"><p>' + esc('Tap the heart on a song to keep it here.') + '</p></div>';
  } else if (inLibrary) {
   meta = likedLibraryMeta();
@@ -171,7 +172,7 @@ export function viewLiked(r) {
   if (topActs) acts = topActs;
   body = appleFavoritesBody();
  } else {
-  const ctxTable = local.length ? localTable('On this PC liked songs') : '';
+  const ctxTable = local.length ? localTable('On this ' + pcOrMac() + ' liked songs') : '';
   const pcActs = local.length ? localActs(true) : '';
   const favActs = withApple ? appleListActionButtons(favoritesInfo().entry, true) : '';
   const scBody = withSc ? scLikesBody() : '', scActs = withSc ? scLikesActs(true) : '';

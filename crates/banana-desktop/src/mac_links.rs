@@ -1,7 +1,8 @@
-//! Opens the page's links, the account's pages on Banana's website and the sign-in address of an add-on in the listener's
-//! browser on macOS, and the themes folder in the Finder.
+//! Opens the page's links, the account's pages on Banana's website, the sign-in address of an add-on and Spotify's two pages
+//! for Soloist in the listener's browser on macOS, and the themes folder in the Finder.
 
 use crate::{config, themes, update_check};
+use banana_ipc::SoloistPage;
 use std::{
     ffi::OsStr,
     io,
@@ -33,6 +34,21 @@ impl LinkOpener {
     pub fn open(&mut self, uri: &str) -> io::Result<()> {
         self.open_with(Path::new(OPEN), uri, Instant::now())
             .map(drop)
+    }
+
+    /// The same for one of Spotify's two pages for Soloist. The page names the step, never an address.
+    pub fn open_soloist_page(&mut self, page: SoloistPage) -> io::Result<()> {
+        self.open_soloist_page_with(Path::new(OPEN), page, Instant::now())
+            .map(drop)
+    }
+
+    fn open_soloist_page_with(
+        &mut self,
+        program: &Path,
+        page: SoloistPage,
+        now: Instant,
+    ) -> io::Result<Option<Waiting>> {
+        self.open_checked(program, Some(config::soloist_page(page)), now)
     }
 
     /// The same for a page of Banana's website: the sign-in to an account, a person's page and the friends. `site` is where the
@@ -274,6 +290,29 @@ pub(crate) mod tests {
         assert!(ran(started.unwrap()));
         assert_eq!(fake.calls(), format!("1\n{page}\n"));
         assert_eq!(config::external_link(&page), None);
+    }
+
+    #[test]
+    fn a_page_for_soloist_opens_at_its_fixed_address() {
+        for (page, address) in [
+            (
+                SoloistPage::Download,
+                "https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates",
+            ),
+            (SoloistPage::Key, "https://developer.spotify.com/dashboard"),
+        ] {
+            let fake = FakeOpen::new("soloist");
+            let mut links = LinkOpener::default();
+            let now = Instant::now();
+            let started = links.open_soloist_page_with(&fake.program(), page, now);
+            assert!(ran(started.unwrap()), "{page:?}");
+            assert_eq!(fake.calls(), format!("1\n{address}\n"));
+            // At most one a second, as every other link.
+            let again = links.open_soloist_page_with(&fake.program(), page, now);
+            assert!(again.unwrap().is_none(), "{page:?}");
+            // The page itself cannot go there as a link.
+            assert_eq!(config::external_link(address), None);
+        }
     }
 
     /// Through `open` itself, with the real program. No app opens this address, and its NUL keeps the program from even

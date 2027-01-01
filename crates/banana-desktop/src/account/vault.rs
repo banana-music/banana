@@ -109,13 +109,17 @@ impl Vault {
 
     /// Keeps `key`, which signs in, as `target` instead of the one there. `comment` is what Windows shows next to it. On a Mac
     /// it is an error when the folder can't be closed to others. The file does not take over an access list that the folder
-    /// gets after that, unless there is no other way to make it.
+    /// gets after that, unless there is no other way to make it. Another folder that takes its place until the file is there
+    /// gets no key.
     pub fn write(&self, target: &str, comment: &str, key: &str) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write_to(folder, &folder.ready()?.join(target), key)
+            let (place, seen) = folder.ready_for_key()?;
+            write_to(folder, &place.join(target), key, || {
+                folder.still(&place, seen)
+            })
         }
         // Unit tests don't reach Credential Manager, so they leave nothing behind.
         #[cfg(not(target_os = "macos"))]
@@ -139,7 +143,13 @@ impl Vault {
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write_to(folder, &folder.for_sign_out()?.join(target), text)
+            // No second look: a waiting key that is not kept is lost.
+            write_to(
+                folder,
+                &folder.for_sign_out()?.join(target),
+                text,
+                || Ok(()),
+            )
         }
         #[cfg(not(target_os = "macos"))]
         self.write(target, comment, text)
@@ -170,11 +180,17 @@ impl Vault {
     }
 }
 
-/// Writes `text` to the file at `path` in `own`, made outside that folder when that works.
+/// Writes `text` to the file at `path` in `own`, made outside that folder when that works. `check` is asked once the file is
+/// there, still empty.
 #[cfg(target_os = "macos")]
-fn write_to(own: &OwnFolder, path: &Path, text: &str) -> io::Result<()> {
+fn write_to(
+    own: &OwnFolder,
+    path: &Path,
+    text: &str,
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let temp = own.temp().ok();
-    write_moved(path, text.as_bytes(), temp.as_deref(), own.rename())
+    write_moved(path, text.as_bytes(), temp.as_deref(), own.rename(), check)
 }
 
 /// What is in a plain file of this user's, with this one name, that others can open. A link, a file of somebody else or one
