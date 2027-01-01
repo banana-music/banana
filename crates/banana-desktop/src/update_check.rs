@@ -60,8 +60,9 @@ fn mac_file(version: &str) -> String {
     format!("Banana-{version}-arm64.dmg")
 }
 
-/// Where a Mac asks. A test build asks nobody, or a stand-in server on this computer with
-/// `BANANA_TEST_UPDATES=http://127.0.0.1:<port>`.
+/// Where a Mac asks. A test build asks nobody about a new Banana, or a stand-in server on this computer with
+/// `BANANA_TEST_UPDATES=http://127.0.0.1:<port>`. This is not about add-ons: with an official one installed, a test build on a
+/// Mac still asks GitHub about newer releases of it.
 #[cfg(all(target_os = "macos", feature = "cdp-test"))]
 pub fn source(_: &DiagLog) -> Option<Arc<dyn Releases>> {
     let base = std::env::var("BANANA_TEST_UPDATES").ok()?;
