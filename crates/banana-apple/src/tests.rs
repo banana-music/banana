@@ -303,6 +303,10 @@ fn every_command_encodes_with_its_exact_wire_shape() {
             r#"{"v":1,"id":7,"op":"equalizer","payload":{"bands":[6.0,2.5,0.0,0.0,0.0,0.0,0.0,0.0,-0.5,-12.0]}}"#,
         ),
         (
+            Command::Quality { highest: true },
+            r#"{"v":1,"id":7,"op":"quality","payload":{"highest":true}}"#,
+        ),
+        (
             Command::GetState,
             r#"{"v":1,"id":7,"op":"getState","payload":{}}"#,
         ),
@@ -904,6 +908,47 @@ fn the_first_configure_sends_the_desired_volume_and_counts_a_page() {
     assert_eq!(sent(&a), ["volume 0.25"]);
     assert!(has(&a, |x| matches!(x, Action::Status(Status::Ready))));
     assert_eq!(m.config_generation(), 1);
+}
+
+#[test]
+fn every_page_is_told_the_quality_before_a_song_is_loaded_and_nothing_while_musickit_chooses() {
+    // The switch as the machine last heard it, and whether the page after a crash is told of the quality.
+    for (heard, told) in [
+        (&[true][..], true),
+        (&[false, true][..], true),
+        (&[true, false][..], false),
+        (&[][..], false),
+    ] {
+        let mut m = ready_machine(secs(86_400));
+        for highest in heard {
+            m.set_highest_quality(*highest);
+        }
+        set_target(&mut m, secs(9), Some(target("b", 30.5, true)));
+        m.step(secs(10), Input::Event(track("b")));
+        m.step(secs(11), Input::Event(playback(Playback::Playing)));
+        m.step(secs(13), Input::Event(crashed()));
+        let actions = reconfigure(&mut m, secs(15));
+        let quality: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, action)| match action {
+                Action::Send(Command::Quality { highest }) => Some((at, *highest)),
+                _ => None,
+            })
+            .collect();
+        let queue = actions
+            .iter()
+            .position(|action| matches!(action, Action::Send(Command::SetQueue { .. })))
+            .expect("the song is loaded again");
+        if told {
+            assert!(
+                matches!(quality[..], [(at, true)] if at < queue),
+                "{heard:?}"
+            );
+        } else {
+            assert_eq!(quality, [], "{heard:?}");
+        }
+    }
 }
 
 #[test]
@@ -3937,6 +3982,32 @@ fn volume_edits_during_configure_keep_the_newest_level() {
         "only the newest level is sent after configure, before play"
     );
     handle.shutdown();
+}
+
+#[test]
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    ignore = "no Apple Music helper here"
+)]
+fn the_quality_asked_for_during_configure_is_kept_and_off_again_is_never_mentioned() {
+    for (asked, expected) in [
+        (&[true][..], &["configure", "quality true", "play"][..]),
+        (&[true, false][..], &["configure", "play"][..]),
+    ] {
+        let sb = Sandbox::new("slow-configure 500");
+        let handle = start_unchecked(sb.config(quick()), Tokens::ok()).expect("start");
+        eventually(|| handle_log(&sb).iter().any(|l| l == "configure"));
+        for highest in asked {
+            handle
+                .send(&Command::Quality { highest: *highest })
+                .expect("sent");
+        }
+        wait_status(&handle, Status::Ready);
+        handle.send(&Command::Play).expect("sent");
+        eventually(|| handle_log(&sb).iter().any(|l| l == "play"));
+        assert_eq!(handle_log(&sb), expected);
+        handle.shutdown();
+    }
 }
 
 #[test]

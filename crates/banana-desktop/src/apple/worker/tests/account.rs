@@ -81,6 +81,16 @@ fn sign_in_and_sign_out_reach_the_helper() {
 }
 
 #[test]
+fn high_quality_streaming_reaches_the_helper_on_and_off() {
+    let mut rig = new_rig(&[]);
+    rig.send(WorkerMsg::Requests(vec![
+        AppleRequest::HighestQuality(true),
+        AppleRequest::HighestQuality(false),
+    ]));
+    assert_eq!(rig.port.take(), ["quality true", "quality false"]);
+}
+
+#[test]
 fn the_core_thread_hears_who_is_signed_in_and_again_after_a_refused_sign_out() {
     use banana_apple::protocol::{AuthStatus, Received};
     let mut rig = new_rig(&[]);

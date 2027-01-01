@@ -89,6 +89,10 @@ When `prefs.json` is there but can't be read or parsed, the host starts with the
 
 `library.json`, the list of music folders, works the same way: the host starts with no folders, copies the file to `library.json.damaged` if it can, and sends `foldersReset` (no payload) once, when the page has loaded.
 
+## Streaming quality
+
+`setSetting` with `key: "highQualityStreaming"` and a boolean is the switch of that name, which `settings.highQualityStreaming` answers. `prefs.json` keeps it as `streamQuality.highest`. On, the Spotify add-on is asked for 320 kbps and Apple's player for 256. Off, the add-on is asked for the 160 it always played, and Apple's player gets MusicKit's own choice back. An add-on in `addons` has `quality` while it runs: whether it takes the message. Soloist and SoundCloud have no such choice.
+
 ## Output device
 
 `setSetting` with `key: "outputDevice"` and a device id from `settings.audioOutput.devices` (or an empty value for the system default) chooses the device for every source. `settings.audioOutput.webFallback` lists the web players, `appleMusic` and `soundcloud`, that play on the Windows default although another device is chosen. It is empty when nothing is wrong. On a Mac SoundCloud plays only on the system default, so it is listed once its player has opened while another device is chosen.

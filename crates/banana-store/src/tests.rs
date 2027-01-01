@@ -100,6 +100,7 @@ fn save_then_load_round_trips() {
             bit_depth: banana_core::sound::BitDepthChoice::Float32,
             resampler: banana_core::sound::ResamplerQuality::Fast,
         },
+        stream_quality: banana_core::sound::StreamQuality { highest: false },
         prefer_embedded_art: false,
         watch_folders: true,
         discord: true,
@@ -1265,4 +1266,52 @@ fn the_apple_sign_in_mark_is_kept_and_a_bad_one_is_not_known() {
     let (loaded, warning) = load_prefs(&backend);
     assert_eq!(warning, None);
     assert_eq!((loaded.apple_signed_in, loaded.volume), (None, 33));
+}
+
+#[test]
+fn high_quality_streaming_starts_on_and_an_older_or_unknown_value_never_touches_the_rest() {
+    for (quality, highest) in [
+        // No value yet, then the ones of test builds that also saved a number for each service.
+        ("", true),
+        (
+            r#","streamQuality":{"highest":true,"spotify":"96","apple":"64"}"#,
+            true,
+        ),
+        (
+            r#","streamQuality":{"highest":false,"spotify":"96","apple":"64"}"#,
+            false,
+        ),
+        (
+            r#","streamQuality":{"highest":false,"spotify":"lossless","apple":7}"#,
+            false,
+        ),
+        (
+            r#","streamQuality":{"automatic":false,"spotify":"96","apple":"64"}"#,
+            true,
+        ),
+        // What no build wrote.
+        (r#","streamQuality":{"highest":"no"}"#, true),
+        (r#","streamQuality":"320""#, true),
+        (r#","streamQuality":null"#, true),
+    ] {
+        let file = format!(r#"{{"schema":1,"volume":44,"muted":true{quality},"mediaKeys":false}}"#);
+        let mut backend = MemoryPrefsBackend::default();
+        backend.write_atomic(file.as_bytes()).expect("write works");
+        let (prefs, warning) = load_prefs(&backend);
+        assert_eq!(warning, None, "{quality}");
+        assert_eq!(prefs.stream_quality.highest, highest, "{quality}");
+        assert_eq!(
+            (prefs.volume, prefs.muted, prefs.media_keys),
+            (44, true, false),
+            "{quality}"
+        );
+        // The next save keeps the switch and drops the numbers.
+        save_prefs(&mut backend, &prefs).expect("save works");
+        let raw: serde_json::Value =
+            serde_json::from_slice(&backend.read().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            raw["streamQuality"],
+            serde_json::json!({"highest": highest})
+        );
+    }
 }

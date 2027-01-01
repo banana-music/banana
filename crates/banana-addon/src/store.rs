@@ -300,6 +300,9 @@ pub struct AddonView {
     /// and offers Reinstall.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unverified: bool,
+    /// Whether a running add-on takes the listener's choice of quality. Left out until it said its `hello`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<bool>,
     /// The sign-in state of a running add-on that has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountView>,
@@ -366,6 +369,7 @@ pub fn view(
             notice: None,
             update: false,
             unverified: false,
+            quality: None,
             account: None,
         },
         Err(invalid) => AddonView {
@@ -385,6 +389,7 @@ pub fn view(
             notice: None,
             update: false,
             unverified: false,
+            quality: None,
             account: None,
         },
     }
@@ -413,6 +418,7 @@ pub fn catalog_view(
         notice: None,
         update: false,
         unverified: false,
+        quality: None,
         account: None,
     }
 }

@@ -1,6 +1,6 @@
-import {clearAddonNotices, clearUninstallConfirm} from '../addons.js';
+import {clearAddonNotices, clearUninstallConfirm, isOffered, serviceAddon} from '../addons.js';
 import {blockList, untilWords} from '../dontRecommend.js';
-import {appleLocks, appleOn} from '../apple.js';
+import {appleLocks, appleOn, appleSays} from '../apple.js';
 import {applySettings} from '../appearance.js';
 import {hasOp, live, send} from '../host.js';
 import {MIDDLE_DOT} from '../logic/playlists.js';
@@ -10,6 +10,7 @@ import {RECENT_SONGS} from '../logic/recentSongs.js';
 import {clamp, plural} from '../logic/util.js';
 import {ZOOM, cleanZoom} from '../shellZoom.js';
 import {isMacPlatform, pcOrMac} from '../shortcuts.js';
+import {soloistPlays} from '../soloist.js';
 import {addonSong, H, HOST_KEYS, PLAY_FROM, curSong, flushSave, save, store} from '../state.js';
 import {activeTheme} from '../themes.js';
 import {$, $$, esc} from '../ui/dom.js';
@@ -226,6 +227,24 @@ export function formatLine() {
  return parts.join(' ');
 }
 export const FORMAT_LIST = 'fmt';
+/* What High quality streaming asks for, true with the switch on or off. It names only what Banana can ask now: Spotify while
+   its add-on is installed, takes the choice and is the one that plays, Apple Music while its player's files are there and
+   unchanged. On a Mac, which plays no Spotify yet, an add-on that was copied in by hand does not count. Apple Music may have the next song ready before the change, so nothing promises the very next one. */
+const installedAddon = source => { const addon = isOffered(source) ? serviceAddon(source) : null; return !!addon && addon.state !== 'available' && addon.state !== 'installing'; };
+function streamText(spotify, apple) {
+ const solo = spotify && soloistPlays(), old = spotify && serviceAddon('spotify').quality === false;
+ if (solo && !apple) return 'Soloist chooses the quality by itself. ' + (old ? 'The Spotify add-on needs an update before this counts for it.' : 'When on, the Spotify add-on is asked for 320 kbps if it plays instead, which can use more data.');
+ if (old && !apple) return 'The Spotify add-on needs an update before Banana can ask it for 320 kbps.';
+ const other = solo ? 'Soloist chooses by itself.' : old ? 'The Spotify add-on needs an update first.' : '';
+ return other ? 'When on, asks Apple Music for 256 kbps from the next song or the one after, which can use more data. ' + other
+  : 'When on, asks ' + [spotify ? 'Spotify for 320 kbps' : '', apple ? 'Apple Music for 256 kbps' : ''].filter(Boolean).join(' and ') + ', which can use more data. A change starts with the next song or the one after.';
+}
+/* One switch for the services Banana can ask. Without one of them, or with a host that does not know it, there is no card. */
+function streamHtml() {
+ const spotify = installedAddon('spotify'), apple = appleOn() && !appleSays().reinstall;
+ if (typeof H.settings?.highQualityStreaming !== 'boolean' || !hasOp('setSetting') || !(spotify || apple)) return '';
+ return card('Streaming', [switchRow('highQualityStreaming', 'cloud', 'High quality streaming', [infoMark('highQualityStreaming', streamText(spotify, apple))])]);
+}
 function eqBandsHtml() {
  const sound = soundOf(), off = isLocked('eqBands'), values = valueOf('eqBands'), hz = sound ? sound.bands : DEFAULT_BAND_HZ;
  const cols = hz.map((f, i) => '<div class="eqband"><output id="eqo-' + i + '" for="eqb-' + i + '">' + gainText(values[i]) + '</output><input type="range" class="eqrange" id="eqb-' + i + '" min="-' + EQ_MAX + '" max="' + EQ_MAX + '" step="1" value="' + values[i] + '" data-set="eqBands" data-band="' + i + '" aria-label="' + bandWords(f) + '" aria-valuetext="' + gainWords(values[i]) + '"' + (off ? ' disabled data-locked="true"' : '') + '><label class="hz" for="eqb-' + i + '">' + bandLabel(f) + '</label></div>').join('');
@@ -256,7 +275,7 @@ function audioHtml() {
   switchRow('exclusive', 'headphones', 'Exclusive mode', [apple ? NOT_APPLE : null, infoMark('exclusive', q ? (isMacPlatform() ? MAC_EXCLUSIVE_NOTE : EXCLUSIVE_NOTE) : '')]),
   kitRow({k: 'outputPath', lead: 'file-music', name: 'Local playback format', marks: formatMarks, control: '<span class="kval">' + esc(formatSummary(rate, depth)) + '</span>' + chevronHtml(FORMAT_LIST, 'Show format choices')}),
   subs
- ]) + card('Sound', [
+ ]) + streamHtml() + card('Sound', [
   switchRow('eq', 'sliders-vertical', 'Equalizer', [NOT_SOUNDCLOUD, lockOf('eq')?.note ? {kind: 'info', text: lockOf('eq').note} : null], preset),
   eqOn ? eqBandsHtml() : '',
   appleEqShown() ? kitRow({k: 'appleEq', leadHtml: '<span class="klead">' + logo('appleMusic') + '</span>', name: 'Equalizer for Apple Music', marks: [{kind: 'risk', text: APPLE_EQ_RISK}], control: switchHtml('appleEq', {on: !!valueOf('appleEq'), desc: true, locked: isLocked('appleEq')})}) : ''

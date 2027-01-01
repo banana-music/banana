@@ -328,6 +328,8 @@ pub struct Addons {
     next_check: Option<Instant>,
     /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
     auto_checks: bool,
+    /// The most kbps the Spotify add-on asks for.
+    spotify_kbps: u16,
     /// A check of this run of checks got no answer, so it is tried again sooner.
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
@@ -414,6 +416,8 @@ struct Running {
     capabilities: Vec<Capability>,
     /// Its `hello` said `coverOnly`: it is told which `collection` requests are for a cover alone.
     takes_cover_only: bool,
+    /// Its `hello` said `quality`: it is told how good the listener wants its songs.
+    takes_quality: bool,
     writer: mpsc::Sender<HostMessage>,
     process: Box<dyn AddonProcess>,
     /// Set until the add-on answered `hello`.
@@ -791,6 +795,13 @@ impl Running {
         true
     }
 
+    /// Tells an add-on that takes it how many kbps to ask Spotify for. Nothing for any other source.
+    fn send_quality(&self, kbps: u16) {
+        if self.takes_quality && self.source == SPOTIFY_SOURCE {
+            let _ = self.writer.send(HostMessage::Quality { kbps });
+        }
+    }
+
     /// Asks the add-on about its account. A sign-in or sign-out starts a new epoch; a status question keeps it.
     fn ask_account(&mut self, action: AccountAction, now: Instant) {
         let Some(account) = &mut self.account else {
@@ -1144,6 +1155,7 @@ impl Addons {
             checked_at: None,
             next_check: None,
             auto_checks: true,
+            spotify_kbps: banana_core::sound::StreamQuality::default().spotify_kbps(),
             check_failed: false,
             check_problems: BTreeMap::new(),
             trust_test_copies: false,
@@ -1193,6 +1205,17 @@ impl Addons {
     /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
     pub fn allow_auto_checks(&mut self, allowed: bool) {
         self.auto_checks = allowed;
+    }
+
+    /// The most kbps the Spotify add-on asks for, now and each time it starts.
+    pub fn set_spotify_quality(&mut self, kbps: u16) {
+        if self.spotify_kbps == kbps {
+            return;
+        }
+        self.spotify_kbps = kbps;
+        for running in self.slots.values().filter_map(|slot| slot.running.as_ref()) {
+            running.send_quality(kbps);
+        }
     }
 
     /// Looks for newer releases of the installed official add-ons, on a thread of its own, one add-on after the other.
@@ -1807,6 +1830,7 @@ impl Addons {
                 protocol,
                 capabilities,
                 cover_only,
+                quality,
                 ..
             } => {
                 let fits = protocol == PROTOCOL
@@ -1820,6 +1844,9 @@ impl Addons {
                 running.hello_by = None;
                 running.capabilities = capabilities;
                 running.takes_cover_only = cover_only;
+                running.takes_quality = quality;
+                // Before any play. An add-on that is gone is noticed when its output ends.
+                running.send_quality(self.spotify_kbps);
                 if running.capabilities.contains(&Capability::Account) {
                     running.account = Some(Account {
                         window_ok: running.sign_in_window,
@@ -2331,6 +2358,7 @@ impl Addons {
                     && let Some(running) = slot.and_then(|slot| slot.running.as_ref())
                 {
                     addon.capabilities.clone_from(&running.capabilities);
+                    addon.quality = Some(running.takes_quality);
                     addon.account = running.account.as_ref().map(|account| account.view.clone());
                 }
                 addon
@@ -2890,6 +2918,7 @@ impl Addons {
             allowed,
             capabilities: Vec::new(),
             takes_cover_only: false,
+            takes_quality: false,
             writer,
             process,
             // Counted from here, after the process exists: checking its files and making its sandbox can take long on

@@ -171,6 +171,7 @@ Banana to the add-on:
 | `pause`, `resume`, `stop` | `id` | `playback` events |
 | `seek` | `id`, `positionMs` | `playback` events |
 | `volume` | `id`, `percent` (0 to 100) | none |
+| `quality` | `kbps`: the most to ask the service for from the next `play` on, 320 with High quality streaming on and 160 with it off. Sent only to a Spotify add-on whose `hello` said `quality: true`, right after it and when the listener changes the switch | none |
 | `listenStart` | `id`, `title`, `artist`, optional `album` and `durationMs`, `positionMs`, `startedAt` (seconds since 1970), `nowPlaying` | none |
 | `listenPause`, `listenResume`, `listenEnd` | `id`, `positionMs` | none |
 | `listenSeek` | `id`, `fromMs`, `positionMs` | none |
@@ -182,7 +183,7 @@ The add-on to Banana:
 
 | `type` | Fields |
 |---|---|
-| `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters), optional `coverOnly: true` only when `coverOnly` is in `BANANA_ADDON_FEATURES` |
+| `hello` | `protocol: 1`, `capabilities: [...]`, optional `name` (at most 60 characters), optional `coverOnly: true` only when `coverOnly` is in `BANANA_ADDON_FEATURES`, optional `quality: true` only when `quality` is |
 | `results` | `id`, `tracks` (at most 50) |
 | `artistTracks` | `id`, `tracks` (at most 50; an artist's newest first, a release's in the release's own order), optional `next` (1 to 400 printable characters with no quotes or angle brackets: the `cursor` that asks for the page after this one; left out after the last page). A page may hold no tracks and still have a `next`. Optional `incomplete: true` says the list goes on past what the add-on could reach (a missing `next` is then not the end). |
 | `library` | `id` and the list asked for: `tracks` for `likes`, `artists` for `following`, `collections` for the two playlist lists (at most 50; the other two are left out). Optional `next` and `incomplete`, as in `artistTracks`. |
@@ -210,6 +211,7 @@ Some fields came after the first add-ons were released. `BANANA_ADDON_FEATURES` 
 | `uploaderVerified` | `uploaderVerified: true` on a track whose uploader's account the service verified. Left out, it counts as `false`. Only Listen together reads it, to prefer the artist's own SoundCloud upload to one from an account that took the artist's name. |
 | `artistBanner` | `bannerUrl` on the `artist` of an `artist` answer: the wide picture at the top of the artist's own page on the service. It follows the picture hosts of `artworkUrl`. For SoundCloud it is the profile's `visuals` picture (`https://i<n>.sndcdn.com/visuals-...`), for Spotify the page's header picture as `https://i.scdn.co/image/<id>`. An address that breaks this is left out and the artist stays. |
 | `coverOnly` | `coverOnly: true` on the add-on's `hello`: it reads the same field on a `collection` request, and asks its service for nothing the picture does not need, such as the owner's profile. Without the word, a `collection` request may be for a picture too, and Banana does not say. An add-on then leaves such requests out. |
+| `quality` | `quality: true` on the add-on's `hello`: it takes the `quality` message. An add-on that is not told a quality keeps the one it always had. |
 
 `artist` stays the full credit as one text and is always required. A credit whose `id` or `name` fails its check, or a day that does not exist, is left out and the rest stays. SoundCloud credits are ignored, since the uploader's page follows from the permalink.
 

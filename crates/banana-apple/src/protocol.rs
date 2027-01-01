@@ -392,6 +392,10 @@ pub enum Command {
     Equalizer {
         bands: [f64; 10],
     },
+    /// Ask Apple for its highest quality, or give the choice back to MusicKit. Counts from the next song it loads.
+    Quality {
+        highest: bool,
+    },
     GetState,
     /// A read through MusicKit's own API client: `/v1/catalog/<cc>/...` or `/v1/me/...`.
     ApiRequest {
@@ -615,6 +619,7 @@ impl Command {
             Self::Volume { .. } => "volume",
             Self::Output(_) => "output",
             Self::Equalizer { .. } => "equalizer",
+            Self::Quality { .. } => "quality",
             Self::GetState => "getState",
             Self::ApiRequest { .. } => "apiRequest",
             Self::BrowseRequest { .. } => "browseRequest",
@@ -718,6 +723,7 @@ impl Command {
             }
             Self::LibraryAdd { ids, .. } => write_ids(ids, 1),
             Self::Authorize
+            | Self::Quality { .. }
             | Self::SignOut
             | Self::Play
             | Self::Pause
@@ -807,6 +813,9 @@ impl Command {
                 out.extend_from_slice(b"{\"bands\":");
                 serde_json::to_writer(&mut *out, bands).map_err(|_| ProtocolError::Json)?;
                 out.push(b'}');
+            }
+            Self::Quality { highest } => {
+                out.extend_from_slice(format!("{{\"highest\":{highest}}}").as_bytes());
             }
             Self::ApiRequest { path, params } => {
                 out.extend_from_slice(b"{\"path\":");

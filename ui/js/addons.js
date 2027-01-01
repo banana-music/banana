@@ -169,8 +169,10 @@ function cleanAddon(raw) {
  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : null;
  const update = raw.update === true;
  const unverified = raw.unverified === true;
+ // Known only while it runs: whether it takes the choice of quality.
+ const quality = state === 'on' && typeof raw.quality === 'boolean' ? raw.quality : null;
  const account = state === 'on' ? cleanAccount(raw.account) : null;
- return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, unverified, account};
+ return {id, name, version, kind, source, capabilities, description, disclaimer, homepage, state, problem, notice, official, enabled, update, unverified, quality, account};
 }
 
 export function resetAddons() {
@@ -504,7 +506,7 @@ export const canInstallAddons = () => hasOp('installAddon');
 /* The services whose add-on Banana for Mac does not offer yet: it cannot play Spotify's songs, and it has no sign-in to
    SoundCloud. A SoundCloud link plays without the add-on. This is the one place to change when it can. */
 const NOT_OFFERED_ON_MAC = new Set(['spotify', 'soundcloud']);
-const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
+export const isOffered = source => !(NOT_OFFERED_ON_MAC.has(source) && isMacPlatform());
 /* Whether Banana offers an add-on that brings music. The one for Last.fm brings none. */
 export const offersMusicAddons = () => canInstallAddons() && ROW_SOURCES.some(isOffered);
 /* The host has not named its add-ons yet, so nobody can say whether one is set up. */

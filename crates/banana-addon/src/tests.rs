@@ -695,6 +695,7 @@ fn frames_carry_one_known_message_each_within_their_limits() {
             capabilities: vec![Capability::Search],
             name: None,
             cover_only: false,
+            quality: false,
         }
     );
     assert_eq!(hello.answers(), None);
@@ -1425,4 +1426,22 @@ fn a_track_takes_its_release_date_and_only_then_the_day_of_its_upload() {
         assert_eq!(dated(json!({"releaseDate": bad, "uploadDate": bad})), None);
     }
     assert_eq!(dated(json!({})), None);
+}
+
+#[test]
+fn the_quality_is_one_number_and_an_add_on_says_that_it_reads_it() {
+    assert_eq!(
+        serde_json::to_value(HostMessage::Quality { kbps: 320 }).unwrap(),
+        json!({"type": "quality", "kbps": 320})
+    );
+    let hello = json!({"type": "hello", "protocol": 1, "capabilities": ["play"], "quality": true});
+    assert!(matches!(
+        AddonMessage::decode(&serde_json::to_vec(&hello).unwrap()),
+        Ok(AddonMessage::Hello { quality: true, .. })
+    ));
+    assert!(
+        crate::protocol::FEATURES
+            .split(' ')
+            .any(|word| word == "quality")
+    );
 }

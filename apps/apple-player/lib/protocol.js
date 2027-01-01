@@ -281,6 +281,11 @@ const COMMAND_VALIDATORS = {
     if (!Array.isArray(p.bands) || p.bands.length !== 10) bad();
     return { bands: p.bands.map((db) => inRangeNumber(db, -12, 12)) };
   },
+  quality(p) {
+    exactKeys(p, ['highest']);
+    if (typeof p.highest !== 'boolean') bad();
+    return { highest: p.highest };
+  },
   apiRequest(p) {
     exactKeys(p, ['path'], ['params']);
     if (typeof p.path !== 'string' || p.path.length > 256 || p.path.includes('..')) bad();

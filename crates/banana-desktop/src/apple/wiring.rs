@@ -124,6 +124,8 @@ struct Waiting {
     volume: Option<AppleRequest>,
     /// The newest output device, likewise. The router hands it over only when it changes.
     output: Option<AppleRequest>,
+    /// The newest quality, likewise.
+    quality: Option<AppleRequest>,
     core: Sender<CoreMsg>,
 }
 
@@ -135,6 +137,7 @@ impl Waiting {
             running: None,
             volume: None,
             output: None,
+            quality: None,
             core,
         }
     }
@@ -156,6 +159,7 @@ impl AppleSide for Waiting {
                     self.volume = Some(request);
                 }
                 AppleRequest::Output(_) => self.output = Some(request),
+                AppleRequest::HighestQuality(_) => self.quality = Some(request),
                 AppleRequest::SignIn => first.push(WorkerMsg::SignInWhenReady),
                 AppleRequest::SignOut => first.push(WorkerMsg::Requests(vec![request])),
                 // The router asks for songs, pages and covers only while somebody is signed in. What still comes, such as an
@@ -169,7 +173,7 @@ impl AppleSide for Waiting {
         let Some(start) = self.start.take() else {
             return;
         };
-        let settings: Vec<_> = [self.volume.take(), self.output.take()]
+        let settings: Vec<_> = [self.volume.take(), self.output.take(), self.quality.take()]
             .into_iter()
             .flatten()
             .collect();
@@ -463,6 +467,7 @@ mod tests {
         side.send(vec![
             volume(30),
             output(2),
+            AppleRequest::HighestQuality(true),
             AppleRequest::CancelArtistMotion,
         ]);
         assert!(started.try_recv().is_err(), "nothing starts by itself");
@@ -470,7 +475,7 @@ mod tests {
         let first = started.try_recv().expect("started");
         assert!(matches!(
             first.as_slice(),
-            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30), output(2)]
+            [WorkerMsg::Requests(seed), WorkerMsg::SignInWhenReady] if *seed == [volume(30), output(2), AppleRequest::HighestQuality(true)]
         ));
         side.send(vec![AppleRequest::SignIn]);
         assert_eq!(later.try_recv().unwrap(), [AppleRequest::SignIn]);

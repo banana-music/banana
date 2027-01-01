@@ -266,6 +266,28 @@ pub struct OutputQuality {
     pub resampler: ResamplerQuality,
 }
 
+/// How good the songs are that stream, where Banana can say. SoundCloud's player and Soloist have no such choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StreamQuality {
+    /// "High quality streaming": ask the Spotify add-on for 320 kbps and Apple Music for 256. Off, the add-on plays the 160
+    /// it always played, and Apple's player chooses by itself.
+    pub highest: bool,
+}
+
+impl Default for StreamQuality {
+    fn default() -> Self {
+        Self { highest: true }
+    }
+}
+
+impl StreamQuality {
+    /// What the Spotify add-on is told, in kbps.
+    pub fn spotify_kbps(self) -> u16 {
+        if self.highest { 320 } else { 160 }
+    }
+}
+
 /// Where the loudness of the song playing now comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -306,6 +328,12 @@ pub struct Loudness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_quality_streaming_asks_spotify_for_320_and_off_for_the_160_it_always_played() {
+        assert_eq!(StreamQuality::default().spotify_kbps(), 320);
+        assert_eq!(StreamQuality { highest: false }.spotify_kbps(), 160);
+    }
 
     #[test]
     fn the_listeners_volume_is_cubed_and_muted_is_silent() {

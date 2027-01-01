@@ -291,6 +291,8 @@ pub struct Machine {
     volume: Option<f64>,
     /// The output device the page should use, kept for every new page.
     output: Option<banana_playback::WebOutput>,
+    /// Whether the page should ask Apple for its highest quality, kept for every new page.
+    highest_quality: bool,
     /// Increments once per successful configure, so the supervisor scopes volume confirmation to the current page.
     config_generation: u64,
     restore: Option<Restore>,
@@ -352,6 +354,7 @@ impl Machine {
             idle_since: None,
             volume: None,
             output: None,
+            highest_quality: false,
             config_generation: 0,
             restore: None,
             current_track: None,
@@ -403,6 +406,10 @@ impl Machine {
 
     pub fn set_output(&mut self, output: banana_playback::WebOutput) {
         self.output = Some(output);
+    }
+
+    pub fn set_highest_quality(&mut self, highest: bool) {
+        self.highest_quality = highest;
     }
 
     pub fn volume(&self) -> Option<f64> {
@@ -1123,6 +1130,11 @@ impl Machine {
         // The same for the output device: it is set before anything can play.
         if let Some(output) = self.output.clone() {
             self.out.push(Action::Send(Command::Output(output)));
+        }
+        // A new page starts with MusicKit's own choice, so there is nothing to say while the listener leaves it to MusicKit.
+        if self.highest_quality {
+            self.out
+                .push(Action::Send(Command::Quality { highest: true }));
         }
         // A seek sent to the previous page is no guide to this one's reports.
         self.seek_settle = None;

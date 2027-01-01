@@ -31,6 +31,8 @@ pub enum SettingKey {
     Discord,
     /// Look up lyrics on LRCLIB for a song that has none of its own, and at Apple Music for its songs LRCLIB does not have.
     OnlineLyrics,
+    /// Ask the Spotify add-on for 320 kbps and Apple Music for 256.
+    HighQualityStreaming,
     /// Ask GitHub at launch whether a newer Banana is released.
     AutoUpdate,
     /// Show the Spotify account's library. Requests for it are held back while this is off.
@@ -199,6 +201,8 @@ pub struct SettingsSnapshot {
     /// Changes when the local library does. A page asks for the library again after a scan only when it did.
     pub library_rev: u32,
     pub sound: SoundSnapshot,
+    /// An older host leaves it out, and then the page has no switch for it.
+    pub high_quality_streaming: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_output: Option<AudioOutputSnapshot>,
 }

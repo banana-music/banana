@@ -642,6 +642,21 @@
       }
     }
 
+    // The higher of the two bitrates MusicKit has (MusicKit.PlaybackBitrate). By itself MusicKit chooses one of them from
+    // the connection, once, when it is configured. That choice is read before it is replaced, and put back when the host
+    // no longer asks for the highest. Until the host asks, nothing here touches it. A song MusicKit has loaded already
+    // keeps what it was loaded with.
+    var HIGHEST_BITRATE = 256;
+    var wantsHighest = false;
+    var hasHighest = false;
+    var ownBitrate;
+    function applyQuality() {
+      if (!music || wantsHighest === hasHighest) return;
+      if (wantsHighest) ownBitrate = music.bitrate;
+      music.bitrate = wantsHighest ? HIGHEST_BITRATE : ownBitrate;
+      hasHighest = wantsHighest;
+    }
+
     function needMusic(id) {
       if (music) return true;
       send('error', { code: 'not-configured', message: 'configure first' }, id);
@@ -900,6 +915,7 @@
               return;
             }
             music = instance || MK.getInstance();
+            applyQuality();
             editorialReads = p.editorial !== false;
             attach();
             forceRestrictionsOff();
@@ -992,6 +1008,11 @@
           case 'equalizer':
             // It needs no song and no sign in: the curve waits for the first song that plays.
             equalize(p.bands, id);
+            return;
+          case 'quality':
+            // Also before `configure`, which then applies it.
+            wantsHighest = p.highest;
+            applyQuality();
             return;
           case 'getState':
             if (!music) {

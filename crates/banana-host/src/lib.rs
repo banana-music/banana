@@ -753,6 +753,7 @@ impl Router {
             missing: self.missing_roots.clone(),
             scan: self.scan,
             library_rev: self.local.revision(),
+            high_quality_streaming: self.prefs.stream_quality.highest,
             audio_output: self.audio_output(),
         }
     }
@@ -962,6 +963,7 @@ impl Router {
             SettingKey::PreferEmbedded => &mut self.prefs.prefer_embedded_art,
             SettingKey::WatchFolders => &mut self.prefs.watch_folders,
             SettingKey::OnlineLyrics => &mut self.prefs.online_lyrics,
+            SettingKey::HighQualityStreaming => &mut self.prefs.stream_quality.highest,
             SettingKey::SpotifyLibrary => &mut self.prefs.spotify_library,
             SettingKey::SoundcloudHome => &mut self.prefs.soundcloud_home,
             SettingKey::SoundcloudHomeHidden => &mut self.prefs.soundcloud_home_hidden,
@@ -990,6 +992,10 @@ impl Router {
             // The artwork of the library already scanned is chosen by the scan, so a change reads the folders again.
             if key == SettingKey::PreferEmbedded && self.mode == HostMode::Local {
                 self.shell_requests.push(ShellRequest::RescanArtwork);
+            }
+            // The shell reads the Spotify add-on's part from the preferences.
+            if key == SettingKey::HighQualityStreaming {
+                self.sync_apple_quality();
             }
         }
         let mut outbound = vec![Outbound::Settings(self.settings_snapshot())];
