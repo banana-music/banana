@@ -11,7 +11,7 @@ pub(super) use crate::mac_secret::is_private;
 #[cfg(target_os = "macos")]
 pub(super) use crate::mac_secret::user;
 #[cfg(target_os = "macos")]
-use crate::mac_secret::{delete, read, write};
+use crate::mac_secret::{delete, read, write_moved};
 #[cfg(target_os = "macos")]
 use std::{
     fs::OpenOptions,
@@ -108,13 +108,14 @@ impl Vault {
     }
 
     /// Keeps `key`, which signs in, as `target` instead of the one there. `comment` is what Windows shows next to it. On a Mac
-    /// it is an error when the folder can't be closed to others.
+    /// it is an error when the folder can't be closed to others. The file does not take over an access list that the folder
+    /// gets after that, unless there is no other way to make it.
     pub fn write(&self, target: &str, comment: &str, key: &str) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write(&folder.ready()?.join(target), key.as_bytes())
+            write_to(folder, &folder.ready()?.join(target), key)
         }
         // Unit tests don't reach Credential Manager, so they leave nothing behind.
         #[cfg(not(target_os = "macos"))]
@@ -126,7 +127,8 @@ impl Vault {
     }
 
     /// Keeps what a sign-out leaves: the keys that wait to be cancelled, or the note about one that could not be deleted. On a
-    /// Mac also in a folder that can't be closed, so no key is forgotten before the site has cancelled it.
+    /// Mac also in a folder that can't be closed, so no key is forgotten before the site has cancelled it. The file does not
+    /// take over who else that folder's access list lets in, unless there is no other way to keep it.
     pub(super) fn write_for_sign_out(
         &self,
         target: &str,
@@ -137,7 +139,7 @@ impl Vault {
         {
             let _ = comment;
             let folder = self.folder.as_ref().ok_or(io::ErrorKind::NotFound)?;
-            write(&folder.for_sign_out()?.join(target), text.as_bytes())
+            write_to(folder, &folder.for_sign_out()?.join(target), text)
         }
         #[cfg(not(target_os = "macos"))]
         self.write(target, comment, text)
@@ -166,6 +168,13 @@ impl Vault {
             banana_win32::delete_generic_credential(target).map(|_| ())
         }
     }
+}
+
+/// Writes `text` to the file at `path` in `own`, made outside that folder when that works.
+#[cfg(target_os = "macos")]
+fn write_to(own: &OwnFolder, path: &Path, text: &str) -> io::Result<()> {
+    let temp = own.temp().ok();
+    write_moved(path, text.as_bytes(), temp.as_deref(), own.rename())
 }
 
 /// What is in a plain file of this user's, with this one name, that others can open. A link, a file of somebody else or one

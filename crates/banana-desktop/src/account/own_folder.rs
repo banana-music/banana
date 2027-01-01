@@ -5,7 +5,10 @@
 //! it saves anything there. A folder that can't be closed takes no key to sign in with. What a sign-out leaves goes in all
 //! the same ([`OwnFolder::for_sign_out`]).
 
-use crate::addons::mac_data::{made, private, real};
+use crate::{
+    addons::mac_data::{made, private, real},
+    mac_secret::clear_moved,
+};
 use std::{
     fs,
     io::{self, ErrorKind, Read as _},
@@ -34,6 +37,9 @@ pub struct OwnFolder {
     data_dir: PathBuf,
     chmod: PathBuf,
     tmutil: PathBuf,
+    /// The user's folder for temporary files, as macOS names it.
+    temp: PathBuf,
+    rename: fn(&Path, &Path) -> io::Result<()>,
     /// `tmutil` is being asked already.
     asking: Arc<AtomicBool>,
     user: fn() -> io::Result<u32>,
@@ -46,6 +52,8 @@ impl OwnFolder {
             data_dir: data_dir.to_owned(),
             chmod: "/bin/chmod".into(),
             tmutil: "/usr/bin/tmutil".into(),
+            temp: std::env::temp_dir(),
+            rename: |from, to| fs::rename(from, to),
             asking: Arc::default(),
             user: super::vault::user,
             log: crate::core_thread::log_line,
@@ -64,6 +72,18 @@ impl OwnFolder {
         Self { chmod, ..self }
     }
 
+    /// With another folder for temporary files.
+    #[cfg(test)]
+    pub fn with_temp(self, temp: PathBuf) -> Self {
+        Self { temp, ..self }
+    }
+
+    /// With `rename` in place of the one that moves a file here from the folder for temporary files.
+    #[cfg(test)]
+    pub fn with_rename(self, rename: fn(&Path, &Path) -> io::Result<()>) -> Self {
+        Self { rename, ..self }
+    }
+
     #[cfg(test)]
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
@@ -76,10 +96,13 @@ impl OwnFolder {
     }
 
     /// Sees to the folder when it is there. Its files have permissions of their own, so a key in there still counts when this
-    /// can't close it.
+    /// can't close it. What a Banana that ended too soon left in the folder for temporary files goes.
     pub fn check(&self) {
         if let Ok(folder) = self.path() {
             let _ = self.see_to(folder);
+        }
+        if let Ok(temp) = self.temp() {
+            clear_moved(&temp);
         }
     }
 
@@ -92,9 +115,31 @@ impl OwnFolder {
 
     /// The same for the keys that wait to be cancelled and for the note about a sign-out, also when the folder can't be
     /// closed. A waiting key that is lost stays valid on the site, and nothing here knows it any more. Its file has
-    /// permissions of its own. They don't help against an access list of the folder that its files inherit.
+    /// permissions of its own. They don't help against an access list of the folder that its files inherit, so this file,
+    /// like the one of the key that signs in, is made in [`Self::temp`] and moved.
     pub fn for_sign_out(&self) -> io::Result<PathBuf> {
         self.seen_to().map(|(folder, _)| folder)
+    }
+
+    /// The user's folder for temporary files. It is an error when it is a link, belongs to another user, or lets others put
+    /// something in there.
+    pub fn temp(&self) -> io::Result<PathBuf> {
+        // macOS names it with a slash at the end, which would lead through a link.
+        let named: PathBuf = self.temp.components().collect();
+        if named.is_symlink() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let temp = self.of_user(real(fs::canonicalize(named)?)?)?;
+        if fs::symlink_metadata(&temp)?.mode() & 0o022 == 0 {
+            Ok(temp)
+        } else {
+            Err(ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    /// What moves a file from there.
+    pub fn rename(&self) -> fn(&Path, &Path) -> io::Result<()> {
+        self.rename
     }
 
     /// The user's own folder, made if it is missing, and whether it is closed now. Time Machine is asked either way.
@@ -104,10 +149,18 @@ impl OwnFolder {
 
     /// Closes `folder` and has Time Machine asked, and says whether it is closed now. `chmod` can take a second, and something
     /// else can take the folder's place in the meantime, so the same path is looked at once more before anything uses it.
+    /// Another folder of this user's there can have an access list of its own, so it doesn't count as closed.
     fn see_to(&self, folder: PathBuf) -> io::Result<(PathBuf, io::Result<()>)> {
+        let before = identity(&folder)?;
         let closed = self.close(&folder);
         let folder = self.of_user(real(folder)?)?;
-        self.leave_out(folder.clone());
+        let now = identity(&folder)?;
+        self.leave_out(folder.clone(), now);
+        let closed = if now == before {
+            closed
+        } else {
+            Err(io::Error::other("another folder took its place"))
+        };
         Ok((folder, closed))
     }
 
@@ -145,8 +198,10 @@ impl OwnFolder {
     }
 
     /// Has Time Machine leave `folder` out, on a thread of its own: `tmutil` takes a second for it. The mark is on the folder
-    /// itself, so it covers every file that is put in there, and a folder that is made again has none.
-    fn leave_out(&self, folder: PathBuf) {
+    /// itself, so it covers every file that is put in there, and a folder that is made again has none. `seen` is its
+    /// [`identity`]. `tmutil` would follow a link, and the first question takes a while, so what is there is looked at again
+    /// before anything gets the mark.
+    fn leave_out(&self, folder: PathBuf, seen: (u64, u64)) {
         if self.asking.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -154,8 +209,13 @@ impl OwnFolder {
         let started = thread::Builder::new()
             .name("account-backup".to_owned())
             .spawn(move || {
+                let same = || {
+                    this.path().is_ok_and(|now| now == folder)
+                        && identity(&folder).is_ok_and(|now| now == seen)
+                };
                 let done = this.is_left_out(&folder)
-                    || (ask(&this.tmutil, &["addexclusion"], &folder, BACKUP_LIMIT).is_ok()
+                    || (same()
+                        && ask(&this.tmutil, &["addexclusion"], &folder, BACKUP_LIMIT).is_ok()
                         && this.is_left_out(&folder));
                 this.asking.store(false, Ordering::SeqCst);
                 if !done {
@@ -172,6 +232,11 @@ impl OwnFolder {
         ask(&self.tmutil, &["isexcluded"], folder, BACKUP_LIMIT)
             .is_ok_and(|answer| answer.starts_with("[Excluded]"))
     }
+}
+
+/// The disk and the number of `folder` there, which tell it from another one at the same path.
+fn identity(folder: &Path) -> io::Result<(u64, u64)> {
+    fs::symlink_metadata(folder).map(|about| (about.dev(), about.ino()))
 }
 
 /// What a program of macOS prints about `folder`. It is an error when it fails or has not ended after `limit`.
@@ -495,6 +560,72 @@ esac"#;
         }
         assert_eq!(mode(&elsewhere), 0o755);
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    /// It is as good as a folder that can't be closed: it can have an access list that nobody took off.
+    #[test]
+    fn another_folder_of_the_user_that_takes_its_place_while_it_is_closed_takes_no_key() {
+        let scratch = Scratch::new("another");
+        let chmod = r#"/bin/mv "$3" "$0.$$" && /bin/mkdir "$3""#;
+        let folder = OwnFolder {
+            chmod: scratch.program("chmod", chmod),
+            ..scratch.folder()
+        };
+        fs::create_dir(scratch.place()).unwrap();
+        assert!(folder.ready().is_err());
+        // What a sign-out leaves has its place there all the same, and Time Machine is asked about the folder that is there.
+        settle(&folder);
+        fs::write(scratch.0.join("tmutil.list"), "").unwrap();
+        assert_eq!(folder.for_sign_out().unwrap(), scratch.place());
+        settle(&folder);
+        assert!(folder.is_left_out(&scratch.place()));
+        // Once nothing takes its place any more, it is closed and takes one.
+        let folder = scratch.folder();
+        assert_eq!(folder.ready().unwrap(), scratch.place());
+        settle(&folder);
+    }
+
+    #[test]
+    fn what_takes_its_place_while_time_machine_answers_is_not_left_out_of_backups() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (name, takes) in [
+            ("link", r#"/bin/mv "$2" "$0.old"; /bin/ln -s "$0.old" "$2""#),
+            ("folder", r#"/bin/mv "$2" "$0.old"; /bin/mkdir "$2""#),
+            // The same folder, and the one above it is a link now.
+            (
+                "above",
+                r#"above=$(/usr/bin/dirname "$2"); /bin/mv "$above" "$0.old"; /bin/ln -s "$0.old" "$above""#,
+            ),
+            ("nothing", r#"/bin/mv "$2" "$0.old""#),
+        ] {
+            let scratch = Scratch::new(&format!("answers-{name}"));
+            let usual = scratch.folder();
+            // It answers only once something else is there.
+            let script = [
+                r#"echo "$1" >> "$0.asked""#,
+                r#"if [ ! -e "$0.old" ]; then"#,
+                takes,
+                "fi",
+                r#"echo "[Included]  $2""#,
+            ];
+            let folder = OwnFolder {
+                tmutil: scratch.program("tmutil", &script.join("\n")),
+                ..usual
+            };
+            let before = TOLD.load(Ordering::SeqCst);
+            folder.ready().unwrap();
+            settle(&folder);
+            assert!(scratch.0.join("tmutil.old").is_dir(), "{name}");
+            // No `addexclusion`, and no second question.
+            assert_eq!(scratch.asked(), ["isexcluded"], "{name}");
+            let until = Instant::now() + Duration::from_secs(30);
+            while TOLD.load(Ordering::SeqCst) == before {
+                assert!(Instant::now() < until, "nothing in the log: {name}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
     }
 
     #[test]

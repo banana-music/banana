@@ -82,7 +82,10 @@ test('the Mac app asks only for places that hold music, and macOS does not end i
     'NSNetworkVolumesUsageDescription',
     'NSFileProviderDomainUsageDescription',
   ]);
-  assert.equal(script.match(/<key>NS/g).length, keys.length);
+  // The local network has its own reason, about a Mash and nothing else.
+  const network = '\t<key>NSLocalNetworkUsageDescription</key>\n\t<string>Banana finds a Mash on your network.</string>\n';
+  assert.equal(script.split(network).length, 2);
+  assert.equal(script.match(/<key>NS/g).length, keys.length + 1);
 });
 
 test('macOS opens the links to a Mash with the Mac app, and links of no other kind', () => {
@@ -306,6 +309,7 @@ esac`;
       NSRemovableVolumesUsageDescription: music('on external drives'),
       NSNetworkVolumesUsageDescription: music('on network drives'),
       NSFileProviderDomainUsageDescription: music('in iCloud Drive or another cloud folder'),
+      NSLocalNetworkUsageDescription: 'Banana finds a Mash on your network.',
     });
     // macOS starts the app by running this file. The test doesn't, because macOS would list this app as installed.
     const packed = path.join(app, 'Contents/MacOS', info.CFBundleExecutable);
