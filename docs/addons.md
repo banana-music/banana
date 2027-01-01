@@ -333,7 +333,7 @@ On a Mac (`mac_soundcloud_signin.rs`) the same rules (`soundcloud_signin_rules.r
 - When macOS ends the process of the window's page, the sign-in ends with `signInFailed`.
 - WebKit's own check for fraudulent websites stays on. The context menu stays too. A page gets neither the camera nor the microphone.
 - The popup isn't tied to the window. A click on Banana in the Dock, or Show window in Settings, brings both to the front. Command+W closes the one in front.
-- The kept session is the file `Banana.Addon.soundcloud-web.Session` in Banana's data folder, which only this user can open (`mac_secret.rs`). It isn't encrypted. One that can't be deleted is emptied, and when that fails too, sign out and uninstall stop as above.
+- The kept session is the file `Banana.Addon.soundcloud-web.Session` in Banana's data folder, which only this user can open (`mac_secret.rs`). It isn't encrypted. It is made empty in the user's folder for temporary files and moved, so it doesn't take over an access list of Banana's folder. When it can't be moved, as from another disk, it is made in Banana's folder and does. One that can't be deleted is emptied, and when that fails too, sign out and uninstall stop as above.
 
 ### The account's library (`library`)
 

@@ -31,7 +31,7 @@ use crate::{
 use banana_addon::AccountToken;
 use std::{
     cell::{Cell, RefCell},
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -330,21 +330,45 @@ impl<V: View> SoundCloudSignIn<V> {
 /// Where the session is kept between runs: a file in Banana's data folder. `mac_secret.rs` says who can open it, and why it
 /// is not in the Keychain.
 #[derive(Debug)]
-pub struct SessionFile(PathBuf);
+pub struct SessionFile {
+    path: PathBuf,
+    /// The user's folder for temporary files, as macOS names it, and what moves a file from there.
+    temp: PathBuf,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+}
 
 impl SessionFile {
+    /// For a Banana that starts. An empty file that one before it left in the folder for temporary files goes.
     pub fn new(data_dir: &Path) -> Self {
-        Self(data_dir.join(SESSION_TARGET))
+        Self::with_temp(data_dir, std::env::temp_dir())
+    }
+
+    fn with_temp(data_dir: &Path, temp: PathBuf) -> Self {
+        let this = Self {
+            path: data_dir.join(SESSION_TARGET),
+            temp,
+            rename: |from, to| fs::rename(from, to),
+        };
+        if let Ok(temp) = this.temp() {
+            mac_secret::clear_moved(&temp);
+        }
+        this
+    }
+
+    fn temp(&self) -> io::Result<PathBuf> {
+        mac_secret::temp_folder(&self.temp, mac_secret::user()?)
     }
 }
 
 impl SessionStore for SessionFile {
     fn save(&mut self, token: &AccountToken) -> io::Result<()> {
-        mac_secret::write(&self.0, token.expose().as_bytes())
+        // Banana's folder can have an access list, which a file that is made in there would take over.
+        let (session, temp) = (token.expose().as_bytes(), self.temp().ok());
+        mac_secret::write_moved(&self.path, session, temp.as_deref(), self.rename, || Ok(()))
     }
 
     fn read(&mut self) -> io::Result<Option<AccountToken>> {
-        let Some(bytes) = mac_secret::read(&self.0)? else {
+        let Some(bytes) = mac_secret::read(&self.path)? else {
             return Ok(None);
         };
         let text = std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -355,7 +379,7 @@ impl SessionStore for SessionFile {
 
     /// The window's pages left nothing on the disk, so this is all there is.
     fn forget(&mut self) -> io::Result<()> {
-        mac_secret::delete(&self.0)
+        mac_secret::delete(&self.path)
     }
 }
 
@@ -678,8 +702,8 @@ mod tests {
     use super::*;
     use std::{
         cell::Cell,
-        fs,
         os::unix::fs::PermissionsExt,
+        process::Command,
         sync::atomic::{AtomicUsize, Ordering},
     };
     use tao::event::StartCause;
@@ -1219,6 +1243,102 @@ mod tests {
         allow(&dir.0, 0o700);
         sessions.forget().unwrap();
         assert!(!path.exists());
+    }
+
+    /// Saves a session in a folder whose access list every file that is made in there takes over, and reads it again. Gives
+    /// whether the session's file has the list too.
+    fn saves_with_list(temp: &Path, rename: fn(&Path, &Path) -> io::Result<()>) -> bool {
+        let dir = Scratch::new();
+        let has_list = |path: &Path| {
+            let _guard = banana_win32::spawn_guard();
+            let shown = Command::new("/bin/ls").arg("-lde").arg(path).output();
+            let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+            assert!(!shown.is_empty(), "nothing at {path:?}");
+            shown.lines().count() > 1
+        };
+        let listed = {
+            let _guard = banana_win32::spawn_guard();
+            let rule = "everyone allow list,search,read,file_inherit";
+            let chmod = Command::new("/bin/chmod")
+                .args(["+a", rule])
+                .arg(&dir.0)
+                .status();
+            chmod.unwrap().success()
+        };
+        assert!(listed && has_list(&dir.0));
+        let mut sessions = SessionFile::with_temp(&dir.0, temp.to_owned());
+        sessions.rename = rename;
+        let path = dir.0.join(SESSION_TARGET);
+        // The second one takes the place of the first.
+        let lists = ["first", "second"].map(|token| {
+            sessions.save(&AccountToken::new(token)).unwrap();
+            assert_eq!(sessions.read().unwrap().unwrap().expose(), token);
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            has_list(&path)
+        });
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(lists[0], lists[1]);
+        lists[0]
+    }
+
+    /// A folder for temporary files as macOS makes it.
+    fn temp_folder() -> Scratch {
+        let temp = Scratch::new();
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        temp
+    }
+
+    fn is_empty(temp: &Scratch) -> bool {
+        fs::read_dir(&temp.0).unwrap().next().is_none()
+    }
+
+    #[test]
+    fn a_session_does_not_take_over_the_access_list_of_bananas_folder() {
+        let temp = temp_folder();
+        let list = saves_with_list(&temp.0, |made, part| {
+            assert_eq!(fs::metadata(made).unwrap().len(), 0, "it is moved empty");
+            fs::rename(made, part)
+        });
+        assert!(!list, "others can read the session");
+        assert!(is_empty(&temp));
+    }
+
+    /// As with a home folder on another disk. The sign-in counts all the same.
+    #[test]
+    fn a_session_whose_file_cannot_be_moved_is_kept_in_one_that_was_made_in_the_folder() {
+        let temp = temp_folder();
+        let list = saves_with_list(&temp.0, |made, _| {
+            assert_eq!(fs::metadata(made).unwrap().len(), 0);
+            Err(io::ErrorKind::CrossesDevices.into())
+        });
+        assert!(list, "made in the folder itself");
+        assert!(is_empty(&temp));
+
+        // Others can put something in this one, so nothing is made in there.
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(saves_with_list(&temp.0, |made, _| panic!(
+            "{made:?} was made"
+        )));
+        assert!(is_empty(&temp));
+    }
+
+    #[test]
+    fn an_empty_file_that_a_banana_left_before_it_moved_it_goes_at_the_next_start() {
+        let (dir, temp) = (Scratch::new(), temp_folder());
+        let mut ends = SessionFile::with_temp(&dir.0, temp.0.clone());
+        ends.rename = |_, _| panic!("Banana ends here");
+        let ended = std::panic::catch_unwind(move || ends.save(&AccountToken::new("session")));
+        assert!(ended.is_err());
+        let left: Vec<_> = fs::read_dir(&temp.0).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].as_ref().unwrap().metadata().unwrap().len(), 0);
+
+        fs::write(temp.0.join("another"), "").unwrap();
+        SessionFile::with_temp(&dir.0, temp.0.clone());
+        let left = fs::read_dir(&temp.0).unwrap();
+        let left: Vec<_> = left.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left, ["another"]);
     }
 
     /// What the popup's window was told, in order.

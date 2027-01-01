@@ -7,7 +7,7 @@
 
 use crate::{
     addons::mac_data::{made, private, real},
-    mac_secret::clear_moved,
+    mac_secret::{clear_moved, temp_folder},
 };
 use std::{
     fs,
@@ -138,20 +138,9 @@ impl OwnFolder {
         self.seen_to().map(|(folder, _)| folder)
     }
 
-    /// The user's folder for temporary files. It is an error when it is a link, belongs to another user, or lets others put
-    /// something in there.
+    /// The user's folder for temporary files, when it is one that [`temp_folder`] takes.
     pub fn temp(&self) -> io::Result<PathBuf> {
-        // macOS names it with a slash at the end, which would lead through a link.
-        let named: PathBuf = self.temp.components().collect();
-        if named.is_symlink() {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let temp = self.of_user(real(fs::canonicalize(named)?)?)?;
-        if fs::symlink_metadata(&temp)?.mode() & 0o022 == 0 {
-            Ok(temp)
-        } else {
-            Err(ErrorKind::PermissionDenied.into())
-        }
+        temp_folder(&self.temp, (self.user)()?)
     }
 
     /// What moves a file from there.
