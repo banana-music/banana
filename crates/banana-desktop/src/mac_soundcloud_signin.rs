@@ -1054,6 +1054,7 @@ mod tests {
         // WebKit tells of a load only for the page itself, and asks about an address for its frames too.
         let (_, load) = main.split_once(".with_on_page_load_handler(").unwrap();
         let (load, _) = load.split_once("})").unwrap();
+        assert!(load.contains("if matches!(event, PageLoadEvent::Started) && strayed(&url) {"));
         assert!(load.contains("stray(PageSays::Strayed);"));
         assert_eq!(main.matches("stray(PageSays::Strayed)").count(), 1);
     }
