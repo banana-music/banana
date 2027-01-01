@@ -2790,6 +2790,82 @@ mod on_a_mac {
         assert!(own.temp().is_ok(), "{named}");
     }
 
+    /// Signs in with an access list on the folder, which `with` can keep there. Gives whether the key's file has it too.
+    fn signs_in_with_list(folder: &Folder, with: impl FnOnce(OwnFolder) -> OwnFolder) -> bool {
+        let (mut account, _jobs) = folder.open();
+        fs::create_dir(folder.keys()).unwrap();
+        assert!(run("/bin/chmod", &INHERITED, &folder.keys()));
+        use_folder(&mut account, with(OwnFolder::new(&folder.0)));
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedIn);
+        assert_eq!(folder.names(), [KEY_TARGET, STATE_FILE]);
+        assert_eq!(fs::read(folder.key()).unwrap(), KEY.as_bytes());
+        let about = fs::metadata(folder.key()).unwrap();
+        assert_eq!((about.mode() & 0o7777, about.nlink()), (0o600, 1));
+        let list = has_list(&folder.key());
+        assert_eq!(folder.open().0.phase, Phase::SignedIn);
+        list
+    }
+
+    #[test]
+    fn a_key_that_signs_in_does_not_inherit_the_access_list_of_its_folder() {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        // This `chmod` only says that the list is gone, which is as if the folder got one right after the real one.
+        let list = signs_in_with_list(&folder, |own| {
+            own.with_chmod("/usr/bin/true".into())
+                .with_temp(temp.0.clone())
+                .with_rename(|made, part| {
+                    assert!(has_list(part.parent().unwrap()));
+                    assert_eq!(fs::metadata(made).unwrap().len(), 0);
+                    fs::rename(made, part)
+                })
+        });
+        assert!(!list, "others can read the key");
+        assert!(is_empty(&temp));
+    }
+
+    #[test]
+    fn a_key_that_signs_in_is_kept_when_its_file_cannot_be_moved() {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        let list = signs_in_with_list(&folder, |own| {
+            own.with_temp(temp.0.clone()).with_rename(|made, part| {
+                assert_eq!(fs::metadata(made).unwrap().len(), 0);
+                // It is made in the folder itself then, which has no list any more.
+                assert!(!has_list(part.parent().unwrap()));
+                Err(std::io::ErrorKind::CrossesDevices.into())
+            })
+        });
+        assert!(!list, "others can read the key");
+        assert!(is_empty(&temp));
+    }
+
+    #[test]
+    fn no_key_signs_in_when_another_folder_took_the_place_of_its_own() {
+        let (folder, temp, programs) = (Folder::new(), temp_folder(), Folder::new());
+        let (mut account, _jobs) = folder.open();
+        // The other folder is this user's too, and lets everybody read what is made in it.
+        let [change, rule] = INHERITED;
+        let chmod = programs.0.join("swaps");
+        let script = format!(
+            "#!/bin/sh\n/bin/mv \"$3\" \"$0.$$\" && /bin/mkdir \"$3\" && /bin/chmod {change} \"{rule}\" \"$3\"\n"
+        );
+        fs::write(&chmod, script).unwrap();
+        fs::set_permissions(&chmod, Permissions::from_mode(0o700)).unwrap();
+        let own = OwnFolder::new(&folder.0)
+            .with_chmod(chmod)
+            .with_temp(temp.0.clone());
+        use_folder(&mut account, own);
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::SignInFailed));
+        // The key that the site gave waits there to be cancelled, and the list doesn't open it.
+        assert_eq!(folder.names(), [REVOKE_TARGET]);
+        assert!(has_list(&folder.keys()));
+        assert!(!has_list(&folder.keys().join(REVOKE_TARGET)));
+        assert!(is_empty(&temp));
+        assert!(folder.open().0.leaving.waits(KEY));
+    }
+
     #[test]
     fn a_waiting_key_is_kept_when_the_temporary_folder_is_on_another_disk() {
         let (folder, temp) = (Folder::new(), temp_folder());
