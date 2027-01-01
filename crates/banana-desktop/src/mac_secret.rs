@@ -85,16 +85,20 @@ pub fn write(path: &Path, key: &[u8]) -> io::Result<()> {
 /// The same for a folder that can have an access list. A file that is made in there inherits the list, and one that is moved
 /// there does not. So the file is made in `temp` and moved with `rename`, and gets the key only then: no key is ever in
 /// `temp`. Without `temp`, or when the file can't be moved, as from another disk, it is made in the folder all the same.
+/// `check` is asked when the empty file is there. After an error from it the file goes and no key is written.
 #[cfg(feature = "accounts")]
 pub fn write_moved(
     path: &Path,
     key: &[u8],
     temp: Option<&Path>,
     rename: fn(&Path, &Path) -> io::Result<()>,
+    check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     write_to(path, key, |part| {
-        temp.and_then(|temp| moved_file(temp, part, rename).ok())
-            .map_or_else(|| new_file(part), Ok)
+        let file = temp
+            .and_then(|temp| moved_file(temp, part, rename).ok())
+            .map_or_else(|| new_file(part), Ok)?;
+        check().map(|()| file)
     })
 }
 
