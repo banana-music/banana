@@ -2866,6 +2866,63 @@ mod on_a_mac {
         assert!(folder.open().0.leaving.waits(KEY));
     }
 
+    /// Puts another folder of this user's in the place of the one that `part` is in. It lets everybody read what is made there.
+    fn swap_folder(part: &Path) {
+        let own = part.parent().unwrap();
+        fs::rename(own, own.with_extension("before")).unwrap();
+        fs::create_dir(own).unwrap();
+        assert!(run("/bin/chmod", &INHERITED, own));
+    }
+
+    /// Signs in with a `rename` that swaps the folder, so after the last look before the key's file is made. Gives whether the
+    /// file with the key that waits has the other folder's access list.
+    fn refuses_swapped_folder(rename: fn(&Path, &Path) -> std::io::Result<()>) -> bool {
+        let (folder, temp) = (Folder::new(), temp_folder());
+        let (mut account, _jobs) = folder.open();
+        let own = OwnFolder::new(&folder.0)
+            .with_temp(temp.0.clone())
+            .with_rename(rename);
+        let in_folder = || {
+            let files = fs::read_dir(folder.keys()).unwrap();
+            let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+            names.collect::<Vec<_>>()
+        };
+        let kept = Vault::with(own.clone()).write(KEY_TARGET, "", KEY);
+        assert!(kept.is_err(), "the key went into another folder");
+        assert!(has_list(&folder.keys()), "the folder was not swapped");
+        assert!(in_folder().is_empty(), "{:?}", in_folder());
+        assert!(is_empty(&temp));
+
+        use_folder(&mut account, own);
+        sign_in(&mut account);
+        assert_eq!(account.phase, Phase::SignedOut);
+        assert_eq!(account.problem, Some(Problem::SignInFailed));
+        // The key that the site gave is not lost, although the folder was swapped for its file too.
+        assert_eq!(in_folder(), [REVOKE_TARGET]);
+        assert!(is_empty(&temp));
+        let list = has_list(&folder.keys().join(REVOKE_TARGET));
+        assert!(folder.open().0.leaving.waits(KEY));
+        list
+    }
+
+    #[test]
+    fn no_key_goes_into_a_folder_that_was_swapped_before_its_file_was_moved() {
+        let list = refuses_swapped_folder(|made, part| {
+            swap_folder(part);
+            fs::rename(made, part)
+        });
+        assert!(!list, "others can read the key");
+    }
+
+    #[test]
+    fn no_key_goes_into_a_folder_that_was_swapped_when_its_file_cannot_be_moved() {
+        let list = refuses_swapped_folder(|_, part| {
+            swap_folder(part);
+            Err(std::io::ErrorKind::CrossesDevices.into())
+        });
+        assert!(list, "made in the folder itself");
+    }
+
     #[test]
     fn a_waiting_key_is_kept_when_the_temporary_folder_is_on_another_disk() {
         let (folder, temp) = (Folder::new(), temp_folder());
