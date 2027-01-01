@@ -247,7 +247,6 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 
 ### Different on a Mac
 - Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
-- Banana doesn't look for add-on updates by itself. Press Check for add-on updates in Settings under Accounts.
 - Click Banana in the Dock to bring back a window you closed with **Keep playing when closed** on. It is on by default. Cmd+Q always quits Banana.
 - Click the Banana icon in the menu bar to see what's playing, pause or skip songs, show the window or quit Banana. The icon turns yellow while music plays.
 - Download a song in the Finder first if it is only in iCloud Drive or another cloud. Banana doesn't download songs by itself to scan, play or search them, and Settings says how many it left out.

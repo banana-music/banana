@@ -297,10 +297,7 @@ fn addons(
 ) -> Option<Box<Addons>> {
     match launcher {
         Ok(launcher) => Some(Box::new(
-            Addons::new(data_dir, Box::new(launcher), sink)
-                .with_covers(Covers::new(art))
-                // The switch for automatic checks is about Banana itself here.
-                .without_auto_checks(),
+            Addons::new(data_dir, Box::new(launcher), sink).with_covers(Covers::new(art)),
         )),
         Err(error) => {
             log(&format!("add-ons are off: {error}"));
@@ -971,7 +968,13 @@ fn elapsed_ms(clock: Instant) -> u64 {
 mod tests {
     use super::*;
     use banana_core::{player::PlayerCommand, session::QueueSnapshot};
-    use banana_desktop::{addons::SignInWindowCommand, core_thread::SignInWindowInfo};
+    use banana_desktop::{
+        addons::{
+            SignInWindowCommand,
+            install::{Installer, Releases, Reply},
+        },
+        core_thread::SignInWindowInfo,
+    };
     use banana_host::{ListRequest, SoundCloudFade};
     use banana_ipc::SoloistPage;
     use banana_os::{MediaPlayback, NowPlayingMeta};
@@ -1324,6 +1327,94 @@ mod tests {
         let (there, lines) = start(Err(io::Error::other("no program")));
         assert!(there.is_none());
         assert_eq!(lines, ["add-ons are off: no program"]);
+    }
+
+    /// Stands in for GitHub, which can't be reached, and says which address was asked for.
+    struct Asked(Mutex<mpsc::Sender<String>>);
+
+    impl Releases for Asked {
+        fn get(&self, url: &str, _accept: &str) -> io::Result<Reply> {
+            let _ = self.0.lock().unwrap().send(url.to_owned());
+            Err(io::Error::other("offline"))
+        }
+    }
+
+    /// Runs the core with the add-ons of a Mac and no window, turns the switch for automatic checks over after a while, and
+    /// tells which addresses of the Last.fm add-on were asked for before and after that.
+    fn asks_about_lastfm(tag: &str, installed: bool, at_first: bool) -> [Vec<String>; 2] {
+        let scratch = Scratch::new(tag);
+        if installed {
+            let folder = scratch.0.join("addons/lastfm");
+            fs::create_dir_all(&folder).unwrap();
+            // It can't start, and Banana still looks for a newer one.
+            fs::write(folder.join("addon.json"), "{}").unwrap();
+        }
+        let (sender, urls) = mpsc::channel();
+        let github = Arc::new(Asked(Mutex::new(sender)));
+        let (beat, beats) = mpsc::channel();
+        let (core, worker) = CoreHandle::spawn_with_prefs(
+            HostMode::Demo,
+            Preferences {
+                auto_update: at_first,
+                ..Preferences::default()
+            },
+            Box::new(MemoryPrefsBackend::default()),
+            |_| true,
+            move |_| {
+                let _ = beat.send(());
+            },
+        )
+        .unwrap();
+        core.enable_update_check(github.clone()).unwrap();
+        let launcher = SandboxLauncher::new(&scratch.0);
+        let art = Arc::new(MemoryArt::default());
+        let there = addons(&scratch.0, launcher, core.addon_sink(), art, |_| {}).unwrap();
+        let there = there.with_installer(Installer::new(github, |_, _| false));
+        core.send(CoreMsg::Addons(Box::new(there))).unwrap();
+
+        // A check starts at once or in the next tick, on a thread of its own. Four ticks are enough to see that none does.
+        let asked = |expected: bool| {
+            let about_lastfm = |url: &String| url.contains("/banana-lastfm/");
+            let mut asked = Vec::new();
+            while expected && asked.is_empty() {
+                asked.extend(Some(urls.recv_timeout(PATIENCE).unwrap()).filter(about_lastfm));
+            }
+            beats.try_iter().for_each(drop);
+            for _ in 0..4 {
+                beats.recv_timeout(PATIENCE).unwrap();
+            }
+            asked.extend(urls.try_iter().filter(about_lastfm));
+            asked
+        };
+        let before = asked(installed && at_first);
+        let turned = json!({"key": "autoUpdate", "value": !at_first});
+        let message =
+            json!({"v": 1, "id": 1, "sender": "ui", "op": "setSetting", "payload": turned});
+        IpcBridge::new().receive(config::INITIAL_URL, &message.to_string(), &core);
+        let after = asked(installed && !at_first);
+        assert!(core.save_and_stop(PATIENCE));
+        worker.join().unwrap();
+        [before, after]
+    }
+
+    #[test]
+    fn the_core_looks_for_newer_add_ons_by_itself_only_while_the_switch_is_on() {
+        let once = ["https://github.com/banana-music/banana-lastfm/releases/latest"];
+        let [start, turned_off] = asks_about_lastfm("checks-on", true, true);
+        assert_eq!(start, once, "on, at the start");
+        assert!(turned_off.is_empty(), "{turned_off:?}");
+
+        let [start, turned_on] = asks_about_lastfm("checks-off", true, false);
+        assert!(start.is_empty(), "{start:?}");
+        assert_eq!(turned_on, once, "turned on, in the next tick");
+    }
+
+    #[test]
+    fn without_an_add_on_the_core_asks_nothing_about_them() {
+        for at_first in [true, false] {
+            let asked = asks_about_lastfm(&format!("checks-none-{at_first}"), false, at_first);
+            assert!(asked.iter().all(Vec::is_empty), "{asked:?}");
+        }
     }
 
     #[test]
@@ -2241,8 +2332,8 @@ mod tests {
                 "addons( data_dir, SandboxLauncher::new(data_dir), core.addon_sink(), Arc::clone(&memory_art),",
             ),
             (
-                "they keep their covers with Banana's, and only the button looks for a newer one",
-                "Addons::new(data_dir, Box::new(launcher), sink) .with_covers(Covers::new(art)) .without_auto_checks(),",
+                "they keep their covers with Banana's",
+                "Addons::new(data_dir, Box::new(launcher), sink).with_covers(Covers::new(art)),",
             ),
             (
                 "they go to the core with the first page, and Banana waits for the core at its end",
