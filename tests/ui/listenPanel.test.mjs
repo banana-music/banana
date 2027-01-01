@@ -14,25 +14,40 @@ const LOAD = 'import(';
 assert.equal(source.split(LOAD).length, 2, 'the panel loads the modules of the page in one place');
 const PC = 'https://banana.localhost', MAC = 'banana://localhost';
 
+/** Whether `node` is what a selector of a tag, an attribute or both asks for; any other selector finds nothing. */
+function matches(node, wanted) {
+  const [, tag, name, value] = /^(\w+)?(?:\[([\w-]+)="([^"]*)"\])?$/.exec(wanted) ?? [];
+  if (!tag && !name) return false;
+  const has = name?.startsWith('data-') ? node.dataset[name.slice(5)] : node.attrs[name];
+  return (!tag || node.tag === tag) && (!name || has === value);
+}
+
 /** Just enough of a page for the panel. */
-function element(tag) {
+function element(tag, page = {}) {
   const node = {
-    tag, kids: [], attrs: {}, on: {}, dataset: {}, style: {}, own: '', className: '', hidden: false, isConnected: true,
+    tag, kids: [], attrs: {}, on: {}, dataset: {}, style: {}, own: '', value: '', className: '', hidden: false, isConnected: true,
     classList: { add() {}, toggle() {}, contains: () => false },
     get textContent() { return node.own + node.kids.map(kid => kid.textContent).join(' '); },
     set textContent(text) { node.own = text; },
     set innerHTML(_) {},
     append(...kids) { node.kids.push(...kids); },
     insertBefore(kid) { node.kids.push(kid); },
-    replaceChildren(...kids) { node.kids = kids; },
+    replaceChildren(...kids) {
+      // What leaves the page loses the focus.
+      if (node.kids.some(kid => kid.contains(page.activeElement))) page.activeElement = null;
+      node.kids = kids;
+    },
     insertAdjacentHTML() {},
     setAttribute(name, value) { node.attrs[name] = value; },
+    getAttribute: name => node.attrs[name] ?? null,
     addEventListener(type, run) { node.on[type] = run; },
     all: () => [node, ...node.kids.flatMap(kid => kid.all())],
-    querySelector: wanted => node.all().find(kid => kid.tag === wanted) ?? null,
+    querySelector: wanted => node.all().find(kid => matches(kid, wanted)) ?? null,
+    querySelectorAll: wanted => node.all().filter(kid => matches(kid, wanted)),
     contains: other => node.all().includes(other),
     getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, width: 0 }),
-    focus() {}
+    focus() { page.activeElement = node; },
+    setSelectionRange(start, end, direction) { Object.assign(node, { selectionStart: start, selectionEnd: end, selectionDirection: direction }); }
   };
   return node;
 }
@@ -43,7 +58,7 @@ function page(origin, { built = origin, mac = built === MAC, account = false, mo
   bar.querySelector = () => element('button');
   const listeners = {};
   const document = {
-    readyState: 'complete', body, activeElement: null, adoptedStyleSheets: [], createElement: element,
+    readyState: 'complete', body, activeElement: null, adoptedStyleSheets: [], createElement: tag => element(tag, document),
     documentElement: { classList: { contains: () => false } },
     querySelector: wanted => wanted === '#bar .right' ? bar : null,
     querySelectorAll: () => [],
@@ -74,6 +89,7 @@ function page(origin, { built = origin, mac = built === MAC, account = false, mo
     async hears(status) { window.__bananaListen(status); await settle(); },
     settle,
     find: tag => panel().all().find(node => node.tag === tag),
+    named: label => panel().all().find(node => node.tag === 'button' && node.textContent === label),
     async open() { this.button().on.click(); await settle(); },
     text: () => panel().textContent,
     /** What a screen reader was told since the last time. */
@@ -257,6 +273,122 @@ test('a typed code stays when the app first tells where Apple Music stands', asy
   AP.status = { state: 'signedOut' };
   await mac.hears(missing);
   assert.match(mac.text(), /Sign in to Apple Music in Settings, then join again/);
+});
+
+/** The panel of one system, open at the code field. */
+async function atTheCode(origin, options) {
+  const here = page(origin, options);
+  await here.open();
+  await here.hears({ state: 'off', internet: true });
+  return here;
+}
+function type(here, code) {
+  const field = here.find('input');
+  field.value = code;
+  field.focus();
+  field.setSelectionRange(2, 5, 'backward');
+  return field;
+}
+const friends = online => ({ detail: online && { online: [], loaded: true, invited: [], invites: [] } });
+
+test('a typed code stays when the panel is drawn again, with the caret and the focus where they were', async () => {
+  for (const origin of [PC, MAC]) {
+    const here = await atTheCode(origin);
+    let field = type(here, 'K7MQ4-XP2');
+    const redraws = {
+      'no internet': () => here.hears({ state: 'off' }),
+      'the friends come': () => { here.listeners['banana-mash'](friends(true)); return here.settle(); },
+      'the friends go': () => { here.listeners['banana-mash'](friends(false)); return here.settle(); },
+      'the last Mash ended': () => here.hears({ state: 'ended', role: 'guest', reason: 'wrongCode' })
+    };
+    for (const [why, redraw] of Object.entries(redraws)) {
+      await redraw();
+      const now = here.find('input');
+      assert.notEqual(now, field, `${origin}, ${why}: drawn again`);
+      assert.equal(now.value, 'K7MQ4-XP2', `${origin}, ${why}`);
+      assert.equal(here.document.activeElement, now, `${origin}, ${why}`);
+      assert.deepEqual([now.selectionStart, now.selectionEnd, now.selectionDirection], [2, 5, 'backward'], `${origin}, ${why}`);
+      field = now;
+    }
+    // It went nowhere but the field, until Join.
+    assert.doesNotMatch(JSON.stringify(here.sent), /K7MQ4/);
+    here.find('form').on.submit({ preventDefault() {} });
+    assert.deepEqual(plain(here.sent.at(-1).payload), { do: 'join', code: 'K7MQ4-XP2' });
+  }
+});
+
+test('beside a typed code the focus stays on its button, on the panel or outside', async () => {
+  for (const origin of [PC, MAC]) {
+    const here = await atTheCode(origin);
+    type(here, 'K7MQ4-XP2');
+    const button = () => here.find('button');
+    button().focus();
+    await here.hears({ state: 'ended', reason: 'failed', internet: true });
+    assert.equal(here.document.activeElement, button(), `${origin}, on Start a Mash`);
+    // A button that is gone leaves the focus on the panel: its key must not press Join.
+    here.named('On this network only').focus();
+    await here.hears({ state: 'ended', reason: 'failed' });
+    assert.equal(here.document.activeElement.id, 'ltPanel', `${origin}, the button is gone`);
+    here.document.activeElement = null;
+    await here.hears({ state: 'off', internet: true });
+    assert.equal(here.document.activeElement, null, `${origin}, outside`);
+    assert.equal(here.find('input').value, 'K7MQ4-XP2');
+  }
+});
+
+test('a typed code does not come back after a Mash, a Cancel or a closed panel', async () => {
+  for (const origin of [PC, MAC]) {
+    const off = { state: 'off', internet: true };
+    const passes = {
+      joined: [{ state: 'joining', role: 'guest' }, { state: 'together', role: 'guest' }, { state: 'ended', role: 'guest', reason: 'left' }],
+      cancelled: [{ state: 'joining', role: 'guest' }, off],
+      hosted: [{ state: 'waiting', role: 'host', code: 'ABC-DEF' }, off]
+    };
+    for (const [what, statuses] of Object.entries(passes)) {
+      let here = await atTheCode(origin);
+      type(here, 'K7MQ4-XP2');
+      for (const status of statuses) await here.hears(status);
+      assert.equal(here.find('input').value, '', `${origin}, ${what}`);
+      // All of it before the panel is drawn again.
+      here = await atTheCode(origin);
+      type(here, 'K7MQ4-XP2');
+      for (const status of statuses) here.window.__bananaListen(status);
+      await here.hears({ state: 'ended', reason: 'failed' });
+      assert.equal(here.find('input').value, '', `${origin}, ${what}, at once`);
+    }
+    const closes = {
+      button: here => here.button().on.click(),
+      Escape: here => here.listeners.keydown({ key: 'Escape', stopPropagation() {} }),
+      'a click outside': here => here.listeners.pointerdown({ target: null })
+    };
+    for (const [what, close] of Object.entries(closes)) {
+      const here = await atTheCode(origin);
+      const field = type(here, 'K7MQ4-XP2');
+      close(here);
+      assert.equal(field.value, '', `${origin}, ${what}: nothing waits in the closed panel`);
+      await here.open();
+      assert.equal(here.find('input').value, '', `${origin}, ${what}`);
+    }
+  }
+});
+
+test('the code of a link takes the place of a typed one, and stays too', async () => {
+  for (const origin of [PC, MAC]) {
+    const here = await atTheCode(origin), panel = () => here.document.activeElement?.id;
+    type(here, 'K7MQ4-XP2');
+    const offer = { n: 1, code: 'ABCDE-FGHJKL' };
+    await here.hears({ state: 'off', internet: true, offer });
+    assert.equal(here.find('input').value, 'ABCDE-FGHJKL', origin);
+    assert.equal(panel(), 'ltPanel', origin);
+    // Drawn again, it is the same code, and a key meant for the page still can't press Join.
+    await here.hears({ state: 'off', offer });
+    assert.equal(here.find('input').value, 'ABCDE-FGHJKL', origin);
+    assert.equal(panel(), 'ltPanel', origin);
+    // What the person makes of it stays as well: the link doesn't come back over it.
+    type(here, 'ABCDE-FGH');
+    await here.hears({ state: 'off', internet: true, offer });
+    assert.equal(here.find('input').value, 'ABCDE-FGH', origin);
+  }
 });
 
 test('the first drawing on a Mac waits until the page can say where Apple Music stands', async t => {
