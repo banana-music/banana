@@ -20,6 +20,12 @@ cpal = "0.18.2"
 rubato = { version = "5.1.1", default-features = false }
 rtrb = "0.4.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the build through cpal, which doesn't say who holds an output and can't take one for Banana alone.
+coreaudio-rs = "0.14.2"
+# The format type in coreaudio-rs, which doesn't export it.
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["CoreAudioBaseTypes"] }
+
 [target.'cfg(windows)'.dependencies]
 # WASAPI exclusive mode. Win32 calls live in banana-win32, the one crate allowed to make them.
 banana-win32.workspace = true
