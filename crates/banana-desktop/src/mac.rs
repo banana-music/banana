@@ -9,7 +9,10 @@
 #[cfg(feature = "cdp-test")]
 use banana_desktop::mac_script::TestScript;
 use banana_desktop::{
-    addons::{Addons, EventSink, SignInWindowCommand, covers::Covers, mac_launch::SandboxLauncher},
+    addons::{
+        Addons, EventSink, SignInWindowCommand, covers::Covers, mac_data::close_data_folder,
+        mac_launch::SandboxLauncher,
+    },
     art::{self, ArtReader, ArtSources, MemoryArt},
     bridge::{IpcBridge, LocalFrame, WindowMode, is_delivery_url},
     config,
@@ -475,8 +478,13 @@ pub fn run() -> Result<u8, StartupError> {
         std::env::var_os("BANANA_DATA_DIR").as_deref(),
         cfg!(feature = "cdp-test"),
     );
-    alone(&data_dir, |copy| {
-        run_in(&data_dir, apple_base(&application_support, &data_dir), copy)
+    alone(&data_dir, |copy, closed| {
+        run_in(
+            &data_dir,
+            apple_base(&application_support, &data_dir),
+            copy,
+            closed,
+        )
     })
 }
 
@@ -490,13 +498,14 @@ fn apple_base<'a>(support: &'a Path, data_dir: &'a Path) -> &'a Path {
 }
 
 /// Calls `run` with the hold on the data folder, which lasts until that is over. When another copy has the folder, this one
-/// ends, which is no error.
+/// ends, which is no error. Before `run` the folder is closed to the other users of this Mac. Banana opens also when that
+/// failed, so `run` only gets to know of it.
 fn alone(
     data_dir: &Path,
-    run: impl FnOnce(&SingleCopy) -> Result<u8, StartupError>,
+    run: impl FnOnce(&SingleCopy, io::Result<()>) -> Result<u8, StartupError>,
 ) -> Result<u8, StartupError> {
     match mac_lock::acquire(data_dir) {
-        Ok(Some(copy)) => run(&copy),
+        Ok(Some(copy)) => run(&copy, close_data_folder(data_dir)),
         Ok(None) => {
             log("banana is already open with this data folder");
             Ok(0)
@@ -519,18 +528,26 @@ fn login_home(
 }
 
 /// Opens the log. Whether an earlier run left anything in the folder is looked up first, because the log is one of those
-/// things. The page has no profile on disk here.
-fn open_log(data_dir: &Path) -> DiagLog {
+/// things. The page has no profile on disk here. `closed` is how closing the folder went, which was before there was a log.
+fn open_log(data_dir: &Path, closed: io::Result<()>) -> DiagLog {
     listener::note_earlier_run(listener::earlier_run(data_dir, false));
     let diag = DiagLog::new(data_dir);
     log_both(&diag, "banana started");
+    if let Err(error) = closed {
+        log_both(&diag, &format!("data folder not closed to others: {error}"));
+    }
     diag
 }
 
 /// Banana from its first file to its last. It asks for the hold on the folder because nothing in there may be read or
 /// written without it, the log too.
-fn run_in(data_dir: &Path, apple_base: &Path, _copy: &SingleCopy) -> Result<u8, StartupError> {
-    let diag = open_log(data_dir);
+fn run_in(
+    data_dir: &Path,
+    apple_base: &Path,
+    _copy: &SingleCopy,
+    closed: io::Result<()>,
+) -> Result<u8, StartupError> {
+    let diag = open_log(data_dir, closed);
     let start = StartLog::new(diag.clone());
     let proxy_log = diag.clone();
     banana_api::log_proxy_to(move |line| log_both(&proxy_log, line));
@@ -2160,8 +2177,15 @@ mod tests {
     #[test]
     fn a_first_start_tells_the_page_that_nothing_was_there_before() {
         let scratch = Scratch::new("first-start");
-        open_log(&scratch.0);
+        let diag = open_log(&scratch.0, Err(io::ErrorKind::TimedOut.into()));
         assert!(listener::earlier_run(&scratch.0, false), "the log is there");
+        // That the folder couldn't be closed is in it, and not where the folder is.
+        let text = fs::read_to_string(diag.path()).unwrap();
+        assert!(
+            text.contains("data folder not closed to others: timed out"),
+            "{text}"
+        );
+        assert!(!text.contains("first-start"), "{text}");
         let page = ListenerData::open(&scratch.0).0.page();
         let (_, _, module) = page.serve("GET", listener::SAVED_URL).unwrap();
         let module = String::from_utf8_lossy(&module);
@@ -2287,23 +2311,85 @@ mod tests {
     #[test]
     fn a_second_copy_ends_and_the_first_holds_the_folder_as_long_as_it_runs() {
         let scratch = Scratch::new("alone");
-        let second = || alone(&scratch.0, |_| panic!("two copies run"));
+        let second = || alone(&scratch.0, |_, _| panic!("two copies run"));
         assert_eq!(
-            alone(&scratch.0, |_| {
+            alone(&scratch.0, |_, _| {
                 assert_eq!(second(), Ok(0));
                 Ok(3)
             }),
             Ok(3)
         );
-        assert_eq!(alone(&scratch.0, |_| Ok(4)), Ok(4), "the next one gets in");
+        assert_eq!(
+            alone(&scratch.0, |_, _| Ok(4)),
+            Ok(4),
+            "the next one gets in"
+        );
 
         // A folder that cannot be used is not a second copy.
         let file = scratch.0.join("file");
         fs::write(&file, "").unwrap();
         assert_eq!(
-            alone(&file, |_| panic!("it runs without its folder")),
+            alone(&file, |_, _| panic!("it runs without its folder")),
             Err(StartupError::Setup("single instance check"))
         );
+    }
+
+    /// Lets everybody into `folder`, by its permissions and by an access list.
+    fn open_to_others(folder: &Path) {
+        macos("/bin/chmod", &["755"], folder);
+        macos("/bin/chmod", &["+a", "everyone allow list,search"], folder);
+        assert!(!is_closed(folder));
+    }
+
+    /// As `ls` shows it: the permissions, and no line for an access list.
+    fn is_closed(folder: &Path) -> bool {
+        let shown = macos("/bin/ls", &["-lde"], folder);
+        shown.starts_with("drwx------") && shown.lines().count() == 1
+    }
+
+    fn macos(program: &str, arguments: &[&str], path: &Path) -> String {
+        let _guard = banana_win32::spawn_guard();
+        let mut command = std::process::Command::new(program);
+        let ended = command.args(arguments).arg(path).output().unwrap();
+        assert!(ended.status.success(), "{program} {arguments:?}");
+        String::from_utf8(ended.stdout).unwrap()
+    }
+
+    #[test]
+    fn the_copy_that_has_the_data_folder_closes_it_to_others_before_it_runs() {
+        let scratch = Scratch::new("closed");
+        let folder = scratch.0.join("Banana");
+        for new in [true, false] {
+            if !new {
+                open_to_others(&folder);
+            }
+            let ran = alone(&folder, |_, closed| {
+                closed.unwrap();
+                assert!(is_closed(&folder));
+                // A second copy changes nothing in a folder that it doesn't get.
+                open_to_others(&folder);
+                assert_eq!(alone(&folder, |_, _| panic!("two copies run")), Ok(0));
+                assert!(!is_closed(&folder));
+                Ok(5)
+            });
+            assert_eq!(ran, Ok(5));
+        }
+    }
+
+    #[test]
+    fn banana_opens_when_its_data_folder_cannot_be_closed() {
+        let scratch = Scratch::new("not-closed");
+        // The file for the hold is there before, as nothing new can come into a locked folder.
+        assert_eq!(alone(&scratch.0, |_, _| Ok(4)), Ok(4));
+        open_to_others(&scratch.0);
+        macos("/usr/bin/chflags", &["uchg"], &scratch.0);
+        let ran = alone(&scratch.0, |_, closed| {
+            assert!(closed.is_err());
+            Ok(5)
+        });
+        macos("/usr/bin/chflags", &["nouchg"], &scratch.0);
+        assert_eq!(ran, Ok(5));
+        assert!(!is_closed(&scratch.0));
     }
 
     #[test]
@@ -2386,7 +2472,7 @@ mod tests {
             ),
             (
                 "the profile base depends on this run's data directory",
-                "run_in(&data_dir, apple_base(&application_support, &data_dir), copy)",
+                "run_in( &data_dir, apple_base(&application_support, &data_dir), copy, closed, )",
             ),
             (
                 "and the likes and playlists",
