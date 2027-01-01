@@ -11,6 +11,7 @@ const kit = await import('../../ui/js/views/settingsKit.js');
 const { esc } = await import('../../ui/js/ui/dom.js');
 const { Lib: pageLib, addonSong, songFromMeta, store: pageStore } = await import('../../ui/js/state.js');
 const { setLiked } = await import('../../ui/js/actions.js');
+const { accountsHtml } = await import('../../ui/js/views/settingsAccounts.js');
 const PARTS = { ...kit, esc };
 
 const source = readFileSync(new URL('../../crates/banana-desktop/assets/account/account.js', import.meta.url), 'utf8');
@@ -88,6 +89,7 @@ function page(origin = PC, appleLikesMax = 3) {
   status: s => context.window.__bananaAccount({ available: true, state: 'signedIn', sync: true, ...s }),
   async watch() { await intervals[0](); await tick(); },
   card: () => body[0] ?? null,
+  topCard: parts => context.window.__bananaTopCard(parts),
   settingsHtml: () => context.window.__bananaTopCard(PARTS),
   settings: () => context.window.__bananaTopCard(PARTS).replace(/<[^>]*>/g, ' ').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim(),
   async press(what) { const target = body[0].find(what); await listeners[0]({ target, stopPropagation() {} }); await tick(); },
@@ -628,6 +630,24 @@ test('the account card in Settings: who is signed in, Sync, the question about o
  assert.match(html, /data-ask="acct-signOut\|/);
  p.status({ name: 'Z', handle: 'z', problem: 'offline', droppedPlays: 1 });
  assert.match(p.settings(), /Couldn't reach the website\. Trying again soon\. 1 play couldn't be kept/);
+});
+
+/* Sign in, in the same row, already says that there is no account. The tile would only say it again, as "Not connected". */
+test('without an account its tile says nothing, and the tiles of the services still say theirs', () => {
+ const p = page();
+ window.__bananaTopCard = p.topCard;
+ try {
+  for (const state of ['signedOut', 'waiting']) {
+   p.status({ state });
+   const [, account, services] = accountsHtml().split(/(?=<section class="kcard")/);
+   assert.match(account, /^<section class="kcard" aria-label="Banana account">/, state);
+   assert.deepEqual(account.match(/<span class="ktile[^>]*>/g), ['<span class="ktile no who" aria-hidden="true">'], state);
+   assert.doesNotMatch(account, /not connected/i, state);
+   const said = [...services.matchAll(/<span class="ktile[^>]*>/g)].map(m => m[0]);
+   assert.ok(said.length > 1, state);
+   for (const tile of said) assert.match(tile, / role="img" aria-label="[^"]+, not connected" data-tip data-say="Not connected">$/, state);
+  }
+ } finally { delete window.__bananaTopCard; }
 });
 
 test('"Add them" waits for liked PC songs to load before answering', async () => {
