@@ -88,7 +88,7 @@ export const ARTIST_LINES = {
 /* Home and the Apple Music list pages. */
 export const BROWSE_LINES = {
  section: 'Apple Music',
- local: 'On this PC',
+ get local() { return 'On this ' + pcOrMac(); },
  home: 'Home',
  topPicks: 'Top picks for you',
  recent: 'Recently played',
@@ -114,7 +114,7 @@ export const BROWSE_LINES = {
  nothingPlayable: t => 'Nothing in ' + t + ' can play in Banana.',
  empty: 'Nothing here yet.',
  addFolders: 'Add music folders',
- noLocal: 'No music from this PC yet.',
+ get noLocal() { return 'No music from this ' + pcOrMac() + ' yet.'; },
  addToQueue: 'Add to queue',
  savePlaylist: 'Save playlist',
  removeFromSidebar: 'Remove from sidebar',

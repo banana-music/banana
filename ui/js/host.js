@@ -339,8 +339,6 @@ export function onBridge(m) {
 /* What Banana for Mac does not do yet. The bridge is the same on both systems and offers all of it there too, so on a Mac the
    page takes these for missing, and hides or locks whatever needs them. A name leaves the list when the Mac app can do it. */
 const NOT_ON_MAC = new Set([
- // Apple Music's art on the pages of their artists
- 'artistLook', 'artistLookMotion',
  // Banana can't install its own update there
  'installUpdate'
 ]);

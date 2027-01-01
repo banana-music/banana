@@ -3,7 +3,6 @@ import {BROWSE_LINES} from './logic/appleText.js';
 import {sources} from './logic/searchSources.js';
 import {motionReduced} from './motion.js';
 import {route} from './router.js';
-import {pcOrMac} from './shortcuts.js';
 import {save, store} from './state.js';
 import {$, esc} from './ui/dom.js';
 import {icon} from './ui/icons.js';
@@ -55,8 +54,8 @@ export function homeEditButton(parts) {
 
 const MOVE = ' aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"';
 const GRIP = '<span class="upgrip" aria-hidden="true"></span>';
-const NAMES = {recent: 'Jump back in', local: BROWSE_LINES.local, apple: 'Apple Music', spotify: 'Spotify', soundcloud: 'SoundCloud'};
-const nameOf = id => id === 'local' ? NAMES.local.replace('this PC', 'this ' + pcOrMac()) : NAMES[id];
+const NAMES = {recent: 'Jump back in', apple: 'Apple Music', spotify: 'Spotify', soundcloud: 'SoundCloud'};
+const nameOf = id => id === 'local' ? BROWSE_LINES.local : NAMES[id];
 const markHtml = id => id === 'recent' ? icon('clock') + '<span class="svcword">' + NAMES.recent + '</span>'
  : id === 'local' ? '<svg class="svcmark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + sources.find(x => x.id === 'local').logo + '"/></svg>' + '<span class="svcword">' + esc(nameOf('local')) + '</span>'
  : serviceMarkHtml(id);

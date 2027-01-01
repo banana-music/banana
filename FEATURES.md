@@ -243,7 +243,7 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 - Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
 
 ## On a Mac
-The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files and SoundCloud links there, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash.
+The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files and SoundCloud links there, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash. Spotify, SoundCloud search and Last.fm come with their add-ons, as on Windows.
 
 ### Different on a Mac
 - Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.
@@ -266,9 +266,4 @@ The released version of Banana is for Windows. [Built from source](docs/macos-ap
 - Watch folders for changes can miss what another computer changes on a network drive. Press Rescan now for that.
 
 ### Not on a Mac yet
-Banana hides these on a Mac, greys them out or says they aren't there yet:
-
-- Last.fm. You can turn it on once its add-on has a release for a Mac. It takes only songs from Apple Music and Spotify, and the Spotify add-on has no release for a Mac yet.
-- Searching SoundCloud and signing in to it. Both come with the SoundCloud add-on, which has no release for a Mac yet. Links play without it.
-- Spotify. That comes with the Spotify add-on, which has no release for a Mac yet.
-- Spotify Soloist, which is offered only beside the Spotify add-on.
+- Updating Banana from inside the app. The notice about a newer version only opens its release page.

@@ -50,10 +50,10 @@ export const endHtml = control => control ? '<div class="kctl"><span class="ksp"
 const describedBy = (k, marks) => marks.length ? '<span class="sr" id="dsc-' + esc(k) + '">' + esc(marks.map(m => m.text).join(' ')) + '</span>' : '';
 export const descAttr = (k, marks) => marks && marks.filter(Boolean).length ? ' aria-describedby="dsc-' + esc(k) + '"' : '';
 /* A service's or an app's tile. `face` is its logo at 19. Connected: a yellow check; not connected: the logo faint. The tooltip
-   says only which of the two it is, a screen reader hears the service too. `plain`: a tile that can't be connected. */
-export function tileHtml(name, face, {on = false, plain = false, cls = ''} = {}) {
- const said = plain ? '' : ' role="img" aria-label="' + esc(name + (on ? ', connected' : ', not connected')) + '" data-tip data-say="' + (on ? 'Connected' : 'Not connected') + '"';
- return '<span class="ktile' + (on ? '' : ' no') + (cls ? ' ' + cls : '') + '"' + (said || ' aria-hidden="true"') + '>' + face + (on ? BADGE : '') + '</span>';
+   says only which of the two it is, a screen reader hears the service too. */
+export function tileHtml(name, face, {on = false, cls = ''} = {}) {
+ const said = ' role="img" aria-label="' + esc(name + (on ? ', connected' : ', not connected')) + '" data-tip data-say="' + (on ? 'Connected' : 'Not connected') + '"';
+ return '<span class="ktile' + (on ? '' : ' no') + (cls ? ' ' + cls : '') + '"' + said + '>' + face + (on ? BADGE : '') + '</span>';
 }
 /* A card has no heading: its rows say what it is. The label stays for screen readers. */
 export const card = (label, rows) => '<section class="kcard" aria-label="' + esc(label) + '">' + rows.filter(Boolean).join('') + '</section>';

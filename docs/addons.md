@@ -136,7 +136,7 @@ What an add-on saves of an account is a plain file in its `addon-data` folder, n
 
 The Spotify one keeps the sign-in in `credentials/credentials.json`. Its sandbox keeps other add-ons away from it.
 
-Of the official add-ons a Mac is offered only Last.fm. The ones for Spotify and SoundCloud have no release for a Mac yet (`NOT_OFFERED_ON_MAC` in `ui/js/addons.js`, the one place to change). Whoever has one of them gets what it does on Windows: its account, its library, its search, and Soloist for Spotify or the shelves on Home for SoundCloud. [The section about SoundCloud's sign-in window](#the-soundcloud-sign-in-window) says what is different in it on a Mac. A sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open. Without an add-on, the rows of Spotify and SoundCloud say **Not available on Mac yet.**
+A Mac is offered the same official add-ons as Windows, and they do the same there: the account, the library and the search of Spotify and SoundCloud, Soloist for Spotify, the shelves on Home for SoundCloud, and Last.fm. [The section about SoundCloud's sign-in window](#the-soundcloud-sign-in-window) says what is different in it on a Mac. A sign-in address opens in the default browser through `/usr/bin/open` (`mac_links.rs`), by itself or with Open link as described [below](#accounts-and-signing-in). It is checked with `is_sign_in_url` and is not on the list of links that the page may open.
 
 When Banana can't tell where its own program is, which the keeper needs, it opens without add-ons and writes `add-ons are off` to its log.
 
