@@ -145,7 +145,7 @@ When Banana can't tell where its own program is, which the keeper needs, it open
 - Banana starts each add-on that is on after the main window's page has loaded, one at a time.
 - Banana sends `hello`. The add-on must answer `hello` within 5 seconds, with `protocol: 1` and capabilities that its manifest also lists. The 5 seconds are counted from when the process has been started. An add-on that does not answer in time is stopped, Settings says it did not start, and Banana tries it again as below.
 - A test build with its own data folder adds `.Test` to the sandbox name and to the name of the saved SoundCloud sign-in in Credential Manager, so it cannot reach the real Banana's.
-- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an answer of the wrong kind), Banana stops it. When the process of a running add-on ends on its own, or an add-on does not answer `hello` in time, Banana starts it again after 2 seconds, and once more after 15 seconds if it ends again. After that it stays off and Settings offers **Restart**; an add-on that then ran for 10 minutes gets both tries back. A protocol break is not restarted: the user clicks **Restart**.
+- If the process ends or breaks the protocol (a bad or oversized frame, an unknown message, an answer to a request Banana never sent, a second answer to one request, an answer of the wrong kind), Banana stops it. When the process of a running add-on ends on its own, an add-on does not answer `hello` in time, or its program can't be started, Banana starts it again after 2 seconds, and once more after 15 seconds if that fails too. After that it stays off and Settings offers **Restart**; an add-on that then ran for 10 minutes gets both tries back. A protocol break is not restarted: the user clicks **Restart**.
 - Banana reads standard error and throws it away.
 - When Banana quits it sends `shutdown`, waits up to one second, then ends the process.
 
@@ -327,13 +327,13 @@ Closing the window by hand cancels the sign-in with no problem shown. A window t
 On a Mac (`mac_soundcloud_signin.rs`) the same rules (`soundcloud_signin_rules.rs`) hold for a window of WebKit, except for this:
 
 - The window and its popup share a private session that is only in memory, so there is no profile folder. It goes when the window closes.
-- The library that Banana uses for WebKit doesn't say whether an address is for the window or for a frame in it, and SoundCloud's page can have frames of other sites, such as the check for robots. Both may go to any HTTPS host. When the window itself ends up outside `soundcloud.com`, Banana loads the sign-in page again, and the fourth time it ends the sign-in with `signInFailed`.
+- The library that Banana uses for WebKit doesn't say whether an address is for the window or for a frame in it, and SoundCloud's page can have frames of other sites, such as the check for robots. Both may go to any HTTPS host. The first time the window itself ends up outside `soundcloud.com`, it closes and the sign-in ends with `signInFailed`.
 - The library doesn't tell when a page closes its window either. While a popup is open, Banana asks its page ten times a second. Until it knows, another popup is refused.
 - Reading cookies runs a macOS event loop inside the call. So Banana reads them in WebKit's answer to a script, and not while it handles an event. Otherwise a click in the Dock could freeze it.
 - When macOS ends the process of the window's page, the sign-in ends with `signInFailed`.
 - WebKit's own check for fraudulent websites stays on. The context menu stays too. A page gets neither the camera nor the microphone.
 - The popup isn't tied to the window. A click on Banana in the Dock, or Show window in Settings, brings both to the front. Command+W closes the one in front.
-- The kept session is the file `Banana.Addon.soundcloud-web.Session` in Banana's data folder, which only this user can open (`mac_secret.rs`). It isn't encrypted. One that can't be deleted is emptied, and when that fails too, sign out and uninstall stop as above.
+- The kept session is the file `Banana.Addon.soundcloud-web.Session` in Banana's data folder, which only this user can open (`mac_secret.rs`). It isn't encrypted. It is made empty in the user's folder for temporary files and moved, so it doesn't take over an access list of Banana's folder. When it can't be moved, as from another disk, it is made in Banana's folder and does. One that can't be deleted is emptied, and when that fails too, sign out and uninstall stop as above.
 
 ### The account's library (`library`)
 

@@ -10,7 +10,7 @@
 //!   to delete, not after a crash either.
 //! - wry says of an address that a page wants to go to, but not whether that is for the window or for a frame in it. The
 //!   frames need other sites, such as the one that asks whether somebody is a robot. So the window's own address is checked
-//!   once a page is there, and SoundCloud's comes back in place of any other.
+//!   once a page is there, and the sign-in ends when it is not SoundCloud's.
 //! - wry does not tell when a page closed its own window. The popup's page is asked.
 //! - While wry waits for the cookies it lets macOS hand out other events, and tao stops for good when a click in the Dock, a
 //!   link or the end of Banana comes in the middle of one that it is passing on. So the cookies are not read in an event of
@@ -31,7 +31,7 @@ use crate::{
 use banana_addon::AccountToken;
 use std::{
     cell::{Cell, RefCell},
-    fmt, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -53,8 +53,6 @@ type Tell = Arc<dyn Fn(PageSays) + Send + Sync>;
 
 /// How often the popup is asked whether it closed itself. Until then it is there empty, and the page gets no other.
 const POPUP_BEAT_MS: u64 = 100;
-/// How often SoundCloud's page may come back in place of another site before the sign-in ends.
-const MAX_STRAYS: u8 = 3;
 
 /// Something for the sign-in window, or from it.
 #[derive(Debug)]
@@ -96,8 +94,6 @@ pub trait View {
     fn focus(&self);
     /// Asks for SoundCloud's session cookie. The answer comes as an event, or not at all: before the first page, for one.
     fn ask_session(&self);
-    /// Loads SoundCloud's page again.
-    fn go_back(&self);
     /// The number of the popup that is open.
     fn popup(&self) -> Option<u32>;
     /// Asks the popup's page whether it closed its window. The answer comes as an event.
@@ -133,7 +129,6 @@ struct Open<V> {
     id: String,
     view: V,
     baseline: Baseline,
-    strays: u8,
     /// When to ask for the cookie.
     look_ms: u64,
 }
@@ -240,7 +235,6 @@ impl<V: View> SoundCloudSignIn<V> {
                             id: id.clone(),
                             view,
                             baseline: Baseline::default(),
-                            strays: 0,
                             look_ms,
                         });
                         self.next_ms = Some(look_ms);
@@ -282,13 +276,9 @@ impl<V: View> SoundCloudSignIn<V> {
                 }
             }
             PageSays::Strayed => {
-                open.strays += 1;
-                if open.strays > MAX_STRAYS {
-                    log_both(&self.diag, "soundcloud sign-in left soundcloud");
-                    self.end(true);
-                } else {
-                    open.view.go_back();
-                }
+                // At once: another site could keep SoundCloud's page from coming back, and the title would still name SoundCloud.
+                log_both(&self.diag, "soundcloud sign-in left soundcloud");
+                self.end(true);
             }
             PageSays::Lost => {
                 log_both(&self.diag, "soundcloud sign-in page process ended");
@@ -340,21 +330,45 @@ impl<V: View> SoundCloudSignIn<V> {
 /// Where the session is kept between runs: a file in Banana's data folder. `mac_secret.rs` says who can open it, and why it
 /// is not in the Keychain.
 #[derive(Debug)]
-pub struct SessionFile(PathBuf);
+pub struct SessionFile {
+    path: PathBuf,
+    /// The user's folder for temporary files, as macOS names it, and what moves a file from there.
+    temp: PathBuf,
+    rename: fn(&Path, &Path) -> io::Result<()>,
+}
 
 impl SessionFile {
+    /// For a Banana that starts. An empty file that one before it left in the folder for temporary files goes.
     pub fn new(data_dir: &Path) -> Self {
-        Self(data_dir.join(SESSION_TARGET))
+        Self::with_temp(data_dir, std::env::temp_dir())
+    }
+
+    fn with_temp(data_dir: &Path, temp: PathBuf) -> Self {
+        let this = Self {
+            path: data_dir.join(SESSION_TARGET),
+            temp,
+            rename: |from, to| fs::rename(from, to),
+        };
+        if let Ok(temp) = this.temp() {
+            mac_secret::clear_moved(&temp);
+        }
+        this
+    }
+
+    fn temp(&self) -> io::Result<PathBuf> {
+        mac_secret::temp_folder(&self.temp, mac_secret::user()?)
     }
 }
 
 impl SessionStore for SessionFile {
     fn save(&mut self, token: &AccountToken) -> io::Result<()> {
-        mac_secret::write(&self.0, token.expose().as_bytes())
+        // Banana's folder can have an access list, which a file that is made in there would take over.
+        let (session, temp) = (token.expose().as_bytes(), self.temp().ok());
+        mac_secret::write_moved(&self.path, session, temp.as_deref(), self.rename, || Ok(()))
     }
 
     fn read(&mut self) -> io::Result<Option<AccountToken>> {
-        let Some(bytes) = mac_secret::read(&self.0)? else {
+        let Some(bytes) = mac_secret::read(&self.path)? else {
             return Ok(None);
         };
         let text = std::str::from_utf8(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -365,7 +379,7 @@ impl SessionStore for SessionFile {
 
     /// The window's pages left nothing on the disk, so this is all there is.
     fn forget(&mut self) -> io::Result<()> {
-        mac_secret::delete(&self.0)
+        mac_secret::delete(&self.path)
     }
 }
 
@@ -572,7 +586,7 @@ impl SignInView {
             // Without an answer of its own wry says yes for Banana.
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_navigation_handler(|url| may_go(&url))
-            // Only at its start, or a page that also ends loading would count twice.
+            // At its start, so another site does not stay until it has loaded.
             .with_on_page_load_handler(move |event, url| {
                 if matches!(event, PageLoadEvent::Started) && strayed(&url) {
                     stray(PageSays::Strayed);
@@ -639,10 +653,6 @@ impl View for SignInView {
         });
     }
 
-    fn go_back(&self) {
-        let _ = self.page.view.load_url(SIGN_IN_URL);
-    }
-
     fn popup(&self) -> Option<u32> {
         let popup = self.popup.try_borrow().ok()?;
         popup.page.as_ref().map(|_| popup.number)
@@ -692,8 +702,8 @@ mod tests {
     use super::*;
     use std::{
         cell::Cell,
-        fs,
         os::unix::fs::PermissionsExt,
+        process::Command,
         sync::atomic::{AtomicUsize, Ordering},
     };
     use tao::event::StartCause;
@@ -736,10 +746,6 @@ mod tests {
         fn ask_session(&self) {
             self.note("session");
             self.0.owes.set(true);
-        }
-
-        fn go_back(&self) {
-            self.note("go back");
         }
 
         fn popup(&self) -> Option<u32> {
@@ -1013,17 +1019,44 @@ mod tests {
     }
 
     #[test]
-    fn another_site_in_the_window_gives_way_to_soundcloud_and_in_the_end_to_nothing() {
+    fn another_site_in_the_window_ends_the_sign_in_the_first_time() {
         let mut run = Run::waiting();
-        for _ in 0..MAX_STRAYS {
-            run.page(PageSays::Strayed);
-            assert_eq!(run.asked(), ["go back"]);
-        }
-        assert!(run.told().is_empty());
+        // With a popup open too, which goes with the window.
+        run.site.popup.set(Some(1));
+        run.page(PageSays::PopupOpened);
         run.page(PageSays::Strayed);
-        assert!(run.asked().is_empty());
+        assert!(run.asked().is_empty(), "nothing loads in its place");
         assert_eq!(run.told(), ["soundcloud-web closed failed=true"]);
         run.is_over(1);
+        let log = fs::read_to_string(DiagLog::new(&run.dir.0).path()).unwrap();
+        assert!(log.contains(" soundcloud sign-in left soundcloud\n"));
+        // A session that the page got on its way out is nobody's.
+        run.cookie(Some("new-session"));
+        run.answer();
+        assert!(run.told().is_empty());
+    }
+
+    /// Only the window's own page says that it strayed. A frame is not asked where it is, and the popup shows other sites.
+    #[test]
+    fn a_popup_or_a_frame_of_another_site_does_not_end_the_sign_in() {
+        for url in [
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://appleid.apple.com/auth/authorize",
+            "https://www.facebook.com/dialog/oauth",
+            "https://example.com/captcha/",
+        ] {
+            assert!(may_go(url) && strayed(url), "{url}");
+        }
+        let code = include_str!("mac_soundcloud_signin.rs");
+        let code = code.split("#[cfg(test)]").next().unwrap();
+        let (before, main) = code.split_once("pub struct SignInView {").unwrap();
+        assert!(!before.contains("stray(") && !before.contains("PageSays::Strayed)"));
+        // WebKit tells of a load only for the page itself, and asks about an address for its frames too.
+        let (_, load) = main.split_once(".with_on_page_load_handler(").unwrap();
+        let (load, _) = load.split_once("})").unwrap();
+        assert!(load.contains("if matches!(event, PageLoadEvent::Started) && strayed(&url) {"));
+        assert!(load.contains("stray(PageSays::Strayed);"));
+        assert_eq!(main.matches("stray(PageSays::Strayed)").count(), 1);
     }
 
     /// Google, Apple and Facebook close their window by themselves at the end.
@@ -1211,6 +1244,102 @@ mod tests {
         allow(&dir.0, 0o700);
         sessions.forget().unwrap();
         assert!(!path.exists());
+    }
+
+    /// Saves a session in a folder whose access list every file that is made in there takes over, and reads it again. Gives
+    /// whether the session's file has the list too.
+    fn saves_with_list(temp: &Path, rename: fn(&Path, &Path) -> io::Result<()>) -> bool {
+        let dir = Scratch::new();
+        let has_list = |path: &Path| {
+            let _guard = banana_win32::spawn_guard();
+            let shown = Command::new("/bin/ls").arg("-lde").arg(path).output();
+            let shown = String::from_utf8(shown.unwrap().stdout).unwrap();
+            assert!(!shown.is_empty(), "nothing at {path:?}");
+            shown.lines().count() > 1
+        };
+        let listed = {
+            let _guard = banana_win32::spawn_guard();
+            let rule = "everyone allow list,search,read,file_inherit";
+            let chmod = Command::new("/bin/chmod")
+                .args(["+a", rule])
+                .arg(&dir.0)
+                .status();
+            chmod.unwrap().success()
+        };
+        assert!(listed && has_list(&dir.0));
+        let mut sessions = SessionFile::with_temp(&dir.0, temp.to_owned());
+        sessions.rename = rename;
+        let path = dir.0.join(SESSION_TARGET);
+        // The second one takes the place of the first.
+        let lists = ["first", "second"].map(|token| {
+            sessions.save(&AccountToken::new(token)).unwrap();
+            assert_eq!(sessions.read().unwrap().unwrap().expose(), token);
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            has_list(&path)
+        });
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(lists[0], lists[1]);
+        lists[0]
+    }
+
+    /// A folder for temporary files as macOS makes it.
+    fn temp_folder() -> Scratch {
+        let temp = Scratch::new();
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o700)).unwrap();
+        temp
+    }
+
+    fn is_empty(temp: &Scratch) -> bool {
+        fs::read_dir(&temp.0).unwrap().next().is_none()
+    }
+
+    #[test]
+    fn a_session_does_not_take_over_the_access_list_of_bananas_folder() {
+        let temp = temp_folder();
+        let list = saves_with_list(&temp.0, |made, part| {
+            assert_eq!(fs::metadata(made).unwrap().len(), 0, "it is moved empty");
+            fs::rename(made, part)
+        });
+        assert!(!list, "others can read the session");
+        assert!(is_empty(&temp));
+    }
+
+    /// As with a home folder on another disk. The sign-in counts all the same.
+    #[test]
+    fn a_session_whose_file_cannot_be_moved_is_kept_in_one_that_was_made_in_the_folder() {
+        let temp = temp_folder();
+        let list = saves_with_list(&temp.0, |made, _| {
+            assert_eq!(fs::metadata(made).unwrap().len(), 0);
+            Err(io::ErrorKind::CrossesDevices.into())
+        });
+        assert!(list, "made in the folder itself");
+        assert!(is_empty(&temp));
+
+        // Others can put something in this one, so nothing is made in there.
+        fs::set_permissions(&temp.0, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(saves_with_list(&temp.0, |made, _| panic!(
+            "{made:?} was made"
+        )));
+        assert!(is_empty(&temp));
+    }
+
+    #[test]
+    fn an_empty_file_that_a_banana_left_before_it_moved_it_goes_at_the_next_start() {
+        let (dir, temp) = (Scratch::new(), temp_folder());
+        let mut ends = SessionFile::with_temp(&dir.0, temp.0.clone());
+        ends.rename = |_, _| panic!("Banana ends here");
+        let ended = std::panic::catch_unwind(move || ends.save(&AccountToken::new("session")));
+        assert!(ended.is_err());
+        let left: Vec<_> = fs::read_dir(&temp.0).unwrap().collect();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].as_ref().unwrap().metadata().unwrap().len(), 0);
+
+        fs::write(temp.0.join("another"), "").unwrap();
+        SessionFile::with_temp(&dir.0, temp.0.clone());
+        let left = fs::read_dir(&temp.0).unwrap();
+        let left: Vec<_> = left.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(left, ["another"]);
     }
 
     /// What the popup's window was told, in order.

@@ -541,6 +541,7 @@ fn only_soloist_signed_by_spotify_is_taken_in() {
 #[cfg(target_os = "macos")]
 mod mac_folders {
     use super::*;
+    use crate::addons::mac_data::tests::{add_list, has_list, lock, take_lock_off};
     use std::fs::{self, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -736,6 +737,115 @@ mod mac_folders {
             soloist.set_use(false);
             stays("the choice");
             assert!(!soloist.wanted(), "{place}");
+        }
+    }
+
+    type Start = fn(&mut Soloist, &Setup) -> Result<(), Problem>;
+
+    /// Every way to start the program, by name.
+    fn starts() -> [(&'static str, Start); 4] {
+        [
+            ("a start", |soloist, _| soloist.start(Instant::now())),
+            ("a pairing", |soloist, _| soloist.pair(Instant::now())),
+            ("a key", |soloist, _| {
+                soloist.save_key(Zeroizing::new(KEY.into()), Instant::now())
+            }),
+            ("a download", |soloist, setup| {
+                soloist.take_download(&setup.download, Instant::now())
+            }),
+        ]
+    }
+
+    #[test]
+    fn before_each_start_the_folders_are_closed_and_lose_their_access_lists() {
+        let setup = setup("lists");
+        let mut soloist = paired(&setup);
+        let folder = setup.dir.join("Soloist");
+        let folders = [folder.clone(), folder.join("program")];
+        let closed_by = |what: &str, start: &mut dyn FnMut()| {
+            for folder in &folders {
+                open_to_all(folder);
+                add_list(folder);
+            }
+            let runs = setup.runs.count();
+            start();
+            assert_eq!(setup.runs.count(), runs + 1, "{what}");
+            for folder in &folders {
+                assert!(!has_list(folder), "{what}: {folder:?}");
+                assert_eq!(mode(folder), 0o700, "{what}: {folder:?}");
+            }
+        };
+        for (what, start) in starts() {
+            closed_by(what, &mut || start(&mut soloist, &setup).unwrap());
+            soloist.stop();
+        }
+        // Once more after it ended by itself.
+        soloist.start(Instant::now()).unwrap();
+        setup.runs.end_last(1);
+        soloist.poll(Instant::now());
+        assert!(soloist.went_wrong());
+        closed_by("a start after a crash", &mut || {
+            soloist.start(Instant::now()).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_download_that_is_refused_has_closed_the_folders_before_it_was_checked() {
+        let setup = setup("list-refused");
+        let mut soloist = paired(&setup);
+        let folder = setup.dir.join("Soloist");
+        let folders = [folder.clone(), folder.join("program")];
+        for folder in &folders {
+            add_list(folder);
+        }
+        let runs = setup.runs.count();
+        fs::write(&setup.download, download(&[(PROGRAM, b"MZ of somebody")])).unwrap();
+        let refused = soloist.take_download(&setup.download, Instant::now());
+        assert_eq!(refused, Err(Problem::NotSpotify));
+        assert_eq!(setup.runs.count(), runs);
+        assert_eq!(folders.map(|folder| has_list(&folder)), [false; 2]);
+    }
+
+    #[test]
+    fn nothing_starts_while_a_folder_cannot_be_closed() {
+        for place in ["Soloist", "Soloist/program"] {
+            let setup = setup(&format!("open-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let folder = setup.dir.join(place);
+            add_list(&folder);
+            lock(&folder);
+            let runs = setup.runs.count();
+            let refused = starts().map(|(what, start)| (what, start(&mut soloist, &setup)));
+            let list = has_list(&folder);
+            take_lock_off(&folder);
+            for (what, refused) in refused {
+                assert_eq!(refused, Err(Problem::StartFailed), "{place}: {what}");
+            }
+            assert!(list, "{place}");
+            assert_eq!(setup.runs.count(), runs, "{place}");
+            // It starts again once the folder can be closed.
+            soloist.start(Instant::now()).unwrap();
+            assert!(!has_list(&folder), "{place}");
+        }
+    }
+
+    #[test]
+    fn what_a_link_in_place_of_a_folder_leads_to_keeps_its_access_list() {
+        for place in PLACES {
+            let setup = setup(&format!("list-{}", place.replace('/', "-")));
+            let mut soloist = paired(&setup);
+            let theirs = linked(&setup, &setup.dir.join(place));
+            for folder in [&theirs, &theirs.join("program")] {
+                add_list(folder);
+            }
+            for (what, start) in starts() {
+                let refused = start(&mut soloist, &setup);
+                assert_eq!(refused, Err(Problem::StartFailed), "{place}: {what}");
+            }
+            for folder in [&theirs, &theirs.join("program")] {
+                assert!(has_list(folder), "{place}: {folder:?}");
+                assert_eq!(mode(folder), 0o755, "{place}: {folder:?}");
+            }
         }
     }
 

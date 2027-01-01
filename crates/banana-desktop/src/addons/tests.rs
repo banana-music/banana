@@ -3833,6 +3833,107 @@ fn a_restart_windows_refuses_leaves_the_second_one() {
     harness.until(has_state("crasher", AddonState::On));
 }
 
+const REFUSED: Option<(AddonState, Option<&str>)> = Some((AddonState::Failed, Some("didNotStart")));
+
+/// Banana starts with an add-on that was on, and the system refuses its program.
+fn refused_at_first(tag: &str) -> Harness {
+    let addons: [(&str, &str, Behavior); 1] = [("slow", "soundcloud", hello_only)];
+    let mut before = Harness::new(&format!("{tag}-before"), &addons);
+    before.addons.start(before.now);
+    before.switch("slow", true);
+    let saved = before.store.read().unwrap().unwrap();
+    before.addons.shutdown();
+
+    let mut harness = Harness::new(tag, &addons);
+    harness.store.write_atomic(&saved).unwrap();
+    harness.spy.no_launch.store(true, Ordering::SeqCst);
+    let out = harness.addons.start(harness.now);
+    assert_eq!(state_of(&out, "slow"), REFUSED);
+    harness
+}
+
+#[test]
+fn a_first_start_the_system_refuses_is_tried_again() {
+    let mut harness = refused_at_first("first-refused");
+    harness.spy.no_launch.store(false, Ordering::SeqCst);
+    let due = harness.now + RESTART_PAUSES[0];
+    assert!(
+        harness
+            .addons
+            .tick(due - Duration::from_millis(1))
+            .is_empty()
+    );
+    let out = harness.addons.tick(due);
+    assert_eq!(state_of(&out, "slow"), Some((AddonState::Starting, None)));
+    harness.until(has_state("slow", AddonState::On));
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_first_start_that_stays_refused_is_tried_twice_more_and_then_left_for_the_user() {
+    let mut harness = refused_at_first("stays-refused");
+    let mut at = harness.now;
+    // The second round is after the user's own Restart, which gives both tries back.
+    for round in 0..2 {
+        for pause in RESTART_PAUSES {
+            at += pause;
+            let early = harness.addons.tick(at - Duration::from_millis(1));
+            assert!(early.is_empty(), "round {round}: {early:?}");
+            assert_eq!(state_of(&harness.addons.tick(at), "slow"), REFUSED);
+        }
+        at += RESTART_FORGET;
+        assert!(harness.addons.tick(at).is_empty(), "round {round}");
+        harness.now = at;
+        assert_eq!(state_of(&harness.switch("slow", true), "slow"), REFUSED);
+    }
+}
+
+#[test]
+fn turning_off_or_uninstalling_an_add_on_that_did_not_start_cancels_the_next_try() {
+    for uninstall in [false, true] {
+        let mut harness = refused_at_first("refused-cancel");
+        harness.spy.no_launch.store(false, Ordering::SeqCst);
+        if uninstall {
+            harness.uninstall("slow");
+        } else {
+            harness.switch("slow", false);
+        }
+        for pause in RESTART_PAUSES {
+            harness.now += pause;
+            harness.addons.tick(harness.now);
+        }
+        assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn only_an_add_on_whose_program_did_not_start_is_tried_again() {
+    let planned = |harness: &Harness, id: &str| harness.addons.slots[id].restart_at.is_some();
+    // Its program changed before the next try, so it waits for the user.
+    let mut harness = refused_at_first("refused-changed");
+    assert!(planned(&harness, "slow"));
+    harness.spy.no_launch.store(false, Ordering::SeqCst);
+    let program = harness.folder("slow").join("bin").join(PROGRAM);
+    std::fs::write(program, b"another build").unwrap();
+    let out = harness.addons.tick(harness.now + RESTART_PAUSES[0]);
+    assert_eq!(state_of(&out, "slow"), Some((AddonState::Changed, None)));
+    assert!(!planned(&harness, "slow"));
+
+    // Another add-on has its source.
+    let addons: [(&str, &str, Behavior); 2] = [
+        ("first", "soundcloud", hello_only),
+        ("second", "soundcloud", hello_only),
+    ];
+    let mut harness = Harness::new("refused-taken", &addons);
+    harness.addons.start(harness.now);
+    harness.switch("first", true);
+    let out = harness.switch("second", true);
+    let taken = Some((AddonState::Failed, Some("sourceTaken")));
+    assert_eq!(state_of(&out, "second"), taken);
+    assert!(!planned(&harness, "second"));
+    assert!(!planned(&harness, "first"), "it runs");
+}
+
 #[test]
 fn turning_a_crashed_add_on_off_cancels_its_restart() {
     let mut harness = Harness::new("restart-off", &[("crasher", "soundcloud", hello_only)]);
