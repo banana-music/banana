@@ -94,6 +94,17 @@ pub(crate) fn private(folder: PathBuf) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
+/// Closes Banana's own data folder to everybody but the user. A link in its place is an error, and it and what it leads to
+/// stay as they are. A link further up is none: the home folder can be on another disk.
+pub fn close_data_folder(data_dir: &Path) -> io::Result<()> {
+    // A slash at the end would lead through a link.
+    let named: PathBuf = data_dir.components().collect();
+    if named.is_symlink() {
+        return Err(io::Error::other("a link is in place of the folder"));
+    }
+    private(real(fs::canonicalize(named)?)?).map(drop)
+}
+
 /// Only the user can open `folder` after this. An access list can let others in whatever the permissions say, and Rust has no
 /// call for it, so `chmod` takes it off.
 pub(crate) fn close_to_others(folder: &Path, chmod: &Path) -> io::Result<()> {
@@ -466,6 +477,44 @@ pub(crate) mod tests {
         fs::rename(&all, scratch.0.join("before")).unwrap();
         symlink(&elsewhere, &all).unwrap();
         stays();
+    }
+
+    #[test]
+    fn bananas_own_folder_is_closed_also_when_a_link_further_up_leads_to_it() {
+        let scratch = Scratch::new("own");
+        let own = scratch.banana();
+        let home = scratch.0.join("link-to-home");
+        symlink(own.parent().unwrap(), &home).unwrap();
+        for named in [own.clone(), home.join(own.file_name().unwrap())] {
+            open_to_all(&own);
+            add_list(&own);
+            close_data_folder(&named).unwrap();
+            assert_eq!(mode(&own), 0o700, "{named:?}");
+            assert!(!has_list(&own), "{named:?}");
+        }
+        add_list(&own);
+        lock(&own);
+        assert!(close_data_folder(&own).is_err());
+        assert!(has_list(&own));
+        take_lock_off(&own);
+        assert!(close_data_folder(&scratch.0.join("nowhere")).is_err());
+    }
+
+    #[test]
+    fn a_link_in_place_of_bananas_own_folder_stays_and_so_does_what_it_leads_to() {
+        let scratch = Scratch::new("own-link");
+        let elsewhere = scratch.0.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        open_to_all(&elsewhere);
+        add_list(&elsewhere);
+        let link = scratch.0.join("link");
+        symlink(&elsewhere, &link).unwrap();
+        // A slash at the end leads through a link.
+        for named in [link.clone(), link.join("")] {
+            assert!(close_data_folder(&named).is_err(), "{named:?}");
+            assert!(link.is_symlink() && has_list(&elsewhere));
+            assert_eq!(mode(&elsewhere), 0o755);
+        }
     }
 
     #[test]

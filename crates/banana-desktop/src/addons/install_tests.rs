@@ -952,6 +952,30 @@ fn an_add_on_that_crashed_during_a_failed_update_is_started_again() {
 }
 
 #[test]
+fn an_update_starts_an_add_on_that_did_not_start_once_and_not_again_when_its_next_try_was_due() {
+    let github = FakeGitHub::default();
+    Release::new("0.2.0", b"first program").publish(&github);
+    let mut harness = harness("refused-update", &github);
+    harness.spy.no_launch.store(true, Ordering::SeqCst);
+    let out = harness.installed(ID);
+    assert_eq!(
+        state_of(&out, ID),
+        Some((AddonState::Failed, Some("didNotStart")))
+    );
+    harness.spy.no_launch.store(false, Ordering::SeqCst);
+
+    Release::new("0.3.0", b"second program").publish(&github);
+    harness.installed(ID);
+    harness.until(has_state(ID, AddonState::On));
+    assert_eq!(harness.exe().as_deref(), Some(&b"second program"[..]));
+    for pause in RESTART_PAUSES {
+        harness.now += pause;
+        harness.addons.tick(harness.now);
+    }
+    assert_eq!(harness.spy.launches.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn installs_run_one_at_a_time_and_the_switch_and_uninstall_wait() {
     let github = FakeGitHub::default();
     Release::new("0.2.0", b"first program").publish(&github);

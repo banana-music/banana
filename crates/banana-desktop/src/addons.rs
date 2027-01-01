@@ -83,7 +83,7 @@ pub const MAX_LATE: usize = 64;
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(3);
 /// The longest a sign-in waits for the user.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// The pause before each try to start an add-on again after its process ended on its own. After the last one it stays
+/// The pause before each try to start an add-on again after its process ended on its own or didn't start. After the last one it stays
 /// off and Settings offers Restart.
 pub const RESTART_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(15)];
 /// An add-on that ran this long since its last restart gets all its tries back.
@@ -2821,6 +2821,11 @@ impl Addons {
             }
         };
         self.slots.entry(id.to_owned()).or_default().state = state;
+        // The system can refuse a program for a moment, such as while a virus scanner holds it. On a busy Mac the folders of
+        // the add-on can take too long to close. So this is tried again, a first start like a restart.
+        if state == SlotState::failed(DID_NOT_START) {
+            self.plan_restart(id, now);
+        }
     }
 
     fn launch(
@@ -2960,15 +2965,9 @@ impl Addons {
             }
             slot.restarts += 1;
             slot.restarted = Some(now);
-            // Checked like any start: a program file that changed meanwhile does not run.
+            // Checked like any start: a program file that changed meanwhile does not run. One that doesn't start plans the
+            // next try itself.
             self.try_start(&id, None, now);
-            // Windows can refuse a program for a moment, such as while a virus scanner holds it.
-            let refused = self.slots.get(&id).is_some_and(|slot| {
-                slot.running.is_none() && slot.state == SlotState::failed(DID_NOT_START)
-            });
-            if refused {
-                self.plan_restart(&id, now);
-            }
             tried = true;
         }
         tried
