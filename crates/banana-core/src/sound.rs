@@ -227,7 +227,7 @@ impl SampleRateChoice {
     }
 }
 
-/// The sample format of an exclusive-mode stream. Shared mode always goes through the Windows mixer, which works in
+/// The sample format of an exclusive-mode stream. Shared mode always goes through the system's mixer, which works in
 /// floating point, so there this choice does nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BitDepthChoice {
@@ -258,7 +258,8 @@ pub enum ResamplerQuality {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct OutputQuality {
-    /// Open the device in WASAPI exclusive mode, so the Windows mixer neither mixes nor converts the sound.
+    /// Open the device in exclusive mode (WASAPI's, or hog mode on a Mac), so no other app's sound is mixed in and the
+    /// device runs in the format of the stream.
     pub exclusive: bool,
     pub sample_rate: SampleRateChoice,
     pub bit_depth: BitDepthChoice,

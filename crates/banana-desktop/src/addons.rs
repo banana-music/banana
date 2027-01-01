@@ -323,15 +323,13 @@ pub struct Addons {
     /// The button was pressed while another check ran: its own check starts when that one is done.
     manual_queued: bool,
     /// When the last check started, and when the next one is due. Both on the monotonic clock, so a changed PC clock
-    /// does nothing, and after sleep one check is due, not one for each day missed.
+    /// does nothing, and after sleep one check is due, not one for each day missed. A Mac's clock stands still in sleep.
     checked_at: Option<Instant>,
     next_check: Option<Instant>,
     /// "Check for updates automatically". Off, only the button asks GitHub for newer releases.
     auto_checks: bool,
     /// The most kbps the Spotify add-on asks for.
     spotify_kbps: u16,
-    /// Banana never checks by itself here, whatever that choice says ([`Addons::without_auto_checks`]).
-    only_the_button: bool,
     /// A check of this run of checks got no answer, so it is tried again sooner.
     check_failed: bool,
     /// Why the button's last check of an add-on did not work, until a later check does.
@@ -1116,14 +1114,6 @@ impl Addons {
         self.spotify_route.take()
     }
 
-    /// Banana asks for newer releases of add-ons only when the button is pressed. For the Mac app: the switch for automatic
-    /// checks is only about a newer Banana there.
-    pub fn without_auto_checks(mut self) -> Self {
-        self.only_the_button = true;
-        self.auto_checks = false;
-        self
-    }
-
     /// Where the covers of search results come from.
     pub fn with_covers(mut self, covers: Covers) -> Self {
         self.covers = Some(covers);
@@ -1166,7 +1156,6 @@ impl Addons {
             next_check: None,
             auto_checks: true,
             spotify_kbps: banana_core::sound::StreamQuality::default().spotify_kbps(),
-            only_the_button: false,
             check_failed: false,
             check_problems: BTreeMap::new(),
             trust_test_copies: false,
@@ -1215,7 +1204,7 @@ impl Addons {
 
     /// Whether Banana looks for newer releases by itself. A check already sent still finishes.
     pub fn allow_auto_checks(&mut self, allowed: bool) {
-        self.auto_checks = allowed && !self.only_the_button;
+        self.auto_checks = allowed;
     }
 
     /// The most kbps the Spotify add-on asks for, now and each time it starts.

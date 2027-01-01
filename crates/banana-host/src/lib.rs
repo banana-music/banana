@@ -606,6 +606,11 @@ impl Router {
         self.apple.artist_pictures.get(id).map(String::as_str)
     }
 
+    /// Hands over the engine for local files, for when Banana ends. Nothing plays through this router after that.
+    pub fn take_local_engine(&mut self) -> Option<Box<dyn PlaybackEngine + Send>> {
+        self.local_engine.take()
+    }
+
     /// True once a tray Quit or a Shell `quit` arrived. The core loop exits on it.
     pub fn quit_requested(&self) -> bool {
         self.quit

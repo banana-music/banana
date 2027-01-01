@@ -16,7 +16,7 @@ use banana_playback::ExclusiveRefusal;
 
 use crate::dsp::{Equalizer, Limiter};
 use crate::loudness::{Norm, loudness_from_status};
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use crate::pcm::{PcmKind, Tpdf, encode};
 use crate::{ManualClock, SinkFactory};
 
@@ -37,7 +37,7 @@ pub(crate) struct Format {
 }
 
 impl Format {
-    fn new(rate: u32, channels: usize) -> Option<Self> {
+    pub(crate) fn new(rate: u32, channels: usize) -> Option<Self> {
         Self::up_to(384_000, rate, channels)
     }
 
@@ -153,6 +153,8 @@ pub(crate) struct Controls {
     pub(crate) levels: AtomicU64,
     /// Where the song is as last heard, kept by the decoder thread (see [`banana_playback::Playhead`]).
     pub(crate) playhead: std::sync::Mutex<Option<banana_playback::Playhead>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) mac: crate::mac_output::MacControls,
     /// Test only: what the worker last said about how far ahead of the sink it is, so a test that moves the manual clock
     /// can wait for the worker instead of racing it (a worker that falls behind a clock that runs faster than real time
     /// leaves silence in the output).
@@ -183,6 +185,8 @@ impl Default for Controls {
             sound: SoundControls::default(),
             levels: AtomicU64::new(0),
             playhead: std::sync::Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            mac: crate::mac_output::MacControls::default(),
             #[cfg(test)]
             feed: Feed::default(),
         }
@@ -395,14 +399,14 @@ pub(crate) struct Render {
     shaper: Shaper,
     /// Every frame of the last block was a file's own 16-bit samples (silence counts as exact).
     // Kept up to date on every system, so the audio callback stays the same. Only exclusive mode reads it.
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
     exact16: bool,
     /// The generation the last frame belonged to.
     heard: Option<u64>,
 }
 
 impl Render {
-    fn new(format: Format, controls: Arc<Controls>) -> (Self, Pipe) {
+    pub(crate) fn new(format: Format, controls: Arc<Controls>) -> (Self, Pipe) {
         let (ring, consumer) = RingBuffer::new((format.rate / 4) as usize);
         let progress = Arc::new(Progress::default());
         let blend = f32::from_bits(controls.blend.load(Ordering::Relaxed));
@@ -521,14 +525,14 @@ impl Render {
 
     /// True when the last block left the samples exactly as decoded: full volume with no ramp under way, and the
     /// equalizer and normalization out of the path.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn untouched(&self) -> bool {
         self.gain == 1.0 && self.ramp_left == 0 && !self.shaper.active()
     }
 
     /// True when the last block was untouched and every frame in it was a file's own 16-bit samples: a 16-bit stream
     /// then carries it exactly, and needs no dither.
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn exact_16_bit(&self) -> bool {
         self.exact16 && self.untouched()
     }
@@ -680,8 +684,8 @@ impl OutputRequest {
         }
     }
 
-    /// The rate the stream should run at: the fixed choice, or the file's own. A shared stream on a Mac runs at the
-    /// device's rate instead, see [`shared_rate`].
+    /// The rate the stream should run at: the fixed choice, or the file's own. A shared stream on a Mac never follows the
+    /// file, see [`shared_rate`].
     pub(crate) fn stream_rate(&self) -> u32 {
         self.choice.rate.fixed().unwrap_or(self.source_rate)
     }
@@ -695,7 +699,7 @@ pub(crate) struct ExclusiveSamples {
 }
 
 /// A layout to offer an exclusive-mode device, before the channels are known.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub(crate) rate: u32,
@@ -704,22 +708,22 @@ pub(crate) struct Candidate {
     pub(crate) float: bool,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const I16: (u16, u16, bool) = (16, 16, false);
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const I24: (u16, u16, bool) = (24, 24, false);
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const I24_IN_32: (u16, u16, bool) = (32, 24, false);
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const I32: (u16, u16, bool) = (32, 32, false);
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const F32: (u16, u16, bool) = (32, 32, true);
 
 /// The formats to offer an exclusive-mode device, best first. The rate comes first: the wanted rate in every depth, and
 /// only then the device's own rate, which means Banana resamples. For the file's own depth the smallest integer format
 /// that holds every bit of it leads, then wider ones (still exact), and a narrower one last. A fixed depth leads with
 /// itself and falls back the same way, and the path shown to the listener says what was really opened.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn exclusive_candidates(
     wanted_rate: u32,
     device_rate: u32,
@@ -811,6 +815,9 @@ pub(crate) struct LiveStream {
     stream: Option<Stream>,
     #[cfg(windows)]
     _exclusive: Option<banana_win32::exclusive_audio::ExclusiveOutput>,
+    /// A stream that Banana opened without cpal, in place of `stream`.
+    #[cfg(target_os = "macos")]
+    mac: Option<crate::mac_output::MacStream>,
     #[cfg(test)]
     _alive: Option<Alive>,
     #[cfg(test)]
@@ -834,6 +841,8 @@ impl LiveStream {
             stream: None,
             #[cfg(windows)]
             _exclusive: None,
+            #[cfg(target_os = "macos")]
+            mac: None,
             _alive: None,
             device: None,
             failed: Arc::new(AtomicBool::new(false)),
@@ -872,6 +881,10 @@ impl LiveStream {
     }
 
     pub(crate) fn failed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.mac.as_ref().is_some_and(|stream| stream.failed()) {
+            return true;
+        }
         self.failed.load(Ordering::Acquire)
     }
 
@@ -885,6 +898,8 @@ impl LiveStream {
         let done = match &self.stream {
             Some(stream) if rest => stream.pause().is_ok(),
             Some(stream) => stream.play().is_ok(),
+            #[cfg(target_os = "macos")]
+            None if self.mac.is_some() => self.mac.as_mut().is_some_and(|mac| mac.run(!rest)),
             #[cfg(test)]
             None => self.device.as_ref().is_none_or(|device| device.run(!rest)),
             #[cfg(not(test))]
@@ -892,6 +907,24 @@ impl LiveStream {
         };
         if !done && !rest {
             self.failed.store(true, Ordering::Release);
+        }
+    }
+
+    /// A stream that Banana opened without cpal.
+    #[cfg(target_os = "macos")]
+    fn on_mac(stream: crate::mac_output::MacStream) -> Self {
+        Self {
+            stream: None,
+            mac: Some(stream),
+            #[cfg(test)]
+            _alive: None,
+            #[cfg(test)]
+            device: None,
+            failed: Arc::new(AtomicBool::new(false)),
+            resting: false,
+            fallback: false,
+            exclusive: None,
+            refused: None,
         }
     }
 
@@ -909,9 +942,10 @@ impl LiveStream {
     /// [`Self::carries`] for a named system: `mac` is true on a Mac.
     fn carries_on(&self, mac: bool, active: &OutputRequest, rate: u32, bits: Option<u16>) -> bool {
         // A fixed stream rate takes every file, and so does a shared stream on a Mac, which never follows the file's rate
-        // (see [`shared_rate`]). Otherwise the stream follows it.
-        let takes_every_rate =
-            active.choice.rate.fixed().is_some() || (mac && !self.is_exclusive());
+        // (see [`shared_rate`]). Otherwise the stream follows it. A stream that is shared only because the device refused
+        // exclusive mode does not last for another rate: the device may take that one.
+        let takes_every_rate = active.choice.rate.fixed().is_some()
+            || (mac && !self.is_exclusive() && self.refused.is_none());
         if !takes_every_rate && active.source_rate != rate {
             return false;
         }
@@ -965,6 +999,8 @@ fn open_on(
     rest: bool,
     controls: &Arc<Controls>,
 ) -> Option<(LiveStream, Pipe)> {
+    #[cfg(target_os = "macos")]
+    crate::mac_output::repair(controls);
     let rate = request.stream_rate();
     let mut refused = None;
     if request.choice.exclusive {
@@ -979,12 +1015,26 @@ fn open_on(
             Err(refusal) => refused = Some(refusal),
         }
     }
+    // cpal would change the rate of a Mac's device for every app. Banana's own stream leaves it alone.
+    #[cfg(target_os = "macos")]
+    if let Some(rate) = request.choice.rate.fixed()
+        && let Some((stream, pipe)) = crate::mac_output::open_at(id, rate, rest, controls)
+    {
+        let stream = LiveStream {
+            resting: rest,
+            refused,
+            ..LiveStream::on_mac(stream)
+        };
+        return Some((stream, pipe));
+    }
     let (stream, pipe, failed) = open_shared(id, rate, rest, controls)?;
     Some((
         LiveStream {
             stream: Some(stream),
             #[cfg(windows)]
             _exclusive: None,
+            #[cfg(target_os = "macos")]
+            mac: None,
             #[cfg(test)]
             _alive: None,
             #[cfg(test)]
@@ -1000,7 +1050,8 @@ fn open_on(
 }
 
 /// The rate a shared stream is opened at. A Mac's device runs at one rate for every app, and cpal sets that rate to the
-/// stream's and never puts it back. So on a Mac the stream takes the rate the device already has, and Banana resamples.
+/// stream's and never puts it back. So on a Mac a stream from cpal takes the rate the device already has, and Banana
+/// resamples. A rate the listener chose goes through `mac_output::open_at` instead.
 const fn shared_rate(mac: bool, wanted: u32, device: u32) -> u32 {
     if mac { device } else { wanted }
 }
@@ -1087,14 +1138,16 @@ pub(crate) fn takes_shared_stream(id: &str) -> bool {
     })
 }
 
-/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is yes and nothing is opened: a
-/// stream switches the device on, even with nothing to play, and no player that needs the answer runs there yet.
+/// [`takes_shared_stream`] for a named system: `mac` is true on a Mac. There the answer is always yes and nothing is
+/// opened, because a stream switches the device on, even with nothing to play. So a web player is also given a device that
+/// another program holds for itself.
 fn takes_shared_stream_on(mac: bool, opens: impl FnOnce() -> bool) -> bool {
     mac || opens()
 }
 
-/// Fills an exclusive-mode buffer from `render`, in the device's sample format.
-#[cfg(any(windows, test))]
+/// Fills an exclusive-mode buffer from `render`, in the device's sample format. Every stream that Banana opens on a Mac
+/// without cpal is filled by it too.
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) struct ExclusiveRender {
     render: Render,
     kind: PcmKind,
@@ -1102,7 +1155,7 @@ pub(crate) struct ExclusiveRender {
     dither: Tpdf,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 impl ExclusiveRender {
     /// Whether a block is dithered is decided from the frames in it, each marked by the file it came from, so a stream
     /// that outlives one song treats the next one by its own depth.
@@ -1231,7 +1284,32 @@ mod exclusive {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod exclusive {
+    use super::*;
+
+    pub(super) fn open(
+        id: Option<&str>,
+        rate: u32,
+        source_bits: Option<u16>,
+        depth: BitDepthChoice,
+        controls: &Arc<Controls>,
+    ) -> Result<(LiveStream, Pipe), ExclusiveRefusal> {
+        let wanted = move |device_rate| exclusive_candidates(rate, device_rate, source_bits, depth);
+        let (stream, pipe, format) = crate::mac_output::open_exclusive(id, wanted, controls)?;
+        let samples = ExclusiveSamples {
+            bits: u16::try_from(format.bits).unwrap_or(u16::MAX),
+            float: format.float(),
+        };
+        let stream = LiveStream {
+            exclusive: Some(samples),
+            ..LiveStream::on_mac(stream)
+        };
+        Ok((stream, pipe))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod exclusive {
     use super::*;
 
@@ -1454,12 +1532,7 @@ mod tests {
             rate: SampleRateChoice::Hz96000,
             ..StreamChoice::default()
         };
-        // Exclusive mode is refused on a Mac, so a saved choice of it plays through a shared stream like this one.
-        let exclusive = StreamChoice {
-            exclusive: true,
-            ..StreamChoice::default()
-        };
-        for choice in [StreamChoice::default(), fixed, exclusive] {
+        for choice in [StreamChoice::default(), fixed] {
             let active = OutputRequest::new(None, 44_100, Some(16), choice);
             for (rate, bits) in [(44_100, Some(16)), (96_000, Some(24)), (0, None)] {
                 assert!(
@@ -1474,6 +1547,33 @@ mod tests {
             stream.carries(&active, 96_000, Some(24)),
             cfg!(target_os = "macos")
         );
+    }
+
+    /// In exclusive mode a Mac's stream follows the file like everywhere else. So does the shared stream that plays in its
+    /// place when the device refused: it may take the rate of the next file.
+    #[test]
+    fn exclusive_mode_on_a_mac_is_asked_for_again_at_another_rate() {
+        const MAC: bool = true;
+        let controls = Arc::new(Controls::default());
+        let choice = StreamChoice {
+            exclusive: true,
+            ..StreamChoice::default()
+        };
+        let active = OutputRequest::new(None, 192_000, Some(24), choice);
+        let samples = ExclusiveSamples {
+            bits: 24,
+            float: false,
+        };
+        for (exclusive, refused) in [
+            (Some(samples), None),
+            (None, Some(ExclusiveRefusal::NoFormat)),
+        ] {
+            let (mut stream, _pipe, _render) = LiveStream::fake(48_000, &controls);
+            stream.exclusive = exclusive;
+            stream.refused = refused;
+            assert!(stream.carries_on(MAC, &active, 192_000, Some(24)));
+            assert!(!stream.carries_on(MAC, &active, 44_100, Some(24)));
+        }
     }
 
     #[test]

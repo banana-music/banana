@@ -4,12 +4,16 @@ use super::*;
 use crate::{
     addons::{AddonProcess, Launched, Launcher},
     config::INITIAL_URL,
-    core_thread::CoreEvent,
+    core_thread::{AppleSide, AppleStart, CoreEvent},
+    library_worker::{ART_DIR_NAME, DiskScanner, Indexes, LibrarySetup, SavedCache},
 };
 use banana_addon::{Discovered, MANIFEST_FILE};
-use banana_host::HostMode;
+use banana_core::player::{PlayerCommand, PlayerReport};
+use banana_host::{AppleRequest, HostMode};
 use banana_ipc::Sender;
-use banana_store::{MemoryPrefsBackend, Preferences, PrefsBackend};
+use banana_library::{ScanCache, ScanOptions};
+use banana_playback::{EngineError, EngineKind, FakePlaybackEngine, FakeScript, PlaybackEngine};
+use banana_store::{LibraryRoots, MemoryPrefsBackend, Preferences, PrefsBackend};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -142,6 +146,21 @@ impl Drop for Scratch {
     }
 }
 
+/// A library without folders in `dir`, and `engine` for its files.
+fn library_with(dir: &Scratch, engine: impl PlaybackEngine + Send + 'static) -> LibrarySetup {
+    LibrarySetup {
+        roots: LibraryRoots::default(),
+        roots_store: Box::new(MemoryPrefsBackend::default()),
+        cache: SavedCache::Read(ScanCache::default()),
+        data_dir: dir.0.clone(),
+        art_dir: dir.0.join(ART_DIR_NAME),
+        indexes: Indexes::new(),
+        scanner: Arc::new(DiskScanner),
+        scan_options: ScanOptions::default(),
+        engine: Box::new(move |_| Box::new(engine)),
+    }
+}
+
 /// Banana's loop as `mac.rs` runs it.
 struct Run {
     life: Lifecycle<Rc<Screen>>,
@@ -164,14 +183,23 @@ impl Drop for Run {
 impl Run {
     /// Banana after its first turn, with a page that is still loading.
     fn with(change: impl FnOnce(&mut Start<Rc<Screen>>)) -> Self {
+        Self::with_engine(FakePlaybackEngine::new(FakeScript::default()), change)
+    }
+
+    fn with_engine(
+        engine: impl PlaybackEngine + Send + 'static,
+        change: impl FnOnce(&mut Start<Rc<Screen>>),
+    ) -> Self {
         let scratch = Scratch::new();
         let (sender, events) = mpsc::channel();
         let from_core = sender.clone();
         let (runs, ended) = mpsc::channel::<()>();
-        let (core, worker) = CoreHandle::spawn_with_prefs(
+        let library = library_with(&scratch, engine);
+        let (core, worker) = CoreHandle::spawn_with_library(
             HostMode::Demo,
             Preferences::default(),
             Box::new(MemoryPrefsBackend::default()),
+            Some(library),
             move |event| match event {
                 CoreEvent::Deliver(messages) => {
                     from_core.send(UserEvent::Deliver(messages)).is_ok()
@@ -358,7 +386,7 @@ fn the_address_of_a_sign_in_goes_its_own_way_to_the_browser() {
 /// An add-on that hears nothing and ends only by force. Its output is open as long as it runs.
 struct Deaf(Arc<AtomicBool>);
 
-struct DeafProcess(Option<io::PipeWriter>);
+struct DeafProcess(Option<io::PipeWriter>, Arc<AtomicBool>);
 
 impl Launcher for Deaf {
     fn launch(&mut self, _: &Discovered, _: &Path, _: bool) -> io::Result<Launched> {
@@ -368,7 +396,7 @@ impl Launcher for Deaf {
             stdin: Box::new(io::sink()),
             stdout: Box::new(stdout),
             stderr: Box::new(io::empty()),
-            process: Box::new(DeafProcess(Some(open))),
+            process: Box::new(DeafProcess(Some(open), Arc::clone(&self.0))),
         })
     }
 
@@ -384,13 +412,16 @@ impl AddonProcess for DeafProcess {
 
     fn kill(&mut self) {
         self.0 = None;
+        self.1.store(false, Ordering::Relaxed);
     }
 }
 
-/// Its folder is deleted once its process is gone, and `LoopDestroyed` is the last thing that Banana does.
-#[test]
-fn an_add_on_uninstalled_just_before_the_end_is_gone_when_banana_is() {
-    let (dir, started) = (Scratch::new(), Arc::new(AtomicBool::new(false)));
+/// Banana with that add-on turned on, whether the add-on runs, and the folder of it in `dir`.
+fn with_a_deaf_add_on(
+    dir: &Scratch,
+    engine: impl PlaybackEngine + Send + 'static,
+) -> (Run, Arc<AtomicBool>, PathBuf) {
+    let runs = Arc::new(AtomicBool::new(false));
     let folder = dir.0.join("addons").join("deaf");
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("program"), "deaf").unwrap();
@@ -399,21 +430,145 @@ fn an_add_on_uninstalled_just_before_the_end_is_gone_when_banana_is() {
         "provider": {"source": "deaf", "executable": "program", "capabilities": ["search"]}
     });
     fs::write(folder.join(MANIFEST_FILE), manifest.to_string()).unwrap();
-    let mut run = Run::with(|start| {
+    let mut run = Run::with_engine(engine, |start| {
         start.addons = Some(Box::new(Addons::with_store(
             dir.0.join("addons"),
             Box::new(MemoryPrefsBackend::default()),
-            Box::new(Deaf(Arc::clone(&started))),
+            Box::new(Deaf(Arc::clone(&runs))),
             start.core.addon_sink(),
         )));
     });
     run.page_comes();
     run.send("setAddonEnabled", json!({"id": "deaf", "enabled": true}));
     run.settle();
-    assert!(started.load(Ordering::Relaxed) && folder.exists());
+    assert!(runs.load(Ordering::Relaxed) && folder.exists());
+    (run, runs, folder)
+}
+
+/// Its folder is deleted once its process is gone, and `LoopDestroyed` is the last thing that Banana does.
+#[test]
+fn an_add_on_uninstalled_just_before_the_end_is_gone_when_banana_is() {
+    let dir = Scratch::new();
+    let engine = FakePlaybackEngine::new(FakeScript::default());
+    let (mut run, _, folder) = with_a_deaf_add_on(&dir, engine);
     run.send("uninstallAddon", json!({"id": "deaf"}));
     run.life.turn(Event::LoopDestroyed);
     assert!(!folder.exists());
+}
+
+/// An engine whose output takes long to give back, and whether that is done.
+struct SlowOutput(FakePlaybackEngine, Arc<AtomicBool>);
+
+impl PlaybackEngine for SlowOutput {
+    fn kind(&self) -> EngineKind {
+        self.0.kind()
+    }
+
+    fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
+        self.0.apply(command)
+    }
+
+    fn drain_reports(&mut self) -> Vec<PlayerReport> {
+        self.0.drain_reports()
+    }
+}
+
+impl Drop for SlowOutput {
+    fn drop(&mut self) {
+        // As long as the real engine waits at most (`QUIT_WAIT`).
+        thread::sleep(Duration::from_millis(2_500));
+        self.1.store(true, Ordering::Release);
+    }
+}
+
+/// A Mac's output keeps the format of the last song when Banana ends before it is given back. One after the other, a slow
+/// output and an add-on that does not end by itself would take longer than Banana waits.
+#[test]
+fn an_add_on_that_hangs_does_not_keep_the_output_from_being_given_back() {
+    let ends = |tell: fn(&mut Run)| {
+        let (dir, back) = (Scratch::new(), Arc::new(AtomicBool::new(false)));
+        let fake = FakePlaybackEngine::new(FakeScript::default());
+        let (mut run, runs, _) = with_a_deaf_add_on(&dir, SlowOutput(fake, Arc::clone(&back)));
+        assert!(!back.load(Ordering::Acquire));
+        tell(&mut run);
+        run.life.turn(Event::LoopDestroyed);
+        assert!(back.load(Ordering::Acquire), "the output is given back");
+        assert!(!runs.load(Ordering::Relaxed), "the add-on is ended");
+    };
+    thread::scope(|scope| {
+        // Cmd+Q, the Dock and a log out: only the end of the loop comes.
+        scope.spawn(|| ends(|_| {}));
+        // The menu bar: the core saves and ends by itself.
+        scope.spawn(|| {
+            ends(|run| {
+                run.core.quit().unwrap();
+                run.hear(UserEvent::Quit);
+            });
+        });
+        // The window is told to end, and the core hears it from there.
+        scope.spawn(|| ends(|run| run.hear(UserEvent::Quit)));
+    });
+}
+
+/// An engine whose output is given back only once the Apple side is gone, and whether it was gone in time.
+struct OutputAfterApple(FakePlaybackEngine, mpsc::Receiver<()>, Arc<AtomicBool>);
+
+impl PlaybackEngine for OutputAfterApple {
+    fn kind(&self) -> EngineKind {
+        self.0.kind()
+    }
+
+    fn apply(&mut self, command: &PlayerCommand) -> Result<(), EngineError> {
+        self.0.apply(command)
+    }
+
+    fn drain_reports(&mut self) -> Vec<PlayerReport> {
+        self.0.drain_reports()
+    }
+}
+
+impl Drop for OutputAfterApple {
+    fn drop(&mut self) {
+        let gone = self.1.recv_timeout(PATIENCE) == Err(mpsc::RecvTimeoutError::Disconnected);
+        self.2.store(gone, Ordering::Release);
+    }
+}
+
+/// The Apple side, which tells its helper to end when it is dropped. That closes the channel here.
+struct AppleUntilTheEnd(#[expect(dead_code, reason = "only its end counts")] mpsc::Sender<()>);
+
+impl AppleSide for AppleUntilTheEnd {
+    fn wants_local(&self) -> bool {
+        false
+    }
+
+    fn send(&mut self, _: Vec<AppleRequest>) {}
+}
+
+/// As on Windows, the helper hears of the end before the output is closed, so a slow output does not use up its time.
+#[test]
+fn the_apple_side_is_told_to_end_while_the_output_is_given_back() {
+    let (dir, told) = (Scratch::new(), Arc::new(AtomicBool::new(false)));
+    let (apple, gone) = mpsc::channel();
+    let fake = FakePlaybackEngine::new(FakeScript::default());
+    let engine = OutputAfterApple(fake, gone, Arc::clone(&told));
+    let start: AppleStart =
+        Box::new(move |_, _| Box::new(AppleUntilTheEnd(apple)) as Box<dyn AppleSide>);
+    let (core, worker) = CoreHandle::spawn_desktop_with_apple(
+        HostMode::Demo,
+        Preferences::default(),
+        Box::new(MemoryPrefsBackend::default()),
+        Some(library_with(&dir, engine)),
+        None,
+        Some(start),
+        |_| true,
+        |_| {},
+    )
+    .unwrap();
+    core.shutdown().unwrap();
+    worker.join().unwrap();
+    // Also says that the core waited for the engine.
+    assert!(told.load(Ordering::Acquire), "the Apple side is told first");
 }
 
 /// Whatever holds the core up: macOS would show Banana as not responding, and only force would end it.

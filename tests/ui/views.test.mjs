@@ -1008,99 +1008,96 @@ test('closing uses the saved Keep playing switch on a Mac as on Windows', () => 
   }
 });
 
-test('exclusive mode stays off on a Mac and keeps bit depth locked, and is the saved choice on Windows', () => {
+/** Runs the same check as on Windows and as on a Mac, with the name of the system. */
+const bothSystems = check => {
+  check('Windows');
+  onMac(() => check('macOS'));
+};
+
+test('exclusive mode and bit depth are choices on a Mac as on Windows, and a refusal says why', () => {
   const press = () => settingControl({ dataset: { set: 'exclusive' }, disabled: false, getAttribute: () => 'switch', setAttribute() {} });
-  const refused = 'Exclusive mode is on, but this system has no exclusive mode';
   const before = S.cur;
   S.cur = null;
   try {
     for (const exclusive of [true, false]) {
-      const audioOutput = { selected: '', devices: [], quality: { exclusive, sampleRate: 'source', bitDepth: '24', resampler: 'balanced' }, path: { sourceRate: 44100, streamRate: 48000, mode: 'shared', exclusiveRefused: exclusive ? 'unsupported' : null } };
+      const audioOutput = { selected: '', devices: [], quality: { exclusive, sampleRate: 'source', bitDepth: '24', resampler: 'balanced' }, path: { sourceRate: 44100, streamRate: 48000, mode: 'shared', exclusiveRefused: exclusive ? 'inUse' : null } };
       onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput } });
       env.take();
-      onMac(() => {
+      bothSystems(system => {
         const html = audioOpen(), row = settingRow(html, 'exclusive');
-        assert.deepEqual(lockOf('exclusive'), { value: false, note: 'Not available on Mac yet.' });
-        assert.deepEqual(row.marks, ['Takes the output device for local files; other apps go silent until paused. Not available on Mac yet.']);
-        assert.equal(row.said, row.marks[0]);
-        assert.match(controls(html, 'exclusive')[0], /class="ksw" role="switch" data-set="exclusive" aria-checked="false"[^>]* disabled data-locked="true">$/);
-        assert.equal(lockOf('bitDepth').note, 'Exclusive mode only.');
-        assert.deepEqual(settingRow(html, 'bitDepth').marks, ['Exclusive mode only.']);
+        assert.equal(lockOf('exclusive'), null, system);
+        assert.deepEqual(row.marks, [system === 'macOS' ? 'Takes the output device for local files until paused; other apps may move to another output.' : 'Takes the output device for local files; other apps go silent until paused.']);
+        assert.ok(controls(html, 'exclusive')[0].includes('aria-checked="' + exclusive + '"'), system);
+        assert.deepEqual(lockOf('bitDepth'), exclusive ? null : { value: '24', note: 'Exclusive mode only.' }, system);
         assert.equal(controls(html, 'bitDepth').length, 4);
-        for (const c of controls(html, 'bitDepth')) assert.match(c, / disabled data-locked="true"/);
-        assert.ok(!html.includes('Exclusive mode is on'), 'nothing on the page says a switch that shows off is on');
+        for (const c of controls(html, 'bitDepth')) assert.equal(c.includes(' disabled data-locked="true"'), !exclusive, system);
+        assert.equal(html.includes('Exclusive mode is on, but another app is using the device in exclusive mode, so Banana is playing in shared mode.'), exclusive, system);
         press();
-        setSetting('exclusive', !exclusive);
+        assert.deepEqual(env.take(), [['setSetting', { key: 'exclusive', value: !exclusive }]], system);
         setSetting('bitDepth', '16');
-        assert.deepEqual(env.take(), [], 'a locked control sends nothing');
+        assert.deepEqual(env.take(), exclusive ? [['setSetting', { key: 'bitDepth', value: '16' }]] : [], system);
       });
-      const html = sectionHtml('audio');
-      assert.equal(lockOf('exclusive'), null);
-      assert.ok(controls(html, 'exclusive')[0].includes('aria-checked="' + exclusive + '"'));
-      assert.equal(isLocked('bitDepth'), !exclusive);
-      assert.equal(html.includes(refused), exclusive);
-      press();
-      assert.deepEqual(env.take(), [['setSetting', { key: 'exclusive', value: !exclusive }]]);
     }
-    // A SoundCloud song locks the output choices with their saved values. The switch still shows off on a Mac.
+    // A SoundCloud song locks the output choices with their saved values.
     Lib.songs.set('sc-mac', { id: 'sc-mac', title: 'Set', artistName: 'x', albumName: 'y', durationMs: 1000, sc: true });
     S.cur = { song: 'sc-mac', key: 'ksc' };
     H.settings.audioOutput.quality.exclusive = true;
-    assert.deepEqual(lockOf('exclusive'), { value: true, note: 'Not used for SoundCloud.' });
-    onMac(() => assert.deepEqual(lockOf('exclusive'), { value: false, note: 'Not available on Mac yet.' }));
+    bothSystems(system => assert.deepEqual(lockOf('exclusive'), { value: true, note: 'Not used for SoundCloud.' }, system));
   } finally {
     S.cur = before;
     Lib.songs.delete('sc-mac');
   }
 });
 
-test('the sample rate stays at Match source on a Mac and says why, and is the saved choice on Windows', () => {
-  const note = 'Banana follows your Mac\'s output rate.';
+test('no reason why a Mac refuses exclusive mode is about Windows', () => {
+  const before = S.cur;
+  S.cur = null;
+  try {
+    // Every reason that mac_output.rs gives. Only Windows can be set not to let apps take a device.
+    for (const [exclusiveRefused, why] of [['inUse', 'another app is using the device in exclusive mode'], ['noFormat', 'the device took none of the formats Banana offered'], ['failed', 'the device did not open in exclusive mode']]) {
+      onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput: { selected: '', devices: [], quality: { exclusive: true, sampleRate: 'source', bitDepth: 'source', resampler: 'balanced' }, path: { sourceRate: 44100, streamRate: 48000, mode: 'shared', exclusiveRefused } } } });
+      onMac(() => {
+        const html = audioOpen();
+        assert.ok(html.includes('Exclusive mode is on, but ' + why + ', so Banana is playing in shared mode.'));
+        assert.doesNotMatch(html, /Windows/);
+      });
+    }
+  } finally {
+    S.cur = before;
+  }
+});
+
+test('the sample rate is the saved choice on a Mac as on Windows', () => {
   const press = rate => settingControl({ dataset: { set: 'sampleRate', val: rate }, disabled: false, getAttribute: () => 'radio', setAttribute() {} });
   const chosen = html => controls(html, 'sampleRate').filter(c => c.includes('aria-checked="true"')).map(c => /data-val="([^"]+)"/.exec(c)[1]);
   const settings = quality => onBridge({ op: 'settings', payload: { mode: 'local', keepInTray: true, mediaKeys: true, volume: 50, muted: false, folders: [], scan: { state: 'idle', songs: 0, skipped: {} }, audioOutput: { selected: '', devices: [], quality, path: { sourceRate: 96000, streamRate: 48000, mode: 'shared' } } } });
-  const onAMac = () => {
-    const html = audioOpen(), row = settingRow(html, 'sampleRate');
-    assert.deepEqual(lockOf('sampleRate'), { value: 'source', note });
-    assert.deepEqual(chosen(html), ['source'], 'the saved rate is not what plays, so it is not shown');
-    assert.equal(controls(html, 'sampleRate').length, 5);
-    for (const c of controls(html, 'sampleRate')) assert.match(c, / disabled data-locked="true"/);
-    assert.deepEqual([row.marks, row.said], [[note], note], 'the note is all the row says');
-    assert.match(settingRow(html, 'outputPath').html, /<span class="kval">Match source/, 'nor does the row that opens the list name it');
-    assert.match(html, /Resampled by Banana\. Shared mode: macOS mixes this stream with other apps and may convert it\./);
-    press('44100');
-    setSetting('sampleRate', '44100');
-    assert.deepEqual(env.take(), [], 'a locked choice sends nothing');
-  };
   const before = S.cur;
   S.cur = null;
   try {
     for (const sampleRate of ['source', '96000']) {
       settings({ exclusive: false, sampleRate, bitDepth: 'source', resampler: 'balanced' });
       env.take();
-      onMac(() => {
-        onAMac();
-        assert.equal(isLocked('resampler'), false, 'Banana resamples on a Mac, so its quality stays a choice');
+      bothSystems(system => {
+        const html = audioOpen();
+        assert.equal(lockOf('sampleRate'), null, system);
+        assert.equal(isLocked('resampler'), false, system);
+        assert.deepEqual(chosen(html), [sampleRate], system);
+        assert.deepEqual(settingRow(html, 'sampleRate').marks, ['Fixed rates resample.'], system);
+        assert.match(settingRow(html, 'outputPath').html, sampleRate === 'source' ? /<span class="kval">Match source/ : /<span class="kval">96 kHz/);
+        assert.ok(html.includes('Resampled by Banana. Shared mode: ' + system + ' mixes this stream with other apps and may convert it.'), system);
+        press('44100');
+        assert.deepEqual(env.take(), [['setSetting', { key: 'sampleRate', value: '44100' }]], system);
       });
-      const html = audioOpen();
-      assert.equal(lockOf('sampleRate'), null);
-      assert.deepEqual(chosen(html), [sampleRate]);
-      assert.deepEqual(settingRow(html, 'sampleRate').marks, ['Fixed rates resample.']);
-      assert.match(html, /Resampled by Banana\. Shared mode: Windows mixes this stream with other apps and may convert it\./);
-      press('44100');
-      assert.deepEqual(env.take(), [['setSetting', { key: 'sampleRate', value: '44100' }]]);
     }
-    // A song that never passes through Banana's output locks the row on Windows with the saved rate. A Mac says the same as always.
+    // A song that never passes through Banana's output locks the row with the saved rate.
     Lib.songs.set('sc-rate', { id: 'sc-rate', title: 'Set', artistName: 'x', albumName: 'y', durationMs: 1000, sc: true });
     S.cur = { song: 'sc-rate', key: 'ksc' };
-    assert.deepEqual(lockOf('sampleRate'), { value: '96000', note: 'Not used for SoundCloud.' });
-    onMac(onAMac);
-    // The same for a host that sends no choices.
+    bothSystems(system => assert.deepEqual(lockOf('sampleRate'), { value: '96000', note: 'Not used for SoundCloud.' }, system));
+    // A host that sends no choices has no rate to choose.
     S.cur = null;
     settings(undefined);
     env.take();
-    assert.equal(lockOf('sampleRate').note, 'Manual rates coming later.');
-    onMac(onAMac);
+    bothSystems(system => assert.equal(lockOf('sampleRate').note, 'Manual rates coming later.', system));
   } finally {
     S.cur = before;
     Lib.songs.delete('sc-rate');

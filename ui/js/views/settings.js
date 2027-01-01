@@ -34,10 +34,6 @@ export const LOCKED = {keepInTray: true, mediaKeys: true, openAtStartup: false, 
 export const LOCK_NOTE = 'Not adjustable in demo.';
 export const UNAVAILABLE_NOTE = 'Not available on this PC.';
 const unavailable = () => ({value: false, note: isMacPlatform() ? MAC_UNAVAILABLE_NOTE : UNAVAILABLE_NOTE});
-// What Banana does not do on a Mac yet. The switches stay off there, whatever the host has saved.
-const MAC_OFF = ['exclusive'];
-// A Mac's output has one rate for every app. Banana leaves it alone and resamples, so there is no rate to choose there.
-const MAC_RATE_NOTE = 'Banana follows your Mac\'s output rate.';
 // The Mac app offers to open at login when it is in a place that is still there at the next login, not on the disk image.
 const MAC_LOGIN_NOTE = 'Move Banana to your Applications folder first.';
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -79,7 +75,7 @@ function crossfadeLock(k, lock) {
 }
 /* Exclusive mode, rate, bit depth and resampler: the host's, for local files. They can be changed only when the host sends
    them (an older host keeps them locked as "coming later"), not while an Apple Music or SoundCloud song is current (that audio
-   never passes through Banana), and bit depth only in exclusive mode, because in shared mode the Windows mixer decides it. */
+   never passes through Banana), and bit depth only in exclusive mode, because in shared mode the system's mixer decides it. */
 export const QUALITY_KEYS = ['exclusive', 'sampleRate', 'bitDepth', 'resampler'];
 export const SOUNDCLOUD_LOCK_NOTE = 'Not used for SoundCloud.';
 export const SHARED_DEPTH_NOTE = 'Exclusive mode only.';
@@ -88,15 +84,13 @@ function qualityLock(k, q) {
  const apple = appleLocks(k);
  if (apple) return {value: q[k], note: apple};
  if (streamingNow() === 'soundCloud') return {value: q[k], note: SOUNDCLOUD_LOCK_NOTE};
- if (k === 'bitDepth' && (!q.exclusive || isMacPlatform())) return {value: q[k], note: SHARED_DEPTH_NOTE};
+ if (k === 'bitDepth' && !q.exclusive) return {value: q[k], note: SHARED_DEPTH_NOTE};
  return null;
 }
 /* The choices about the Discord card are the host's. They are locked with the Discord switch, which says why; while it is only
    off they show the saved choices and cannot be changed. */
 const discordLock = k => H.settings?.discordCard && !isLocked('discord') ? null : {value: H.settings?.discordCard?.[DISCORD_CHOICES[k][0]] ?? DISCORD_CHOICES[k][1][0], note: ''};
 export const lockOf = k => {
- if (MAC_OFF.includes(k) && isMacPlatform()) return unavailable();
- if (k === 'sampleRate' && isMacPlatform()) return {value: 'source', note: MAC_RATE_NOTE};
  if (k === 'theme') { const t = activeTheme(); return t && {value: t.light ? 'light' : 'dark', note: 'The color theme decides this.'}; }
  if (own(DISCORD_CHOICES, k)) return discordLock(k);
  if (SOUND_KEYS.includes(k)) return soundLockOf(k);
@@ -226,8 +220,7 @@ export function formatLine() {
   parts.push(why.length ? 'Not bit-perfect because ' + joinWords(why) + '.' : 'Bit-perfect.');
  } else {
   parts.push('Shared mode: ' + (isMacPlatform() ? 'macOS' : 'Windows') + ' mixes this stream with other apps and may convert it.');
-  // A Mac shows the switch off whatever is saved, so there is no exclusive mode to explain there.
-  if (p.exclusiveRefused && !isMacPlatform()) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
+  if (p.exclusiveRefused) parts.push('Exclusive mode is on, but ' + REFUSAL_TEXT[p.exclusiveRefused] + ', so Banana is playing in shared mode.');
  }
  if (audio.switchFailed) parts.push('Could not switch output. Playback is still on the previous device.');
  else if (p.usedSystemFallback === true) parts.push('Using the system default because the selected device is unavailable.');
@@ -266,7 +259,7 @@ function audioHtml() {
  const deviceMarks = [infoMark('outputDevice')].filter(Boolean);
  const formatMarks = [apple ? NOT_APPLE : null, {kind: 'info', text: formatLine() || 'Play a local file to see its format.'}];
  const subs = open ? '<div class="ksub">' + [
-  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q && !isMacPlatform() ? 'Fixed rates resample.' : '')], [
+  segRow('sampleRate', null, 'Sample rate', [infoMark('sampleRate', q ? 'Fixed rates resample.' : '')], [
    {v: 'source', icon: 'equal', name: 'Match source'}, {v: '44100', text: '44.1', name: '44.1 kHz'}, {v: '48000', text: '48', name: '48 kHz'}, {v: '96000', text: '96', name: '96 kHz'}, {v: '192000', text: '192', name: '192 kHz'}],
    {nameHtml: 'Sample rate <span class="kunit">kHz</span>'}),
   segRow('bitDepth', null, 'Bit depth', [infoMark('bitDepth')], [
@@ -279,7 +272,7 @@ function audioHtml() {
  const preset = eqOn ? dropHtml('eqPreset', EQ_PRESETS.map(([v, label]) => ({v, label})), {value: valueOf('eqPreset'), cls: 'w150', label: 'Preset', locked: isLocked('eqPreset')}) : '';
  return card('Output', [
   kitRow({k: 'outputDevice', lead: 'speaker', name: 'Output device', marks: deviceMarks, line: outputNote(), status: true, control: dropHtml('outputDevice', devices, {value: valueOf('outputDevice') ?? '', cls: 'w200', desc: hasDesc(deviceMarks), locked: isLocked('outputDevice')})}),
-  switchRow('exclusive', 'headphones', 'Exclusive mode', [apple ? NOT_APPLE : null, infoMark('exclusive', q ? EXCLUSIVE_NOTE : '')]),
+  switchRow('exclusive', 'headphones', 'Exclusive mode', [apple ? NOT_APPLE : null, infoMark('exclusive', q ? (isMacPlatform() ? MAC_EXCLUSIVE_NOTE : EXCLUSIVE_NOTE) : '')]),
   kitRow({k: 'outputPath', lead: 'file-music', name: 'Local playback format', marks: formatMarks, control: '<span class="kval">' + esc(formatSummary(rate, depth)) + '</span>' + chevronHtml(FORMAT_LIST, 'Show format choices')}),
   subs
  ]) + streamHtml() + card('Sound', [
@@ -337,9 +330,11 @@ export function outputNote() {
  const audio = H.settings?.audioOutput;
  if (!audio) return '';
  if (audio.selected && !audio.devices.some(d => d.id === audio.selected)) return 'The saved device is not connected, so Banana plays on ' + defaultOutput() + '.';
- const names = audio.webFallback.filter(k => k !== 'appleMusic' || !isMacPlatform() || hasOp('appleSearch')).map(k => WEB_PLAYERS[k]);
- if (!names.length) return '';
- return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.';
+ // WebKit gives SoundCloud's player no other output, so on a Mac it is not the fault of this device.
+ const always = isMacPlatform() && audio.webFallback.includes('soundcloud') ? 'SoundCloud plays only on the system default on a Mac.' : '';
+ const names = audio.webFallback.filter(k => !isMacPlatform() || (k === 'appleMusic' && hasOp('appleSearch'))).map(k => WEB_PLAYERS[k]);
+ if (!names.length) return always;
+ return joinWords(names) + (names.length > 1 ? ' cannot use this device and play' : ' cannot use this device and plays') + ' on ' + defaultOutput() + '. Another program may be holding it.' + (always && ' ' + always);
 }
 export function outputDevices() {
  const audio = H.settings?.audioOutput;
@@ -353,7 +348,9 @@ export function outputDevices() {
  return list;
 }
 export const EXCLUSIVE_NOTE = 'Takes the output device for local files; other apps go silent until paused.';
-/* Why Windows did not give exclusive mode, as the path line says it. */
+// A Mac can make another output the system default while an app holds this one, so the other apps may play on there.
+export const MAC_EXCLUSIVE_NOTE = 'Takes the output device for local files until paused; other apps may move to another output.';
+/* Why the system did not give exclusive mode, as the path line says it. */
 export const REFUSAL_TEXT = {
  notAllowed: 'Windows does not let apps take this device. Turn on "Allow applications to take exclusive control" in the device\'s Sound properties to use it',
  inUse: 'another app is using the device in exclusive mode',
@@ -363,7 +360,7 @@ export const REFUSAL_TEXT = {
 };
 const kHz = r => r / 1000 + ' kHz';
 /* Why the samples the device receives are not the file's own, from what the host reports: the stream, the volume and the sound
-   choices. Empty when nothing changes them. Only asked about an exclusive stream: in shared mode the Windows mixer decides. */
+   choices. Empty when nothing changes them. Only asked about an exclusive stream: in shared mode the system's mixer decides. */
 export function notBitPerfect(p, settings) {
  const why = [];
  if (p.sourceRate !== p.streamRate) why.push('the file is resampled');

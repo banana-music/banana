@@ -68,10 +68,7 @@ pub struct AddonProxy {
 /// on every call too, because they change with the network.
 pub fn addon_proxy() -> Option<AddonProxy> {
     let name = std::env::var("COMPUTERNAME").ok();
-    let this_pc = ThisPc {
-        name: name.as_deref(),
-        has_address: &has_address,
-    };
+    let this_pc = this_pc(name.as_deref());
     match env_addon_proxy(|name| std::env::var(name).ok(), this_pc) {
         Some(found) => found,
         None => os_addon_proxy(this_pc),
@@ -84,6 +81,25 @@ struct ThisPc<'a> {
     name: Option<&'a str>,
     /// Whether one of its network adapters has the address now.
     has_address: &'a dyn Fn(IpAddr) -> bool,
+    /// The addresses that a host in a loose form such as `127.1` can mean, see [`loose_addresses`].
+    loose: fn(&str) -> Vec<Ipv4Addr>,
+}
+
+fn this_pc(name: Option<&str>) -> ThisPc<'_> {
+    ThisPc {
+        name,
+        has_address: &has_address,
+        loose: loose_addresses,
+    }
+}
+
+#[cfg(target_os = "macos")]
+use mac::loose_addresses;
+
+/// Windows takes loose forms too, but they are not looked at there: its sandbox keeps an add-on from this PC all the same.
+#[cfg(not(target_os = "macos"))]
+fn loose_addresses(_host: &str) -> Vec<Ipv4Addr> {
+    Vec::new()
 }
 
 /// Whether `address` is one of this PC's own right now: only then does a connection to it also start from it. Connecting
@@ -187,10 +203,15 @@ fn on_this_pc(host: &str, this_pc: ThisPc<'_>) -> bool {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.');
+    let own = |address: IpAddr| {
+        address.is_loopback() || address.is_unspecified() || (this_pc.has_address)(address)
+    };
     if let Ok(address) = host.parse::<IpAddr>() {
         // An IPv4 address written as IPv6 counts as itself.
-        let address = address.to_canonical();
-        return address.is_loopback() || address.is_unspecified() || (this_pc.has_address)(address);
+        return own(address.to_canonical());
+    }
+    if (this_pc.loose)(host).into_iter().any(|one| own(one.into())) {
+        return true;
     }
     let host = host.to_ascii_lowercase();
     if host == "localhost" || host.ends_with(".localhost") {
@@ -326,7 +347,21 @@ mod tests {
                 .iter()
                 .any(|own| own.parse::<IpAddr>() == Ok(address))
         },
+        loose: |_| Vec::new(),
     };
+
+    #[test]
+    fn a_loose_address_of_this_pc_counts_only_on_a_mac() {
+        assert!(on_this_pc("127.0.0.1", this_pc(None)));
+        assert_eq!(
+            on_this_pc("127.1", this_pc(None)),
+            cfg!(target_os = "macos")
+        );
+        for host in ["127.1", "2130706433", "0x7f.1", "192.168.276"] {
+            let told = for_pc(&format!("{host}:8080"), "").map(|proxy| proxy.https_proxy);
+            assert_eq!(told, Some(format!("http://{host}:8080")));
+        }
+    }
 
     #[test]
     fn an_add_on_gets_a_proxy_elsewhere_without_the_bypass_list() {

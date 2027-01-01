@@ -288,6 +288,9 @@ pub fn test_pick_folder(value: Option<&std::ffi::OsStr>, allow_override: bool) -
 
 pub const PREFS_FILE: &str = "prefs.json";
 pub const LIBRARY_FILE: &str = "library.json";
+/// On a Mac: how to put back the format of an output device that Banana has changed (see `banana_audio`).
+#[cfg(target_os = "macos")]
+pub const OUTPUT_FILE: &str = "output-format.txt";
 
 pub fn ui_data_directory(local_app_data: &Path) -> PathBuf {
     local_app_data.join("Banana").join("WebView2").join("ui")
