@@ -1,6 +1,6 @@
 # Contributing to Banana
 
-Banana is a music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. The released version is for Windows. Built from source, Banana also runs on macOS with [fewer features](FEATURES.md#on-a-mac). This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
+Banana is a music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. It is for Windows and for Macs with Apple silicon, where [some things differ](FEATURES.md#on-a-mac). This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
 
 ## Setup
 
