@@ -9,7 +9,8 @@ const {pickAddonMore, resetAddons} = await import('../../ui/js/addons.js');
 const {SPL, moreSpotifyLikes, retrySpotifyLikes} = await import('../../ui/js/spotifyLikes.js');
 const {Lib, listenerDocument} = await import('../../ui/js/state.js');
 const {accountId, madeUpId} = await import('../../ui/js/logic/listenerData.js');
-const {viewLiked} = await import('../../ui/js/views/library.js');
+const {viewLibrary, viewLiked} = await import('../../ui/js/views/library.js');
+const {libRoute} = await import('../../ui/js/logic/appleLibrary.js');
 const {setRoute} = await import('../../ui/js/router.js');
 const {measureCols} = await import('../../ui/js/views/shared.js');
 env.el('#view').clientWidth = 1340;
@@ -183,13 +184,66 @@ test('nothing of the account is read until the listener chooses Show my Spotify 
  assert.match(liked('spotify'), /Show my Spotify library/);
 });
 
+test('Library only offers a connected, enabled Spotify library and shares pages with Liked songs', () => {
+ const page = libRoute('spotify');
+ for (const addon of [spotify({state: 'off'}), spotify({account: {state: 'signedOut'}}), spotify({capabilities: ['account', 'play']})]) {
+  start([addon]);
+  assert.doesNotMatch(viewLibrary(page), /data-source="spotify"/);
+  assert.deepEqual(asked(), []);
+ }
+ start([spotify()], false);
+ assert.doesNotMatch(viewLibrary(page), /data-source="spotify"/);
+ settings(true);
+ assert.match(viewLibrary(libRoute('pc')), /data-source="spotify"/);
+ assert.deepEqual(asked(), []);
+ setRoute(page);
+ assert.match(viewLibrary(page), /Loading from Spotify/);
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes'}]);
+ answer(nextRequest, [track(1)], {next: 'more'});
+ const html = env.el('#view').innerHTML;
+ assert.match(html, /data-source="spotify"[^>]*aria-pressed="true"/);
+ assert.match(html, /data-ctx="liked:spotify"/);
+ assert.match(html, /spotifyLikesMore/);
+ assert.match(liked('spotify'), /Liked 1/);
+ assert.deepEqual(asked(), []);
+ assert.ok(moreSpotifyLikes());
+ assert.deepEqual(asked(), [{source: 'spotify', list: 'likes', cursor: 'more'}]);
+ answer(nextRequest, [track(2)]);
+ assert.match(viewLibrary(page), /2 songs/);
+ assert.deepEqual(asked(), []);
+});
+
+test('Library drops the old rows and ignores late answers on account change, Hide and sign-out', () => {
+ start();
+ const page = libRoute('spotify');
+ setRoute(page);
+ viewLibrary(page);
+ answer(nextRequest, [track(3)], {next: 'more'});
+ assert.ok(moreSpotifyLikes());
+ const old = nextRequest;
+ addons([spotify({account: {state: 'signedIn', display: 'second'}})]);
+ assert.doesNotMatch(env.el('#view').innerHTML, /Liked 3/);
+ answer(old, [track(4)]);
+ assert.deepEqual(SPL.ids, []);
+ const hidden = nextRequest;
+ settings(false);
+ answer(hidden, [track(5)]);
+ assert.doesNotMatch(env.el('#view').innerHTML, /data-source="spotify"|Liked 5/);
+ settings(true);
+ const signedOut = nextRequest;
+ addons([spotify({account: {state: 'signedOut'}})]);
+ answer(signedOut, [track(6)]);
+ assert.doesNotMatch(env.el('#view').innerHTML, /data-source="spotify"|Liked 6/);
+ assert.deepEqual(SPL.ids, []);
+});
+
 test('an empty list says so, and another account starts over', () => {
  start();
  liked('spotify');
  answer(nextRequest, []);
  assert.match(liked('spotify'), /No liked songs on Spotify yet\./);
  addons([spotify({account: {state: 'signedIn', display: 'someone else'}})]);
- assert.equal(SPL.state, 'idle');
+ assert.equal(SPL.state, 'loading', 'the visible list asks for the new account');
  assert.equal(SPL.ids.length, 0);
  addons([spotify({account: {state: 'signedOut'}})]);
  assert.doesNotMatch(liked(), /data-filter="spotify"/, 'signed out, the source goes');

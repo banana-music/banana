@@ -6,7 +6,7 @@ import {plural} from './util.js';
 import {LIBRARY_LINES as W} from './appleText.js';
 import {cleanGenre, cleanRef, genreFromSubtitle, isCatalogId, refKey, sameRef} from './appleWire.js';
 
-export const LIB_SOURCES = ['pc', 'apple', 'soundcloud'];
+export const LIB_SOURCES = ['pc', 'apple', 'soundcloud', 'spotify'];
 export const LIB_SECTIONS = ['songs', 'albums', 'artists', 'playlists'];
 export const LIKED_FILTERS = ['all', 'pc', 'apple', 'soundcloud', 'spotify'];
 /* The signed-in SoundCloud account's sections. Its liked songs are on Liked songs. */
@@ -22,6 +22,7 @@ export const cleanLikedFilter = v => LIKED_FILTERS.includes(v) ? v : 'all';
 
 /* The route shapes. A local Library keeps its old {name:'library'} shape; Apple adds the source and section. */
 export function libRoute(source, section = 'songs') {
+ if (source === 'spotify') return {name: 'library', source, section: 'likes'};
  if (source === 'soundcloud') return {name: 'library', source, section: cleanScSection(section)};
  return source === 'apple' ? {name: 'library', source: 'apple', section: cleanLibSection(section)} : {name: 'library', source: 'pc'};
 }
@@ -33,6 +34,7 @@ export function likedRoute(filter = 'all', list = 'favorites') {
 export const showsLikedLibrary = r => !!(r && r.name === 'liked' && r.filter === 'apple' && r.list === 'library');
 export function libState(route) {
  const source = route && route.name === 'library' ? cleanLibSource(route.source) : 'pc';
+ if (source === 'spotify') return {source, section: 'likes'};
  return {source, section: source === 'apple' ? cleanLibSection(route.section) : source === 'soundcloud' ? cleanScSection(route.section) : null};
 }
 export function likedState(route) {

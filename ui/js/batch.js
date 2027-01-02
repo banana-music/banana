@@ -40,7 +40,7 @@ export function removeKind() {
  if (sel.queue) return 'queue';
  if (route.name === 'playlist') { const p = Lib.playlists.get(route.id); return p && p.local ? 'playlist' : null; }
  if (route.name === 'liked') return selectedRows().some(row => row.dataset.ai === undefined) ? 'liked' : null;
- if (route.name === 'library' && route.source !== 'apple' && !isLocal()) return 'library';
+ if (route.name === 'library' && route.source !== 'apple' && route.source !== 'spotify' && !isLocal()) return 'library';
  return null;
 }
 // The button says "Remove"; its title says from where.

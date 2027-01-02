@@ -266,7 +266,7 @@ Banana can show your Spotify library. This is on when you connect Spotify in a v
 
 While it is on and the installed add-on supports it, the add-on asks Spotify for these parts of your account's library:
 
-- your liked songs when you open Liked songs or Home, which is also the page Banana starts on, about 30 at a time. Home reads only the first of them, once each time you start Banana or sign in, and Liked songs uses the same ones. It asks for more when you choose **Show more**, or the rest of them, up to 1,200, when you press **Play all** or **Shuffle** or play one of them
+- your liked songs when you open Liked songs, choose Spotify under Library or open Home, which is also the page Banana starts on, about 30 at a time. Home reads only the first of them, once each time you start Banana or sign in, and Liked songs and Library use the same ones. It asks for more when you choose **Show more**, or the rest of them, up to 1,200, when you press **Play all** or **Shuffle** or play one of them
 - the list of your playlists each time the add-on signs in, which is usually every time Banana starts. It covers the ones you made and the ones you follow, private ones too, up to 300, so they can show in the sidebar
 - the songs of a playlist when you open it, 50 at a time, and more when you choose **Show more songs**, or the rest of the playlist, up to 2,000 songs, when you press **Play** or **Shuffle** or play one of its songs
 - the public profile of the owner of a playlist you open, for the name shown on its page. It keeps the name in memory until you disconnect, turn the add-on off or quit. If the request fails, it asks again the next time you open a playlist by that owner

@@ -1,5 +1,5 @@
 /* ---------- The Spotify account's liked songs ----------
-   Asked for only when Liked songs or Home shows them, one page at a time, from an add-on that lists `library`. Home shows the
+   Shared by Liked songs, Library and Home, one page at a time, from an add-on that lists `library`. Home shows the
    first page only. An older add-on never
    gets the request, and Liked songs keeps its line for it. Like SoundCloud's lists, they stay in the page's memory: nothing
    of them is saved, and they go when the account changes or the add-on stops. */
@@ -45,16 +45,15 @@ function clear() {
 export function syncSpotifyLikes() {
  const addon = spotifyLikesAddon();
  const key = addon ? addon.id + '\u0000' + addon.account.display : null;
- if (key === SPL.key) return;
+ if (key === SPL.key) return false;
  clear();
  SPL.key = key;
+ return true;
 }
 export function resetSpotifyLikes() { clear(); SPL.key = null; }
 /* After every `settings` message: turning the choice off drops the list at once. */
 export function spotifyLibrarySettingChanged() {
- const was = SPL.key;
- syncSpotifyLikes();
- if (was !== SPL.key) redraw();
+ if (syncSpotifyLikes()) redraw(true, true);
 }
 
 export const spotifyLikesMore = () => !!SPL.next && SPL.pages.length < MAX_PAGES;
@@ -87,7 +86,10 @@ export function retrySpotifyLikes() {
 }
 
 /* Home shows only the first page, so it is not drawn again for the ones that follow, as when Play brings them all in. */
-const redraw = (first = SPL.pages.length < 2) => { if (route.name === 'liked' || (first && route.name === 'home')) renderView({keepFocus: true}); };
+function redraw(first = SPL.pages.length < 2, sourcesChanged = false) {
+ const library = route.name === 'library' && (sourcesChanged || route.source === 'spotify');
+ if (library || route.name === 'liked' || (first && route.name === 'home')) renderView({keepFocus: true});
+}
 
 /* A `providerLibrary` answer. True when it was this list's. */
 export function onSpotifyLikes(payload) {
