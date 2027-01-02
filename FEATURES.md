@@ -243,7 +243,7 @@ Turn on Last.fm in Settings under Integrations. Banana tells it only about songs
 - Show the line being sung on your Discord card by turning on Live lyrics in Settings under Integrations. It's off by default and the lines can fall out of sync, because Discord limits how often the card can change.
 
 ## On a Mac
-The released version of Banana is for Windows. [Built from source](docs/macos-app.md), it also runs on a Mac and plays your own files and SoundCloud links there, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash. Spotify, SoundCloud search and Last.fm come with their add-ons, as on Windows.
+Banana is released for Windows and for Macs with Apple silicon, from macOS 15 on. On a Mac it plays your own files and SoundCloud links, with search, lyrics, Up next, playlists, likes, the equalizer, a Banana account with Friends, and Mash. Spotify, SoundCloud search and Last.fm come with their add-ons, as on Windows.
 
 ### Different on a Mac
 - Apple Music is there when the app was packaged with its helper. Without the helper, your Apple Music likes stay in the list, greyed out.

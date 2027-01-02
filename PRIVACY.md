@@ -1,6 +1,6 @@
 # Banana Privacy Policy
 
-Last updated: December 26, 2026
+Last updated: January 2, 2027
 
 This policy explains what the Banana app does with information. It describes Banana 0.2.6 and the source code on the main branch at the date above. Older builds and later versions may behave differently; the version of this file that matches the code you use is the one that applies. This policy does not cover GitHub, SoundCloud, Spotify, Discord, Apple, Microsoft, Cloudflare, Discloud or Proton. Those services have their own policies, linked at the bottom. The Banana website has [its own privacy policy](https://bananatunes.com/privacy) too.
 
@@ -121,7 +121,7 @@ Without a Banana account, the Banana project has no copy of this information, so
 
 ## On a Mac
 
-The released version of Banana is for Windows. If you build Banana from source on a Mac, this is different there:
+Banana is released for Windows and for Macs with Apple silicon. On a Mac, this is different:
 
 - **Banana's files** are in `~/Library/Application Support/Banana`, with the names in the [table above](#what-stays-on-your-pc). Not all of them are there: a Mac has no `WebView2` folder, for example. One more, `banana.lock`, is always empty. It keeps a second copy of Banana out of the folder. Each time Banana starts, it closes this folder to other users of your Mac. When it can't, it starts all the same. The key of a Banana account is there too, and so is a SoundCloud sign-in, as described below. While a song plays in exclusive mode, `output-format.txt` holds the ID that macOS has for your output device, which can include its serial number or Bluetooth address, the sample rate and bits it had, and the ones Banana gave it. Banana deletes the file once the device has its own rate and bits back, or when they were changed by something else since. After a crash, or when the device was unplugged, the file stays until Banana can do that. A crash at the very moment of writing can leave `output-format.new` with the same content beside it, until the next time Banana starts. Neither file is encrypted: every program that you run can read them, and they can go into the backups of your Mac.
 - **macOS keeps a few things of its own** for Banana. The folder `~/Library/WebKit/io.github.banana-music.banana` has a list of Apple's web privacy rules. The file `~/Library/Preferences/io.github.banana-music.banana.plist` has the version of that list, the size of the folder dialog and the last folder the dialog showed. macOS also remembers which folders you let Banana read, and its cache has compiled graphics code for the page. If Banana crashes, macOS can save a report in `~/Library/Logs/DiagnosticReports`. Banana's own page runs in a private session, so its web storage is gone after you quit.
