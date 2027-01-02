@@ -140,4 +140,4 @@ A Banana started with `cargo run` is not in an app, so macOS uses the program's 
 
 ## Other Macs
 
-The automatic tests run on macOS 15. The app itself has only been opened on macOS 27.
+The automatic tests run on macOS 15. The app itself has been tried on one Mac so far, with macOS 27. A Mash between a Mac and a second computer was tried in an earlier test build.

@@ -46,7 +46,7 @@ Get-FileHash .\Banana-Setup-*.exe
 
 ### On a Mac
 
-You need a Mac with Apple silicon and macOS 15 or later. Banana's automatic tests run on macOS 15, but so far the app itself has only been opened on macOS 27.
+You need a Mac with Apple silicon and macOS 15 or later. Banana's automatic tests run on macOS 15, but so far the app itself has only been tried on one Mac, with macOS 27.
 
 1. Download `Banana-<version>-arm64.dmg` from the [latest release](https://github.com/banana-music/banana/releases/latest) and open it.
 2. Drag Banana onto Applications.
