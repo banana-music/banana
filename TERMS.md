@@ -1,8 +1,8 @@
 # Banana Terms of Service
 
-Last updated: December 25, 2026
+Last updated: January 2, 2027
 
-Banana is a free, open-source Windows music player run by insxnsive, the Banana maintainer. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.2.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source music player for Windows and for Macs with Apple silicon, maintained by insxnsive and loponte. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.2.6 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
@@ -14,9 +14,9 @@ Banana's code is licensed under the Apache License, Version 2.0, in the [LICENSE
 
 Some features connect to music services or other tools. You need your own accounts and subscriptions where a service requires them. Your use of those services is governed by their own terms and privacy policies, not these terms. You are responsible for any fees, account limits or restrictions they set.
 
-Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. If Apple's own token for Apple Music can't be used, Banana can ask a small server run by the Banana maintainer for another one. The server is there for Banana only. It may have no token to give, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
+Banana is not responsible for third-party services, including if they change, limit or end access, or if content becomes unavailable. If Apple's own token for Apple Music can't be used, Banana can ask a small server run by insxnsive for another one. The server is there for Banana only. It may have no token to give, and it may be limited, changed or switched off at any time. Some features are switched off in current builds. The [Privacy Policy](PRIVACY.md) describes which services the current code contacts.
 
-A Banana account is optional. It's an account on the Banana website, which insxnsive also runs, and the website's [terms](https://bananatunes.com/terms) and [privacy policy](https://bananatunes.com/privacy) apply to it.
+A Banana account is optional. It's an account on the Banana website, which insxnsive runs, and the website's [terms](https://bananatunes.com/terms) and [privacy policy](https://bananatunes.com/privacy) apply to it.
 
 ## Your files and content
 
