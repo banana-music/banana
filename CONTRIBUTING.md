@@ -1,6 +1,6 @@
 # Contributing to Banana
 
-Banana is a music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. The released version is for Windows. Built from source, Banana also runs on macOS with [fewer features](FEATURES.md#on-a-mac). This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
+Banana is a music player with a Rust desktop shell and a plain HTML, CSS and JavaScript interface. It is for Windows and for Macs with Apple silicon, where [some things differ](FEATURES.md#on-a-mac). This page covers setup, building, the checks every change must pass and how pull requests work. For how the pieces fit together, read [docs/architecture.md](docs/architecture.md).
 
 ## Setup
 
@@ -20,7 +20,7 @@ On a Mac you need:
 
 There the window shows the interface in WebKit, which is part of macOS. [docs/macos-app.md](docs/macos-app.md) says how to make `Banana.app`.
 
-Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to Banana's program. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
+Apple Music uses the packaged helper when the [Windows installer](docs/windows-installer.md) put it next to Banana's program, or when [Banana.app](docs/macos-app.md#the-apple-music-helper) was packaged with it. Working on the helper, or running a debug build with the `apple-dev` feature, needs its own setup that downloads a pinned castLabs Electron build. See [docs/apple-music.md](docs/apple-music.md).
 
 ## Build and run
 
@@ -42,7 +42,7 @@ Two Cargo features exist for debug builds only, and a release build with either 
 - `cdp-test` is for scripted runs of the real window. It allows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (for example a remote debugging port), `BANANA_DATA_DIR` for a separate data folder and `BANANA_TEST_PICK_FOLDER` to answer the folder picker. On macOS its window also opens without taking the focus, and its icon is in the menu bar only when `BANANA_TEST_MENU_BAR_ICON` is set. `BANANA_TEST_SCRIPT`, on macOS only, names a JavaScript file to run in the page once it has loaded: Banana prints the text that the file leaves in `window.__bananaTestResult` and closes with exit code 0 if it starts with `ok`, 20 if it does not, or 21 if there is none after 60 seconds. `BANANA_TEST_MEDIA_KEYS`, also on macOS only, lets such a build show its song in Control Center and take the media keys. CI uses neither.
 - `apple-dev` lets a debug build find a development copy of the Apple helper.
 
-Three more are in every public build: the installer builds with `--features accounts,listen-together,listen-apple` (`tools/windows/package.ps1`). `accounts` is the Banana account with Friends, `listen-together` is Listen together, and `listen-apple` adds Apple Music songs to it. A plain `cargo build` leaves them out; add the same `--features` to try them.
+Three more are in every public build: the installer and the Mac app are built with `--features accounts,listen-together,listen-apple` (`tools/windows/package.ps1`, `tools/macos/package.sh`). `accounts` is the Banana account with Friends, `listen-together` is Listen together, and `listen-apple` adds Apple Music songs to it. A plain `cargo build` leaves them out; add the same `--features` to try them.
 
 ## Tests and checks
 

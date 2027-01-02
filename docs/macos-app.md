@@ -1,6 +1,6 @@
 # macOS app
 
-`tools/macos/package.sh` builds Banana and packs it into `target/macos/Banana.app`. With `--dmg` it also makes the disk image that people install Banana from. Like the script for the [Windows installer](windows-installer.md), it doesn't publish, upload or tag anything.
+`tools/macos/package.sh` builds Banana and packs it into `target/macos/Banana.app`. With `--dmg` it also makes the disk image that people install Banana from, which is the download for Mac in a release. Like the script for the [Windows installer](windows-installer.md), it doesn't publish, upload or tag anything.
 
 The app is only for Macs with Apple silicon, from macOS 15 on. The script needs such a Mac too, and it refuses a program that isn't for Apple silicon alone, also one from `--binary`.
 
@@ -73,7 +73,7 @@ macOS fills the image as a hidden disk and closes it again, so nothing shows on 
 1. Open the `.dmg` file.
 2. Drag Banana onto Applications. For an update, quit Banana first and let the Finder replace the old one.
 3. Eject the Banana disk. The `.dmg` file can go to the Trash.
-4. Open Banana from Applications. macOS blocks a downloaded copy the first time. Click **Done**, not Move to Trash. Then open System Settings, Privacy & Security, scroll down, click **Open Anyway** and confirm. If macOS already blocks the `.dmg` file in step 1, allow it the same way. [The temporary signature](#the-temporary-signature) says why.
+4. Open Banana from Applications. macOS blocks a downloaded copy the first time. Click **Done**, not Move to Trash. Then open System Settings, Privacy & Security, scroll down, click **Open Anyway** and confirm with your Mac's password. If macOS already blocks the `.dmg` file in step 1, allow it the same way. [The temporary signature](#the-temporary-signature) says why.
 
 ## The checksum file
 
@@ -138,7 +138,6 @@ The Finder hides the Library folder. Choose **Go**, then **Go to Folder**, and p
 
 A Banana started with `cargo run` is not in an app, so macOS uses the program's name instead: `~/Library/WebKit/banana` and `~/Library/Preferences/banana.plist`. Banana's own folder is the same.
 
-## Missing before a release
+## Other Macs
 
-- What [isn't on a Mac yet](../FEATURES.md#not-on-a-mac-yet), or a decision to release without it.
-- A try on other Macs. The automatic tests run on macOS 15. The app itself has only been opened on macOS 27.
+The automatic tests run on macOS 15. The app itself has been tried on one Mac so far, with macOS 27. A Mash between a Mac and a second computer was tried in an earlier test build.
