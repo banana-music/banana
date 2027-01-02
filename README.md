@@ -51,7 +51,7 @@ You need a Mac with Apple silicon and macOS 15 or later. Banana's automatic test
 1. Download `Banana-<version>-arm64.dmg` from the [latest release](https://github.com/banana-music/banana/releases/latest) and open it.
 2. Drag Banana onto Applications.
 3. Open Banana from Applications. macOS blocks it the first time. Click **Done**, not **Move to Trash**.
-4. Open System Settings, then **Privacy & Security**. Scroll down, click **Open Anyway** and confirm ([Apple's steps](https://support.apple.com/en-us/102445)).
+4. Open System Settings, then **Privacy & Security**. Scroll down, click **Open Anyway** and confirm with your Mac's password ([Apple's steps](https://support.apple.com/en-us/102445)).
 
 **Why macOS blocks it.** Banana has no paid Apple certificate, so macOS can't tell who made it, and Apple hasn't checked it. Click **Open Anyway** only if you downloaded the file from this repository's release page. If macOS already blocks the `.dmg` file, allow it the same way. Please don't turn off your Mac's protection for Banana.
 
