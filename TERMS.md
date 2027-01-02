@@ -1,8 +1,8 @@
 # Banana Terms of Service
 
-Last updated: December 25, 2026
+Last updated: January 2, 2027
 
-Banana is a free, open-source music player for Windows and for Macs with Apple silicon, maintained by insxnsive and loponte. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.2.0 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
+Banana is a free, open-source music player for Windows and for Macs with Apple silicon, maintained by insxnsive and loponte. By installing or using Banana, you agree to these terms. If you do not agree, do not use Banana. These terms cover Banana 0.2.6 and the app built from the main branch of the public repository at the date above. Older builds and later versions may be covered by a different version of these terms.
 
 ## What Banana is
 
